@@ -187,6 +187,10 @@ class MobilePermissionInventoryTest {
         assertTrue(joined.contains("cmd appops set ai.sol.next MANAGE_EXTERNAL_STORAGE allow"))
         assertTrue(joined.contains("cmd appops set ai.sol.next ACCESS_RESTRICTED_SETTINGS allow"))
         assertTrue(joined.contains("pm grant ai.sol.next android.permission.WRITE_SECURE_SETTINGS"))
+        assertTrue(joined.contains("am set-standby-bucket ai.sol.next active"))
+        assertTrue(joined.contains("dumpsys deviceidle whitelist +ai.sol.next"))
+        assertFalse("must not mutate unrelated global DeviceConfig sync", joined.contains("device_config set_sync_disabled_for_tests"))
+        assertFalse("must not mutate global ADB expiry automatically", joined.contains("adb_allowed_connection_time"))
         assertTrue(joined.contains("com.example.existing/.A11y:ai.sol.next/ai.sol.next.os.SolOsAccessibilityService"))
         // Must NEVER touch permissions stripped from codexMobile manifest
         for (stripped in listOf("ACCESS_FINE_LOCATION", "READ_CALENDAR", "READ_MEDIA_IMAGES")) {

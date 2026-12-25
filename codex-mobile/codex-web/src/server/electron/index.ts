@@ -89,6 +89,12 @@ type IpcMainBridgeState = {
     args: unknown[],
     windowId: number,
   ) => void;
+  getAvatarOverlayWindow?: () => {
+    id: number;
+    webContents: { id: number };
+    destroy: () => void;
+  } | null;
+  markAvatarOverlayReady?: (windowId: number) => void;
 };
 
 function getIpcMainBridgeState(): IpcMainBridgeState {
@@ -341,7 +347,13 @@ function createIpcMainEvent(
     );
   }
   const sender = window.webContents as unknown as StubWebContents;
-  if (process.env.SOL_MOBILE === "1") mobileViews.add(window);
+  if (process.env.SOL_MOBILE === "1" && !window.isAvatarOverlay) {
+    const firstAttach = !mobileViews.has(window);
+    mobileViews.add(window);
+    if (firstAttach) {
+      BrowserWindow.reattachAvatarOverlayIfUnowned(window);
+    }
+  }
   return {
     returnValue: undefined,
     processId: windowId,
@@ -599,17 +611,114 @@ class BrowserWindow {
   static nextId = 1;
   static allWindows: BrowserWindow[] = [];
   static focusedWindow: BrowserWindow | null = null;
+  static avatarOverlayWindow: BrowserWindow | null = null;
+  static avatarOverlayOwnerView: BrowserWindow | null = null;
   id: number;
+  isAvatarOverlay = false;
   private destroyed = false;
   private visible = true;
+  private ignoreMouseEvents = false;
+  private forwardMouseEvents = false;
   private title = "Codex";
   private bounds = { x: 0, y: 0, width: 1280, height: 820 };
   webContents: Record<string, unknown>;
   private readonly emitter: ReturnType<typeof createEmitterStub>;
 
+  private static isAvatarOverlayUrl(url: string): boolean {
+    const lower = url.toLowerCase();
+    return lower.includes("/avatar-overlay") || lower.includes("%2favatar-overlay");
+  }
+
+  static reattachAvatarOverlayIfUnowned(view: BrowserWindow): void {
+    if (process.env.SOL_MOBILE !== "1" || view.destroyed || view.isAvatarOverlay) return;
+    const overlay = BrowserWindow.avatarOverlayWindow;
+    if (!overlay || overlay.destroyed) return;
+    const current = BrowserWindow.avatarOverlayOwnerView;
+    if (current && !current.destroyed && mobileViews.has(current)) return;
+    BrowserWindow.avatarOverlayOwnerView = view;
+    try {
+      (view.webContents as unknown as StubWebContents).send("solnext:avatar-overlay", {
+        action: overlay.visible ? "show" : "mount",
+        windowId: overlay.id,
+        bounds: overlay.getBounds(),
+        ignore: overlay.ignoreMouseEvents,
+        forward: overlay.forwardMouseEvents,
+      });
+    } catch {}
+  }
+
+  private static resolveAvatarOverlayOwner(): BrowserWindow | null {
+    const current = BrowserWindow.avatarOverlayOwnerView;
+    if (current && !current.destroyed && !current.isAvatarOverlay && mobileViews.has(current)) {
+      return current;
+    }
+    const focused = BrowserWindow.focusedWindow;
+    const next = (focused && !focused.destroyed && !focused.isAvatarOverlay && mobileViews.has(focused))
+      ? focused
+      : [...BrowserWindow.getAllWindows()].reverse().find((w) => !w.destroyed && !w.isAvatarOverlay && mobileViews.has(w)) ?? null;
+    if (current && current !== next && !current.destroyed) {
+      try {
+        (current.webContents as unknown as StubWebContents).send("solnext:avatar-overlay", { action: "close" });
+      } catch {}
+    }
+    BrowserWindow.avatarOverlayOwnerView = next;
+    return next;
+  }
+
+  private static notifyAvatarOverlay(payload: Record<string, unknown>): void {
+    if (process.env.SOL_MOBILE !== "1") return;
+    if (payload.action === "close") {
+      const owner = BrowserWindow.avatarOverlayOwnerView;
+      BrowserWindow.avatarOverlayOwnerView = null;
+      if (owner && !owner.destroyed) {
+        try {
+          (owner.webContents as unknown as StubWebContents).send("solnext:avatar-overlay", payload);
+        } catch {}
+      }
+      return;
+    }
+    const owner = BrowserWindow.resolveAvatarOverlayOwner();
+    if (!owner) return;
+    try {
+      (owner.webContents as unknown as StubWebContents).send("solnext:avatar-overlay", payload);
+    } catch {}
+  }
+
+  private markIfAvatarOverlay(url: string): void {
+    if (!BrowserWindow.isAvatarOverlayUrl(url)) return;
+    this.isAvatarOverlay = true;
+    mobileViews.delete(this);
+    BrowserWindow.avatarOverlayWindow = this;
+    if (BrowserWindow.focusedWindow === this) {
+      BrowserWindow.focusedWindow = BrowserWindow.getAllWindows().find((w) => !w.isAvatarOverlay) ?? null;
+    }
+    BrowserWindow.notifyAvatarOverlay({
+      action: "mount",
+      windowId: this.id,
+      bounds: this.getBounds(),
+    });
+  }
+
+  emitReadyToShow(): void {
+    if (this.destroyed) return;
+    this.emitter.emit("ready-to-show");
+    (this.webContents.emit as StubFunction)("did-finish-load");
+  }
+
   constructor(...args: unknown[]) {
     log("new BrowserWindow", args);
-    this.visible = (args[0] as { show?: boolean } | undefined)?.show !== false;
+    const opts = args[0] as
+      | { show?: boolean; focusable?: boolean; x?: number; y?: number; width?: number; height?: number }
+      | undefined;
+    this.visible = opts?.show !== false;
+    if (opts) {
+      this.bounds = {
+        x: typeof opts.x === "number" ? opts.x : this.bounds.x,
+        y: typeof opts.y === "number" ? opts.y : this.bounds.y,
+        width: typeof opts.width === "number" && opts.width > 0 ? opts.width : this.bounds.width,
+        height: typeof opts.height === "number" && opts.height > 0 ? opts.height : this.bounds.height,
+      };
+    }
     this.id = BrowserWindow.nextId++;
     this.emitter = createEmitterStub(`BrowserWindow#${this.id}`);
 
@@ -624,6 +733,8 @@ class BrowserWindow {
         // callable stub whose undefined result cannot be awaited with .then.
         getProcessMemoryInfo: undefined,
         getOSProcessId: () => -1,
+        // Context menu coordinates are already in WebView CSS pixels.
+        getZoomFactor: () => 1,
         mainFrame: {
           url: "",
           ipc: createEmitterStub(`BrowserWindow#${this.id}.webContents.mainFrame.ipc`),
@@ -639,6 +750,7 @@ class BrowserWindow {
         loadURL: async (url: string): Promise<void> => {
           log(`BrowserWindow#${this.id}.webContents.loadURL`, [url]);
           (this.webContents.mainFrame as { url: string }).url = url;
+          this.markIfAvatarOverlay(url);
         },
         loadFile: async (...loadFileArgs: unknown[]): Promise<void> => {
           log(`BrowserWindow#${this.id}.webContents.loadFile`, loadFileArgs);
@@ -713,7 +825,9 @@ class BrowserWindow {
       },
     });
     BrowserWindow.allWindows.push(window);
-    BrowserWindow.focusedWindow = window;
+    if (opts?.focusable !== false || !BrowserWindow.focusedWindow || BrowserWindow.focusedWindow.isDestroyed()) {
+      BrowserWindow.focusedWindow = window;
+    }
     return window;
   }
 
@@ -766,14 +880,16 @@ class BrowserWindow {
   async loadURL(url: string): Promise<void> {
     log(`BrowserWindow#${this.id}.loadURL`, [url]);
     (this.webContents.mainFrame as { url: string }).url = url;
+    this.markIfAvatarOverlay(url);
   }
 
   close(): void {
     log(`BrowserWindow#${this.id}.close`, []);
+    let prevented = false;
     this.emitter.emit("close", {
-      preventDefault: () => undefined,
+      preventDefault: () => { prevented = true; },
     });
-    this.destroy();
+    if (!prevented) this.destroy();
   }
 
   destroy(): void {
@@ -786,6 +902,24 @@ class BrowserWindow {
     );
     if (BrowserWindow.focusedWindow === this) {
       BrowserWindow.focusedWindow = null;
+    }
+    if (this.isAvatarOverlay) {
+      if (BrowserWindow.avatarOverlayWindow === this) {
+        BrowserWindow.avatarOverlayWindow = null;
+      }
+      BrowserWindow.notifyAvatarOverlay({ action: "close", windowId: this.id });
+    } else if (BrowserWindow.avatarOverlayOwnerView === this) {
+      BrowserWindow.avatarOverlayOwnerView = null;
+      const overlay = BrowserWindow.avatarOverlayWindow;
+      if (overlay && !overlay.destroyed) {
+        BrowserWindow.notifyAvatarOverlay({
+          action: overlay.visible ? "show" : "mount",
+          windowId: overlay.id,
+          bounds: overlay.getBounds(),
+          ignore: overlay.ignoreMouseEvents,
+          forward: overlay.forwardMouseEvents,
+        });
+      }
     }
     this.emitter.emit("closed");
   }
@@ -827,6 +961,10 @@ class BrowserWindow {
     return this.getBounds();
   }
 
+  getContentBounds(): { height: number; width: number; x: number; y: number } {
+    return this.getBounds();
+  }
+
   setBounds(nextBounds: {
     height?: number;
     width?: number;
@@ -840,24 +978,102 @@ class BrowserWindow {
       width: nextBounds.width ?? this.bounds.width,
       height: nextBounds.height ?? this.bounds.height,
     };
+    if (this.isAvatarOverlay) {
+      BrowserWindow.notifyAvatarOverlay({
+        action: "bounds",
+        windowId: this.id,
+        bounds: this.getBounds(),
+      });
+    }
+  }
+
+  setContentBounds(nextBounds: {
+    height?: number;
+    width?: number;
+    x?: number;
+    y?: number;
+  }): void {
+    this.setBounds(nextBounds);
+  }
+
+  setIgnoreMouseEvents(ignore: boolean, options?: { forward?: boolean }): void {
+    log(`BrowserWindow#${this.id}.setIgnoreMouseEvents`, [ignore, options]);
+    this.ignoreMouseEvents = !!ignore;
+    this.forwardMouseEvents = !!options?.forward;
+    if (this.isAvatarOverlay) {
+      BrowserWindow.notifyAvatarOverlay({
+        action: "pointer",
+        windowId: this.id,
+        ignore: this.ignoreMouseEvents,
+        forward: this.forwardMouseEvents,
+      });
+    }
   }
 
   show(): void {
     log(`BrowserWindow#${this.id}.show`, []);
     this.visible = true;
+    this.emitter.emit("show");
+    if (this.isAvatarOverlay) {
+      BrowserWindow.notifyAvatarOverlay({
+        action: "show",
+        windowId: this.id,
+        bounds: this.getBounds(),
+        ignore: this.ignoreMouseEvents,
+        forward: this.forwardMouseEvents,
+      });
+    }
+  }
+
+  showInactive(): void {
+    log(`BrowserWindow#${this.id}.showInactive`, []);
+    this.visible = true;
+    this.emitter.emit("show");
+    if (this.isAvatarOverlay) {
+      BrowserWindow.notifyAvatarOverlay({
+        action: "show",
+        windowId: this.id,
+        bounds: this.getBounds(),
+        ignore: this.ignoreMouseEvents,
+        forward: this.forwardMouseEvents,
+      });
+    }
   }
 
   hide(): void {
     log(`BrowserWindow#${this.id}.hide`, []);
     mobileViews.delete(this);
     this.visible = false;
+    this.emitter.emit("hide");
+    if (this.isAvatarOverlay) {
+      BrowserWindow.notifyAvatarOverlay({
+        action: "hide",
+        windowId: this.id,
+      });
+    }
   }
 
   focus(): void {
     log(`BrowserWindow#${this.id}.focus`, []);
-    BrowserWindow.focusedWindow = this;
+    if (!this.isAvatarOverlay) {
+      BrowserWindow.focusedWindow = this;
+    }
     this.emitter.emit("focus");
   }
+}
+
+{
+  const bridge = getIpcMainBridgeState();
+  bridge.getAvatarOverlayWindow = () => {
+    const win = BrowserWindow.avatarOverlayWindow;
+    return win && !win.isDestroyed() ? (win as unknown as { id: number; webContents: { id: number }; destroy: () => void }) : null;
+  };
+  bridge.markAvatarOverlayReady = (windowId: number) => {
+    const win = BrowserWindow.fromId(windowId);
+    if (win && win.isAvatarOverlay && !win.isDestroyed()) {
+      win.emitReadyToShow();
+    }
+  };
 }
 
 class WebContentsView {
@@ -919,12 +1135,89 @@ class Menu {
     this.items.splice(index, 0, item);
   }
 
-  popup(...args: unknown[]): void {
-    log("Menu.popup", args);
+  popup(options: { window?: BrowserWindow; x?: number; y?: number; callback?: () => void } = {}): void {
+    const parent = options.window ?? BrowserWindow.getFocusedWindow();
+    const cancel = () => options.callback?.();
+    if (process.env.SOL_MOBILE !== "1" || !parent?.isFocused() || !mobileViews.has(parent) ||
+        !getIpcMainBridgeState().sendToRenderer) return cancel();
+
+    const choices = new Map<number, () => void>();
+    const describe = (menu: Menu, parents: MenuItem[] = []): MobileMenuItem[] => {
+      const rows: MobileMenuItem[] = [];
+      for (const item of menu.items) {
+        if (item.visible === false) continue;
+        if (item.type === "separator") {
+          rows.push({ separator: true });
+          continue;
+        }
+        if (!item.label?.trim()) continue;
+        const row: MobileMenuItem = {
+          label: item.label.replaceAll("&&", "&"),
+          enabled: item.enabled !== false,
+          checked: item.checked,
+          shortcut: item.sublabel ?? item.accelerator,
+        };
+        if (item.submenu) {
+          row.submenu = describe(item.submenu, [...parents, item]);
+          if (!row.submenu.length) row.enabled = false;
+        } else if (item.click && row.enabled && parents.every(p => p.enabled !== false)) {
+          const index = choices.size;
+          row.index = index;
+          choices.set(index, () => {
+            if ([...parents, item].some(p => p.enabled === false || p.visible === false)) return;
+            item.click?.(item, parent, { triggeredByAccelerator: false });
+          });
+        } else row.enabled = false;
+        rows.push(row);
+      }
+      return rows;
+    };
+    const rows = describe(this);
+    if (!rows.some(row => !("separator" in row))) return cancel();
+    // Keep callbacks in the host. A renderer can select only a numbered entry
+    // from its own active menu, never an arbitrary Electron command.
+    const sender = parent.webContents as unknown as StubWebContents;
+    const id = randomUUID();
+    let finished = false;
+    const close = (index?: number) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      ipcMain.off("solnext:menu-result", receive);
+      sender.off("destroyed", abort);
+      try {
+        if (index != null && parent.isFocused() && mobileViews.has(parent))
+          choices.get(index)?.();
+      } finally { cancel(); }
+    };
+    const abort = () => close();
+    const receive: StubListener = (event, requestId, index) => {
+      if (id !== requestId || (event as IpcMainEvent).sender !== sender) return;
+      close(typeof index === "number" ? index : undefined);
+    };
+    const timer = setTimeout(() => {
+      abort();
+      try { sender.send("solnext:menu-close", id); } catch {}
+    }, 120_000);
+    sender.on("destroyed", abort);
+    ipcMain.on("solnext:menu-result", receive);
+    try { sender.send("solnext:menu", id, { rows, x: options.x, y: options.y }); }
+    catch { abort(); }
   }
 }
 
+type MobileMenuItem = { separator: true } | {
+  label: string;
+  checked?: boolean;
+  enabled: boolean;
+  shortcut?: string;
+  index?: number;
+  submenu?: MobileMenuItem[];
+};
+
 class MenuItem {
+  accelerator?: string;
+  sublabel?: string;
   checked?: boolean;
   click?: (...args: unknown[]) => unknown;
   enabled?: boolean;
@@ -941,6 +1234,8 @@ class MenuItem {
     if (!options || typeof options !== "object") {
       return;
     }
+    this.accelerator = typeof options.accelerator === "string" ? options.accelerator : undefined;
+    this.sublabel = typeof options.sublabel === "string" ? options.sublabel : undefined;
     this.checked =
       typeof options.checked === "boolean" ? options.checked : undefined;
     this.click =
@@ -973,19 +1268,60 @@ class Tray {
   }
 }
 
-class Notification {
+// The Android surface owns OS permissions. Keep the original content in the
+// desktop process, including any suggested replies and action handlers.
+class Notification extends EventEmitter {
+  private readonly id = randomUUID();
+  private finish?: (failed?: boolean) => void;
+  private started = false;
+
   static isSupported(): boolean {
-    // Desktop notification delivery is separate from Android notifications.
-    return false;
+    return process.env.SOL_MOBILE === "1" && !!process.env.SOL_WEB_PARENT &&
+      BrowserWindow.getAllWindows().some(w => mobileViews.has(w)) &&
+      !!getIpcMainBridgeState().sendToRenderer;
   }
 
-  constructor(...args: unknown[]) {
-    log("new Notification", args);
-  }
+  constructor(_options: unknown = {}) { super(); }
 
   show(): void {
-    log("Notification.show", []);
+    if (this.started) return;
+    this.started = true;
+    const view = BrowserWindow.getFocusedWindow();
+    if (!Notification.isSupported() || !view || !mobileViews.has(view)) {
+      this.emit("failed");
+      return;
+    }
+    const sender = view.webContents as unknown as StubWebContents;
+    let shown = false;
+    const abort = () => this.close();
+    const result: StubListener = (event, id, success) => {
+      if ((event as IpcMainEvent).sender !== sender || id !== this.id || shown) return;
+      if (success !== true) return this.finish?.(true);
+      shown = true;
+      clearTimeout(timer);
+      timer = setTimeout(abort, 300_000);
+      timer.unref?.();
+      this.emit("show");
+    };
+    let timer = setTimeout(() => this.finish?.(true), 8_000);
+    timer.unref?.();
+    this.finish = failed => {
+      this.finish = undefined;
+      clearTimeout(timer);
+      sender.off("destroyed", abort);
+      ipcMain.off("solnext:notice-result", result);
+      if (!sender.isDestroyed()) {
+        try { sender.send("solnext:notice", this.id, false); } catch {}
+      }
+      this.emit(failed ? "failed" : "close");
+    };
+    ipcMain.on("solnext:notice-result", result);
+    sender.on("destroyed", abort);
+    try { sender.send("solnext:notice", this.id, true); }
+    catch { this.finish?.(true); }
   }
+
+  close(): void { this.finish?.(); }
 }
 
 // The app-host projectlessWorkspace service validates the returned directory
@@ -1130,6 +1466,9 @@ const nativeTheme = {
   themeSource: "system",
 };
 const nativeImage = {
+  createFromDataURL(): { isEmpty: () => boolean } {
+    return { isEmpty: () => true };
+  },
   createEmpty(): { isEmpty: () => boolean } {
     log("nativeImage.createEmpty", []);
     return {
@@ -1156,7 +1495,7 @@ const powerMonitor = {
     return false;
   },
 };
-// Desktop shortcuts and sleep inhibitors have no native window in the web host.
+// Desktop global shortcuts have no native window in the web host.
 const globalShortcut = {
   register(...args: unknown[]): boolean {
     log("globalShortcut.register", args);
@@ -1170,16 +1509,29 @@ const globalShortcut = {
   },
   unregisterAll(): void {},
 };
+let nextDisplayId = 0;
+const displayRequests = new Set<number>();
+function publishDisplayRequest(active: boolean) {
+  for (const view of BrowserWindow.getAllWindows()) {
+    if (mobileViews.has(view)) {
+      try { (view.webContents as unknown as StubWebContents).send("solnext:display", active); } catch {}
+    }
+  }
+}
 const powerSaveBlocker = {
   start(type: string): number {
-    log("powerSaveBlocker.start", [type]);
-    return 0;
+    // App suspension is handled by CodexMobileService for actual running turns.
+    if (type !== "prevent-display-sleep" || process.env.SOL_MOBILE !== "1") return 0;
+    const id = ++nextDisplayId;
+    displayRequests.add(id);
+    if (displayRequests.size === 1) publishDisplayRequest(true);
+    return id;
   },
   stop(id: number): void {
-    log("powerSaveBlocker.stop", [id]);
+    if (displayRequests.delete(id) && !displayRequests.size) publishDisplayRequest(false);
   },
-  isStarted(_id: number): boolean {
-    return false;
+  isStarted(id: number): boolean {
+    return displayRequests.has(id);
   },
 };
 const screen = {
@@ -1207,6 +1559,17 @@ const screen = {
     bounds: { height: number; width: number; x: number; y: number };
   } {
     log("screen.getDisplayMatching", []);
+    return this.getPrimaryDisplay();
+  },
+  getDisplayNearestPoint(point?: { x?: number; y?: number }): {
+    id: number;
+    scaleFactor: number;
+    size: { height: number; width: number };
+    workArea: { height: number; width: number; x: number; y: number };
+    workAreaSize: { height: number; width: number };
+    bounds: { height: number; width: number; x: number; y: number };
+  } {
+    log("screen.getDisplayNearestPoint", [point]);
     return this.getPrimaryDisplay();
   },
   getPrimaryDisplay(): {
@@ -1524,7 +1887,34 @@ class MessageChannelMain {
   }
 }
 
+function revealMobilePath(name: string, reveal: boolean): void {
+  const parent = BrowserWindow.getFocusedWindow();
+  if (!parent?.isFocused() || !mobileViews.has(parent) || !getIpcMainBridgeState().sendToRenderer)
+    throw Error("当前没有可用的前台窗口");
+  if (typeof name !== "string" || !path.isAbsolute(name)) throw Error("请选择完整路径");
+  const actual = fs.realpathSync(name);
+  const info = fs.statSync(actual);
+  if (!info.isDirectory() && !info.isFile()) throw Error("此路径不可用");
+  // Display files in their containing folder. Never execute a file or hand it
+  // to another application simply because a desktop component requested it.
+  const folder = reveal || info.isFile() ? path.dirname(actual) : actual;
+  fs.accessSync(folder, fs.constants.R_OK | fs.constants.X_OK);
+  (parent.webContents as unknown as StubWebContents).send(
+    "solnext:show-folder", folder, actual === folder ? null : actual,
+  );
+}
+
 const shell = new Proxy({
+  showItemInFolder(name: string): void {
+    if (process.env.SOL_MOBILE === "1") revealMobilePath(name, true);
+  },
+  async openPath(name: string): Promise<string> {
+    if (process.env.SOL_MOBILE !== "1") return "No file manager is available.";
+    try {
+      revealMobilePath(name, false);
+      return "";
+    } catch { return "无法访问此路径，请检查文件和设备权限"; }
+  },
   async openExternal(url: string): Promise<void> {
     if (process.env.SOL_MOBILE !== "1") return;
     if (typeof url !== "string" || !/^https?:\/\/[^/]/i.test(url) ||

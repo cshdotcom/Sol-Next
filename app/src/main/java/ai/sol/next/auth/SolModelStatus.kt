@@ -99,6 +99,34 @@ internal object SolModelStatus {
     }
 }
 
+/** A handoff may announce INTERNET before a route works. Preserve the single
+ * reconnect for validation and ignore late changes from the retired network. */
+internal class ModelNetworkRecovery(initial: Any?, initiallyReady: Boolean) {
+    private var active = initial
+    private var ready = initiallyReady
+
+    fun available(next: Any) {
+        if (active != next) {
+            active = next
+            ready = false
+        }
+    }
+
+    fun lost(previous: Any) {
+        if (active == previous) {
+            active = null
+            ready = false
+        }
+    }
+
+    fun changed(network: Any, usable: Boolean): Boolean {
+        if (network != active) return false
+        val restored = !ready && usable
+        ready = usable
+        return restored
+    }
+}
+
 /** Each failure episode gets at most one reconnect and one foreground recovery. */
 internal class ModelStatusRecovery {
     private var pending = true

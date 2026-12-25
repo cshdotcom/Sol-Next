@@ -339,7 +339,22 @@ fn is_valid_email(raw: &str) -> bool {
     true
 }
 
-/// Normalizes email or phone identically to legacy `sol_auth_server.py`.
+fn is_valid_username(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.len() < 3 || s.len() > 24 || s.contains("..") || s.ends_with('.') {
+        return false;
+    }
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic() {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// Normalizes email, custom username, or phone number.
 /// Returns `(canonical_identifier, identifier_type, phone_masked, email)`.
 pub fn normalize_identifier(
     raw: &str,
@@ -349,10 +364,23 @@ pub fn normalize_identifier(
     if s.is_empty() {
         return None;
     }
-    if s.contains('@') || s.chars().any(|c| c.is_alphabetic()) {
+    if s.contains('@') {
         let low = s.to_lowercase();
         if is_valid_email(&low) {
             return Some((low.clone(), "email".to_string(), String::new(), low));
+        }
+        return None;
+    }
+    if s.chars().any(|c| c.is_alphabetic()) {
+        let low = s.to_lowercase();
+        let bare = low.strip_prefix("user:").unwrap_or(&low);
+        if is_valid_username(bare) {
+            return Some((
+                format!("user:{bare}"),
+                "username".to_string(),
+                String::new(),
+                String::new(),
+            ));
         }
         return None;
     }
@@ -418,7 +446,19 @@ pub fn normalize_identifier(
 }
 
 fn default_display_name(canonical: &str, id_type: &str, phone_masked: &str) -> String {
-    if id_type == "email" {
+    if id_type == "username" {
+        let uname: String = canonical
+            .strip_prefix("user:")
+            .unwrap_or(canonical)
+            .chars()
+            .take(24)
+            .collect();
+        if uname.is_empty() {
+            "Sol 用户".to_string()
+        } else {
+            uname
+        }
+    } else if id_type == "email" {
         let prefix: String = canonical
             .split('@')
             .next()
@@ -674,6 +714,9 @@ pub async fn providers(State(state): State<AppState>) -> Json<Value> {
         "ok": true,
         "phone_otp": false,
         "email_otp": email_otp,
+        "username_password": true,
+        "email_password_reset": email_otp,
+        "quick_passcode": true,
         "wechat": false,
         "qq": false,
         "feishu": false,
@@ -702,7 +745,7 @@ pub async fn register(
             Json(json!({
                 "ok": false,
                 "error": "invalid_identifier",
-                "message": "请输入有效的 11 位手机号或邮箱地址"
+                "message": "请输入有效的手机号、邮箱地址或用户名（3–24 位字母开头）"
             })),
         );
     };
@@ -930,7 +973,7 @@ pub async fn login(
             Json(json!({
                 "ok": false,
                 "error": "invalid_identifier",
-                "message": "请输入有效的手机号或邮箱地址"
+                "message": "请输入有效的手机号、邮箱地址或用户名"
             })),
         );
     };
@@ -1458,7 +1501,7 @@ pub async fn delete_account(
     let user = sess.user;
     let password = req.password;
 
-    if (user.provider == "phone" || user.provider == "email") && user.has_password() {
+    if (user.provider == "phone" || user.provider == "email" || user.provider == "username") && user.has_password() {
         // Phase 1: Lockout pre-check (short DB read, dropped before hashing)
         let pre_pool = pool.clone();
         let pre_ident = user.identifier.clone();
@@ -2450,9 +2493,658 @@ pub async fn otp_unconfigured() -> (StatusCode, Json<Value>) {
         Json(json!({
             "ok": false,
             "error": "otp_not_configured",
-            "message": "服务端暂未开启短信/邮件验证码通道，请使用「密码登录」或「注册账号」"
+            "message": "服务端暂未开启短信验证码通道，请使用邮箱验证码、密码登录、用户名注册或一键通行码"
         })),
     )
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResetPasswordEmailReq {
+    #[serde(default)]
+    pub identifier: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub new_password: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct QuickStartReq {
+    #[serde(default)]
+    pub display_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PasscodeLoginReq {
+    #[serde(default)]
+    pub passcode: String,
+}
+
+const PASSCODE_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+fn generate_quick_passcode() -> Result<(String, String, String), String> {
+    let mut raw = [0u8; 16];
+    getrandom::getrandom(&mut raw).map_err(|e| format!("csprng error: {e}"))?;
+    let mut chars = String::with_capacity(16);
+    for b in raw {
+        chars.push(PASSCODE_ALPHABET[(b & 0x1F) as usize] as char);
+    }
+    let formatted = format!(
+        "SOL-{}-{}-{}-{}",
+        &chars[0..4],
+        &chars[4..8],
+        &chars[8..12],
+        &chars[12..16]
+    );
+    let canonical_secret = format!("SOL{chars}");
+    let lookup_id = format!("pass:{}", chars[0..8].to_lowercase());
+    Ok((formatted, canonical_secret, lookup_id))
+}
+
+/// Normalizes a user-entered passcode (with or without `SOL-` prefix / hyphens / spaces).
+/// Returns `(canonical_secret, lookup_identifier)`.
+pub fn normalize_passcode(raw: &str) -> Option<(String, String)> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-' && *c != '_')
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    let body = cleaned.strip_prefix("SOL").unwrap_or(&cleaned);
+    if body.len() != 16 {
+        return None;
+    }
+    if !body.bytes().all(|b| PASSCODE_ALPHABET.contains(&b)) {
+        return None;
+    }
+    let canonical_secret = format!("SOL{body}");
+    let lookup_id = format!("pass:{}", body[0..8].to_lowercase());
+    Some((canonical_secret, lookup_id))
+}
+
+/// `POST /v1/auth/password/reset`
+/// Resets an existing email account's password using a verified single-use 6-digit email OTP,
+/// revokes prior sessions, and returns a fresh session token.
+pub async fn reset_password_with_email_code(
+    State(state): State<AppState>,
+    MaybeConnectInfo(peer_addr): MaybeConnectInfo,
+    headers: HeaderMap,
+    Json(req): Json<ResetPasswordEmailReq>,
+) -> (StatusCode, Json<Value>) {
+    if let Err(resp) = check_auth_ip_rate_limit(&state, &headers, peer_addr) {
+        return resp;
+    }
+    let email_otp_ready = !state.config.resend_api_key.trim().is_empty()
+        && sol_safety::validate_outbound_url(
+            &state.config.resend_api_url,
+            state.config.allow_loopback_outbound_urls,
+        )
+        .is_ok();
+    if !email_otp_ready {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "ok": false,
+                "error": "email_otp_not_configured",
+                "message": "邮箱验证码服务暂未配置，暂时无法通过邮箱重置密码"
+            })),
+        );
+    }
+
+    let raw_email = if !req.email.trim().is_empty() {
+        &req.email
+    } else {
+        &req.identifier
+    };
+    let Some(email) = normalize_otp_email(raw_email) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": "invalid_email",
+                "message": "请输入有效的邮箱地址以重置密码"
+            })),
+        );
+    };
+    if let Err(resp) = check_account_rate_limit(&state, &email) {
+        return resp;
+    }
+
+    let code = req.code.trim().to_string();
+    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": "invalid_code",
+                "message": "请输入 6 位数字邮箱验证码"
+            })),
+        );
+    }
+    let pwd_chars = req.new_password.chars().count();
+    if pwd_chars < MIN_PWD_LEN {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": "weak_password",
+                "message": format!("新密码长度至少为 {MIN_PWD_LEN} 位字符")
+            })),
+        );
+    }
+    if req.new_password.len() > MAX_PWD_LEN {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": "password_too_long",
+                "message": format!("新密码长度不能超过 {MAX_PWD_LEN} 位")
+            })),
+        );
+    }
+
+    // Phase 1: Quick pre-check that a live unconsumed OTP row exists before burning Argon2id CPU.
+    let pre_pool = state.db.clone();
+    let pre_email = email.clone();
+    let pre_ok = tokio::task::spawn_blocking(move || -> Result<Option<(StatusCode, Value)>, String> {
+        let ts = now_ms();
+        let conn = pre_pool.get().map_err(|e| e.to_string())?;
+        let row: Option<(String, i64, i64)> = conn
+            .query_row(
+                "SELECT code_hash, expires_at_ms, attempts FROM email_otp_codes WHERE email = ?1",
+                params![pre_email],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((stored_hash, expires_at_ms, attempts)) = row else {
+            return Ok(Some((
+                StatusCode::UNAUTHORIZED,
+                json!({
+                    "ok": false,
+                    "error": "invalid_or_expired_code",
+                    "message": "验证码无效或已过期，请重新获取"
+                }),
+            )));
+        };
+        if expires_at_ms <= ts || stored_hash.is_empty() {
+            return Ok(Some((
+                StatusCode::UNAUTHORIZED,
+                json!({
+                    "ok": false,
+                    "error": "code_expired",
+                    "message": "验证码已过期，请重新获取"
+                }),
+            )));
+        }
+        if attempts >= EMAIL_OTP_MAX_ATTEMPTS {
+            return Ok(Some((
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({
+                    "ok": false,
+                    "error": "too_many_attempts",
+                    "message": "验证码错误次数过多，请重新获取"
+                }),
+            )));
+        }
+        Ok(None)
+    })
+    .await;
+
+    match pre_ok {
+        Ok(Ok(Some((st, body)))) => return (st, Json(body)),
+        Ok(Ok(None)) => {}
+        _ => return internal_error_json(),
+    }
+
+    // Phase 2: Hash new password under bounded concurrency semaphore with ZERO DB conn held.
+    let permit = match state.password_hash_sem.clone().acquire_owned().await {
+        Ok(p) => p,
+        Err(_) => return internal_error_json(),
+    };
+    let new_pwd = req.new_password;
+    let new_argon2 = match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        hash_argon2id(&new_pwd)
+    })
+    .await
+    {
+        Ok(Ok(h)) => h,
+        _ => return internal_error_json(),
+    };
+
+    // Phase 3: Atomic OTP verify + consume + password update + session rotation.
+    let device_hint = sanitize_device_hint(&headers);
+    let pool = state.db.clone();
+    let ttl = state.config.session_ttl_ms;
+    let res = tokio::task::spawn_blocking(move || -> Result<(StatusCode, Value), String> {
+        let ts = now_ms();
+        let mut conn = pool.get().map_err(|e| e.to_string())?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+
+        let row_opt: Option<(String, String, i64, i64)> = tx
+            .query_row(
+                "SELECT code_hash, salt, expires_at_ms, attempts FROM email_otp_codes WHERE email = ?1",
+                params![email],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let Some((stored_hash, salt, expires_at_ms, attempts)) = row_opt else {
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                json!({
+                    "ok": false,
+                    "error": "invalid_or_expired_code",
+                    "message": "验证码无效或已过期，请重新获取"
+                }),
+            ));
+        };
+        if expires_at_ms <= ts {
+            tx.execute("DELETE FROM email_otp_codes WHERE email = ?1", params![email])
+                .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                json!({
+                    "ok": false,
+                    "error": "code_expired",
+                    "message": "验证码已过期，请重新获取"
+                }),
+            ));
+        }
+        if attempts >= EMAIL_OTP_MAX_ATTEMPTS || stored_hash.is_empty() {
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok((
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({
+                    "ok": false,
+                    "error": "too_many_attempts",
+                    "message": "验证码错误次数过多或已失效，请重新获取"
+                }),
+            ));
+        }
+
+        let expected_bytes = hex::decode(&stored_hash).ok();
+        let actual_bytes = hash_email_otp_bytes(&salt, &code);
+        let matched = expected_bytes
+            .as_deref()
+            .filter(|b| b.len() == actual_bytes.len())
+            .is_some_and(|b| bool::from(b.ct_eq(&actual_bytes)));
+
+        if !matched {
+            let new_attempts = attempts + 1;
+            if new_attempts >= EMAIL_OTP_MAX_ATTEMPTS {
+                tx.execute(
+                    "UPDATE email_otp_codes SET code_hash = '', salt = '', attempts = ?1 WHERE email = ?2",
+                    params![new_attempts, email],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.commit().map_err(|e| e.to_string())?;
+                return Ok((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    json!({
+                        "ok": false,
+                        "error": "too_many_attempts",
+                        "remaining_attempts": 0,
+                        "message": "验证码错误次数过多，请重新获取"
+                    }),
+                ));
+            }
+            tx.execute(
+                "UPDATE email_otp_codes SET attempts = ?1 WHERE email = ?2",
+                params![new_attempts, email],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                json!({
+                    "ok": false,
+                    "error": "invalid_code",
+                    "remaining_attempts": EMAIL_OTP_MAX_ATTEMPTS - new_attempts,
+                    "message": "邮箱验证码不正确，请检查后重试"
+                }),
+            ));
+        }
+
+        // Consume OTP atomically while keeping `sent_at_ms` cooldown intact
+        tx.execute(
+            "UPDATE email_otp_codes SET code_hash = '', salt = '', attempts = 0 WHERE email = ?1",
+            params![email],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let existing: Option<UserRow> = tx
+            .query_row(
+                "SELECT * FROM users
+                 WHERE identifier = ?1 OR lower(email) = ?1
+                 ORDER BY CASE
+                    WHEN identifier = ?1 THEN 0
+                    WHEN provider = 'email' THEN 1
+                    ELSE 2
+                 END
+                 LIMIT 1",
+                params![email],
+                UserRow::from_row,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let Some(existing_user) = existing else {
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok((
+                StatusCode::NOT_FOUND,
+                json!({
+                    "ok": false,
+                    "error": "account_not_found",
+                    "message": "该邮箱尚未注册，请直接切换「验证码登录」或「注册账号」"
+                }),
+            ));
+        };
+
+        tx.execute(
+            "UPDATE users
+             SET argon2_hash = ?1, password_salt = NULL, password_hash = NULL, pbkdf2_iters = 0, updated_at_ms = ?2
+             WHERE uid = ?3",
+            params![new_argon2, ts, existing_user.uid],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM login_failures WHERE identifier = ?1",
+            params![existing_user.identifier],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE sessions SET revoked = 1 WHERE uid = ?1",
+            params![existing_user.uid],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let (token, expires_at_ms) =
+            issue_session_tx(&tx, &existing_user.uid, &device_hint, ts, ttl)
+                .map_err(|e| e.to_string())?;
+        let updated = tx
+            .query_row(
+                "SELECT * FROM users WHERE uid = ?1",
+                params![existing_user.uid],
+                UserRow::from_row,
+            )
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+
+        let payload = updated.to_payload(Some(token), Some(expires_at_ms));
+        Ok((
+            StatusCode::OK,
+            serde_json::to_value(payload).map_err(|e| e.to_string())?,
+        ))
+    })
+    .await;
+
+    match res {
+        Ok(Ok((code, body))) => (code, Json(body)),
+        _ => internal_error_json(),
+    }
+}
+
+/// `POST /v1/auth/quick-start`
+/// Creates a real cloud account backed by a CSPRNG 80-bit recovery passcode (`SOL-XXXX-XXXX-XXXX-XXXX`),
+/// stores only its Argon2id hash, and issues a live session token immediately (no email/phone needed).
+pub async fn quick_start(
+    State(state): State<AppState>,
+    MaybeConnectInfo(peer_addr): MaybeConnectInfo,
+    headers: HeaderMap,
+    body: Bytes,
+) -> (StatusCode, Json<Value>) {
+    if let Err(resp) = check_auth_ip_rate_limit(&state, &headers, peer_addr) {
+        return resp;
+    }
+    let req: QuickStartReq = if body.is_empty() {
+        QuickStartReq {
+            display_name: String::new(),
+        }
+    } else {
+        serde_json::from_slice(&body).unwrap_or(QuickStartReq {
+            display_name: String::new(),
+        })
+    };
+
+    let Ok((formatted_passcode, canonical_secret, lookup_id)) = generate_quick_passcode() else {
+        return internal_error_json();
+    };
+    let clean_name: String = req
+        .display_name
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(24)
+        .collect();
+    let suffix = formatted_passcode
+        .strip_prefix("SOL-")
+        .and_then(|s| s.get(0..4))
+        .unwrap_or("USER");
+    let resolved_name = if clean_name.is_empty() {
+        format!("Codex_{suffix}")
+    } else {
+        clean_name
+    };
+    let uid = stable_uid("passcode", &lookup_id);
+    let device_hint = sanitize_device_hint(&headers);
+    let pool = state.db.clone();
+    let ttl = state.config.session_ttl_ms;
+
+    let permit = match state.password_hash_sem.clone().acquire_owned().await {
+        Ok(p) => p,
+        Err(_) => return internal_error_json(),
+    };
+    let secret_for_hash = canonical_secret;
+    let argon2_hash = match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        hash_argon2id(&secret_for_hash)
+    })
+    .await
+    {
+        Ok(Ok(h)) => h,
+        _ => return internal_error_json(),
+    };
+
+    let res = tokio::task::spawn_blocking(move || -> Result<(StatusCode, Value), String> {
+        let ts = now_ms();
+        let mut conn = pool.get().map_err(|e| e.to_string())?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+
+        tx.execute(
+            "INSERT INTO users (
+                uid, identifier, identifier_type, provider, display_name,
+                phone_masked, email, password_salt, password_hash,
+                pbkdf2_iters, argon2_hash, plan, entitlements_json,
+                created_at_ms, updated_at_ms
+            ) VALUES (?1, ?2, 'passcode', 'passcode', ?3, '', '', NULL, NULL, 0, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                uid,
+                lookup_id,
+                resolved_name,
+                argon2_hash,
+                PLAN_FREE_DEEPSEEK,
+                DEFAULT_ENTITLEMENTS_JSON,
+                ts,
+                ts
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let (token, expires_at_ms) =
+            issue_session_tx(&tx, &uid, &device_hint, ts, ttl).map_err(|e| e.to_string())?;
+        let user = tx
+            .query_row("SELECT * FROM users WHERE uid = ?1", params![uid], UserRow::from_row)
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+
+        let mut val = serde_json::to_value(user.to_payload(Some(token), Some(expires_at_ms)))
+            .map_err(|e| e.to_string())?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("passcode".to_string(), json!(formatted_passcode));
+        }
+        Ok((StatusCode::OK, val))
+    })
+    .await;
+
+    match res {
+        Ok(Ok((code, body))) => (code, Json(body)),
+        _ => internal_error_json(),
+    }
+}
+
+/// `POST /v1/auth/passcode/login`
+/// Authenticates an existing quick-start account via its recovery passcode (`SOL-XXXX-XXXX-XXXX-XXXX`)
+/// with Argon2id verification, timing equalization, and atomic brute-force lockout.
+pub async fn passcode_login(
+    State(state): State<AppState>,
+    MaybeConnectInfo(peer_addr): MaybeConnectInfo,
+    headers: HeaderMap,
+    Json(req): Json<PasscodeLoginReq>,
+) -> (StatusCode, Json<Value>) {
+    if let Err(resp) = check_auth_ip_rate_limit(&state, &headers, peer_addr) {
+        return resp;
+    }
+    let Some((canonical_secret, lookup_id)) = normalize_passcode(&req.passcode) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": "invalid_passcode",
+                "message": "请输入有效的 16 位通行码（格式如 SOL-XXXX-XXXX-XXXX-XXXX）"
+            })),
+        );
+    };
+    if let Err(resp) = check_account_rate_limit(&state, &lookup_id) {
+        return resp;
+    }
+
+    let device_hint = sanitize_device_hint(&headers);
+    let pool = state.db.clone();
+    let ttl = state.config.session_ttl_ms;
+
+    // Phase 1: Check lockout & fetch user row (short read, drop DB conn before Argon2id)
+    let pre_pool = pool.clone();
+    let pre_lookup = lookup_id.clone();
+    let pre_res = tokio::task::spawn_blocking(
+        move || -> Result<Result<Option<UserRow>, (StatusCode, Value)>, String> {
+            let ts_pre = now_ms();
+            let conn = pre_pool.get().map_err(|e| e.to_string())?;
+            let pre_locked: Option<i64> = conn
+                .query_row(
+                    "SELECT locked_until_ms FROM login_failures WHERE identifier = ?1",
+                    params![pre_lookup],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(locked_until) = pre_locked
+                && locked_until > ts_pre
+            {
+                let retry_sec = ((locked_until - ts_pre + 999) / 1000).max(1);
+                return Ok(Err((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    json!({
+                        "ok": false,
+                        "error": "locked_out",
+                        "retry_after_sec": retry_sec,
+                        "message": format!("通行码错误次数过多，请 {retry_sec} 秒后再试")
+                    }),
+                )));
+            }
+            let user_opt: Option<UserRow> = conn
+                .query_row(
+                    "SELECT * FROM users WHERE identifier = ?1 AND provider = 'passcode'",
+                    params![pre_lookup],
+                    UserRow::from_row,
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            Ok(Ok(user_opt))
+        },
+    )
+    .await;
+
+    let user_opt = match pre_res {
+        Ok(Ok(Ok(u))) => u,
+        Ok(Ok(Err((code, body)))) => return (code, Json(body)),
+        _ => return internal_error_json(),
+    };
+
+    // Phase 2: Bounded-concurrency Argon2id verify with ZERO DB conn held
+    let permit = match state.password_hash_sem.clone().acquire_owned().await {
+        Ok(p) => p,
+        Err(_) => return internal_error_json(),
+    };
+    let verify_user = user_opt.clone();
+    let secret_check = canonical_secret;
+    let verified = match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        match verify_user {
+            Some(ref u) => verify_user_password(u, &secret_check).0,
+            None => {
+                verify_dummy_password(&secret_check);
+                false
+            }
+        }
+    })
+    .await
+    {
+        Ok(v) => v,
+        Err(_) => return internal_error_json(),
+    };
+
+    // Phase 3: Issue session or record atomic failure
+    let res = tokio::task::spawn_blocking(move || -> Result<(StatusCode, Value), String> {
+        let ts = now_ms();
+        let mut conn = pool.get().map_err(|e| e.to_string())?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+
+        if !verified || user_opt.is_none() {
+            let resp = record_password_failure_tx(
+                &tx,
+                &lookup_id,
+                ts,
+                "invalid_passcode",
+                "通行码无效或输入有误，请核对后重试",
+            )?;
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok(resp);
+        }
+
+        let user = user_opt.unwrap();
+        tx.execute(
+            "DELETE FROM login_failures WHERE identifier = ?1",
+            params![lookup_id],
+        )
+        .map_err(|e| e.to_string())?;
+        let (token, expires_at_ms) =
+            issue_session_tx(&tx, &user.uid, &device_hint, ts, ttl).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+
+        let payload = user.to_payload(Some(token), Some(expires_at_ms));
+        Ok((
+            StatusCode::OK,
+            serde_json::to_value(payload).map_err(|e| e.to_string())?,
+        ))
+    })
+    .await;
+
+    match res {
+        Ok(Ok((code, body))) => (code, Json(body)),
+        _ => internal_error_json(),
+    }
 }
 
 // ---------------------------------------------------------------------------

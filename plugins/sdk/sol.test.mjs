@@ -80,3 +80,25 @@ test('Worker examples can be tested fully in process without a listening socket'
   const post=await worker.fetch(new Request('https://example.com/post',{method:'POST',headers,body:JSON.stringify({text:'🙂'})}),{SOL_PLUGIN_TOKEN:token});
   assert.deepEqual(await post.json(),{utf16Length:2,codePoints:1,lines:1});
 });
+test('directory and registry inputs cannot be overwritten by either output',async()=>{
+  const temp=await fixture();try {
+    const input=join(temp,'sol-plugin.json');
+    for(const contents of [base(),{schemaVersion:1,plugins:[base()]}]) {
+      const original=JSON.stringify(contents);
+      await writeFile(input,original);
+      for(const [command,out] of [['build',temp],['registry',input]]) {
+        const result=run(command,temp,'--out',out);
+        assert.notEqual(result.status,0);
+        assert.match(result.stderr,/separate from source/);
+        assert.equal(await readFile(input,'utf8'),original);
+        await assert.rejects(readFile(join(temp,'SHA256SUMS.txt')),{code:'ENOENT'});
+      }
+    }
+    const checksum=join(temp,'SHA256SUMS.txt');
+    const original=JSON.stringify(base());
+    await writeFile(checksum,original);
+    assert.notEqual(run('build',checksum,'--out',temp).status,0);
+    assert.equal(await readFile(checksum,'utf8'),original);
+    assert.equal(await readFile(input,'utf8'),JSON.stringify({schemaVersion:1,plugins:[base()]}));
+  } finally { await rm(temp,{recursive:true,force:true}); }
+});

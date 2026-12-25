@@ -5,8 +5,10 @@ import ai.sol.next.superapp.SolCcSwitchStore.ProviderProfile
 import ai.sol.next.voice.encodePcm16ToWav
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
@@ -24,6 +26,17 @@ class MobileDockVoiceTest {
         assertFalse(missing.canListen(phoneApproved = false))
         assertTrue(missing.canListen(phoneApproved = true))
         assertTrue(DockVoiceRoute.from(profile).canListen(phoneApproved = false))
+    }
+
+    @Test fun relayAndOnDeviceReadinessDoNotImplyPhoneApproval() {
+        val missing = DockVoiceRoute.from(null)
+        assertTrue(missing.canListen(phoneApproved = false, relayReady = true))
+        assertTrue(missing.canListen(phoneApproved = false, onDeviceReady = true))
+        assertFalse(missing.canListen(phoneApproved = false, onDeviceReady = false, relayReady = false))
+        for (message in listOf(MobileDockVoice.DOWNLOAD_ASR, MobileDockVoice.DOWNLOAD_TTS)) {
+            assertTrue(message.contains("暂不可用"))
+            assertFalse(listOf("下载", "本地", "免费", "手机语音").any(message::contains))
+        }
     }
 
     @Test fun noVoiceSlotOrAmbiguousCapabilityCannotChooseAnEngine() {
@@ -51,6 +64,13 @@ class MobileDockVoiceTest {
         assertFalse(route.unchanged(profile.copy(apiKey = "replacement")))
         assertFalse(route.unchanged(profile.copy(baseUrl = "https://other.test")))
         assertFalse(route.unchanged(profile.copy(voiceModel = "whisper-1")))
+    }
+
+    @Test fun microphonePermissionIsNotTransferredToANewVoiceProfile() {
+        val request = DockVoiceRequest(DockVoiceMode.DICTATE, 1, 2, 0, 4, profile)
+        assertTrue(request.current(DockState(), 1, 2, 0, 4, profile))
+        assertFalse(request.current(DockState(), 1, 2, 0, 4, null))
+        assertFalse(request.current(DockState(), 1, 2, 0, 4, profile.copy(baseUrl = "https://other.test")))
     }
 
     @Test fun modelCapabilitiesAreSeparateAndDoNotSubstituteChatOrDefaultModels() {
@@ -93,6 +113,37 @@ class MobileDockVoiceTest {
             server.enqueue(MockResponse().setResponseCode(503))
             assertNull(route.transcribeLive(wav) { server.requestCount == before })
             assertEquals(before + 1, server.requestCount)
+        }
+    }
+
+    @Test fun aValidEmptyClipKeepsListeningWithoutResendingOrChangingManualDictation() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val route = checkNotNull(DockVoiceRoute.from(profile.copy(baseUrl = server.url("/v1").toString())))
+            val wav = encodePcm16ToWav(ByteArray(160))
+            for (reply in listOf("""{"text":""}""", """{"data":{"text":"   "}}""", """{"text":"<|zh|><|NEUTRAL|>"}""")) {
+                server.enqueue(MockResponse().setBody(reply))
+                assertEquals("", withTimeoutOrNull(9_000L) { route.transcribeClip(wav) })
+            }
+            server.enqueue(MockResponse().setBody("""{"text":"继续检查"}"""))
+            assertEquals("继续检查", route.transcribeClip(wav))
+            server.enqueue(MockResponse().setBody("""{"text":""}"""))
+            assertNull(route.transcribe(wav))
+            assertEquals(5, server.requestCount)
+        }
+    }
+
+    @Test fun emptyAudioResultIsDistinctFromTimeoutInvalidResponseAndNetworkFailure() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val route = checkNotNull(DockVoiceRoute.from(profile.copy(baseUrl = server.url("/v1").toString())))
+            val wav = encodePcm16ToWav(ByteArray(160))
+            for (reply in listOf(MockResponse().setBody(""), MockResponse().setBody("{}"),
+                MockResponse().setResponseCode(503))) {
+                server.enqueue(reply)
+                assertTrue(runCatching { route.transcribeClip(wav) }.isFailure)
+            }
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            assertNull(withTimeoutOrNull(1_000L) { route.transcribeClip(wav) })
+            assertEquals(4, server.requestCount)
         }
     }
 

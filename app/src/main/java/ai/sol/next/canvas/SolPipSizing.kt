@@ -20,6 +20,16 @@ import kotlin.math.min
  * virtual displays on both portrait and landscape host screens.
  */
 object SolPipSizing {
+    internal data class Controls(val showRefresh: Boolean, val showZoom: Boolean)
+
+    /** Back, handoff and the menu always have a stable position. A narrow preview
+     * moves secondary controls into the menu instead of cropping the button row. */
+    internal fun controls(widthDp: Float, handoff: Boolean, fontScale: Float): Controls {
+        val reserve = if (handoff) 28f + 42f * fontScale.coerceIn(1f, 2f) else 0f
+        val available = widthDp - reserve
+        return Controls(showRefresh = available >= 134f, showZoom = available >= 238f)
+    }
+
     internal data class ChatStage(val top: Float, val bottom: Float, val canExpand: Boolean)
 
     // The renderer measures only its own inset viewport. The keyboard replaces the

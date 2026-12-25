@@ -96,12 +96,37 @@ class MobileInferenceTransportTest {
         assertEquals(0, server.requestCount)
     }
 
+    private fun rejectAddresses(blocked: Set<InetAddress>): SocketFactory = object : SocketFactory() {
+        private val delegate = getDefault()
+        override fun createSocket(): Socket = object : Socket() {
+            override fun connect(endpoint: SocketAddress?, timeout: Int) {
+                val addr = (endpoint as? InetSocketAddress)?.address
+                if (addr != null && addr in blocked) throw ConnectException("Network is unreachable")
+                super.connect(endpoint, timeout)
+            }
+        }
+        override fun createSocket(host: String, port: Int): Socket = delegate.createSocket(host, port)
+        override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+            delegate.createSocket(host, port, localHost, localPort)
+        override fun createSocket(host: InetAddress, port: Int): Socket = delegate.createSocket(host, port)
+        override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+            delegate.createSocket(address, port, localAddress, localPort)
+    }
+
     @Test fun aFailedAddressIsDeprioritizedOnTheSameHostsFreshDnsAnswer() {
         val good = InetAddress.getByName(server.hostName)
-        val bad = InetAddress.getByName(if (good is Inet4Address) "::1" else "127.0.0.1")
+        // The opposite loopback family may have a live listener on the same ephemeral port.
+        // Fail before sending, independently of the host network and concurrently running tests.
+        val bad = InetAddress.getByName(if (good is Inet4Address) "192.0.2.17" else "2001:db8::17")
+        val tried = mutableListOf<InetAddress>()
         val post = request().newBuilder().url("http://model.invalid:${server.port}/v1/responses").build()
         var lookups = 0
-        val transport = MobileInferenceTransport(client().dns(object : Dns {
+        val transport = MobileInferenceTransport(client().socketFactory(rejectAddresses(setOf(bad)))
+            .eventListener(object : EventListener() {
+                override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
+                    tried += inetSocketAddress.address
+                }
+            }).dns(object : Dns {
             override fun lookup(hostname: String): List<InetAddress> {
                 assertEquals("model.invalid", hostname)
                 lookups++
@@ -111,6 +136,7 @@ class MobileInferenceTransportTest {
         server.enqueue(MockResponse().setBody("ok"))
         transport.execute(post) { true }.use { assertEquals("ok", it.body!!.string()) }
         assertEquals(2, lookups)
+        assertEquals(listOf(bad, good), tried)
         assertEquals(1, server.requestCount)
         assertEquals("model.invalid:${server.port}", server.takeRequest().getHeader("Host"))
     }
@@ -202,25 +228,9 @@ class MobileInferenceTransportTest {
         val post = request().newBuilder().url("http://dualstack.invalid:${server.port}/v1/responses").build()
         var lookups = 0
         val tried = mutableListOf<InetAddress>()
-        val rejectingFactory = object : SocketFactory() {
-            private val delegate = getDefault()
-            override fun createSocket(): Socket = object : Socket() {
-                override fun connect(endpoint: SocketAddress?, timeout: Int) {
-                    val addr = (endpoint as? InetSocketAddress)?.address
-                    if (addr != null && addr in blocked) throw ConnectException("Network is unreachable")
-                    super.connect(endpoint, timeout)
-                }
-            }
-            override fun createSocket(host: String, port: Int): Socket = delegate.createSocket(host, port)
-            override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
-                delegate.createSocket(host, port, localHost, localPort)
-            override fun createSocket(host: InetAddress, port: Int): Socket = delegate.createSocket(host, port)
-            override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
-                delegate.createSocket(address, port, localAddress, localPort)
-        }
         val transport = MobileInferenceTransport(
             client()
-                .socketFactory(rejectingFactory)
+                .socketFactory(rejectAddresses(blocked))
                 .dns(object : Dns {
                     override fun lookup(hostname: String): List<InetAddress> {
                         lookups++

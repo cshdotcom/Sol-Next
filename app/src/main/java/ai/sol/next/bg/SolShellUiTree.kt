@@ -210,6 +210,22 @@ internal class SolShellUiTree {
 
     /** Read and then re-check one focused field around the clipboard transaction. Select its
      * current value without clearing it. A rejected paste leaves the user's draft intact. */
+    /** Captures a text-independent identity hash of the currently focused editable field for multi-chunk paste verification. */
+    fun captureFocusedEditorIdentity(displayId: Int): String? =
+        withFocusedEditor(displayId) { editor ->
+            focusedEditorIdentity(displayId, editor)
+        }
+
+    fun verifyFocusedEditorIdentity(displayId: Int, expectedIdentity: String): Boolean =
+        withFocusedEditor(displayId) { editor ->
+            focusedEditorIdentity(displayId, editor) == expectedIdentity
+        } == true
+
+    fun verifyFocusedEditorKey(displayId: Int, expectedKey: String): Boolean =
+        withFocusedEditor(displayId) { editor ->
+            focusedEditorKey(displayId, editor) == expectedKey
+        } == true
+
     fun preparePaste(displayId: Int, original: String, expectedKey: String?): String? =
         withFocusedEditor(displayId) { editor ->
             val key = focusedEditorKey(displayId, editor, original) ?: return@withFocusedEditor null
@@ -527,6 +543,8 @@ internal class SolShellUiTree {
         query: String?,
     ): AccessibilityNodeInfo? {
         val roots = allRoots.take(1)
+        val cleanQuery = query?.trim().orEmpty()
+        val querySuffix = cleanQuery.substringAfterLast('/')
         for (r in roots) {
             val focused = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: continue
             if (isPasswordNode(focused)) {
@@ -534,13 +552,20 @@ internal class SolShellUiTree {
                 return null
             }
             if (focused.isEditable && focused.isVisibleToUser && focused.isEnabled) {
-                return focused
+                if (cleanQuery.isEmpty()) return focused
+                val focusedRes = focused.viewIdResourceName?.trim().orEmpty()
+                val resMatches = focusedRes == cleanQuery ||
+                    (querySuffix.isNotEmpty() && focusedRes.substringAfterLast('/') == querySuffix)
+                if (resMatches) return focused
+                // A *different* editable field holds focus than the explicitly requested query: abort!
+                if (focused !== r) safeRecycle(focused)
+                return null
             }
             if (focused !== r) safeRecycle(focused)
         }
-        val cleanQuery = query?.trim().orEmpty()
         if (cleanQuery.isNotEmpty()) {
             roots.firstNotNullOfOrNull { findBestNode(it, cleanQuery, requireEditable = true) }?.let { return it }
+            return null
         }
         var uniqueEditor: AccessibilityNodeInfo? = null
         var editorCount = 0
@@ -783,6 +808,24 @@ internal class SolShellUiTree {
             return editor.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection) && editor.refresh() &&
                 editor.textSelectionStart == 0 && editor.textSelectionEnd == original.length &&
                 focusedEditorKey(displayId, editor, original) == key
+        }
+
+        /** Stable focused editor identity independent of live text content (safe across multi-chunk pastes). */
+        internal fun focusedEditorIdentity(displayId: Int, node: AccessibilityNodeInfo): String? {
+            if (!node.isFocused || !node.isEditable || !node.isEnabled || !node.isVisibleToUser ||
+                node.isPassword || isPasswordInputType(node.inputType) ||
+                Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive) return null
+            val bounds = Rect().also(node::getBoundsInScreen)
+            if (bounds.isEmpty) return null
+            return editorFingerprint(
+                displayId,
+                node.packageName?.toString().orEmpty(),
+                node.windowId,
+                bounds.flattenToString(),
+                node.className?.toString().orEmpty(),
+                node.viewIdResourceName.orEmpty(),
+                "<identity-only>",
+            )
         }
 
         internal fun focusedEditorKey(displayId: Int, node: AccessibilityNodeInfo, expectedText: String? = null): String? {

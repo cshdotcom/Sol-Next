@@ -5,6 +5,7 @@ public enum ModelClientError: Error, LocalizedError {
     case httpStatus(Int, String)
     case malformedStream(String)
     case emptyResponse
+    case interrupted(String)
 
     public var errorDescription: String? {
         switch self {
@@ -12,6 +13,7 @@ public enum ModelClientError: Error, LocalizedError {
         case .httpStatus(let code, let msg): return "模型服务返回 HTTP \(code)：\(msg)"
         case .malformedStream(let msg): return "流式响应解析失败：\(msg)"
         case .emptyResponse: return "模型返回空响应"
+        case .interrupted(let message): return "模型回复未完成：\(message)"
         }
     }
 }
@@ -34,6 +36,22 @@ public final class UnifiedModelClient: @unchecked Sendable {
         self.network = network
         self.capabilities = capabilities
         self.reasoningStore = reasoningStore
+    }
+
+    private func validateTurn(completed: Bool, text: String, tools: [ToolCallRecord]) throws {
+        try Task.checkCancellation()
+        guard completed else { throw ModelClientError.interrupted("连接提前结束") }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !tools.isEmpty else {
+            throw ModelClientError.emptyResponse
+        }
+        var ids: Set<String> = []
+        for call in tools {
+            guard !call.id.isEmpty, ids.insert(call.id).inserted, !call.name.isEmpty,
+                  let args = call.argumentsJSON.data(using: .utf8),
+                  (try? JSONSerialization.jsonObject(with: args)) is [String: Any] else {
+                throw ModelClientError.malformedStream("工具调用不完整")
+            }
+        }
     }
 
     public func fetchModels(profile: ProviderProfile) async throws -> [String] {
@@ -260,8 +278,10 @@ public final class UnifiedModelClient: @unchecked Sendable {
         var usage = UsageStats()
         var callByItemID: [String: (callID: String, name: String, args: String)] = [:]
         var callOrder: [String] = []
+        var finishedCalls: Set<String> = []
+        var completed = false
 
-        for try await line in bytes.lines {
+        responseLines: for try await line in bytes.lines {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.hasPrefix("data:") else { continue }
             let payload = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
@@ -271,7 +291,9 @@ public final class UnifiedModelClient: @unchecked Sendable {
                   let type = obj["type"] as? String else { continue }
 
             switch type {
-            case "response.output_text.delta":
+            case "response.failed", "response.incomplete", "response.cancelled", "error":
+                throw ModelClientError.interrupted(type)
+            case "response.output_text.delta", "response.refusal.delta":
                 if let delta = obj["delta"] as? String, !delta.isEmpty {
                     if ttftMs == 0 { ttftMs = max(1, Int(Date().timeIntervalSince(start) * 1000)) }
                     text += delta
@@ -303,11 +325,20 @@ public final class UnifiedModelClient: @unchecked Sendable {
                     let itemID = (item["id"] as? String) ?? UUID().uuidString
                     let callID = (item["call_id"] as? String) ?? itemID
                     let name = (item["name"] as? String) ?? ""
-                    let args = (item["arguments"] as? String) ?? "{}"
+                    let args = (item["arguments"] as? String) ?? callByItemID[itemID]?.args ?? ""
+                    guard (item["status"] as? String ?? "completed") == "completed" else {
+                        throw ModelClientError.interrupted("工具调用未完成")
+                    }
+                    finishedCalls.insert(itemID)
                     if callByItemID[itemID] == nil { callOrder.append(itemID) }
                     callByItemID[itemID] = (callID, name, args)
                 }
             case "response.completed":
+                let finalResponse = obj["response"] as? [String: Any]
+                if let status = finalResponse?["status"] as? String, status != "completed" {
+                    throw ModelClientError.interrupted(status)
+                }
+                completed = true
                 if let resp = obj["response"] as? [String: Any],
                    let u = resp["usage"] as? [String: Any] {
                     usage.inputTokens = (u["input_tokens"] as? Int) ?? usage.inputTokens
@@ -319,15 +350,21 @@ public final class UnifiedModelClient: @unchecked Sendable {
                         usage.reasoningTokens = (d["reasoning_tokens"] as? Int) ?? usage.reasoningTokens
                     }
                 }
+                break responseLines
             default:
                 break
             }
         }
 
+        guard finishedCalls.count == callOrder.count else {
+            throw ModelClientError.interrupted("工具调用未完成")
+        }
         let toolCalls = callOrder.compactMap { id -> ToolCallRecord? in
             guard let entry = callByItemID[id], !entry.name.isEmpty else { return nil }
             return ToolCallRecord(id: entry.callID, name: entry.name, argumentsJSON: entry.args.isEmpty ? "{}" : entry.args)
         }
+        guard toolCalls.count == callOrder.count else { throw ModelClientError.malformedStream("缺少工具名") }
+        try validateTurn(completed: completed, text: text, tools: toolCalls)
         let totalMs = max(1, Int(Date().timeIntervalSince(start) * 1000))
         return StreamTurnResult(
             text: text,
@@ -520,6 +557,7 @@ public final class UnifiedModelClient: @unchecked Sendable {
             var text = ""
             var reasoning = ""
             var usage = UsageStats()
+            var completed = false
             var tcMap: [Int: (id: String, name: String, args: String)] = [:]
 
             for try await line in bytes.lines {
@@ -527,10 +565,18 @@ public final class UnifiedModelClient: @unchecked Sendable {
                 guard trimmed.hasPrefix("data:") else { continue }
                 let payload = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
                 if payload.isEmpty { continue }
-                if payload == "[DONE]" { break }
+                if payload == "[DONE]" { completed = true; break }
                 guard let data = payload.data(using: .utf8),
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
 
+                if obj["error"] is [String: Any] { throw ModelClientError.interrupted("服务返回错误") }
+                if let choice = (obj["choices"] as? [[String: Any]])?.first,
+                   let reason = choice["finish_reason"] as? String, !reason.isEmpty {
+                    guard ["stop","tool_calls","function_call"].contains(reason) else {
+                        throw ModelClientError.interrupted(reason)
+                    }
+                    completed = true
+                }
                 if let u = obj["usage"] as? [String: Any] {
                     usage.inputTokens = (u["prompt_tokens"] as? Int) ?? usage.inputTokens
                     usage.outputTokens = (u["completion_tokens"] as? Int) ?? usage.outputTokens
@@ -574,6 +620,8 @@ public final class UnifiedModelClient: @unchecked Sendable {
                 guard let entry = tcMap[idx], !entry.name.isEmpty else { return nil }
                 return ToolCallRecord(id: entry.id, name: entry.name, argumentsJSON: entry.args.isEmpty ? "{}" : entry.args)
             }
+            guard toolCalls.count == tcMap.count else { throw ModelClientError.malformedStream("缺少工具名") }
+            try validateTurn(completed: completed, text: text, tools: toolCalls)
             if !toolCalls.isEmpty && !reasoning.isEmpty {
                 reasoningStore.rememberChatReasoning(endpoint: base, model: profile.model, callIDs: toolCalls.map(\.id), reasoning: reasoning)
             }
@@ -825,6 +873,7 @@ public final class UnifiedModelClient: @unchecked Sendable {
             var text = ""
             var reasoning = ""
             var usage = UsageStats()
+            var completed = false
             var currentBlockType: String?
             var currentThinkingText = ""
             var currentThinkingSig = ""
@@ -844,6 +893,10 @@ public final class UnifiedModelClient: @unchecked Sendable {
                       let type = obj["type"] as? String else { continue }
 
                 switch type {
+                case "error":
+                    throw ModelClientError.interrupted("服务返回错误")
+                case "message_stop":
+                    completed = true
                 case "message_start":
                     if let msg = obj["message"] as? [String: Any], let u = msg["usage"] as? [String: Any] {
                         let baseIn = (u["input_tokens"] as? Int) ?? 0
@@ -925,6 +978,10 @@ public final class UnifiedModelClient: @unchecked Sendable {
                     currentThinkingText = ""
                     currentThinkingSig = ""
                 case "message_delta":
+                    if let delta = obj["delta"] as? [String: Any], let reason = delta["stop_reason"] as? String,
+                       ["max_tokens", "context_window_exceeded"].contains(reason) {
+                        throw ModelClientError.interrupted(reason)
+                    }
                     if let u = obj["usage"] as? [String: Any], let out = u["output_tokens"] as? Int {
                         usage.outputTokens = out
                     }
@@ -933,6 +990,7 @@ public final class UnifiedModelClient: @unchecked Sendable {
                 }
             }
 
+            try validateTurn(completed: completed && currentBlockType == nil, text: text, tools: toolCalls)
             if !toolCalls.isEmpty && !signedThinkingBlocks.isEmpty {
                 reasoningStore.rememberAnthropicThinking(
                     endpoint: base,
@@ -1123,6 +1181,7 @@ public final class UnifiedModelClient: @unchecked Sendable {
             var usage = UsageStats()
             var toolCalls: [ToolCallRecord] = []
             var lastThoughtSig: String?
+            var completed = false
 
             for try await line in bytes.lines {
                 let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1132,6 +1191,12 @@ public final class UnifiedModelClient: @unchecked Sendable {
                 guard let data = payload.data(using: .utf8),
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
 
+                if obj["error"] is [String: Any] { throw ModelClientError.interrupted("服务返回错误") }
+                if let candidate = (obj["candidates"] as? [[String: Any]])?.first,
+                   let reason = candidate["finishReason"] as? String {
+                    guard reason == "STOP" else { throw ModelClientError.interrupted(reason) }
+                    completed = true
+                }
                 if let u = obj["usageMetadata"] as? [String: Any] {
                     usage.inputTokens = ((u["promptTokenCount"] as? Int) ?? 0) + ((u["toolUsePromptTokenCount"] as? Int) ?? 0)
                     let thoughts = (u["thoughtsTokenCount"] as? Int) ?? 0
@@ -1173,6 +1238,7 @@ public final class UnifiedModelClient: @unchecked Sendable {
                 }
             }
 
+            try validateTurn(completed: completed, text: text, tools: toolCalls)
             let totalMs = max(1, Int(Date().timeIntervalSince(start) * 1000))
             return StreamTurnResult(
                 text: text,

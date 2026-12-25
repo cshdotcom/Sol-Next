@@ -9,8 +9,8 @@ import {createReadStream, statSync} from "node:fs";
 import {resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 
-const commit = "cc8ab2ea5654c15673ca3095fee461c88429a0c3";
-const cliHash = "d18547f82cd1c96d6610efd397cf313a64da3803bc2ee037fe20002ff65d624e";
+const commit = "62279012702d49d41e4328aea02c0404ed4af7a8";
+const cliHash = "69f1c7fb1c53cd185d04e6543f715f1a5d703df330df949fc3f9621a52e75174";
 const cliPath = "lib/arm64-v8a/libsol_agent_rt.so";
 const desktopPath = "assets/codex-mobile/desktop.zip";
 const hashPath = "assets/codex-mobile/desktop.sha256";
@@ -59,13 +59,13 @@ function checkElf(header) {
 }
 
 async function checkCli(apk) {
-  const markers = [commit, "version: 0.180.0", "aarch64-unknown-linux-musl"];
+  const markers = [commit, "version: 0.181.0-alpha.15", "aarch64-unknown-linux-musl"];
   const offsets = new Map();
   const overlap = Math.max(...markers.map(s => s.length)) - 1;
   const header = Buffer.alloc(4096);
   let tail = Buffer.alloc(0);
   const digest = createHash("sha256");
-  const size = await readMember(apk, cliPath, 312354336, (chunk, start) => {
+  const size = await readMember(apk, cliPath, 317728672, (chunk, start) => {
     digest.update(chunk);
     if (start < header.length) chunk.copy(header, start);
     if (offsets.size === markers.length) return;
@@ -82,7 +82,7 @@ async function checkCli(apk) {
     if (!offsets.has(marker)) throw new Error("Missing CLI marker " + marker);
   }
   const hash = digest.digest("hex");
-  if (hash !== cliHash) throw new Error("CLI binary differs from the pinned 0.180.0 release");
+  if (hash !== cliHash) throw new Error("CLI binary differs from the pinned 0.181.0-alpha.15 release");
   console.log("Verified Android CLI", commit, hash);
   console.log("Static AArch64 ELF64 executable,", size, "bytes");
   for (const marker of markers) console.log("CLI marker at byte", offsets.get(marker), marker);
@@ -91,7 +91,7 @@ async function checkCli(apk) {
 // The desktop payload and CLI binary are imported separately from the Android
 // assets. Compare the two files used by SolWebModelCatalog to the verified source.
 async function checkModelAssets(apk) {
-  const source = fileURLToPath(new URL("../codex-mobile/upstream/openai-codex-0.180.0.tar.gz", import.meta.url));
+  const source = fileURLToPath(new URL("../codex-mobile/upstream/openai-codex-0.181.0-alpha.15.tar.gz", import.meta.url));
   let legacy = false;
   for (const name of ["models.json", "prompt.md"]) {
     const upstream = execFileSync("tar", ["-xOzf", source, `codex-${commit}/codex-rs/models-manager/${name}`],

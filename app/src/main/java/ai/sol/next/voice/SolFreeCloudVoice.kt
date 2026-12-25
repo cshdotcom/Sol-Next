@@ -123,6 +123,8 @@ class SolFreeCloudVoiceClient(
         wav: ByteArray,
         language: String = "auto",
         endpointOverride: String = "",
+        onCall: ((Call) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false },
     ): SolAsrResult {
         if (wav.size <= 44) {
             return SolAsrResult.Failure(SolAsrResult.Kind.EMPTY, "empty_wav")
@@ -151,7 +153,7 @@ class SolFreeCloudVoiceClient(
             return SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "invalid_request:${err.javaClass.simpleName}")
         }
 
-        val result = executeAsrRequest(asrHttp, req, "sol_free_cloud") { raw -> parseTextJson(raw) }
+        val result = executeAsrRequest(asrHttp, req, "sol_free_cloud", onCall = onCall, isCancelled = isCancelled) { raw -> parseTextJson(raw) }
         when (result) {
             is SolAsrResult.Text -> {
                 asrConsecutiveFailures.set(0)
@@ -367,7 +369,15 @@ object SolFreeCloudVoice {
         wav: ByteArray,
         language: String = "auto",
         endpointOverride: String = "",
-    ): SolAsrResult = client.transcribeWav(wav, language = language, endpointOverride = endpointOverride)
+        onCall: ((Call) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false },
+    ): SolAsrResult = client.transcribeWav(
+        wav,
+        language = language,
+        endpointOverride = endpointOverride,
+        onCall = onCall,
+        isCancelled = isCancelled,
+    )
 
     fun synthesizeSpeech(
         text: String,

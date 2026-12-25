@@ -73,6 +73,7 @@ class SolOsAccessibilityService : AccessibilityService() {
     private val groundedHandlesByDisplay = ConcurrentHashMap<Int, Map<Int, LiveElementHandle>>()
     private val groundedSnapshotSeq = AtomicLong(0L)
     private val pairingEvents = AccessibilityPairingEvents()
+    private val wirelessPairingNavigator = WirelessAutoPairingNavigator()
     private val imeRefreshInFlight = AtomicBoolean(false)
     private val lastDefaultDisplayTypingUptimeMs = AtomicLong(0L)
     private val lastAnyDisplay0TypingUptimeMs = AtomicLong(0L)
@@ -163,6 +164,7 @@ class SolOsAccessibilityService : AccessibilityService() {
         groundedHandlesByDisplay.clear()
         cachedHashByDisplay.clear()
         pairingEvents.clear()
+        wirelessPairingNavigator.reset()
         resetWindowTracking()
         binding.bind(this)
         refreshInstalledImePackages(force = true)
@@ -515,27 +517,307 @@ class SolOsAccessibilityService : AccessibilityService() {
             // A notification can be the last event even while Settings still has focus.
             // Use it only to wake the reader. Trust the live phone window, never the event.
             val (window, root) = focusedSettingsRoot() ?: return@submit
-            val texts = collectWindowTexts(root, window, 260, ::current)
-            if (texts.isEmpty() || !current()) return@submit
-            // A dialog can lose focus while we are traversing the tree over Binder.
-            val (latest, latestRoot) = focusedSettingsRoot() ?: return@submit
-            safeRecycleNode(latestRoot)
-            if (window == latest && current()) app.wirelessAdb.onSettingsWindowTexts(ticket, texts)
+            val snapshot = collectPairingSnapshot(root, window, 260, ::current)
+            try {
+                if (snapshot.texts.isEmpty() || !current()) return@submit
+                // A dialog can lose focus while we are traversing the tree over Binder.
+                val (latest, latestRoot) = focusedSettingsRoot() ?: return@submit
+                safeRecycleNode(latestRoot)
+                if (window != latest || !current()) return@submit
+
+                // 1. Always try reading a 6-digit pairing dialog FIRST (zero clicks!).
+                if (app.wirelessAdb.onSettingsWindowTexts(ticket, snapshot.texts)) {
+                    app.wirelessAdb.setPairingOverlayTemporarilyHidden(ticket, false)
+                    return@submit
+                }
+
+                // 2. Otherwise run the strictly bounded user-initiated auto-navigator inside Settings.
+                when (val decision = wirelessPairingNavigator.decide(
+                    ticket = ticket,
+                    nodes = snapshot.navNodes,
+                    allowToggleMasterSwitch = app.wirelessAdb.isMasterSwitchAutoToggleAuthorized(ticket),
+                )) {
+                    WirelessAutoPairingNavigator.Decision.ReadPairingCode -> {
+                        app.wirelessAdb.setPairingOverlayTemporarilyHidden(ticket, false)
+                        app.wirelessAdb.onSettingsWindowTexts(ticket, snapshot.texts)
+                    }
+                    WirelessAutoPairingNavigator.Decision.YieldForSecurityDialog -> {
+                        // NEVER auto-click system network consent ("Allow wireless debugging on this network?").
+                        // Temporarily hide our floating overlay so it can NEVER obscure the system dialog!
+                        app.wirelessAdb.setPairingOverlayTemporarilyHidden(ticket, true)
+                        app.wirelessAdb.notifySecurityDialogYield(ticket)
+                    }
+                    is WirelessAutoPairingNavigator.Decision.ClickPairWithCode -> {
+                        app.wirelessAdb.setPairingOverlayTemporarilyHidden(ticket, false)
+                        if (current() && clickActionNode(snapshot.liveNodes[decision.nodeId], window, allowSwitch = false)) {
+                            app.wirelessAdb.updatePairingOverlayHint(ticket, "正在自动打开「使用配对码配对设备」…")
+                        }
+                    }
+                    is WirelessAutoPairingNavigator.Decision.ClickWirelessSwitch -> {
+                        app.wirelessAdb.setPairingOverlayTemporarilyHidden(ticket, false)
+                        if (current() && clickActionNode(snapshot.liveNodes[decision.nodeId], window, allowSwitch = true)) {
+                            app.wirelessAdb.updatePairingOverlayHint(ticket, "正在自动开启「无线调试」开关…")
+                        }
+                    }
+                    is WirelessAutoPairingNavigator.Decision.ClickWirelessEntry -> {
+                        app.wirelessAdb.setPairingOverlayTemporarilyHidden(ticket, false)
+                        if (current() && clickActionNode(snapshot.liveNodes[decision.nodeId], window, allowSwitch = false)) {
+                            app.wirelessAdb.updatePairingOverlayHint(ticket, "正在自动进入「无线调试」…")
+                        }
+                    }
+                    is WirelessAutoPairingNavigator.Decision.ScrollDevOptions -> {
+                        app.wirelessAdb.setPairingOverlayTemporarilyHidden(ticket, false)
+                        val target = snapshot.liveNodes[decision.nodeId]
+                        if (target != null && target.isScrollable && current()) {
+                            app.wirelessAdb.updatePairingOverlayHint(ticket, "正在自动查找「无线调试」…")
+                            runCatching { target.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) }
+                        }
+                    }
+                    is WirelessAutoPairingNavigator.Decision.RetryAfter -> {
+                        app.wirelessAdb.setPairingOverlayTemporarilyHidden(ticket, false)
+                        val waitMs = decision.delayMs.coerceIn(100L, 1_600L)
+                        app.appScope.launch(Dispatchers.IO) {
+                            kotlinx.coroutines.delay(waitMs)
+                            if (current()) queuePairingRead(app)
+                        }
+                    }
+                    WirelessAutoPairingNavigator.Decision.None -> {
+                        app.wirelessAdb.setPairingOverlayTemporarilyHidden(ticket, false)
+                    }
+                }
+            } finally {
+                snapshot.recycleAll(::safeRecycleNode)
+            }
         }
+    }
+
+    private class PairingTreeSnapshot(
+        val texts: List<String>,
+        val navNodes: List<WirelessAutoPairingNavigator.NavNode>,
+        val liveNodes: Map<Int, AccessibilityNodeInfo>,
+        private val allVisited: List<AccessibilityNodeInfo>,
+    ) {
+        fun recycleAll(recycler: (AccessibilityNodeInfo?) -> Unit) {
+            val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<AccessibilityNodeInfo, Boolean>())
+            for (n in allVisited) {
+                if (seen.add(n)) recycler(n)
+            }
+        }
+    }
+
+    private fun collectPairingSnapshot(
+        root: AccessibilityNodeInfo,
+        window: PairingWindow,
+        maxNodes: Int,
+        current: () -> Boolean,
+    ): PairingTreeSnapshot {
+        val texts = mutableListOf<String>()
+        val navNodes = mutableListOf<WirelessAutoPairingNavigator.NavNode>()
+        val liveNodes = HashMap<Int, AccessibilityNodeInfo>(64)
+        val allVisited = ArrayList<AccessibilityNodeInfo>(64)
+        data class Entry(
+            val node: AccessibilityNodeInfo,
+            val clickableAncestor: Boolean,
+            val clickableAncestorEnabled: Boolean,
+        )
+        val queue = ArrayDeque<Entry>()
+        queue.add(Entry(root, root.isClickable, root.isEnabled))
+        var nextId = 1
+        var seen = 0
+        try {
+            while (queue.isNotEmpty() && seen < maxNodes) {
+                if (!current()) {
+                    while (queue.isNotEmpty()) allVisited += queue.removeFirst().node
+                    return PairingTreeSnapshot(emptyList(), emptyList(), emptyMap(), allVisited)
+                }
+                val entry = queue.removeFirst()
+                val n = entry.node
+                allVisited += n
+                seen++
+                if (n.windowId != window.id || n.packageName?.toString() != window.pkg || n.isPassword) continue
+                val accepted = window.accepts(n.windowId, n.packageName, n.isVisibleToUser, n.isPassword)
+                val txt = if (accepted && !n.isEditable) n.text?.toString()?.trim().orEmpty() else ""
+                val desc = if (accepted && !n.isEditable) n.contentDescription?.toString()?.trim().orEmpty() else ""
+                if (txt.isNotEmpty()) texts.add(txt)
+                if (desc.isNotEmpty() && desc != txt) texts.add(desc)
+
+                val nodeClickable = n.isClickable
+                val hasClickable = nodeClickable || entry.clickableAncestor
+                val clickableEnabled = if (nodeClickable) n.isEnabled else entry.clickableAncestorEnabled
+                val cls = n.className?.toString().orEmpty()
+                val interesting = txt.isNotEmpty() || desc.isNotEmpty() || n.isCheckable || n.isScrollable ||
+                    cls.endsWith("Switch") || cls.endsWith("SwitchCompat") || cls.endsWith("MaterialSwitch")
+                if (accepted && interesting) {
+                    val id = nextId++
+                    liveNodes[id] = n
+                    val rowLabel = if (n.isCheckable || cls.endsWith("Switch") || cls.endsWith("SwitchCompat") || cls.endsWith("MaterialSwitch")) {
+                        extractSwitchRowContextLabel(n, window)
+                    } else ""
+                    navNodes += WirelessAutoPairingNavigator.NavNode(
+                        id = id,
+                        text = txt,
+                        contentDescription = desc,
+                        className = cls,
+                        clickable = nodeClickable,
+                        checkable = n.isCheckable,
+                        checked = n.isChecked,
+                        enabled = n.isEnabled,
+                        scrollable = n.isScrollable,
+                        visible = n.isVisibleToUser,
+                        hasClickableAncestor = hasClickable,
+                        clickableAncestorEnabled = clickableEnabled,
+                        rowContextLabel = rowLabel,
+                    )
+                }
+
+                val remaining = maxNodes - seen - queue.size
+                for (i in 0 until minOf(remaining, n.childCount)) {
+                    if (!current()) break
+                    n.getChild(i)?.let { child ->
+                        queue.addLast(
+                            Entry(
+                                node = child,
+                                clickableAncestor = hasClickable,
+                                clickableAncestorEnabled = clickableEnabled,
+                            ),
+                        )
+                    }
+                }
+            }
+            while (queue.isNotEmpty()) allVisited += queue.removeFirst().node
+        } catch (_: Throwable) {
+            while (queue.isNotEmpty()) allVisited += queue.removeFirst().node
+        }
+        return PairingTreeSnapshot(texts, navNodes, liveNodes, allVisited)
+    }
+
+    private fun extractSwitchRowContextLabel(
+        switchNode: AccessibilityNodeInfo,
+        window: PairingWindow,
+    ): String {
+        val parents = ArrayList<AccessibilityNodeInfo>(3)
+        val children = ArrayList<AccessibilityNodeInfo>(8)
+        try {
+            var p = runCatching { switchNode.parent }.getOrNull()
+            for (depth in 0 until 2) {
+                val cur = p ?: break
+                parents += cur
+                if (cur.windowId == window.id && cur.packageName?.toString() == window.pkg) {
+                    val sb = StringBuilder()
+                    for (i in 0 until minOf(cur.childCount, 6)) {
+                        val c = runCatching { cur.getChild(i) }.getOrNull() ?: continue
+                        children += c
+                        val t = c.text?.toString()?.trim().orEmpty()
+                        if (t.isNotEmpty()) sb.append(t).append(' ')
+                        val d = c.contentDescription?.toString()?.trim().orEmpty()
+                        if (d.isNotEmpty() && d != t) sb.append(d).append(' ')
+                    }
+                    val found = sb.toString().trim()
+                    if (found.isNotEmpty()) return found
+                }
+                p = runCatching { cur.parent }.getOrNull()
+            }
+            return ""
+        } finally {
+            children.forEach(::safeRecycleNode)
+            parents.forEach(::safeRecycleNode)
+        }
+    }
+
+    private fun clickActionNode(
+        start: AccessibilityNodeInfo?,
+        window: PairingWindow,
+        allowSwitch: Boolean,
+    ): Boolean {
+        if (start == null) return false
+        var cursor: AccessibilityNodeInfo? = start
+        val allocatedParents = ArrayList<AccessibilityNodeInfo>(6)
+        try {
+            repeat(6) {
+                val node = cursor ?: return false
+                if (node.windowId != window.id || node.packageName?.toString() != window.pkg || !node.isVisibleToUser) {
+                    return false
+                }
+                val cls = node.className?.toString().orEmpty()
+                val isSwitch = node.isCheckable || cls.endsWith("Switch") || cls.endsWith("SwitchCompat") || cls.endsWith("MaterialSwitch")
+                if (node.isClickable && node.isEnabled && (allowSwitch || !isSwitch)) {
+                    return runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+                }
+                val parent = runCatching { node.parent }.getOrNull() ?: return false
+                allocatedParents += parent
+                cursor = parent
+            }
+            return false
+        } finally {
+            allocatedParents.forEach(::safeRecycleNode)
+        }
+    }
+
+    /**
+     * Immediately scans the topmost visible System Settings pairing window on Display 0 (even when
+     * our floating pairing overlay or soft keyboard sits on top) and returns a distinct scan outcome.
+     * Must be called off the main thread.
+     */
+    internal fun triggerImmediatePairingScan(ticket: Long): ai.sol.next.bg.SolWirelessAdb.PairingScanOutcome {
+        val app = application as? SolNextApp ?: return ai.sol.next.bg.SolWirelessAdb.PairingScanOutcome.NOT_FOUND
+        if (app.wirelessAdb.activePairingTicket() != ticket) return ai.sol.next.bg.SolWirelessAdb.PairingScanOutcome.NOT_FOUND
+        val (window, root) = focusedSettingsRoot() ?: return ai.sol.next.bg.SolWirelessAdb.PairingScanOutcome.NOT_FOUND
+        val texts = collectWindowTexts(root, window, 260) {
+            app.wirelessAdb.activePairingTicket() == ticket
+        }
+        if (texts.isEmpty() || app.wirelessAdb.activePairingTicket() != ticket) {
+            return ai.sol.next.bg.SolWirelessAdb.PairingScanOutcome.NOT_FOUND
+        }
+        val (latest, latestRoot) = focusedSettingsRoot() ?: return ai.sol.next.bg.SolWirelessAdb.PairingScanOutcome.NOT_FOUND
+        safeRecycleNode(latestRoot)
+        if (window != latest || app.wirelessAdb.activePairingTicket() != ticket) {
+            return ai.sol.next.bg.SolWirelessAdb.PairingScanOutcome.NOT_FOUND
+        }
+        return app.wirelessAdb.onSettingsWindowTextsDetailed(ticket, texts)
     }
 
     private fun focusedSettingsRoot(): Pair<PairingWindow, AccessibilityNodeInfo>? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        val app = application as? SolNextApp
+        val ownOverlayActive = app?.wirelessAdb?.isPairingOverlayVisible() == true
+        val ownOverlayInputFocused = app?.wirelessAdb?.isPairingOverlayInputFocused() == true
         val all = windowsOnAllDisplays
         try {
-            val focused = all.get(Display.DEFAULT_DISPLAY).orEmpty().singleOrNull { it.isFocused } ?: return null
-            if (focused.type != AccessibilityWindowInfo.TYPE_APPLICATION) return null
-            val root = focused.root ?: return null
+            val d0Windows = all.get(Display.DEFAULT_DISPLAY).orEmpty()
+            val focusedWindow = d0Windows.singleOrNull { it.isFocused }
+            fun isOurPairingOverlay(win: AccessibilityWindowInfo): Boolean {
+                if (win.type != AccessibilityWindowInfo.TYPE_SYSTEM) return false
+                val title = win.title?.toString().orEmpty()
+                if (title == ai.sol.next.bg.SolWirelessPairingOverlay.WINDOW_TITLE) return true
+                val r = win.root
+                return try {
+                    r?.packageName?.toString() == packageName
+                } finally {
+                    safeRecycleNode(r)
+                }
+            }
+            // Prefer the focused TYPE_APPLICATION window. Only fall back to the topmost Settings
+            // TYPE_APPLICATION window when our own active wireless-pairing overlay (verified by
+            // title/package) holds focus, or the IME was explicitly opened from our overlay input.
+            val targetAppWindow = when {
+                focusedWindow != null && focusedWindow.type == AccessibilityWindowInfo.TYPE_APPLICATION -> focusedWindow
+                ownOverlayActive && focusedWindow != null &&
+                    (isOurPairingOverlay(focusedWindow) || (ownOverlayInputFocused && focusedWindow.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD)) ->
+                    d0Windows
+                        .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                        .maxByOrNull { it.layer }
+                else -> null
+            } ?: return null
+            val root = targetAppWindow.root ?: return null
             var accepted = false
             try {
                 val window = PairingWindow.trusted(
-                    focused.displayId, focused.isFocused, focused.id, root.windowId,
-                    root.packageName?.toString(), pairingSettingsPackages,
+                    targetAppWindow.displayId,
+                    true,
+                    targetAppWindow.id,
+                    root.windowId,
+                    root.packageName?.toString(),
+                    pairingSettingsPackages,
                 ) ?: return null
                 accepted = true
                 return window to root
@@ -627,6 +909,7 @@ class SolOsAccessibilityService : AccessibilityService() {
 
     private fun teardownOverlaysAndCaches() {
         pairingEvents.clear()
+        wirelessPairingNavigator.reset()
         activeImeBinding = null
         dismissTransientEndPill()
         runCatching { ai.sol.next.skydive.SolOfficialSkydiveService.active?.end("无障碍服务已断开") }
@@ -2879,9 +3162,14 @@ class SolOsAccessibilityService : AccessibilityService() {
         text: String,
         clearFirst: Boolean = false,
         preferredHandleId: Int? = null,
+        targetResId: String? = null,
+        targetPxX: Int? = null,
+        targetPxY: Int? = null,
     ): Boolean {
+        val hasExplicitTarget = !targetResId.isNullOrBlank() || (targetPxX != null && targetPxY != null)
         if (displayId == Display.DEFAULT_DISPLAY &&
             preferredHandleId == null &&
+            !hasExplicitTarget &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
         ) {
             val committed = runCatching {
@@ -2895,7 +3183,11 @@ class SolOsAccessibilityService : AccessibilityService() {
             }.getOrDefault(false)
             if (committed) return true
         }
-        val (editor, owned) = resolveEditableTarget(displayId, preferredHandleId) ?: return false
+        val (editor, owned) = if (hasExplicitTarget) {
+            findEditableNodeMatching(displayId, targetResId, targetPxX, targetPxY)?.let { it to true } ?: return false
+        } else {
+            resolveEditableTarget(displayId, preferredHandleId) ?: return false
+        }
         try {
             val existing = readNodeEffectiveText(editor)
             val targetText = composeTargetTextForSetText(editor, existing, text, clearFirst)
@@ -2927,28 +3219,39 @@ class SolOsAccessibilityService : AccessibilityService() {
         preferredHandleId: Int? = null,
         allowUniqueEditableFallback: Boolean = false,
         expectedPackage: String? = null,
+        targetResId: String? = null,
+        targetPxX: Int? = null,
+        targetPxY: Int? = null,
     ): ai.sol.next.core.graph.SolActionContractVerifier.FocusedNodeReadback {
+        val hasExplicitTarget = !targetResId.isNullOrBlank() || (targetPxX != null && targetPxY != null)
         var editor: AccessibilityNodeInfo? = null
         var owned = false
         try {
-            findFocusedEditorOnDisplay(displayId)?.let {
-                editor = it
-                owned = true
-            }
-            if (editor == null && preferredHandleId != null) {
-                val resolved = resolveLiveGroundedHandle(displayId, preferredHandleId)
-                val n = resolved?.node
-                if (n != null && n.isEditable && n.isVisibleToUser && !n.isPassword) {
-                    editor = n
-                    owned = resolved.ownedByCaller
-                } else if (resolved?.ownedByCaller == true) {
-                    safeRecycleNode(n)
-                }
-            }
-            if (editor == null && allowUniqueEditableFallback) {
-                findUniqueVisibleEditableOnDisplay(displayId)?.let {
+            if (hasExplicitTarget) {
+                findEditableNodeMatching(displayId, targetResId, targetPxX, targetPxY)?.let {
                     editor = it
                     owned = true
+                }
+            } else {
+                findFocusedEditorOnDisplay(displayId)?.let {
+                    editor = it
+                    owned = true
+                }
+                if (editor == null && preferredHandleId != null) {
+                    val resolved = resolveLiveGroundedHandle(displayId, preferredHandleId)
+                    val n = resolved?.node
+                    if (n != null && n.isEditable && n.isVisibleToUser && !n.isPassword) {
+                        editor = n
+                        owned = resolved.ownedByCaller
+                    } else if (resolved?.ownedByCaller == true) {
+                        safeRecycleNode(n)
+                    }
+                }
+                if (editor == null && allowUniqueEditableFallback) {
+                    findUniqueVisibleEditableOnDisplay(displayId)?.let {
+                        editor = it
+                        owned = true
+                    }
                 }
             }
             val target = editor ?: return ai.sol.next.core.graph.SolActionContractVerifier.FocusedNodeReadback(available = false)
@@ -3297,74 +3600,313 @@ class SolOsAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Explicitly focuses the exact visible, non-password editable node matching [preferredResId] or
+     * enclosing ([px], [py]) on [displayId] via Accessibility `ACTION_FOCUS` (+ `ACTION_CLICK` fallback).
+     * Resolves multi-editor virtual display focus loss (e.g. Title + Body editors) without stealing Display 0 IME.
+     */
+    fun focusEditableAtPoint(
+        displayId: Int,
+        px: Int,
+        py: Int,
+        preferredResId: String? = null,
+    ): Boolean {
+        val roots = allAppRootsOnDisplay(displayId)
+        if (roots.isEmpty()) return false
+        val allocated = ArrayList<AccessibilityNodeInfo>(roots.size + 64)
+        allocated.addAll(roots)
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestArea = Long.MAX_VALUE
+        var bestResMatch = false
+        val cleanResId = preferredResId?.trim()?.substringAfterLast('/').orEmpty()
+        try {
+            val rect = Rect()
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            roots.forEach(queue::addLast)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 400) {
+                val node = queue.removeFirst()
+                visited++
+                if (node.isEditable && node.isEnabled && node.isVisibleToUser && !node.isPassword) {
+                    node.getBoundsInScreen(rect)
+                    if (!rect.isEmpty) {
+                        val nodeRes = node.viewIdResourceName?.substringAfterLast('/')?.trim().orEmpty()
+                        val resMatches = cleanResId.isNotEmpty() && nodeRes == cleanResId
+                        val containsPoint = px in rect.left..rect.right && py in rect.top..rect.bottom
+                        if (resMatches || containsPoint) {
+                            val area = rect.width().toLong().coerceAtLeast(1L) * rect.height().toLong().coerceAtLeast(1L)
+                            val better = (resMatches && !bestResMatch) ||
+                                (resMatches == bestResMatch && area < bestArea)
+                            if (better) {
+                                bestNode = node
+                                bestArea = area
+                                bestResMatch = resMatches
+                            }
+                        }
+                    }
+                }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let {
+                        allocated.add(it)
+                        queue.addLast(it)
+                    }
+                }
+            }
+            val target = bestNode ?: return false
+            val focused = target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            val clicked = if (!focused || !target.isFocused) {
+                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            } else false
+            return focused || clicked
+        } finally {
+            recycleNodesExcluding(allocated)
+        }
+    }
+
+    /**
+     * Resolves an exact visible, non-password editable node matching [targetResId] or enclosing
+     * ([targetPxX], [targetPxY]) on [displayId]. If a *different* editable node currently holds
+     * focus on [displayId], or multiple editors share [targetResId] without containing the point,
+     * refuses to guess so typing never hits the wrong field.
+     * Caller owns and must recycle the returned node.
+     */
+    private fun findEditableNodeMatching(
+        displayId: Int,
+        targetResId: String?,
+        targetPxX: Int?,
+        targetPxY: Int?,
+    ): AccessibilityNodeInfo? {
+        val cleanResId = targetResId?.trim()?.substringAfterLast('/').orEmpty()
+        val hasPoint = targetPxX != null && targetPxY != null
+        if (cleanResId.isEmpty() && !hasPoint) return null
+        val roots = allAppRootsOnDisplay(displayId)
+        if (roots.isEmpty()) return null
+        val allocated = ArrayList<AccessibilityNodeInfo>(roots.size + 64).apply { addAll(roots) }
+        var bestPointNode: AccessibilityNodeInfo? = null
+        var bestPointArea = Long.MAX_VALUE
+        var bestPointResMatch = false
+        val resOnlyMatches = ArrayList<AccessibilityNodeInfo>(4)
+        var focusedNode: AccessibilityNodeInfo? = null
+        try {
+            val rect = Rect()
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            roots.forEach(queue::addLast)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 400) {
+                val node = queue.removeFirst()
+                visited++
+                if (node.isEditable && node.isEnabled && node.isVisibleToUser) {
+                    if (node.isFocused) focusedNode = node
+                    if (!node.isPassword) {
+                        node.getBoundsInScreen(rect)
+                        if (!rect.isEmpty) {
+                            val nodeRes = node.viewIdResourceName?.substringAfterLast('/')?.trim().orEmpty()
+                            val resMatches = cleanResId.isNotEmpty() && nodeRes == cleanResId
+                            val containsPoint = hasPoint &&
+                                targetPxX!! in rect.left..rect.right && targetPxY!! in rect.top..rect.bottom
+                            if (containsPoint && (cleanResId.isEmpty() || resMatches || nodeRes.isEmpty())) {
+                                val area = rect.width().toLong().coerceAtLeast(1L) * rect.height().toLong().coerceAtLeast(1L)
+                                val better = (resMatches && !bestPointResMatch) ||
+                                    (resMatches == bestPointResMatch && area < bestPointArea)
+                                if (better) {
+                                    bestPointNode = node
+                                    bestPointArea = area
+                                    bestPointResMatch = resMatches
+                                }
+                            } else if (resMatches) {
+                                resOnlyMatches.add(node)
+                            }
+                        }
+                    }
+                }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let {
+                        allocated.add(it)
+                        queue.addLast(it)
+                    }
+                }
+            }
+            // Prefer exact point match; only fall back to bare resId when that resId is unique on screen.
+            val matched = bestPointNode ?: resOnlyMatches.singleOrNull() ?: return null
+            // Abort if a different editable field currently owns focus on this display.
+            if (focusedNode != null && focusedNode != matched) return null
+            allocated.remove(matched)
+            return matched
+        } finally {
+            recycleNodesExcluding(allocated)
+        }
+    }
+
+    private fun isSolInternalTempClipLabel(label: String?): Boolean {
+        val s = label ?: return false
+        return s.startsWith("sol-next-clip:") || s.startsWith("$SOL_CLIP_LABEL-") || s == "sol_next_paste"
+    }
+
+    private fun isActiveCrossProcessSolLease(label: String?): Boolean {
+        val s = label ?: return false
+        if (!s.startsWith("sol-next-clip:")) return false
+        val ts = s.removePrefix("sol-next-clip:").substringBefore(':').toLongOrNull() ?: return false
+        val age = System.currentTimeMillis() - ts
+        return age in -5_000L..6_000L
+    }
+
     private val clipboardLock = Any()
     private val clipboardPasteSeq = AtomicLong(0L)
 
-    /** Tier-3 of 50ms type escalation: ClipboardManager + native `ACTION_PASTE` (clobber-proof backup/restore & zero Display-0 IME focus theft). */
+    /** Tier-3 of 50ms type escalation: ClipboardManager + native `ACTION_PASTE` (serialized single-transaction cross-process lease backup/restore, empty-clipboard safe, and chunked for very large pastes). */
     fun performClipboardPasteOnDisplay(
         displayId: Int,
         text: String,
         clearFirst: Boolean = false,
         preferredHandleId: Int? = null,
+        targetResId: String? = null,
+        targetPxX: Int? = null,
+        targetPxY: Int? = null,
     ): Boolean {
-        val targetPair = resolveEditableTarget(displayId, preferredHandleId)
-            ?: findEditableNodeOnDisplay(displayId)?.let { it to true }
-            ?: return false
+        val hasExplicitTarget = !targetResId.isNullOrBlank() || (targetPxX != null && targetPxY != null)
+        val targetPair = if (hasExplicitTarget) {
+            findEditableNodeMatching(displayId, targetResId, targetPxX, targetPxY)?.let { it to true } ?: return false
+        } else {
+            resolveEditableTarget(displayId, preferredHandleId)
+                ?: findEditableNodeOnDisplay(displayId)?.let { it to true }
+                ?: return false
+        }
         val (editor, owned) = targetPair
         return try {
-            runCatching {
-                val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return false
-                val pasteToken = clipboardPasteSeq.incrementAndGet()
-                val token = "$SOL_CLIP_LABEL-$pasteToken"
-                synchronized(clipboardLock) {
-                    // Null can mean Android denied the read. Do not replace an unknown clip.
-                    val original = cm.primaryClip?.takeIf { it.itemCount > 0 } ?: return false
-                    if (original.description.label?.toString()?.startsWith("$SOL_CLIP_LABEL-") == true) return false
-                    val clip = android.content.ClipData.newPlainText(token, text)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        clip.description.extras = android.os.PersistableBundle().apply {
-                            putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
-                        }
+            synchronized(clipboardLock) {
+                runCatching {
+                    val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return@synchronized false
+                    // Cross-process lease coordination: wait briefly if shell helper currently owns the clipboard.
+                    val waitDeadline = android.os.SystemClock.uptimeMillis() + 1_500L
+                    while (true) {
+                        val probeLabel = runCatching { cm.primaryClipDescription?.label?.toString() }.getOrNull()
+                        if (!isActiveCrossProcessSolLease(probeLabel)) break
+                        if (android.os.SystemClock.uptimeMillis() >= waitDeadline) return@synchronized false
+                        android.os.SystemClock.sleep(50L)
                     }
-                    cm.setPrimaryClip(clip)
-                    // Schedule restoration before touching the editor. It can disappear or throw.
-                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                        synchronized(clipboardLock) {
-                            runCatching {
-                                val current = cm.primaryClip
-                                if (current?.description?.label?.toString() == token && current.itemCount == 1 &&
-                                    current.getItemAt(0).text?.toString() == text) cm.setPrimaryClip(original)
+                    // Chunk very large texts (> 20K chars) to stay safely under Android's Binder ClipData limit.
+                    val chunks = if (text.length <= 20_000) listOf(text) else text.chunked(16_000)
+                    val pasteToken = clipboardPasteSeq.incrementAndGet()
+                    val token = "sol-next-clip:${System.currentTimeMillis()}:a11y:$pasteToken"
+                    val hasClip = try {
+                        cm.hasPrimaryClip()
+                    } catch (_: Throwable) {
+                        // Never assume an empty clipboard when the OS denies clipboard inspection!
+                        return@synchronized false
+                    }
+                    val rawOriginal = try {
+                        cm.primaryClip?.takeIf { it.itemCount > 0 }
+                    } catch (_: Throwable) {
+                        return@synchronized false
+                    }
+                    // Abort if the system reports a clip exists yet denies reading it.
+                    if (hasClip && rawOriginal == null) return@synchronized false
+                    val rawLabel = rawOriginal?.description?.label?.toString()
+                    if (isActiveCrossProcessSolLease(rawLabel)) return@synchronized false
+                    // Only ignore an expired/stale internal temp clip so a crashed paste never deadlocks.
+                    val savedOriginal = rawOriginal?.takeUnless { isSolInternalTempClipLabel(it.description.label?.toString()) }
+                    var lastPublishedChunk: String? = null
+                    var pasteSucceeded = false
+                    fun clipboardHasOurToken(): Boolean =
+                        runCatching { cm.primaryClipDescription?.label?.toString() == token }.getOrDefault(false)
+                    fun clipboardStillMatches(expected: String): Boolean {
+                        val current = runCatching { cm.primaryClip }.getOrNull() ?: return false
+                        return current.description?.label?.toString() == token &&
+                            current.itemCount == 1 &&
+                            current.getItemAt(0).text?.toString() == expected
+                    }
+                    try {
+                        if (displayId == Display.DEFAULT_DISPLAY && !editor.isFocused) {
+                            editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                        }
+                        if (clearFirst) {
+                            val showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && editor.isShowingHintText
+                            val curLen = if (showingHint) 0 else (editor.text?.length ?: 0)
+                            if (curLen > 0) {
+                                val selection = Bundle().apply {
+                                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, curLen)
+                                }
+                                if (!editor.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection)) return@synchronized false
                             }
                         }
-                    }, 380L)
-                    if (cm.primaryClip?.description?.label?.toString() != token) return false
-                }
-                // On background VirtualDisplay (displayId > 0), paste WITHOUT stealing Display 0 IME focus first!
-                if (displayId == Display.DEFAULT_DISPLAY && !editor.isFocused) {
-                    editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                }
-                if (clearFirst) {
-                    val showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && editor.isShowingHintText
-                    val curLen = if (showingHint) 0 else (editor.text?.length ?: 0)
-                    if (curLen > 0) {
-                        // Select, do not erase. A rejected paste should not lose the old content.
-                        val selection = Bundle().apply {
-                            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-                            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, curLen)
+                        val blockFocusSteal = displayId != Display.DEFAULT_DISPLAY &&
+                            Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU &&
+                            isDefaultDisplayImeVisible()
+                        for ((chunkIdx, chunk) in chunks.withIndex()) {
+                            if (chunkIdx > 0) {
+                                // Abort immediately if the user copied new content during the previous chunk pause.
+                                val prev = lastPublishedChunk ?: return@synchronized false
+                                if (!clipboardStillMatches(prev)) return@synchronized false
+                            }
+                            val clip = android.content.ClipData.newPlainText(token, chunk)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                clip.description.extras = android.os.PersistableBundle().apply {
+                                    putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                }
+                            }
+                            cm.setPrimaryClip(clip)
+                            // Record publication immediately after setPrimaryClip succeeds so cleanup restores even if readback fails!
+                            lastPublishedChunk = chunk
+                            if (!clipboardStillMatches(chunk)) return@synchronized false
+                            val beforeChunkText = run {
+                                editor.refresh()
+                                val showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && editor.isShowingHintText
+                                if (showingHint) "" else editor.text?.toString().orEmpty()
+                            }
+                            val beforeChunkLen = beforeChunkText.length
+                            if (chunkIdx > 0) {
+                                // Move cursor to end before appending next large chunk
+                                val endSel = Bundle().apply {
+                                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, beforeChunkLen)
+                                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, beforeChunkLen)
+                                }
+                                editor.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, endSel)
+                            }
+                            var pasted = editor.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                            if (!pasted && displayId != Display.DEFAULT_DISPLAY && !blockFocusSteal) {
+                                editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                                pasted = editor.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                            }
+                            if (!pasted) return@synchronized false
+                            if (chunks.size > 1 && chunk.isNotEmpty()) {
+                                android.os.SystemClock.sleep(140L)
+                                editor.refresh()
+                                val showingHintAfter = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && editor.isShowingHintText
+                                val afterChunkText = if (showingHintAfter) "" else editor.text?.toString().orEmpty()
+                                val afterChunkLen = afterChunkText.length
+                                val chunkVerified = if (chunkIdx == 0 && clearFirst) {
+                                    afterChunkLen > 0 && (afterChunkText != beforeChunkText || afterChunkText == chunk)
+                                } else {
+                                    afterChunkLen > beforeChunkLen
+                                }
+                                if (!chunkVerified) {
+                                    return@synchronized false
+                                }
+                            }
                         }
-                        if (!editor.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection)) return false
+                        pasteSucceeded = true
+                        true
+                    } finally {
+                        val published = lastPublishedChunk
+                        if (published != null) {
+                            if (pasteSucceeded) {
+                                val holdMs = 260L + (published.length / 12L).coerceAtMost(900L)
+                                android.os.SystemClock.sleep(holdMs)
+                            }
+                            runCatching {
+                                if (clipboardStillMatches(published) || clipboardHasOurToken()) {
+                                    if (savedOriginal != null) {
+                                        cm.setPrimaryClip(savedOriginal)
+                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                        cm.clearPrimaryClip()
+                                    }
+                                }
+                            }
+                        }
                     }
-                }
-                var pasted = editor.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                val blockFocusSteal = displayId != Display.DEFAULT_DISPLAY &&
-                    Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU &&
-                    isDefaultDisplayImeVisible()
-                if (!pasted && displayId != Display.DEFAULT_DISPLAY && !blockFocusSteal) {
-                    editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                    pasted = editor.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                }
-                pasted
-            }.getOrDefault(false)
+                }.getOrDefault(false)
+            }
         } finally {
             if (owned) safeRecycleNode(editor)
         }

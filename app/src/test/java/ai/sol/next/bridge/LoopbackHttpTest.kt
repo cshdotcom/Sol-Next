@@ -137,4 +137,21 @@ class LoopbackHttpTest {
             pool.shutdownNow()
         }
     }
+    @Test fun concurrentLargeBodiesDoNotBlockControlAndReturnCapacityOnFailure() {
+        val quota = LoopbackHttp.BodyBudget(64)
+        val large = start + "Content-Length: 131072\r\n\r\n" + "z".repeat(131072)
+        fun parse(wire: String) = quota.Lease().use { lease ->
+            LoopbackHttp.read(wire.byteInputStream().buffered(), lease) { true }
+        }
+        quota.Lease().use { first ->
+            assertNotNull(LoopbackHttp.read(large.byteInputStream().buffered(), first) { true })
+            assertEquals(429, assertThrows(LoopbackHttp.Failure::class.java) { parse(large) }.status)
+            assertEquals(429, assertThrows(LoopbackHttp.Failure::class.java) {
+                parse(chunked + "10000\r\n" + "z".repeat(65536) + "\r\n1\r\nx\r\n0\r\n\r\n")
+            }.status)
+            assertNotNull(parse(start + "Content-Length: 2\r\n\r\n{}"))
+        }
+        assertEquals(400, assertThrows(LoopbackHttp.Failure::class.java) { parse(large.dropLast(1)) }.status)
+        assertNotNull(parse(large))
+    }
 }

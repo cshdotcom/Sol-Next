@@ -10,7 +10,9 @@ import {parseArgs} from "node:util";
 
 const scripts = dirname(fileURLToPath(import.meta.url));
 const root = dirname(scripts);
-const github = "https://github.com/chongyangzhang92-hub/Sol-Next/releases";
+const github = "https://github.com/chongyangzhang92-hub/codex-go/releases";
+const legacyGithub = "https://github.com/chongyangzhang92-hub/Sol-Next/releases";
+const cdn = "https://dl.solnext.app/";
 const publicPackage = "ai.sol.next";
 // Public certificate fingerprints from docs/guides/INSTALL_WITH_AGENT.md.
 // Never trust a certificate supplied solely by the input APKs or their metadata.
@@ -183,41 +185,100 @@ export function parseMetadata(raw, role = "candidate") {
   return data;
 }
 
-async function checkMetadata(data, sums, {code, version}, apks) {
+function validDigest(value) {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+}
+
+function checkSum(sums, name, digest, optional = false) {
+  const records = sums.map(line => line.trim().split(/\s+\*?/)).filter(line => line[1] === name);
+  if (optional && records.length === 0) return;
+  check(records.length === 1 && records[0].length === 2 && records[0][0] === digest,
+    name + ": missing, duplicate or incorrect SHA256SUMS.txt entry");
+}
+
+function checkTransfers(data, sums, previous) {
+  const {versionCode: code, patchV1: patches, legacyUpdater: helper} = data;
+  function checkFile(file, name, limit) {
+    check(file?.name === name && Number.isSafeInteger(file.size) && file.size > 0 &&
+      file.size <= limit && validDigest(file.sha256), "Invalid OTA file " + name);
+  }
+  if (patches !== undefined) {
+    check(Array.isArray(patches?.from) && patches.from.length <= 128, "Invalid patch list");
+    const {index, from} = patches;
+    checkFile(index, "arm64-" + code + ".sidx", 16 * 1024 * 1024);
+    checkSum(sums, index.name, index.sha256);
+    const bases = new Set();
+    for (const patch of from) {
+      const base = patch?.versionCode;
+      check(Number.isSafeInteger(base) && base > 0 && base < code && !bases.has(base) &&
+        validDigest(patch.baseSha256) && patch.baseSha256 !== data.arm64Sha256 &&
+        (!previous.has(base) || previous.get(base) === patch.baseSha256), "Invalid or duplicate patch base");
+      bases.add(base);
+      checkFile(patch, "arm64-" + base + "-" + code + ".snd.gz", data.arm64SizeBytes - 1);
+      checkSum(sums, patch.name, patch.sha256);
+    }
+  }
+  // A legacy helper is a different application. Never accept it as a release APK.
+  if (helper !== undefined) {
+    const match = typeof helper?.name === "string" && helper.name.match(/^solnext-updater-([1-9]\d*)\.apk$/);
+    check(match && Number(match[1]) <= code && helper.url === cdn + "fast/" + helper.name,
+      "Invalid legacy updater name or URL");
+    checkFile(helper, helper.name, 2147483647);
+    // Historic helpers have their own checksum on /fast/ and may predate this release's sums.
+    checkSum(sums, helper.name, helper.sha256, true);
+  }
+}
+
+export function checkMetadata(data, sums, {code, version}, dual = false, previous = new Map()) {
+  check(data.packageName === publicPackage && Number.isSafeInteger(code) && code > 0 &&
+    typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version), "Invalid release identity");
   const tag = "v" + version + "-build." + code;
-  const page = github + "/tag/" + tag;
+  const repo = dual && data.releasePageUrl === legacyGithub + "/tag/" + tag ? legacyGithub : github;
+  const page = repo + "/tag/" + tag;
   check(data.versionName === version && data.versionCode === code && data.version_code === code &&
     data.tag === tag && data.tag_name === tag, "OTA version/tag differs from APK");
   check(data.draft === false && data.prerelease === false && data.html_url === page && data.releasePageUrl === page,
     "Invalid GitHub release page or status");
-  check(!["x86_64", "x8664", "arm32", "armeabiV7a", "x86", "apk", "github"].some(k => data[k + "Url"]),
+  const roles = dual ? ["arm64", "universal"] : ["arm64"];
+  check(!Object.keys(data).some(k => (!dual && /^universal/i.test(k)) ||
+    (/url$/i.test(k) && !["html_url", "releasePageUrl"].includes(k) &&
+      !roles.some(role => k === role + "Url" || k === role + "GithubUrl"))),
     "Unverified extra APK route in metadata");
-  const urls = Object.keys(abis).flatMap(k => [data[k + "Url"], data[k + "GithubUrl"]]);
+  const urls = dual ? roles.flatMap(k => [data[k + "Url"], data[k + "GithubUrl"]]) : [];
   check(data.mirrors === undefined || (Array.isArray(data.mirrors) && data.mirrors.every(u => urls.includes(u))),
     "Unverified additional mirror");
-  const assets = data.assets.filter(a => /\.apk$/i.test(a.name));
-  check(assets.length === 2, "Expected exactly arm64 and universal GitHub APK assets");
+  check(Array.isArray(data.assets), "Missing release assets");
+  const assets = dual ? data.assets.filter(a => /\.apk$/i.test(a.name)) : data.assets;
+  check(assets.length === roles.length, "Expected exactly " + roles.join(" and ") + " APK assets");
+  for (const role of roles) {
+    const name = "Sol-Next-" + tag + "-" + role + ".apk";
+    const url = repo + "/download/" + tag + "/" + name;
+    const direct = cdn + "v" + version + "/" + name;
+    const source = data[role + "Url"];
+    check((source === direct || (dual && source === cdn + tag + "/" + name)) && data[role + "GithubUrl"] === url,
+      role + ": invalid CDN or GitHub URL");
+    const asset = assets.find(a => a.name === name);
+    check(asset && asset.browser_download_url === (dual ? url : direct) && asset.state === "uploaded" &&
+      asset.content_type === "application/vnd.android.package-archive", role + ": invalid GitHub asset metadata");
+    check(Number.isSafeInteger(asset.size) && asset.size >= 1000000 && asset.size <= 2147483647 &&
+      asset.size === data[role + "SizeBytes"], role + ": signed APK size mismatch");
+    const digest = data[role + "Sha256"];
+    check(validDigest(digest) && digest === asset.sha256 && asset.digest === "sha256:" + digest,
+      role + ": signed APK SHA-256 mismatch");
+    checkSum(sums, name, digest);
+  }
+  if (!dual) check(data.patchV1 && data.legacyUpdater, "Missing public patch or legacy updater metadata");
+  checkTransfers(data, sums, previous);
+}
+
+async function checkApks(data, apks) {
   const desktops = new Set();
   for (const [role, apk] of Object.entries(apks)) {
-    const name = "Sol-Next-" + tag + "-" + role + ".apk";
+    const name = "Sol-Next-" + data.tag + "-" + role + ".apk";
     check(apk.endsWith("/" + name), role + ": use the published filename " + name);
-    const url = github + "/download/" + tag + "/" + name;
-    const cdn = [tag, "v" + version].map(dir => "https://dl.solnext.app/" + dir + "/" + name);
-    check(cdn.includes(data[role + "Url"]) && data[role + "GithubUrl"] === url,
-      role + ": invalid CDN or GitHub URL");
-    if (data[role + "Url"] === cdn[1]) {
-      console.warn(role + ": short CDN path requires a separate alias. R2 sync uploads under the full tag.");
-    }
-    const asset = assets.find(a => a.name === name);
-    check(asset && asset.browser_download_url === url && asset.state === "uploaded" &&
-      asset.content_type === "application/vnd.android.package-archive", role + ": invalid GitHub asset metadata");
-    check(statSync(apk).size === asset.size && asset.size === data[role + "SizeBytes"], role + ": signed APK size mismatch");
+    check(statSync(apk).size === data[role + "SizeBytes"], role + ": signed APK size mismatch");
     const {desktop, digest} = await mobileResources(role, apk);
-    check(digest === asset.sha256 && digest === data[role + "Sha256"] && asset.digest === "sha256:" + digest,
-      role + ": signed APK SHA-256 mismatch");
-    const records = sums.map(line => line.trim().split(/\s+\*?/)).filter(line => line[1] === name);
-    check(records.length === 1 && records[0].length === 2 && records[0][0] === digest,
-      role + ": missing, duplicate or incorrect SHA256SUMS.txt entry");
+    check(digest === data[role + "Sha256"], role + ": signed APK SHA-256 mismatch");
     desktops.add(desktop);
   }
   check(desktops.size === 1, "Different mobile desktop payloads in arm64 and universal");
@@ -230,14 +291,15 @@ async function main() {
     arm64:file, universal:file, metadata:file, checksums:file,
     "build-tools":file, help:{type:"boolean", short:"h"},
   }});
-  const usage = "node scripts/solnext-release-check.mjs --previous previous.apk --arm64 FILE --universal FILE " +
+  const usage = "node scripts/solnext-release-check.mjs --previous previous.apk --arm64 FILE [--universal FILE] " +
     "[--metadata latest.json] [--previous-metadata old.json] [--checksums SHA256SUMS.txt] [--build-tools DIR]";
   if (args.help) return console.log(usage);
-  check(args.previous?.length && args.arm64 && args.universal, usage);
+  check(args.previous?.length && args.arm64, usage);
   const tools = buildTools(args["build-tools"]);
-  const apks = {arm64: resolve(args.arm64), universal: resolve(args.universal)};
+  const apks = {arm64: resolve(args.arm64)};
+  if (args.universal) apks.universal = resolve(args.universal);
   const [arm, all] = Object.entries(apks).map(([role, apk]) => inspectApk(tools, role, apk));
-  check(arm.code === all.code && arm.version === all.version, "Release APK versions differ");
+  check(!all || (arm.code === all.code && arm.version === all.version), "Release APK versions differ");
   const data = parseMetadata(readFileSync(args.metadata || join(root,"docs/ota/latest.json"), "utf8"));
   const previousCodes = new Set();
   for (const old of args.previous) {
@@ -246,14 +308,22 @@ async function main() {
     previousCodes.add(code);
     verifySigners(tools, "previous", resolve(old));
   }
+  const previousHashes = new Map();
   for (const file of args["previous-metadata"] ?? []) {
     const previous = parseMetadata(readFileSync(file, "utf8"), "previous");
-    check(previousCodes.has(previous.versionCode ?? previous.version_code), "No matching previous APK versionCode");
+    const code = previous.versionCode ?? previous.version_code;
+    check(previousCodes.has(code), "No matching previous APK versionCode");
+    if (previous.arm64Sha256 !== undefined) {
+      check(validDigest(previous.arm64Sha256) && (!previousHashes.has(code) ||
+        previousHashes.get(code) === previous.arm64Sha256), "Invalid previous ARM64 SHA-256");
+      previousHashes.set(code, previous.arm64Sha256);
+    }
   }
   for (const [role, apk] of Object.entries(apks)) verifySigners(tools, role, apk);
   const sums = readFileSync(args.checksums || join(root,"SHA256SUMS.txt"), "utf8").split(/\r?\n/);
-  await checkMetadata(data, sums, arm, apks);
-  console.log("PASS offline release check: ai.sol.next", arm.version, arm.code, "arm64 + universal");
+  checkMetadata(data, sums, arm, Boolean(all), previousHashes);
+  await checkApks(data, apks);
+  console.log("PASS offline release check: ai.sol.next", arm.version, arm.code, Object.keys(apks).join(" + "));
 }
 
 if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) main().catch(error => {

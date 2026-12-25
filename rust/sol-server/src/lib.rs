@@ -17,6 +17,7 @@ mod model_service;
 pub mod ota;
 pub mod rate_limit;
 pub mod relay;
+pub mod search_proxy;
 
 use axum::Json;
 use axum::Router;
@@ -55,6 +56,8 @@ pub struct ServerConfig {
     pub resend_api_url: String,
     pub email_from: String,
     pub admin_stats_token: String,
+    pub deepseek_search_api_key: String,
+    pub deepseek_search_api_base: String,
     pub allow_loopback_outbound_urls: bool,
     pub session_ttl_ms: i64,
     pub cors_allowed_origins: Vec<String>,
@@ -154,6 +157,28 @@ impl ServerConfig {
             .trim()
             .to_string();
 
+        let deepseek_search_api_key = std::env::var("SOL_DEEPSEEK_SEARCH_API_KEY")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+
+        let deepseek_search_api_base_raw = std::env::var("SOL_DEEPSEEK_SEARCH_API_BASE")
+            .unwrap_or_else(|_| "https://api.deepseek.com".to_string())
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        let deepseek_search_api_base =
+            match sol_safety::validate_outbound_url(&deepseek_search_api_base_raw, false) {
+                Ok(valid) => valid.to_string().trim_end_matches('/').to_string(),
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "SOL_DEEPSEEK_SEARCH_API_BASE rejected by outbound URL validator; cloud search disabled until fixed"
+                    );
+                    String::new()
+                }
+            };
+
         Self {
             db_path: PathBuf::from(db_path),
             ota_root: PathBuf::from(ota_root),
@@ -169,6 +194,8 @@ impl ServerConfig {
             resend_api_url,
             email_from,
             admin_stats_token,
+            deepseek_search_api_key,
+            deepseek_search_api_base,
             allow_loopback_outbound_urls: false,
             session_ttl_ms: ttl_days * 24 * 3600 * 1000,
             cors_allowed_origins,
@@ -201,6 +228,8 @@ impl ServerConfig {
             resend_api_url: "https://api.resend.com/emails".to_string(),
             email_from: "Sol Next <no-reply@solnext.ai>".to_string(),
             admin_stats_token: String::new(),
+            deepseek_search_api_key: String::new(),
+            deepseek_search_api_base: "https://api.deepseek.com".to_string(),
             allow_loopback_outbound_urls: true,
             session_ttl_ms: auth::DEFAULT_SESSION_TTL_MS,
             cors_allowed_origins: vec!["https://example.test".to_string()],
@@ -223,9 +252,11 @@ pub struct AppState {
     pub config: Arc<ServerConfig>,
     pub rate_limiter: Arc<RateLimiter>,
     pub http_client: reqwest::Client,
+    pub search_http_client: reqwest::Client,
     pub boot_id: Arc<String>,
     pub relay_notifiers: Arc<RelayNotifierMap>,
     pub password_hash_sem: Arc<Semaphore>,
+    pub search_proxy_sem: Arc<Semaphore>,
 }
 
 impl AppState {
@@ -256,6 +287,12 @@ impl AppState {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("reqwest client build");
+        let search_http_client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(32))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("reqwest search client build");
         let boot_id = format!("boot_{}", &Uuid::new_v4().simple().to_string()[..12]);
 
         Self {
@@ -264,9 +301,11 @@ impl AppState {
             config: Arc::new(config),
             rate_limiter: Arc::new(RateLimiter::default_production()),
             http_client,
+            search_http_client,
             boot_id: Arc::new(boot_id),
             relay_notifiers: Arc::new(RelayNotifierMap::new()),
             password_hash_sem: Arc::new(Semaphore::new(PASSWORD_HASH_CONCURRENCY)),
+            search_proxy_sem: Arc::new(Semaphore::new(search_proxy::SEARCH_PROXY_CONCURRENCY)),
         }
     }
 }
@@ -407,8 +446,12 @@ fn classify_country_metric_event(method: &Method, path: &str) -> Option<&'static
         | (&Method::POST, "/v1/auth/oauth/google/idtoken")
         | (&Method::GET, "/v1/auth/oauth/google/callback")
         | (&Method::POST, "/v1/auth/oauth/github")
-        | (&Method::POST, "/v1/auth/email/verify-code") => Some("auth_login"),
-        (&Method::POST, "/v1/auth/register") => Some("auth_register"),
+        | (&Method::POST, "/v1/auth/email/verify-code")
+        | (&Method::POST, "/v1/auth/password/reset")
+        | (&Method::POST, "/v1/auth/passcode/login") => Some("auth_login"),
+        (&Method::POST, "/v1/auth/register") | (&Method::POST, "/v1/auth/quick-start") => {
+            Some("auth_register")
+        }
         (&Method::GET, "/v1/plugins/catalog") => Some("plaza_view"),
         (&Method::GET, "/v1/social/feed") => Some("social_view"),
         (&Method::GET, p) if p.starts_with("/v1/social/posts/") && p.ends_with("/replies") => {
@@ -522,6 +565,8 @@ async fn bridge_router_isolated_from_auth_ota_and_operator_routes() {
         ("GET", "/v1/social/feed", StatusCode::NOT_FOUND),
         ("GET", "/v1/bridge/poll", StatusCode::NOT_FOUND),
         ("GET", "/v1/ota/latest", StatusCode::NOT_FOUND),
+        ("POST", "/v1/tools/search", StatusCode::NOT_FOUND),
+        ("POST", "/v1/tools/fetch", StatusCode::NOT_FOUND),
         ("GET", "/assets/sol-public/file", StatusCode::NOT_FOUND),
     ] {
         let response = app
@@ -576,12 +621,17 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/auth/sub2/entitlement", get(auth::sub2_entitlement))
         .route("/v1/auth/otp/send", post(auth::otp_unconfigured))
         .route("/v1/auth/otp/verify", post(auth::otp_unconfigured))
-        .route("/v1/auth/password/reset", post(auth::otp_unconfigured))
+        .route("/v1/auth/password/reset", post(auth::reset_password_with_email_code))
+        .route("/v1/auth/quick-start", post(auth::quick_start))
+        .route("/v1/auth/passcode/login", post(auth::passcode_login))
         // International Email OTP login (fail-closed when Resend is unconfigured)
         .route("/v1/auth/email/send-code", post(auth::email_send_code))
         .route("/v1/auth/email/verify-code", post(auth::email_verify_code))
         // Privacy-safe operator global stats (constant-time Bearer token, zero PII)
         .route("/v1/admin/global-stats", get(auth::admin_global_stats))
+        // Authenticated cloud web search & clean-Markdown fetch proxy (DeepSeek Search/Fetch)
+        .route("/v1/tools/search", post(search_proxy::web_search))
+        .route("/v1/tools/fetch", post(search_proxy::web_fetch))
         // Community: Open Plugin Plaza
         .route("/v1/plugins/catalog", get(community::plugins_catalog))
         .route("/v1/plugins/submit", post(community::plugins_submit))

@@ -210,12 +210,12 @@ internal fun MobileChatFrame(
             val label = if (!failed && !access) mobilePermissionLabel(missing.first()) else ""
             val summary = when {
                 isCodexMobile && !helperConnected -> solTr(
-                    "配置 1 次无线调试，自动配齐无障碍与全部权限",
-                    "Set up Wireless Debugging once to auto-configure all permissions",
+                    "连接本机助手，同步无障碍和其他权限",
+                    "Connect the local helper to sync Accessibility and other permissions",
                 )
                 isCodexMobile && helperConnected && !failed && total > 0 -> solTr(
-                    "无线调试已连接 · 还有 ${total} 项权限待同步",
-                    "Wireless connected · $total permissions pending sync",
+                    "本机助手在线 · 还有 ${total} 项权限待同步",
+                    "Local helper online · $total permissions pending sync",
                 )
                 access && health == AccessibilityHealth.DISCONNECTED ->
                     solTr("无障碍服务已断开，请重新连接", "Accessibility disconnected. Reconnect in Settings.")
@@ -367,7 +367,7 @@ internal fun SlotView.isSamePipGesture(start: SlotView): Boolean =
 
 internal class ChatPip(
     val displayId: Int,
-    val slot: SlotView?,
+    val slot: State<SlotView?>?,
     val expanded: Boolean,
     val hidden: Boolean,
     val expand: (Boolean) -> Unit,
@@ -409,8 +409,9 @@ internal fun MobileChatPreview(
         }
         key(target.key) {
             val initial = remember(app) { target.chatSlot(app.vscreenPool.snapshot.value)?.previewControls() }
-            changes.collectAsState(initial = initial).value
-        } ?: return
+            // Read this state at the mounted card, inside the measured preview.
+            changes.collectAsState(initial = initial)
+        }
     }
     val position = screens.indexOf(target)
     fun select(next: MobileScreen) {

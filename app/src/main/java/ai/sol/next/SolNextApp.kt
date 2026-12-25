@@ -148,7 +148,13 @@ class SolNextApp : Application() {
     }
 
     val searchEngine: ai.sol.next.superapp.SolSearchEngine by lazy {
-        ai.sol.next.superapp.SolSearchEngine(this)
+        ai.sol.next.superapp.SolSearchEngine(
+            context = this,
+            cloudBaseUrlProvider = {
+                ai.sol.next.auth.SolAccountAuthManager.DEFAULT_AUTH_BASE_URL.removeSuffix("/v1/auth")
+            },
+            cloudSessionTokenProvider = { accountAuth.sessionToken() },
+        )
     }
 
     val mobileSandbox: ai.sol.next.superapp.SolMobileSandbox by lazy {
@@ -212,6 +218,7 @@ class SolNextApp : Application() {
     private val dotReplyWorkLazy = lazy { ai.sol.next.canvas.DotReplyWork(appScope, auth.account) }
     internal val dotReplyWork by dotReplyWorkLazy
     internal val frameApproval by lazy { ai.sol.next.bridge.MobileFrameApproval() }
+    val packManager by lazy { ai.sol.next.os.SolPackManager(this) }
     internal val codexMobileService by lazy { ai.sol.next.bridge.CodexMobileService(this) }
     internal fun stopCodexMobileService() { codexMobileService.stop() }
     internal fun stopDotReply() {
@@ -990,6 +997,42 @@ class SolNextApp : Application() {
         ai.sol.next.core.frontier.SolDeepResearchEngine(
             mesh = mesh,
             braveApiKeyProvider = { SolModelCredentials.braveApiKey() },
+            primarySearchProvider = { query, maxResults ->
+                val active = runCatching { searchEngine.activeProvider() }.getOrNull()
+                val canUseEngine = searchEngine.isCloudSearchAvailable() || (
+                    active != null && active.kind != "builtin" &&
+                        (active.apiKey.isNotBlank() || (active.kind == "searxng" && active.endpointUrl.isNotBlank()))
+                    )
+                if (!canUseEngine) {
+                    emptyList()
+                } else {
+                    val resp = runCatching { searchEngine.search(query, maxResults = maxResults) }.getOrNull()
+                    if (resp != null && resp.ok && resp.hits.isNotEmpty()) {
+                        resp.hits.mapIndexed { idx, hit ->
+                            ai.sol.next.core.frontier.SolDeepResearchEngine.WebSource(
+                                index = idx + 1,
+                                title = hit.title,
+                                url = hit.url,
+                                snippet = hit.snippet,
+                            )
+                        }
+                    } else {
+                        emptyList()
+                    }
+                }
+            },
+            primaryFetchProvider = { targetUrl ->
+                val resp = runCatching { searchEngine.fetchMarkdown(targetUrl) }.getOrNull()
+                if (resp != null && resp.ok && resp.content.isNotBlank()) {
+                    if (resp.title.isNotBlank() && !resp.content.startsWith("#")) {
+                        "# ${resp.title}\n\n${resp.content}"
+                    } else {
+                        resp.content
+                    }
+                } else {
+                    null
+                }
+            },
         )
     }
 
@@ -1817,7 +1860,7 @@ class SolNextApp : Application() {
         appScope.launch {
             runCatching {
                 val initIoTask = async(Dispatchers.IO) {
-                    if (BuildConfig.SOL_CODEX_MOBILE && otaManager.mobileChannelAvailable) {
+                    if (BuildConfig.SOL_CODEX_MOBILE && otaManager.updateUiEnabled) {
                         runCatching { otaManager.startAutonomousChecks() }
                     }
                     runCatching { SolModelCredentials.load(this@SolNextApp) }

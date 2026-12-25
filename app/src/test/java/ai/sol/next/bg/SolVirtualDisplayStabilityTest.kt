@@ -287,6 +287,28 @@ class SolVirtualDisplayStabilityTest {
     }
 
     @Test
+    fun anEmptyLastDisplayDoesNotInheritTheFocusedActivityFromAndroid17() {
+        val dump = """
+            Display #0 (activities from top to bottom):
+                topResumedActivity=ActivityRecord{aa u0 ai.sol.next/.canvas.SolCanvasActivity t16}
+                Resumed: ActivityRecord{aa u0 ai.sol.next/.canvas.SolCanvasActivity t16}
+            Display #7 (activities from top to bottom):
+
+              ResumedActivity: ActivityRecord{aa u0 ai.sol.next/.canvas.SolCanvasActivity t16}
+
+            ActivityTaskSupervisor state:
+              topResumedActivity=ActivityRecord{aa u0 ai.sol.next/.canvas.SolCanvasActivity t16}
+        """.trimIndent()
+        assertEquals(true to "ai.sol.next", SolBgShellService.parseTopPackageFromDumpsys(dump, 0))
+        assertEquals(true to null, SolBgShellService.parseTopPackageFromDumpsys(dump, 7))
+        assertEquals(false to null, SolBgShellService.parseTopPackageFromDumpsys(dump, 1))
+        val older = "Display #7:\n  ResumedActivity: ActivityRecord{bb u0 com.android.settings/.Settings t32}"
+        assertEquals(true to "com.android.settings", SolBgShellService.parseTopPackageFromDumpsys(older, 7))
+        val nested = dump.replace("  ResumedActivity:", "    ResumedActivity:").replace("aa u0 ai.sol.next", "cc u0 com.example")
+        assertEquals(true to "com.example", SolBgShellService.parseTopPackageFromDumpsys(nested, 7))
+    }
+
+    @Test
     fun dumpsysParserIsolatesTargetDisplayAcrossAndroid11To16Formats() {
         val dumpsysA16 = """
             Display #0 (activities from top to bottom):

@@ -15,8 +15,10 @@ internal data class SkydiveActionOutcome(
 internal object SkydiveActionPolicy {
     enum class Write { SET_TEXT, PASTE, IME, INJECT }
 
-    fun allowsReplay(label: String, toggle: Boolean, password: Boolean): Boolean =
-        !password && GroundedClickSafety.shouldEscalateSilentClick(label, toggle, longPress = false, changed = false)
+    fun allowsReplay(
+        label: String, toggle: Boolean, password: Boolean, longPress: Boolean = false, clicks: Int = 1,
+    ): Boolean = clicks == 1 && !password &&
+        GroundedClickSafety.shouldEscalateSilentClick(label, toggle, longPress = longPress, changed = false)
 
     fun sameScreen(pkg: String, window: String, livePkg: String, liveWindow: String): Boolean =
         (pkg.isBlank() || pkg == livePkg) && (window.isBlank() || window == liveWindow)
@@ -46,17 +48,21 @@ internal object SkydiveActionPolicy {
         val original = read() ?: return SkydiveActionOutcome(false, "editable_field_unverified")
         val expected = if (clear) text else original + text
         if (text.isEmpty()) return SkydiveActionOutcome(false, "empty_text")
-        if (SkydiveVirtualCore.matchesEnteredText(original, expected)) {
+        if (SkydiveVirtualCore.matchesEnteredText(original, expected, allowEditorParagraphIndent = false)) {
             return SkydiveActionOutcome(clear, if (clear) "already_present" else "text_unchanged")
         }
         for (method in Write.entries) {
             if (read() != original) break
             val accepted = write(method, original, expected)
-            // Android editors can report success well before a new accessibility snapshot arrives.
-            repeat(if (accepted) 4 else 1) { index ->
-                if (index > 0) delay(20L * index)
+            // Android editors (especially long-form novel/document editors) can report success
+            // before layout & accessibility text snapshots finish updating.
+            val isLong = expected.length >= 200
+            val attempts = if (!accepted) 1 else if (isLong) 6 else 4
+            val stepMs = if (isLong) 35L else 20L
+            repeat(attempts) { index ->
+                if (index > 0) delay(stepMs * index)
                 val actual = read() ?: return SkydiveActionOutcome(false, "editor_lost")
-                if (SkydiveVirtualCore.matchesEnteredText(actual, expected)) {
+                if (SkydiveVirtualCore.matchesEnteredText(actual, expected, allowEditorParagraphIndent = true)) {
                     return SkydiveActionOutcome(true, method.name.lowercase())
                 }
                 if (actual != original) return SkydiveActionOutcome(false, "text_changed_unexpectedly")

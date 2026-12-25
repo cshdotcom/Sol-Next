@@ -1,4 +1,11 @@
 /* All additions live in the app shell or inside the real Codex composer. */
+html[data-phone-client][data-phone-wide] {
+  --codex-visible-height:100dvh !important;
+  --codex-visible-top:0px !important;
+  -webkit-text-size-adjust:100%;
+}
+[data-phone-wide] [data-phone-shortcuts] > button {min-height:32px}
+[data-phone-shortcuts] > button:hover {background:var(--phone-soft)}
 html[data-phone-client] {
   --phone-bg:var(--color-background-surface, #fff);
   --phone-fg:var(--color-text-default, #171717);
@@ -52,7 +59,7 @@ html[data-phone-client][data-theme="dark"] {
 [data-phone-settings] > button:active {background:var(--phone-tint)}
 [data-phone-settings] > button svg {flex:none;width:16px;height:16px}
 [data-phone-settings] small {display:block;font-size:11px;font-weight:400;color:var(--phone-secondary)}
-#codex-phone-toggle, #codex-phone-send, #codex-phone-voice {
+#codex-phone-toggle, #codex-phone-send, #codex-phone-voice, #codex-chat-voice {
   display:inline-flex;
   align-items:center;
   justify-content:center;
@@ -89,17 +96,17 @@ html[data-phone-client][data-theme="dark"] {
   opacity:1;
   box-shadow:0 0 0 3px rgba(22,115,230,.22);
 }
-#codex-phone-voice[data-voice-active] rect {
+#codex-phone-voice[data-voice-active] .skydive-mark {
   transform-box:fill-box;
   transform-origin:center;
-  animation:codexVoiceWave .85s ease-in-out infinite alternate;
+  animation:codexSkydivePulse 1.15s ease-in-out infinite alternate;
 }
-#codex-phone-voice[data-voice-active] .vb2 {animation-delay:.14s}
-#codex-phone-voice[data-voice-active] .vb3 {animation-delay:.28s}
-#codex-phone-voice[data-voice-active] .vb4 {animation-delay:.42s}
-@keyframes codexVoiceWave {
-  0% {transform:scaleY(.45)}
-  100% {transform:scaleY(1.18)}
+@keyframes codexSkydivePulse {
+  0% {transform:scale(.93);opacity:.92}
+  100% {transform:scale(1.03);opacity:1}
+}
+@media (prefers-reduced-motion:reduce) {
+  #codex-phone-voice[data-voice-active] .skydive-mark {animation:none}
 }
 #codex-phone-mode {touch-action:manipulation;-webkit-app-region:no-drag}
 #codex-phone-mode svg {width:16px;height:16px}
@@ -245,4 +252,26 @@ html[data-phone-client][data-theme="dark"] {
 }
 [data-phone-client] [data-composer-attachments] [class~="group/composer-attachment"] > button:is([aria-label^="移除"],[aria-label^="Remove"])::before {
   content:"";position:absolute;inset:-7px;
+}
+
+#codex-chat-voice {
+  width:36px;height:36px;border-radius:50%;background:var(--phone-fg);color:var(--phone-bg,Canvas);
+  margin-inline-end:4px;transition:background .16s;
+}
+#codex-chat-voice[aria-pressed=true] {position:relative;background:#193451;color:#fff;overflow:hidden}
+#codex-chat-voice[aria-pressed=true]:has(canvas) > svg,
+#codex-chat-voice[aria-pressed=true]:has([data-fallback]) > svg {visibility:hidden}
+#codex-chat-voice:focus-visible,#codex-phone-voice:focus-visible {outline:2px solid var(--phone-blue);outline-offset:2px}
+@media (max-width:380px) {
+  #codex-chat-voice,#codex-phone-voice {width:32px;height:34px;margin-inline-end:1px}
+}
+:root {--phone-orb-blue:#339cff}
+#codex-chat-voice-orb {
+  position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+  width:145%;aspect-ratio:1;pointer-events:none;contain:layout paint;
+}
+#codex-chat-voice-orb canvas {width:100%;height:100%;display:block}
+#codex-chat-voice-orb[data-fallback]::before {
+  content:"";position:absolute;inset:24%;border-radius:50%;
+  background:radial-gradient(at 63% 30%,#d6f4ff,#57bbff 46%,#206ee8);
 }

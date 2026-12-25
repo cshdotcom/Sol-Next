@@ -314,28 +314,31 @@ class SolTermuxTerminalSession(
         }
     }
 
-    fun sendInput(text: String) {
-        if (!active.get()) return
+    /** Synchronous IO-thread write so callers know whether the PTY/pipe write actually succeeded. */
+    fun sendInputBlocking(text: String): Boolean {
+        if (!active.get()) return false
         val bytes = text.toByteArray(Charsets.UTF_8)
         val fd = masterFd.get()
         if (fd >= 0) {
-            scope.launch(Dispatchers.IO) {
-                SolNativeKernel.ptyWrite(fd, bytes)
-            }
-            return
+            return runCatching { SolNativeKernel.ptyWrite(fd, bytes) >= bytes.size }.getOrDefault(false)
         }
-        val proc = fallbackProcess ?: return
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                proc.outputStream.write(bytes)
-                proc.outputStream.flush()
-            }
-        }
+        val proc = fallbackProcess ?: return false
+        return runCatching {
+            proc.outputStream.write(bytes)
+            proc.outputStream.flush()
+            true
+        }.getOrDefault(false)
     }
 
-    fun sendCommandLine(cmd: String) {
-        sendInput(cmd.trimEnd('\r', '\n') + "\n")
+    fun sendCommandLineBlocking(cmd: String): Boolean = sendInputBlocking(cmd.trimEnd('\r', '\n') + "\n")
+
+    fun sendInput(text: String): Boolean {
+        if (!active.get()) return false
+        scope.launch(Dispatchers.IO) { sendInputBlocking(text) }
+        return true
     }
+
+    fun sendCommandLine(cmd: String): Boolean = sendInput(cmd.trimEnd('\r', '\n') + "\n")
 
     fun sendCtrlC() {
         val fd = masterFd.get()

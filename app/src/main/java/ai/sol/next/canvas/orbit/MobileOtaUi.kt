@@ -52,7 +52,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun MobileUpdateEntry(app: SolNextApp, palette: OrbitPalette, compact: Boolean = false) {
     val manager = app.otaManager
-    if (!manager.mobileChannelAvailable) {
+    if (!manager.updateUiEnabled) {
         if (!compact) Text("codex go " + BuildConfig.VERSION_NAME + " · " +
             solTr("私测版，使用同签名安装包升级", "Test build. Install a matching signed APK."),
             color = palette.ink2, style = SolType.Micro)
@@ -87,6 +87,8 @@ internal fun MobileUpdateEntry(app: SolNextApp, palette: OrbitPalette, compact: 
     val action = when {
         ota.downloading -> solTr("下载中 $percent%", "Downloading $percent%")
         !ota.downloadedApkPath.isNullOrBlank() -> solTr("更新已就绪", "Update ready")
+        ota.waitingForUnmetered -> solTr("等待非计费网络", "Waiting for Wi-Fi")
+        ota.meteredPlan != null -> solTr("确认下载流量", "Review data use")
         ota.hasAvailableUpdate -> solTr("查看更新", "View update")
         ota.checking -> solTr("检查中…", "Checking…")
         error -> solTr("重新检查", "Retry check")
@@ -99,9 +101,20 @@ internal fun MobileUpdateEntry(app: SolNextApp, palette: OrbitPalette, compact: 
                 solTr("优先下载补丁，必要时下载完整包。Wi-Fi 或移动数据可用，可能产生流量费。",
                     "Prefer patches, with a full download if needed. Wi-Fi or mobile data. Data charges may apply."),
                 auto, app.settings::setAutoOtaUpdate)
+            val metered by manager.meteredAllowed.collectAsState()
+            OrbitSwitchRow(palette, solTr("允许在计费网络下载大更新", "Allow large updates on metered networks"),
+                solTr("关闭时，单次下载达到 50 MiB 前会先询问。自动下载开关仍然生效。",
+                    "Ask before downloading 50 MiB or more when off. Your auto-download setting still applies."),
+                metered, manager::setMeteredAllowed)
             MobileInstallOptions(app, palette, auto)
-            Text("codex go ${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}",
-                style = SolType.BodyStrong, color = palette.ink)
+            Text(
+                if (manager.isSourceBuild) {
+                    "codex go ${BuildConfig.VERSION_NAME} · " + solTr("源码编译版（支持一键升级官方最新版）", "Source build (upgrades to official release)")
+                } else {
+                    "codex go ${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}"
+                },
+                style = SolType.BodyStrong, color = palette.ink,
+            )
             if (BuildConfig.SOL_CODEX_MOBILE || Build.VERSION.SDK_INT >= 37) MobileStartupReport(palette)
             val status = when {
                 ota.checking -> solTr("正在检查更新…", "Checking for updates…")
@@ -187,7 +200,16 @@ private fun MobileInstallOptions(app: SolNextApp, palette: OrbitPalette, autoDow
             Toast.makeText(context, unavailable, Toast.LENGTH_SHORT).show()
         }
     }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    if (manager.isSourceBuild) {
+        Text(
+            solTr(
+                "源码自编译版暂不支持空闲自动安装，请下载完成后按提示手动安装官方正式版。",
+                "Source-compiled builds require manual installation of the official package.",
+            ),
+            color = palette.ink2,
+            style = SolType.Micro,
+        )
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         OrbitSwitchRow(palette, solTr("空闲时自动安装", "Install when idle"), when {
             !enabled -> solTr("下载完成后，由你手动安装。", "Install updates manually after download.")
             !autoDownload -> solTr("自动下载已关。开启自动下载后生效。",
@@ -233,7 +255,7 @@ internal fun MobileUpdatePrompt(
     app: SolNextApp, palette: OrbitPalette, web: WebView? = null, onClose: (() -> Unit)? = null,
 ) {
     val manager = app.otaManager
-    if (!manager.mobileChannelAvailable) return
+    if (!manager.updateUiEnabled) return
     val activity = LocalContext.current as? Activity ?: return
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val ota by manager.state.collectAsState()
@@ -272,15 +294,15 @@ internal fun MobileUpdatePrompt(
     val scope = rememberCoroutineScope()
     var launching by remember { mutableStateOf(false) }
     val failure = solTr("暂时无法安装，请重试", "Could not start installation. Retry.")
-    SolOtaUpdateSheet(palette, ota, onDismiss = {
-        manager.dismissPopupForCurrentUpdate()
-        onClose?.invoke()
-    }, onStartOrInstall = {
+    val autoDownload by app.settings.autoOtaUpdate.collectAsState()
+    fun start(rememberChoice: Boolean) {
         if (!launching && !ota.downloading) {
+            val plan = ota.meteredPlan
+            if (rememberChoice && plan != null && manager.state.value.meteredPlan == plan) manager.setMeteredAllowed(true)
             launching = true
             scope.launch {
                 try {
-                    val result = manager.downloadAndInstallNow(activity)
+                    val result = manager.downloadAndInstallNow(activity, plan)
                     if (result != null && manager.state.value.installMessage == null)
                         Toast.makeText(app, failure, Toast.LENGTH_SHORT).show()
                 } catch (e: CancellationException) { throw e }
@@ -288,7 +310,19 @@ internal fun MobileUpdatePrompt(
                 finally { launching = false }
             }
         }
-    }, installing = launching)
+    }
+    SolOtaUpdateSheet(palette, ota, onDismiss = {
+        manager.dismissPopupForCurrentUpdate()
+        onClose?.invoke()
+    }, onStartOrInstall = { start(false) }, installing = launching,
+        onWaitForUnmetered = {
+            ota.meteredPlan?.let(manager::waitForUnmetered)
+            onClose?.invoke()
+        },
+        onAllowMetered = { start(true) },
+        autoDownload = autoDownload,
+        isSourceBuild = manager.isSourceBuild,
+    )
 }
 
 @Composable

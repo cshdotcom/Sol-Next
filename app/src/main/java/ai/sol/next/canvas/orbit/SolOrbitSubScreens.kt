@@ -1478,6 +1478,12 @@ fun SolOrbitPermissionsScreen(
             }
 
             OrbitPermRow(palette, "无线调试（独立后台副屏 & 1秒批量授权）", if (bgConnected) "已连接 · 满血后台独立虚拟屏与 uid=2000 底层通道已就绪" else "配对后解锁独立后台虚拟屏 + 一键 1 秒自动配置全部权限", bgConnected, "去配对", onStartWirelessPairing)
+            Text(
+                text = ai.sol.next.bg.WirelessPairingGuide.Message.OFF_WIFI_NOTE.text(ai.sol.next.i18n.LocalSolLanguage.current.code),
+                style = SolType.Caption.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                color = palette.ink2,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp).testTag("wireless-off-wifi-note"),
+            )
             OrbitPermRow(palette, "麦克风与核心通知", "用于超感实时语音对话、语音指令与播报", micOk, "去开启", onRequestMicPermission)
             OrbitPermRow(palette, "通话与通讯录权限", "用于 AI 语音智能拨号、来电代接与联系人检索", callOk, "去开启", onRequestCallPermissions)
             for (item in sysAudit.items) {

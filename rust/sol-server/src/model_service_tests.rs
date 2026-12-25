@@ -288,9 +288,15 @@ async fn with_mode(since: i64, manual: bool) -> Fixture {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap(),
+        search_http_client: reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap(),
         boot_id: Arc::new("local-contract".into()),
         relay_notifiers: Arc::new(crate::relay::RelayNotifierMap::new()),
         password_hash_sem: Arc::new(tokio::sync::Semaphore::new(1)),
+        search_proxy_sem: Arc::new(tokio::sync::Semaphore::new(4)),
     };
     Fixture {
         app: build_router(state.clone()),
@@ -1382,11 +1388,11 @@ mod external_keys {
         serde_json::from_str(s).unwrap()
     }
 
-    // Run with an unused local port and synthetic redaction config from rust/:
+    // Run with synthetic redaction config from rust/:
     // SOL_MODELS_REDACT_HOSTS=route-fixture.invalid cargo test --locked --offline \
     //     -p sol-server --lib paid_loopback -- --ignored --test-threads=1
     #[tokio::test]
-    #[ignore = "requires an unused loopback port 19465 and synthetic redaction configuration"]
+    #[ignore = "requires synthetic redaction configuration"]
     async fn paid_loopback_uses_the_same_native_key_for_app_sync_and_live_chat() {
         assert!(matches!(
             std::env::var("SOL_MODELS_REDACT_HOSTS").as_deref(),
@@ -1396,10 +1402,11 @@ mod external_keys {
             super::super::proxy::SUB2_LOOPBACK,
             "http://127.0.0.1:19465/v1/chat/completions"
         );
-        // Keep the original socket bound through the last call even if the peer aborts.
-        // Never connect to an existing process on the fixed port.
-        let guard =
-            std::net::TcpListener::bind(("127.0.0.1", 19465)).expect("isolated loopback required");
+        // Keep our ephemeral socket bound even if the peer aborts.
+        let guard = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        super::super::proxy::SUB2_FIXTURE_PORT
+            .set(guard.local_addr().unwrap().port())
+            .unwrap();
         guard.set_nonblocking(true).unwrap();
         let local = tokio::net::TcpListener::from_std(guard.try_clone().unwrap()).unwrap();
         let f = with_mode(1, true).await;
@@ -1516,6 +1523,15 @@ mod external_keys {
                 && app_reply["choices"][0]["message"]["content"] == "同步成功"
         );
         assert_eq!(status(&f, &session).await["balance_usd"], "1.625");
+        // Both clients must see the same sanitized quota category. No fallback
+        // request may consume user credit when the managed alias is rejected.
+        let managed = http
+            .post(format!("{base}/v1/chat/completions"))
+            .bearer_auth(ticket["ticket"].as_str().unwrap())
+            .json(&synthetic_chat(ALIAS, "quota", true));
+        let denied = wire(managed, StatusCode::PAYMENT_REQUIRED, &derived, None).await;
+        assert_eq!(parse(&denied)["error"]["code"], "insufficient_quota");
+        assert_eq!(status(&f, &session).await["balance_usd"], "1.625");
         let quota = wire(
             chat("quota", false),
             StatusCode::PAYMENT_REQUIRED,
@@ -1563,7 +1579,7 @@ mod external_keys {
         }
         assert_eq!(
             *peer.calls.lock().unwrap(),
-            [false, true, false, false, false, true]
+            [false, true, false, true, false, false, true]
         );
         // Only this external credential was revoked. Reissue from the Android API,
         // verify the same ledger and revoke from the web portal in the other direction.
@@ -1596,10 +1612,27 @@ mod external_keys {
                     .contains(revoked)
             );
         }
-        assert_eq!(peer.calls.lock().unwrap().len(), 7);
+        assert_eq!(peer.calls.lock().unwrap().len(), 8);
         assert_eq!(f.native.lock().unwrap().keys, 1);
         app_task.abort();
         native_task.abort();
         drop(guard);
     }
+}
+
+#[tokio::test]
+async fn oversized_chat_is_a_static_413_before_auth_or_inference() {
+    let f = fixture(0).await;
+    for path in ["/v1/chat/completions", "/external/chat/completions"] {
+        let req = Request::post(format!("{ROOT}{path}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("x".repeat(super::proxy::MAX_BODY_BYTES + 1)))
+            .unwrap();
+        let response = f.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let data = to_bytes(response.into_body(), 512).await.unwrap();
+        let json: Value = serde_json::from_slice(&data).unwrap();
+        assert_eq!(json["error"]["code"], "request_too_large");
+    }
+    assert_eq!(f.native.lock().unwrap().usage_calls, 0);
 }

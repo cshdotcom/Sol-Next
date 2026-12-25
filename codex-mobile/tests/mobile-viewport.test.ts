@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("../android/mobile.js", import.meta.url), "utf8");
 
-function viewport(probeHeight = 800) {
+function viewport(probeHeight = 800, phone = true) {
   const listeners = new Map<string, Function>();
   const frames: Function[] = [];
   const heights: string[] = [];
@@ -45,7 +45,7 @@ function viewport(probeHeight = 800) {
   const context = {
     document, window: { visualViewport: view, addEventListener() {} },
     innerHeight: 800, innerWidth: 400,
-    matchMedia: () => ({ matches: true, addEventListener() {} }),
+    matchMedia: () => ({ matches: phone, addEventListener() {} }),
     requestAnimationFrame: (fn: Function) => frames.push(fn),
     MutationObserver: class { observe() {} },
   };
@@ -105,4 +105,8 @@ test("zero or mismatched vh retains pixel sizing and the zero-vh menu fallback",
     expect(f.attributes.has("data-codex-zero-vh")).toBe(height === 0);
     expect(f.reads()).toBe(1);
   }
+});
+
+test("a wide desktop viewport initializes without a mobile drawer", () => {
+  expect(() => viewport(800, false)).not.toThrow();
 });

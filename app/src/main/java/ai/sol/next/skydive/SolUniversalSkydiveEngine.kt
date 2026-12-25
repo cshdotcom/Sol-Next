@@ -645,7 +645,7 @@ ink 可选 circle(r),arrow(x2,y2),caption(text),clear，可带 color。可选 st
     }
 
     private val PURE_OPEN_APP_REGEX = Regex("""^(?:帮我|请)?(?:打开|启动|切到|切换到|进入)\s*([A-Za-z0-9\u4e00-\u9fa5]{1,12})$""")
-    private val CODEX_HANDOFF_REGEX = Regex("""^(?:帮我|请)?(?:交给|发给|转给|同步到|发到)\s*(?:codex|对话|聊天|对话框)(?:处理|继续|里)?[：:\s]*(.*)$""", RegexOption.IGNORE_CASE)
+    private val CODEX_HANDOFF_REGEX = Regex("""^(?:帮我|请)?(?:交给|发给|转给|同步到|发到)\s*(?:codex|对话框|对话|聊天)(?:处理|继续|里)?[：:\s]*(.*)$""", RegexOption.IGNORE_CASE)
     private val DIRECT_TAP_REGEX = Regex("""^(?:帮我|请)?(?:点一下|点击|点开|点|按一下|按|tap|click)\s*([^\s，。！？,.!?]{1,14})$""")
     private val DIRECT_SEARCH_REGEX = Regex("""^(?:帮我|请)?(?:搜索|搜一下|搜|查一下|search)\s*(.{1,40})$""")
     private val DIRECT_TYPE_REGEX = Regex("""^(?:帮我|请)?(?:输入|打字|填写|type)\s*(.{1,60})$""")
@@ -670,11 +670,11 @@ ink 可选 circle(r),arrow(x2,y2),caption(text),clear，可带 color。可选 st
         if (clean.isEmpty() || clean.length > 48) return null
         fun reflex(label: String, say: String, act: ActionInstruction) =
             StepDecision(say = say, label = label, ink = null, action = act)
-        CODEX_HANDOFF_REGEX.matchEntire(clean)?.let { hm ->
+        CODEX_HANDOFF_REGEX.matchEntire(rawTranscript.trim())?.let { hm ->
             val body = hm.groupValues[1].trim()
             return reflex(
                 label = "同步到 Codex",
-                say = "已把内容同步到 Codex 对话框。",
+                say = "",
                 act = ActionInstruction(type = "codex_handoff", text = body),
             )
         }

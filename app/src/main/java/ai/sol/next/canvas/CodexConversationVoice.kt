@@ -1,0 +1,284 @@
+// Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
+package ai.sol.next.canvas
+
+import ai.sol.next.SolNextApp
+import ai.sol.next.voice.SolSenseVoiceOnDeviceEngine
+import ai.sol.next.voice.SolSenseVoiceModelManager
+import ai.sol.next.voice.SolVoiceEngineMode
+import ai.sol.next.i18n.solTr
+import android.widget.Toast
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.*
+import org.json.JSONObject
+import java.util.UUID
+
+internal fun mobileChatPath(value: String) =
+    value.takeIf { it == "/" || it.matches(Regex("/thread/[A-Za-z0-9_-]{1,160}")) }.orEmpty()
+
+/** One microphone session, one renderer, one chat. Wait for a matching user bubble
+ * and final reply before enabling playback. Never retry a possibly submitted turn. */
+internal class CodexConversationVoice(
+    private val app: SolNextApp,
+    private val scope: CoroutineScope,
+    private val valid: () -> Boolean,
+    private val post: (JSONObject) -> Unit,
+    private val english: Boolean,
+    private val offerRetry: (String) -> Unit,
+) {
+    enum class Phase { IDLE, PREPARE, LISTEN, WAIT, READ, DESKTOP }
+    var phase by mutableStateOf(Phase.IDLE)
+        private set
+    val active get() = phase != Phase.IDLE
+    var line by mutableStateOf("")
+        private set
+    private var startTime = 0L
+    private var mic: MobileLiveTalk? = null
+    private var reader: MobileDockVoice? = null
+    private var timer: Job? = null
+    private var id = ""
+    private var path = ""
+    private var current = ""
+    private var profile = explicitConversationVoice(app)
+    private var config = app.realtimeVoicePrefs.state.value
+    private var engine: SolSenseVoiceOnDeviceEngine? = null
+    private var route = SpeechPath.DEVICE
+    private var relay: SponsoredSpeech? = null
+    private var lastMeterAt = 0L
+    private fun ok() = active && valid() && config == app.realtimeVoicePrefs.state.value && explicitConversationVoice(app) == profile
+    private fun tr(zh: String, en: String) = if (english) en else zh
+
+    private var micGrantPending = false
+    fun startDesktop(target: String) {
+        if (active || !valid() || target == "/" || mobileChatPath(target).isEmpty()) return
+        config = app.realtimeVoicePrefs.state.value
+        if (config.engineMode == SolVoiceEngineMode.LOCAL_ONLY) return
+        profile = explicitConversationVoice(app)
+        current = target
+        path = target
+        val token = UUID.randomUUID().toString()
+        id = token
+        phase = Phase.DESKTOP
+        line = tr("正在请求桌面版语音…", "Requesting desktop voice…")
+        micGrantPending = true
+        timer = scope.launch {
+            delay(15_000)
+            if (token == id && micGrantPending) return@launch desktopUnavailable()
+            delay(585_000)
+            if (token == id) stop()
+        }
+        post(JSONObject().put("type","official-voice-open").put("path",target).put("id",token))
+    }
+
+    fun acceptDesktopMic(visiblePath: String): Boolean {
+        if (!micGrantPending || phase != Phase.DESKTOP || current != visiblePath || !ok()) return false
+        micGrantPending = false
+        return true
+    }
+
+    fun desktopEvent(event: JSONObject) {
+        if (phase != Phase.DESKTOP || event.optString("id") != id) return
+        if (event.optString("type") == "official-voice-mic") {
+            if (micGrantPending || !ok()) stop()
+            else line = tr("麦克风已开启", "Microphone on")
+        } else if (event.optBoolean("unavailable")) desktopUnavailable() else stop()
+    }
+
+    private fun desktopUnavailable() = stop(tr("此账号或设备暂时无法启动桌面语音，可使用当前对话语音",
+        "Desktop voice unavailable for this account or device. Try voice in this chat."))
+
+    fun start(target: String) {
+        if (active || mobileChatPath(target).isEmpty() || !valid()) return
+        path = target
+        current = target
+        profile = explicitConversationVoice(app)
+        config = app.realtimeVoicePrefs.state.value
+        startTime = android.os.SystemClock.elapsedRealtime()
+        phase = Phase.PREPARE
+        val client = SponsoredSpeech(app)
+        val input = configuredSpeechProfile(config, profile)
+        timer = scope.launch {
+            if (config.engineMode == SolVoiceEngineMode.CUSTOM_REALTIME_API &&
+                (!config.customRealtimeConfigured || config.protocol != ai.sol.next.calls.CallVoiceProtocol.OPENAI_REALTIME)) {
+                stop(tr("请配置 OpenAI 兼容实时语音，或选择本地语音", "Set up an OpenAI-compatible realtime model or use on-device voice."))
+                return@launch
+            }
+            val realtime = MobileRealtimeWire.supports(input)
+            val asr = DockVoiceRoute.from(input)?.recognizes == true
+            if (!realtime && !asr && !input?.voiceModel.isNullOrBlank() && DockVoiceRoute.from(input) == null &&
+                !sharedTextVoice(app.ccSwitch.state.value, input)) {
+                stop(tr("当前语音模型不支持实时转写，请更换模型", "Choose a supported realtime or transcription model."))
+                return@launch
+            }
+            val offered = offerSponsoredSpeech(config, app.ccSwitch.state.value, input)
+            val sponsored = offered && client.available()
+            if (!ok()) { stop(); return@launch }
+            route = speechPath(config.engineMode == SolVoiceEngineMode.LOCAL_ONLY, realtime, asr, sponsored)
+            relay = client.takeIf { route == SpeechPath.SPONSORED }
+            if (route == SpeechPath.DEVICE || route == SpeechPath.SPONSORED) {
+                val ready = withContext(Dispatchers.IO) { SolSenseVoiceModelManager.isReady(app) }
+                if (!ok()) { stop(); return@launch }
+                if (ready) engine = SolSenseVoiceOnDeviceEngine(app)
+                if (offered && !sponsored && !ready && !ai.sol.next.assist.SpokenRecognizer(app).localAvailable()) {
+                    if (app.auth.sessionToken().isBlank()) {
+                        stop(tr("请重新登录以使用实时语音", "Sign in again to use voice."))
+                    } else {
+                        stop()
+                        offerRetry(target)
+                    }
+                    return@launch
+                }
+            }
+            listen()
+        }
+    }
+
+    fun navigated(target: String) {
+        if (!active || current == target) return
+        if (phase == Phase.WAIT && current == "/" && path == "/" && mobileChatPath(target).isNotEmpty()) {
+            current = target // The first user turn can create a new thread. Require the renderer to bind it.
+        } else stop()
+    }
+
+    private fun listen() {
+        if (!valid() || android.os.SystemClock.elapsedRealtime() - startTime > 600_000) return stop()
+        phase = Phase.LISTEN
+        line = when (route) {
+            SpeechPath.SPONSORED -> tr("请直接开口说话", "Speak now")
+            SpeechPath.DEVICE -> if (engine != null) "SenseVoice · Offline" else tr("系统离线语音","On-device speech")
+            else -> configuredSpeechProfile(config, profile)?.voiceModel.orEmpty()
+        }
+        val token = UUID.randomUUID().toString()
+        id = token
+        val talk = MobileLiveTalk(app, profile, phoneApproved = true,
+            valid = { id == token && phase == Phase.LISTEN && ok() },
+            onInfo = { if (id == token && phase == Phase.LISTEN && !english) line = it.take(100) },
+            onMissedSpeech = {
+                if (id == token && phase == Phase.LISTEN && ok()) {
+                    line = tr("没听清，请再说一遍", "I didn’t catch that. Please speak again.")
+                }
+            },
+            onText = { transcript ->
+                if (id == token && phase == Phase.LISTEN && ok()) {
+                    phase = Phase.WAIT
+                    mic?.close()
+                    mic = null
+                    line = transcript
+                    timer = scope.launch {
+                        delay(185_000)
+                        if (token == id) failed()
+                    }
+                    post(JSONObject().put("type","chat-voice-send").put("id",token)
+                        .put("path",path).put("text",transcript))
+                }
+            },
+            onEnd = { reason -> if (id == token && phase == Phase.LISTEN) {
+                stop(if (reason.isBlank()) "" else tr(reason, "Voice session ended. Check your voice settings."))
+            } },
+            chatPath = route, chatProfile = configuredSpeechProfile(config, profile),
+            sponsored = relay, localEngine = engine,
+            onLevels = { bars ->
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (id == token && phase == Phase.LISTEN && bars.isNotEmpty() && now - lastMeterAt >= 80) {
+                    lastMeterAt = now
+                    val volume = bars.maxOrNull()?.coerceIn(0f,1f)?.toDouble() ?: 0.0
+                    post(JSONObject().put("type","chat-level").put("levels",JSONObject()
+                        .put("low",bars.first().toDouble()).put("mid",bars[bars.size / 2].toDouble())
+                        .put("high",bars.last().toDouble()).put("overall",volume).put("codexScaleLevel",volume)))
+                }
+            },
+        )
+        mic = talk
+        talk.start()
+    }
+
+    fun receive(event: JSONObject, visiblePath: String) {
+        if (phase != Phase.WAIT || event.optString("id") != id) return
+        val target = mobileChatPath(event.optString("path"))
+        if (target.isEmpty() || target != visiblePath || !ok()) return stop()
+        if (event.optString("type") == "chat-voice-bound") {
+            if (path != "/" || target == "/" || target != current) return stop()
+            path = target
+            return
+        }
+        if (target != path || target != current) return stop()
+        timer?.cancel()
+        val text = event.optString("text").trim().take(3500)
+        if (text.isEmpty()) return failed()
+        phase = Phase.READ
+        line = text
+        val token = id
+        val voice = MobileDockVoice(app, relay, onlyDevice = config.engineMode == SolVoiceEngineMode.LOCAL_ONLY,
+            offlineReader = true)
+        reader = voice
+        voice.speak(text) { success ->
+            if (token == id && phase == Phase.READ) {
+                if (success) resume() else stop(tr("朗读不可用，回复已保留在对话里", "Playback unavailable. See the reply in chat."))
+            }
+        }
+    }
+
+    fun resume() {
+        if (phase != Phase.READ) return
+        id = ""
+        reader?.close()
+        reader = null
+        timer = scope.launch {
+            delay(400)
+            if (ok()) listen() else stop()
+        }
+    }
+
+    private fun failed() = stop(tr("请检查当前对话与草稿，未自动重发", "Check the chat and draft. No automatic retry."))
+    fun stop(reason: String = "") {
+        if (phase == Phase.DESKTOP) post(JSONObject().put("type","official-voice-close").put("id",id))
+        micGrantPending = false
+        id = ""
+        phase = Phase.IDLE
+        timer?.cancel()
+        mic?.close()
+        reader?.close()
+        relay = null
+        engine?.let { old -> app.appScope.launch(Dispatchers.IO) { runCatching { old.close() } } }
+        engine = null
+        timer = null
+        mic = null
+        reader = null
+        path = ""
+        current = ""
+        line = ""
+        if (reason.isNotBlank()) Toast.makeText(app, reason, Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+internal fun ConversationVoiceBar(voice: CodexConversationVoice, dark: Boolean) {
+    val reading = voice.phase == CodexConversationVoice.Phase.READ
+    Surface(modifier = Modifier.statusBarsPadding().padding(12.dp).fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp), shadowElevation = 6.dp,
+        color = if (dark) Color(0xff202b35) else Color(0xffedf6ff),
+        contentColor = if (dark) Color.White else Color(0xff122d45)) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(when (voice.phase) {
+                    CodexConversationVoice.Phase.DESKTOP -> solTr("Codex 桌面语音", "Codex desktop voice")
+                    CodexConversationVoice.Phase.PREPARE -> solTr("正在连接语音", "Connecting voice")
+                    CodexConversationVoice.Phase.READ -> solTr("正在朗读", "Reading aloud")
+                    CodexConversationVoice.Phase.WAIT -> solTr("等待 Codex 回复", "Waiting for Codex")
+                    else -> solTr("Codex 正在听", "Listening")
+                }, fontSize = 15.sp)
+                if (voice.line.isNotBlank()) Text(voice.line, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (reading) TextButton(onClick = voice::resume) { Text(solTr("跳过", "Skip")) }
+            TextButton(onClick = { voice.stop() }) { Text(solTr("结束", "End"), color = if (dark) Color(0xffff9898) else Color(0xffaf3030)) }
+        }
+    }
+}

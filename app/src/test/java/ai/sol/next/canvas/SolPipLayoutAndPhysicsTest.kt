@@ -12,6 +12,23 @@ import kotlin.math.abs
 
 class SolPipLayoutAndPhysicsTest {
     @Test
+    fun narrowWindowsKeepBackAndHandoffOutsideTheScrollingActions() {
+        for (width in listOf(188f, 212f, 284f, 344f, 480f)) {
+            for (fontScale in listOf(1f, 1.3f, 2f)) {
+                for (handoff in listOf(true, false)) {
+                    val controls = SolPipSizing.controls(width, handoff, fontScale)
+                    val fixed = 19 + 2 * 30 + 4 + (if (handoff) 32 + 42 * fontScale else 0f)
+                    val extra = (if (controls.showRefresh) 34 else 0) + (if (controls.showZoom) 96 else 0)
+                    if (extra > 0) assertTrue(fixed + extra <= width)
+                    if (controls.showZoom) assertTrue(controls.showRefresh)
+                }
+            }
+        }
+        assertEquals(SolPipSizing.Controls(false, false), SolPipSizing.controls(188f, true, 1f))
+        assertEquals(SolPipSizing.Controls(true, true), SolPipSizing.controls(344f, true, 1f))
+    }
+
+    @Test
     fun chatPreviewKeepsTheRealComposerClearInPortraitLandscapeAndWithTheKeyboard() {
         // Coordinates in logical pixels. The 94px case still has an actionable thumbnail.
         val windows = listOf(

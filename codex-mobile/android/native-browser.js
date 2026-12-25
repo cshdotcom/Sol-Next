@@ -31,9 +31,16 @@
       state.timeout = setTimeout(() => finish(state.key, {ok:false,error:"未能确认页面加载，请查看标签页"}), 24000);
       openings.set(key, state);
     }
-    const data = { type:"open-browser-tab", browserTabId:key, initiator:"side_panel_menu", source:"manual" };
-    if (url) data.initialUrl = url;
-    window.dispatchEvent(new MessageEvent("message", { data }));
+    // Codex Desktop 26.1218's windowMessageListener requires source === window
+    // and matching origin. Without URL, mirror Codex's native side-panel button
+    // (`toggle-browser-panel`) so the genuine built-in browser panel opens cleanly.
+    const data = url
+      ? { type:"open-browser-tab", browserTabId:key, initialUrl:url, initiator:"side_panel_menu", source:"manual" }
+      : { type:"toggle-browser-panel", open:true, initiator:"side_panel_menu", source:"manual" };
+    const origin = typeof location === "object" && location && typeof location.origin === "string"
+      ? location.origin
+      : "";
+    window.dispatchEvent(new MessageEvent("message", { data, origin, source: window }));
     return true;
   }
   const commands = new Map([

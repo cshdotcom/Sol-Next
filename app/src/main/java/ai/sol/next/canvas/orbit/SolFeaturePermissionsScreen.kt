@@ -21,9 +21,7 @@ import ai.sol.next.os.SolPermissionGuardian.AccessibilityHealth
 import ai.sol.next.os.SolRomAdapter
 import ai.sol.next.ui.theme.SolType
 import android.Manifest
-import android.content.pm.PackageManager
 import android.os.Build
-import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -111,11 +109,7 @@ internal fun mobileWirelessMode(sdk: Int, paired: Boolean): MobileWirelessMode =
     else -> MobileWirelessMode.USB_ONLY
 }
 
-/**
- * Pure deterministic state machine for Codex Go's single-focus automated setup wizard:
- * guide the user through Wireless Debugging (or 1-tap Shizuku if running) first, then
- * auto-configure all declared permissions in 1 second once connected.
- */
+/** The helper can remain usable after the wireless transport is gone. */
 internal fun resolveWirelessAutoSetupStep(
     helperConnected: Boolean,
     allCoreReady: Boolean,
@@ -125,26 +119,27 @@ internal fun resolveWirelessAutoSetupStep(
     autoWatching: Boolean,
     wifiConnected: Boolean,
     devOptionsOn: Boolean,
-    adbWifiOn: Boolean,
-    canAutoEnableAdbWifi: Boolean = false,
+    adbWifiOn: Boolean?,
 ): WirelessAutoSetupStep = when {
     helperConnected && allCoreReady -> WirelessAutoSetupStep.ALL_READY
     helperConnected -> WirelessAutoSetupStep.AUTO_CONFIGURING
     shizukuRunning -> WirelessAutoSetupStep.SHIZUKU_FAST_TRACK
-    autoWatching && WirelessPairingGuide.canPair(sdkInt) -> {
-        if (!wifiConnected) WirelessAutoSetupStep.STEP_WIFI else WirelessAutoSetupStep.STEP_PAIR_CODE
+    autoWatching && WirelessPairingGuide.canPair(sdkInt) -> when {
+        !wifiConnected -> WirelessAutoSetupStep.STEP_WIFI
+        adbWifiOn == false -> WirelessAutoSetupStep.STEP_ENABLE_WIRELESS
+        else -> WirelessAutoSetupStep.STEP_PAIR_CODE
     }
     paired && !autoWatching && sdkInt >= Build.VERSION_CODES.R -> {
         when {
             !wifiConnected -> WirelessAutoSetupStep.STEP_WIFI
-            !adbWifiOn && !canAutoEnableAdbWifi -> WirelessAutoSetupStep.STEP_ENABLE_WIRELESS
+            adbWifiOn == false -> WirelessAutoSetupStep.STEP_ENABLE_WIRELESS
             else -> WirelessAutoSetupStep.RECONNECT_PAIRED
         }
     }
     !WirelessPairingGuide.canPair(sdkInt) -> WirelessAutoSetupStep.LEGACY_ANDROID
     !wifiConnected -> WirelessAutoSetupStep.STEP_WIFI
     !devOptionsOn -> WirelessAutoSetupStep.STEP_DEV_OPTIONS
-    !adbWifiOn -> WirelessAutoSetupStep.STEP_ENABLE_WIRELESS
+    adbWifiOn != true -> WirelessAutoSetupStep.STEP_ENABLE_WIRELESS
     else -> WirelessAutoSetupStep.STEP_PAIR_CODE
 }
 
@@ -154,8 +149,7 @@ private data class WizardEnvSnapshot(
     val batteryOk: Boolean = false,
     val overlayOk: Boolean = false,
     val devOptionsOn: Boolean = false,
-    val adbWifiOn: Boolean = false,
-    val canAutoEnableAdbWifi: Boolean = false,
+    val writeSecureSettingsOk: Boolean = false,
     val replyAccess: ReplyAccess? = null,
 )
 
@@ -201,7 +195,6 @@ internal fun SolFeaturePermissionsScreen(
     val mainReady = accessibility == AccessibilityHealth.READY
     val isCodexMobile = ai.sol.next.BuildConfig.SOL_CODEX_MOBILE
     val language = LocalSolLanguage.current.code
-    val romProfile = remember { SolRomAdapter.detect() }
 
     // Manual / advanced rows are collapsed by default in Codex Go so new users see ONE clear wizard.
     var showAdvancedManual by rememberSaveable { mutableStateOf(!isCodexMobile) }
@@ -268,10 +261,7 @@ internal fun SolFeaturePermissionsScreen(
                 batteryOk = SolPermissionBootstrap.hasBatteryOptimizationIgnored(app),
                 overlayOk = SolPermissionBootstrap.hasOverlayPermission(app),
                 devOptionsOn = SolRomAdapter.isDeveloperOptionsEnabled(app),
-                adbWifiOn = SolRomAdapter.isWirelessDebuggingEnabled(app),
-                canAutoEnableAdbWifi = ContextCompat.checkSelfPermission(
-                    app, Manifest.permission.WRITE_SECURE_SETTINGS,
-                ) == PackageManager.PERMISSION_GRANTED,
+                writeSecureSettingsOk = SolPermissionBootstrap.hasWriteSecureSettingsPermission(app),
                 replyAccess = runCatching { app.wirelessAdb.pairingReplyAccess() }.getOrNull(),
             )
         }
@@ -280,7 +270,10 @@ internal fun SolFeaturePermissionsScreen(
     val liveBatteryOk = env.batteryOk
     val liveOverlayOk = env.overlayOk
     val devOptionsOn = env.devOptionsOn
-    val adbWifiOn = env.adbWifiOn
+    val writeSecureSettingsOk = env.writeSecureSettingsOk
+    val adbWifiOn = wirelessState.wirelessEnabled
+    val localOnly = helperConnected && (!wirelessState.wifiConnected || adbWifiOn == false)
+    val offWifiOnline = helperConnected && !wirelessState.wifiConnected
     val allCoreReady = helperConnected && mainReady && liveNotifOk && liveBatteryOk
 
     // Lightweight foreground polling while setup is in progress so step checkmarks advance automatically
@@ -349,7 +342,6 @@ internal fun SolFeaturePermissionsScreen(
         wifiConnected = wirelessState.wifiConnected,
         devOptionsOn = devOptionsOn,
         adbWifiOn = adbWifiOn,
-        canAutoEnableAdbWifi = env.canAutoEnableAdbWifi,
     )
 
     Column(
@@ -408,18 +400,24 @@ internal fun SolFeaturePermissionsScreen(
                     modifier = Modifier.fillMaxWidth().testTag("solnext-auto-setup-card"),
                 ) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        // Value proposition subtitle at top so users understand WHY we do Wireless Debugging first
-                        if (wizardStep != WirelessAutoSetupStep.ALL_READY) {
+                        if (localOnly || (!helperConnected && !wirelessState.paired)) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = palette.blueContainer,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    text = solTr(
-                                        "只需配置 1 次无线调试，连上后自动替你配齐无障碍、通知、后台保活、悬浮窗等全部权限，不用手动一个个翻设置。",
-                                        "Configure Wireless Debugging once — once connected, Accessibility, notifications, battery whitelist, overlay & all permissions auto-configure in 1 second.",
-                                    ),
+                                    text = when {
+                                        offWifiOnline -> Message.LOCAL_ONLINE.text(language)
+                                        localOnly -> solTr(
+                                            "本机助手仍在运行（无线调试开关已关闭），虚拟屏与自动任务不受影响。",
+                                            "The local helper is still running while Wireless debugging is turned off; virtual screens remain active.",
+                                        )
+                                        else -> solTr(
+                                            "连接本机助手后，应用会检查无障碍、通知和后台运行权限。部分设置需要你在系统里确认。",
+                                            "After the helper connects, the app checks accessibility, notifications and background access. Android may ask you to confirm some settings.",
+                                        )
+                                    },
                                     color = palette.onBlueContainer,
                                     style = SolType.Caption.copy(lineHeight = 18.sp),
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -427,14 +425,11 @@ internal fun SolFeaturePermissionsScreen(
                             }
                         }
 
-                        // Visual 4-Step Pipeline Stepper (hidden only for Shizuku fast-track / Legacy Android)
-                        if (wizardStep != WirelessAutoSetupStep.SHIZUKU_FAST_TRACK &&
+                        if (!helperConnected && wizardStep != WirelessAutoSetupStep.SHIZUKU_FAST_TRACK &&
                             wizardStep != WirelessAutoSetupStep.LEGACY_ANDROID
                         ) {
-                            val step1Done = devOptionsOn || helperConnected || wirelessState.paired
-                            val step2Done = (step1Done && adbWifiOn) || helperConnected
-                            val step3Done = helperConnected
-                            val step4Done = allCoreReady
+                            val step1Done = devOptionsOn || wirelessState.paired
+                            val step2Done = wirelessState.wifiConnected && adbWifiOn == true
                             val activeIndex = when (wizardStep) {
                                 WirelessAutoSetupStep.STEP_WIFI, WirelessAutoSetupStep.STEP_DEV_OPTIONS -> 0
                                 WirelessAutoSetupStep.STEP_ENABLE_WIRELESS -> 1
@@ -447,8 +442,8 @@ internal fun SolFeaturePermissionsScreen(
                                 steps = listOf(
                                     WizardStepBadge(solTr("1.开发者", "1.Dev"), step1Done, activeIndex == 0),
                                     WizardStepBadge(solTr("2.无线调试", "2.Wireless"), step2Done, activeIndex == 1),
-                                    WizardStepBadge(solTr("3.配对连接", "3.Pair"), step3Done, activeIndex == 2),
-                                    WizardStepBadge(solTr("4.自动配权", "4.Auto-All"), step4Done, activeIndex == 3),
+                                    WizardStepBadge(solTr("3.连接助手", "3.Connect"), false, activeIndex == 2),
+                                    WizardStepBadge(solTr("4.检查权限", "4.Check"), false, activeIndex == 3),
                                 ),
                             )
                         }
@@ -457,23 +452,26 @@ internal fun SolFeaturePermissionsScreen(
                         Text(
                             text = when (wizardStep) {
                                 WirelessAutoSetupStep.ALL_READY ->
-                                    solTr("✓ 无线调试与全部权限已自动配齐", "✓ Wireless Debugging & all permissions ready")
+                                    solTr("本机助手在线，核心权限已就绪", "Local helper online · Core permissions ready")
                                 WirelessAutoSetupStep.AUTO_CONFIGURING ->
-                                    solTr("⚡ 无线调试已连上 · 正在自动配齐全部权限…", "⚡ Connected · Auto-configuring all permissions…")
+                                    solTr("本机助手在线，正在检查权限", "Local helper online · Checking permissions")
                                 WirelessAutoSetupStep.SHIZUKU_FAST_TRACK ->
                                     if (shizuku.permissionGranted) {
-                                        solTr("⚡ 检测到 Shizuku 已授权 · 点 1 下免配对全配齐", "⚡ Shizuku authorized · 1-tap full setup")
+                                        solTr("Shizuku 已授权，可直接启动本机助手", "Shizuku authorized · Start the local helper")
                                     } else {
-                                        solTr("⚡ 检测到 Shizuku 运行中 · 1 步免配对配齐全部权限", "⚡ Shizuku running · 1 tap to auto-configure all")
+                                        solTr("Shizuku 正在运行，可授权连接本机助手", "Shizuku running · Authorize the local helper")
                                     }
                                 WirelessAutoSetupStep.RECONNECT_PAIRED ->
-                                    solTr("本机已配对过 · 点一下重连并自动配齐全部权限", "Device already paired · 1-tap reconnect & auto-setup")
+                                    if (wirelessState.recovering) solTr("正在恢复本机助手连接", "Reconnecting to the local helper")
+                                    else solTr("配对已保留，可恢复本机助手", "Pairing saved · Reconnect the helper")
                                 WirelessAutoSetupStep.STEP_WIFI ->
-                                    solTr("先连接任意 Wi-Fi（配对无线调试需要）", "Connect to any Wi-Fi first")
+                                    solTr("请先连接可信 Wi-Fi", "Connect to trusted Wi-Fi")
                                 WirelessAutoSetupStep.STEP_DEV_OPTIONS ->
                                     solTr("第 1 步：开启「开发者选项」", "Step 1: Enable Developer options")
                                 WirelessAutoSetupStep.STEP_ENABLE_WIRELESS ->
-                                    if (wirelessState.paired) {
+                                    if (wirelessState.autoWatching) {
+                                        solTr("配对已暂停，请开启无线调试", "Pairing paused · Turn on Wireless debugging")
+                                    } else if (wirelessState.paired) {
                                         solTr("已配对过 · 重新打开「无线调试」开关即可", "Already paired · Turn Wireless debugging back on")
                                     } else {
                                         solTr("第 2 步：打开「无线调试」开关", "Step 2: Turn on Wireless debugging")
@@ -482,7 +480,7 @@ internal fun SolFeaturePermissionsScreen(
                                     if (wirelessState.autoWatching) {
                                         solTr("最后一步：请在顶部通知栏填入 6 位配对码", "Final step: Enter 6-digit code in notification")
                                     } else {
-                                        solTr("第 3 步（最后一步）：配对后自动配齐全部权限", "Step 3 (Final): Pair to auto-configure all")
+                                        solTr("第 3 步，配对并连接本机助手", "Step 3 · Pair and connect the local helper")
                                     }
                                 WirelessAutoSetupStep.LEGACY_ANDROID ->
                                     solTr("当前系统为 Android ${Build.VERSION.RELEASE}（需 Shizuku 或无障碍）", "Android ${Build.VERSION.RELEASE} setup")
@@ -494,12 +492,29 @@ internal fun SolFeaturePermissionsScreen(
                         // Step-specific crystal-clear instructions (ONLY for the active step!)
                         when (wizardStep) {
                             WirelessAutoSetupStep.STEP_WIFI -> {
+                                val wifiItems = if (wirelessState.autoWatching) {
+                                    listOf(Message.PAIR_NEEDS_WIFI.text(language))
+                                } else if (wirelessState.paired) {
+                                    buildList {
+                                        add(Message.WAIT_WIFI.text(language))
+                                        if (!wirelessState.usbDebuggingEnabled) {
+                                            add(
+                                                solTr(
+                                                    "提示：部分机型在关闭 Wi-Fi 时会随系统无线调试停止后台进程，在开发者选项中同时保持「USB 调试」开启可显著减少断开。",
+                                                    "Tip: Some ROMs stop the background helper when Wi-Fi disconnects unless USB debugging is also kept on in Developer options.",
+                                                ),
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    listOf(
+                                        solTr("点下方按钮连接可信的 Wi-Fi 网络或个人热点。", "Tap below to connect to trusted Wi-Fi or a personal hotspot."),
+                                        solTr("连上后直接返回 codex go，页面会自动跳到下一步。", "Return to codex go after connecting — this page advances automatically."),
+                                    )
+                                }
                                 WizardBulletList(
                                     palette = palette,
-                                    items = listOf(
-                                        solTr("点下方按钮连接任意 Wi-Fi（无需电脑；手机热点的另一台 Wi-Fi 也可以）。", "Tap below to connect to any Wi-Fi network (no PC needed)."),
-                                        solTr("连上后直接返回 codex go，页面会自动跳到下一步。", "Return to codex go after connecting — this page advances automatically."),
-                                    ),
+                                    items = wifiItems,
                                 )
                             }
                             WirelessAutoSetupStep.STEP_DEV_OPTIONS -> {
@@ -513,14 +528,19 @@ internal fun SolFeaturePermissionsScreen(
                                 )
                             }
                             WirelessAutoSetupStep.STEP_ENABLE_WIRELESS -> {
-                                val steps = buildList {
-                                    add(solTr("点下方按钮进入「开发者选项」，往下滑找到「无线调试」。", "Tap below to open Developer options and scroll to Wireless debugging."))
-                                    add(solTr("打开「无线调试」开关，在弹窗里勾选「始终允许在此网络上调试」并点允许。", "Turn on Wireless debugging, tick 'Always allow on this network', and tap Allow."))
-                                    if (romProfile.isHyperOs) {
-                                        add(solTr("小米/红米手机：建议顺手打开同一页里的「USB 调试（安全设置）」，配对后即可 1 秒自动授予全部权限。", "Xiaomi/HyperOS: Also enable 'USB debugging (Security settings)' on the same page for 1-second full auto-grant."))
-                                    }
-                                    add(solTr("开好后返回 codex go，页面会自动跳到最后一步。", "Return to codex go — the final step appears automatically."))
-                                }
+                                val steps = if (wirelessState.autoWatching) listOf(Message.PAIR_NEEDS_WIRELESS.text(language))
+                                else if (wirelessState.paired && writeSecureSettingsOk && wirelessState.wifiConnected) listOf(
+                                    solTr("已获得系统自愈权限：点下方按钮将直接开启「无线调试」并自动重连，无需进入系统设置。", "Auto-heal permission ready: tap below to turn Wireless debugging back on and reconnect directly."),
+                                )
+                                else if (wirelessState.paired) listOf(Message.WAIT_WIRELESS.text(language))
+                                else if (mainReady) listOf(
+                                    solTr("已开启无障碍：点下方按钮将自动打开「无线调试」并自动进入配对码识别，配对完成后自动返回 codex go。", "Accessibility ready: tap below to open Wireless debugging and auto-detect the 6-digit pairing code."),
+                                    solTr("若系统弹出「允许在此网络上进行无线调试」安全确认窗，轻点一次「允许」即可继续全自动完成。", "If Android shows the network security dialog, tap Allow once to continue automatically."),
+                                )
+                                else listOf(
+                                    solTr("点下方按钮，在系统设置中开启「无线调试」。", "Tap below to turn on Wireless debugging in Settings."),
+                                    solTr("仅在可信网络上允许调试，然后返回 codex go 继续配对。", "Allow debugging only on a trusted network, then return to codex go to pair."),
+                                )
                                 WizardBulletList(palette = palette, items = steps)
                             }
                             WirelessAutoSetupStep.STEP_PAIR_CODE -> {
@@ -579,9 +599,9 @@ internal fun SolFeaturePermissionsScreen(
                                                 solTr("点下方按钮进入「无线调试」（若弹出通知权限请点「允许」，用于顶部直接填码）。", "Tap below to open Wireless debugging (tap Allow if asked for Notifications)."),
                                                 solTr("点页面里的「使用配对码配对设备」，屏幕中间会弹出 6 位数字。", "Tap 'Pair device with pairing code' to show the 6-digit dialog."),
                                                 if (mainReady) {
-                                                    solTr("保持弹窗打开 2 秒，无障碍会自动读取配对；若未触发，直接从屏幕顶部下拉通知栏点「输入配对码」填 6 位数字发送！", "Stay on the dialog for 2s for auto-read, or pull down the top notification and tap Enter code!")
+                                                    solTr("已开启无障碍全自动配对：应用会自动点击「使用配对码配对设备」、识别 6 位码并自动返回（如弹出网络确认窗请轻点一次「允许」）。", "Auto-pairing with Accessibility active: codex go will open the pairing dialog, read the 6 digits, and return automatically.")
                                                 } else {
-                                                    solTr("保持 6 位数字弹窗不要关！直接从屏幕最顶部下拉通知栏 → 在 codex go 通知里点「输入配对码」填入 6 位数字发送。", "Keep the 6-digit dialog open! Pull down the notification shade -> tap 'Enter code' on the codex go notification and send the 6 digits.")
+                                                    solTr("保持 6 位数字弹窗不要关！可直接点配对悬浮窗输入/识别，或下拉通知栏点「输入配对码」发送 6 位数字（连上后将全自动配齐剩余所有权限）。", "Keep the 6-digit dialog open! Enter/detect it in the floating card or pull down the notification -> tap 'Enter code' (remaining permissions auto-configure on connect).")
                                                 },
                                             ),
                                         )
@@ -627,9 +647,9 @@ internal fun SolFeaturePermissionsScreen(
                             }
                             WirelessAutoSetupStep.RECONNECT_PAIRED -> {
                                 Text(
-                                    text = solTr(
-                                        "无需再输配对码！点击下方按钮 2 秒重连无线调试，连上后自动配齐无障碍、通知、电池白名单与全部权限。",
-                                        "No pairing code needed. Tap below to reconnect in 2 seconds and automatically configure all permissions.",
+                                    text = if (wirelessState.recovering) Message.CONNECTING.text(language) else solTr(
+                                        "应用会尝试使用已保存的配对。若一直未连接，请确认系统无线调试已开启，再点「恢复连接」。",
+                                        "The app will try the saved pairing. If the helper stays offline, check Wireless debugging and tap Reconnect.",
                                     ),
                                     color = palette.ink2,
                                     style = SolType.Body,
@@ -639,8 +659,8 @@ internal fun SolFeaturePermissionsScreen(
                                 Text(
                                     text = shizuku.statusMessage.ifBlank {
                                         solTr(
-                                            "无需无线调试配对码，也支持移动 5G 网络。点一下授权 Shizuku，立即自动配齐无障碍、通知、后台保活与虚拟屏引擎。",
-                                            "No pairing code required and works on mobile data. Tap once to authorize Shizuku and auto-configure all permissions.",
+                                            "已运行的 Shizuku 可以在没有 Wi-Fi 时连接本机助手，无需无线调试配对码。",
+                                            "A running Shizuku service can connect the helper without Wi-Fi or a wireless pairing code.",
                                         )
                                     },
                                     color = palette.ink2,
@@ -651,8 +671,8 @@ internal fun SolFeaturePermissionsScreen(
                                 Text(
                                     text = autoSetupHint.ifBlank { lastAutoSetupSummary }.ifBlank {
                                         solTr(
-                                            "正在通过无线调试自动开启无障碍、通知、电池白名单、悬浮窗并预热 Skydive 虚拟屏，请稍候…",
-                                            "Automatically granting Accessibility, notifications, battery whitelist, overlay & pre-warming Skydive virtual screen…",
+                                            "正在检查无障碍、通知和后台运行权限。可在下方查看进度。",
+                                            "Checking accessibility, notifications and background access. See progress below.",
                                         )
                                     },
                                     color = palette.ink2,
@@ -661,12 +681,10 @@ internal fun SolFeaturePermissionsScreen(
                             }
                             WirelessAutoSetupStep.ALL_READY -> {
                                 Text(
-                                    text = autoSetupHint.ifBlank { lastAutoSetupSummary }.ifBlank {
-                                        solTr(
-                                            "无障碍、通知、电池白名单、悬浮窗与 Skydive 虚拟屏引擎已全部自动配齐，直接开始使用即可！",
-                                            "Accessibility, notifications, battery whitelist, overlay & Skydive virtual screen are all automatically configured!",
-                                        )
-                                    },
+                                    text = solTr(
+                                        "无障碍、通知和后台运行权限已就绪，可使用独立虚拟屏。",
+                                        "Accessibility, notifications and background access are ready. You can use the virtual screen.",
+                                    ),
                                     color = palette.ink2,
                                     style = SolType.Body,
                                 )
@@ -702,8 +720,8 @@ internal fun SolFeaturePermissionsScreen(
                                     )
                                     Text(
                                         text = solTr(
-                                            "请去「开发者选项」打开「USB 调试（安全设置）」，返回后点一下下方按钮即可 1 秒自动配齐全部权限。",
-                                            "Open Developer options -> enable 'USB debugging (Security settings)', then return and tap below to finish in 1 second.",
+                                            "可在下方手动设置缺少的权限。部分机型还需在开发者选项中确认「USB 调试（安全设置）」。",
+                                            "Review missing permissions below. Some devices require the USB debugging (Security settings) switch in Developer options.",
                                         ),
                                         color = palette.ink2,
                                         style = SolType.Caption.copy(lineHeight = 18.sp),
@@ -771,14 +789,20 @@ internal fun SolFeaturePermissionsScreen(
                             }
                         }
 
-                        // Live real-time 5-pillar readiness chips (ticks green automatically as shell grants complete!)
+                        // The wireless setting and the local helper are independent.
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             listOf(
-                                solTr("无线调试引擎", "Wireless") to helperConnected,
+                                (if (offWifiOnline) solTr("本机助手（脱离 Wi-Fi 在线）", "Local helper (online off Wi-Fi)") else solTr("本机助手", "Local helper")) to helperConnected,
+                                solTr("Wi-Fi", "Wi-Fi") to wirelessState.wifiConnected,
+                                when (adbWifiOn) {
+                                    true -> solTr("无线调试已开启", "Wireless debugging on")
+                                    false -> solTr("无线调试已关闭", "Wireless debugging off")
+                                    null -> solTr("无线调试状态未知", "Wireless debugging unknown")
+                                } to (adbWifiOn == true),
                                 solTr("无障碍", "Accessibility") to mainReady,
                                 solTr("通知", "Notifications") to liveNotifOk,
                                 solTr("电池白名单", "Battery") to liveBatteryOk,
@@ -811,7 +835,28 @@ internal fun SolFeaturePermissionsScreen(
                                     }
                                     WirelessAutoSetupStep.STEP_WIFI -> SolRomAdapter.openWifiSettings(context)
                                     WirelessAutoSetupStep.STEP_DEV_OPTIONS -> SolRomAdapter.openAboutPhoneSettings(context)
-                                    WirelessAutoSetupStep.STEP_ENABLE_WIRELESS -> SolRomAdapter.openDeveloperOptions(context)
+                                    WirelessAutoSetupStep.STEP_ENABLE_WIRELESS -> {
+                                        if (writeSecureSettingsOk && wirelessState.wifiConnected) {
+                                            scope.launch {
+                                                val ok = app.wirelessAdb.enableWirelessAndReconnectByUserAction(
+                                                    autoConnect = wirelessState.paired,
+                                                )
+                                                if (!ok) {
+                                                    if (mainReady && !wirelessState.paired) {
+                                                        app.wirelessAdb.armMasterSwitchAutoToggleOnce()
+                                                        onPair()
+                                                    } else app.wirelessAdb.openWirelessDebuggingSettings(context)
+                                                } else if (!wirelessState.paired) {
+                                                    onPair()
+                                                }
+                                            }
+                                        } else if (mainReady && !wirelessState.paired) {
+                                            app.wirelessAdb.armMasterSwitchAutoToggleOnce()
+                                            onPair()
+                                        } else {
+                                            app.wirelessAdb.openWirelessDebuggingSettings(context)
+                                        }
+                                    }
                                     WirelessAutoSetupStep.STEP_PAIR_CODE -> {
                                         if (wirelessState.autoWatching) {
                                             app.wirelessAdb.openWirelessDebuggingSettings(context)
@@ -834,29 +879,34 @@ internal fun SolFeaturePermissionsScreen(
                         ) {
                             Text(
                                 text = when {
-                                    autoSetupBusy -> solTr("正在自动配齐全部权限…", "Auto-configuring all permissions…")
+                                    autoSetupBusy -> solTr("正在配置权限…", "Configuring permissions…")
                                     shizuku.busy -> solTr("正在通过 Shizuku 启动并配齐权限…", "Starting via Shizuku…")
+                                    wirelessState.recovering -> solTr("正在恢复连接…", "Reconnecting…")
                                     wirelessState.busy -> solTr("正在连接无线调试…", "Connecting Wireless Debugging…")
                                     wizardStep == WirelessAutoSetupStep.ALL_READY ->
-                                        solTr("✓ 已全部配齐 · 复检并同步", "✓ All ready · Re-verify & sync")
+                                        solTr("重新检查权限", "Check permissions again")
                                     wizardStep == WirelessAutoSetupStep.AUTO_CONFIGURING ->
                                         solTr("⚡ 立即自动配齐剩余权限", "⚡ Auto-configure remaining permissions")
                                     wizardStep == WirelessAutoSetupStep.SHIZUKU_FAST_TRACK && shizuku.permissionGranted ->
-                                        solTr("⚡ 通过 Shizuku 一键启动并配齐全部权限", "⚡ Start via Shizuku & auto-configure all")
+                                        solTr("通过 Shizuku 启动助手", "Start the helper via Shizuku")
                                     wizardStep == WirelessAutoSetupStep.SHIZUKU_FAST_TRACK ->
-                                        solTr("⚡ 授权 Shizuku 并自动配齐全部权限", "⚡ Authorize Shizuku & auto-configure all")
+                                        solTr("授权 Shizuku 并启动助手", "Authorize Shizuku and start the helper")
                                     wizardStep == WirelessAutoSetupStep.RECONNECT_PAIRED ->
-                                        solTr("⚡ 一键重连并自动配齐全部权限", "⚡ 1-tap reconnect & auto-configure all")
+                                        Message.RECONNECT.text(language)
                                     wizardStep == WirelessAutoSetupStep.STEP_WIFI ->
                                         solTr("去连接 Wi-Fi →", "Open Wi-Fi settings →")
                                     wizardStep == WirelessAutoSetupStep.STEP_DEV_OPTIONS ->
                                         solTr("① 去「关于手机」连点版本号 7 次 →", "1. Open About phone (tap Build 7x) →")
+                                    wizardStep == WirelessAutoSetupStep.STEP_ENABLE_WIRELESS && writeSecureSettingsOk && wirelessState.wifiConnected && wirelessState.paired ->
+                                        solTr("⚡ 一键开启无线调试并自动连接", "⚡ Turn on Wireless debugging & reconnect")
+                                    wizardStep == WirelessAutoSetupStep.STEP_ENABLE_WIRELESS && mainReady && !wirelessState.paired ->
+                                        solTr("② 一键全自动开启无线调试并配对 →", "2. Auto-enable Wireless debugging & pair →")
                                     wizardStep == WirelessAutoSetupStep.STEP_ENABLE_WIRELESS ->
                                         solTr("② 去打开「无线调试」开关 →", "2. Open Wireless debugging →")
                                     wizardStep == WirelessAutoSetupStep.STEP_PAIR_CODE && wirelessState.autoWatching ->
                                         solTr("再次打开「无线调试」弹窗 →", "Re-open Wireless debugging →")
                                     wizardStep == WirelessAutoSetupStep.STEP_PAIR_CODE ->
-                                        solTr("③ 去配对无线调试（配好自动配齐全部权限）→", "3. Pair Wireless Debugging (auto-setup all) →")
+                                        solTr("配对并连接本机助手", "Pair and connect the helper")
                                     shizuku.installed ->
                                         solTr("打开 Shizuku 一键启动", "Open Shizuku")
                                     else ->
@@ -866,25 +916,45 @@ internal fun SolFeaturePermissionsScreen(
                             )
                         }
 
+                        // Always-visible concise one-line reassurance that Wi-Fi can be turned off after pairing.
+                        Text(
+                            text = Message.OFF_WIFI_NOTE.text(language),
+                            color = palette.ink2,
+                            style = SolType.Caption.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                            modifier = Modifier.fillMaxWidth().testTag("wireless-off-wifi-note"),
+                        )
+
                         // Contextual secondary quick action row (rendered ONLY when non-empty; never shadows escape hatches!)
                         val showCancelAndSplit = wirelessState.autoWatching
                         val showRepair = !showCancelAndSplit && wizardStep == WirelessAutoSetupStep.RECONNECT_PAIRED
-                        val showPairedReconnectEscape = !showCancelAndSplit && !helperConnected &&
-                            wirelessState.paired && wizardStep == WirelessAutoSetupStep.STEP_ENABLE_WIRELESS
                         val showDirectPairEscape = !showCancelAndSplit && !helperConnected && !wirelessState.paired &&
                             (wizardStep == WirelessAutoSetupStep.STEP_DEV_OPTIONS || wizardStep == WirelessAutoSetupStep.STEP_ENABLE_WIRELESS)
+                        val showAutoA11yBoost = !showCancelAndSplit && !helperConnected && !mainReady &&
+                            (wizardStep == WirelessAutoSetupStep.STEP_PAIR_CODE || wizardStep == WirelessAutoSetupStep.STEP_ENABLE_WIRELESS)
+                        val showOverlayBoost = !showCancelAndSplit && !helperConnected && !liveOverlayOk &&
+                            wizardStep == WirelessAutoSetupStep.STEP_PAIR_CODE
                         val showShizukuShortcut = !showCancelAndSplit && !helperConnected && shizuku.installed && !shizuku.running
-                        if (showCancelAndSplit || showRepair || showPairedReconnectEscape || showDirectPairEscape || showShizukuShortcut) {
+                        if (showCancelAndSplit || showRepair || showDirectPairEscape || showAutoA11yBoost || showOverlayBoost || showShizukuShortcut) {
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
+                                if (showAutoA11yBoost) {
+                                    TextButton(onClick = { SolPermissionBootstrap.launchSpecialPermission(context, "a11y") }) {
+                                        Text(solTr("先开无障碍（后续免手输自动配对）→", "Enable Accessibility for auto-pairing →"), color = palette.blue)
+                                    }
+                                }
+                                if (showOverlayBoost) {
+                                    TextButton(onClick = { SolPermissionBootstrap.launchSpecialPermission(context, "overlay") }) {
+                                        Text(solTr("开启配对悬浮窗 →", "Enable pairing overlay →"), color = palette.blue)
+                                    }
+                                }
                                 if (showCancelAndSplit) {
                                     TextButton(onClick = { app.wirelessAdb.stopAutoPairingWatch() }) {
                                         Text(solTr("取消本次配对", "Cancel pairing"), color = palette.ink2)
                                     }
-                                    TextButton(onClick = {
+                                    if (wirelessState.pairingPrerequisite == null) TextButton(onClick = {
                                         showAdvancedManual = true
                                         openManualFormTrigger++
                                     }) {
@@ -898,14 +968,6 @@ internal fun SolFeaturePermissionsScreen(
                                         modifier = Modifier.testTag("wireless-repair"),
                                     ) {
                                         Text(solTr("授权失效？重新配对", "Pair again"), color = palette.blue)
-                                    }
-                                }
-                                if (showPairedReconnectEscape) {
-                                    TextButton(
-                                        enabled = !wirelessState.busy,
-                                        onClick = { scope.launch { app.wirelessAdb.connectAndLaunchHelper() } },
-                                    ) {
-                                        Text(solTr("已开好无线调试？一键重连", "Already on? Reconnect"), color = palette.blue)
                                     }
                                 }
                                 if (showDirectPairEscape) {
@@ -1133,6 +1195,7 @@ internal fun SolFeaturePermissionsScreen(
             }
             if (mode != MobileWirelessMode.USB_ONLY || helperConnected) {
                 val entry = WirelessPairingGuide.entry(helperConnected, wirelessState.busy, canPair && wirelessState.autoWatching, wirelessState.paired)
+                val pairingPrerequisite = wirelessState.pairingPrerequisite
                 val reconnecting = remember(app) { java.util.concurrent.atomic.AtomicBoolean(false) }
                 if (canPair && !helperConnected) {
                     Text(pairingPrivacy(language), color = palette.ink2, style = SolType.Body, modifier = Modifier.testTag("wireless-pairing-privacy"))
@@ -1141,8 +1204,11 @@ internal fun SolFeaturePermissionsScreen(
                     palette,
                     solTr("独立虚拟屏", "Virtual screen"),
                     when {
+                        offWifiOnline -> Message.LOCAL_ONLINE.text(language)
+                        localOnly -> solTr("后台助手仍在运行（无线调试开关已关闭），可继续使用独立虚拟屏。", "The local helper is still active even though Wireless debugging is off.")
                         helperConnected -> solTr("后台助手已连接，可在独立屏幕操作应用。", "The helper can operate apps on a separate display.")
-                        entry == Entry.RECONNECT -> Message.PAIRED_OFFLINE.text(language)
+                        entry == Entry.RECONNECT -> wirelessState.pairedStatus(false).text(language)
+                        pairingPrerequisite != null -> pairingPrerequisite.text(language)
                         entry == Entry.BUSY && wirelessState.paired && !wirelessState.autoWatching -> Message.CONNECTING.text(language)
                         wirelessState.busy || wirelessState.autoWatching || wirelessState.isError -> wirelessState.statusMessage
                         language == "zh-TW" -> "連接可信任的 Wi-Fi，在「開發人員選項」開啟「無線偵錯」，選擇使用配對碼配對裝置。"
@@ -1153,7 +1219,7 @@ internal fun SolFeaturePermissionsScreen(
                         Entry.CONNECTED -> connected
                         Entry.BUSY -> solTr("连接中", "Connecting")
                         Entry.WAITING -> solTr("取消", "Cancel")
-                        Entry.RECONNECT -> Message.RECONNECT.text(language)
+                        Entry.RECONNECT -> wirelessState.reconnectAction.text(language)
                         Entry.PAIR -> solTr("配对", "Pair")
                     },
                 ) {
@@ -1161,12 +1227,16 @@ internal fun SolFeaturePermissionsScreen(
                         Entry.CONNECTED -> app.wirelessAdb.openWirelessDebuggingSettings(context)
                         Entry.BUSY -> Unit
                         Entry.WAITING -> app.wirelessAdb.stopAutoPairingWatch()
-                        Entry.RECONNECT -> if (reconnecting.compareAndSet(false, true)) {
-                            scope.launch {
-                                try {
-                                    app.wirelessAdb.connectAndLaunchHelper()
-                                } finally {
-                                    reconnecting.set(false)
+                        Entry.RECONNECT -> when (wirelessState.reconnectAction) {
+                            Message.OPEN_WIFI -> SolRomAdapter.openWifiSettings(context)
+                            Message.OPEN_WIRELESS -> app.wirelessAdb.openWirelessDebuggingSettings(context)
+                            else -> if (reconnecting.compareAndSet(false, true)) {
+                                scope.launch {
+                                    try {
+                                        app.wirelessAdb.connectAndLaunchHelper()
+                                    } finally {
+                                        reconnecting.set(false)
+                                    }
                                 }
                             }
                         }
@@ -1205,7 +1275,7 @@ internal fun SolFeaturePermissionsScreen(
                     ),
                 ) {
                     Text(
-                        if (allCoreReady) solTr("✓ 全部权限已就绪 · 下一步配置模型 →", "✓ All permissions ready · Configure models →")
+                        if (allCoreReady) solTr("核心权限已就绪，下一步配置模型 →", "Core permissions ready · Configure models →")
                         else solTr("下一步，配置模型", "Next, configure models"),
                         modifier = Modifier.padding(vertical = 5.dp),
                     )
@@ -1417,7 +1487,7 @@ private fun WirelessManualEntry(app: SolNextApp, palette: OrbitPalette, state: S
         )
         if (canConnect) {
             TextButton(
-                enabled = !state.busy && !badConnect && !duplicate,
+                enabled = !state.busy && !badConnect && !duplicate && state.reconnectAction == Message.RECONNECT,
                 onClick = { scope.launch { app.wirelessAdb.connectAndLaunchHelper(manualConnectPort = connect) } },
             ) { Text(solTr("使用现有配对重试连接", "Retry saved connection")) }
             if (canPair && !showPairing) {

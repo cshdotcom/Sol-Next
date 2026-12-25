@@ -6,10 +6,73 @@ import ai.sol.next.superapp.SolCcSwitchStore.CcSwitchState
 import ai.sol.next.superapp.SolCcSwitchStore.ProviderProfile
 import org.junit.Assert.*
 import org.junit.Test
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
 
 class SolCcSwitchMobileTest {
     private val primary = ProviderProfile(id = "user", name = "Primary", kind = "custom",
         baseUrl = "https://first.test/v1", apiKey = "test-only", chatModel = "m1")
+
+    @Test fun probeOfOldProviderCannotPopulateNewAccountOrReplaceManualModel() {
+        val before = primary.copy(chatModel = "")
+        fun success(current: ProviderProfile) = SolCcSwitchStore.applyCatalogResult(
+            current, before, true, listOf("m1"), 17L, "balance")
+        assertNull(success(before.copy(baseUrl = "https://second.test/v1")))
+        assertNull(success(before.copy(apiKey = "another-fixture")))
+        assertNull(success(before.copy(protocol = "anthropic")))
+        val saved = success(before.copy(chatModel = "chosen", requestCount = 2))!!
+        assertEquals("chosen", saved.chatModel)
+        assertEquals(2L, saved.requestCount)
+        assertEquals(listOf("m1"), saved.cachedModels)
+        val failed = SolCcSwitchStore.applyCatalogResult(saved, saved, false, emptyList(), 8L, "")!!
+        assertEquals("degraded", failed.status)
+        assertNull(failed.lastTtftMs)
+        assertEquals("", failed.quotaLabel)
+        assertEquals("chosen", failed.chatModel)
+        assertEquals(listOf("m1"), failed.cachedModels)
+    }
+
+    @Test fun mediaSuggestionsDoNotClaimSlotsWhenConfiguringAPreset() {
+        val preset = SolCcSwitchStore.defaultProfiles().first { it.id == "preset_openai" }
+        val blank = SolCcSwitchStore.mobileTemplate(preset)
+        assertEquals("", blank.imageModel)
+        assertEquals("", blank.videoModel)
+        val edited = preset.copy(imageModel = "chosen")
+        assertEquals(edited, SolCcSwitchStore.mobileTemplate(edited))
+        val configured = preset.copy(apiKey = "fixture")
+        assertEquals(configured, SolCcSwitchStore.mobileTemplate(configured))
+    }
+
+    @Test fun oneTwoOneSurvivesPersistenceWithoutWritingSpecialists() {
+        fun restart(s: CcSwitchState): CcSwitchState = SolCcSwitchStore.autoBindSingleModelSlots(
+            Json.decodeFromString<CcSwitchState>(Json.encodeToString(s)))
+        val slots = listOf("agent","vision","voice","image","video")
+        val one = restart(CcSwitchState(profiles = SolCcSwitchStore.defaultProfiles() + primary,
+            activeChatProfileId = "", activeAgentProfileId = "", activeVisionProfileId = "",
+            activeVoiceProfileId = "", activeImageProfileId = "", activeVideoProfileId = ""))
+        val second = primary.copy(id = "second", chatModel = "m2")
+        val many = restart(one.copy(profiles = one.profiles + second))
+        assertEquals(one.copy(profiles = many.profiles), many)
+        for (slot in slots) assertNull(SolCcSwitchStore.resolveExplicitOrSingleAutoModule(many,slot))
+        assertNull(SolCcSwitchStore.conversationVoiceProfile(many))
+        val manual = restart(many.copy(activeVoiceProfileId = "second", activeChatProfileId = "second",
+            activeVisionProfileId = primary.id, profiles = many.profiles.map {
+                if (it.id == primary.id) it.copy(visionModel = "custom-vision") else it.copy(voiceModel = if (it.id == "second") "whisper-1" else it.voiceModel)
+            }))
+        assertEquals("whisper-1", SolCcSwitchStore.conversationVoiceProfile(manual)?.voiceModel)
+        val back = restart(SolCcSwitchStore.afterRemoval(manual, "second"))
+        assertEquals("",back.activeVoiceProfileId)
+        assertEquals(primary.id,back.activeChatProfileId)
+        assertEquals("custom-vision",SolCcSwitchStore.resolveExplicitOrSingleAutoModule(back,"vision")?.visionModel)
+        assertEquals("m1",SolCcSwitchStore.conversationVoiceProfile(back)?.voiceModel)
+        for (slot in slots + "chat") assertEquals(primary.id,SolCcSwitchStore.resolveExplicitOrSingleAutoModule(back,slot)?.id)
+        val again = restart(back.copy(profiles = back.profiles + second))
+        assertEquals(primary.id,again.activeVisionProfileId)
+        for (slot in slots - "vision") assertNull(SolCcSwitchStore.resolveExplicitOrSingleAutoModule(again,slot))
+        val remainingSecond = restart(SolCcSwitchStore.afterRemoval(many,primary.id))
+        assertEquals("m2",SolCcSwitchStore.conversationVoiceProfile(remainingSecond)?.voiceModel)
+        assertNull(SolCcSwitchStore.singleAutoUniversalProfile(SolCcSwitchStore.afterRemoval(remainingSecond, second.id)))
+    }
 
     @Test fun keepAnExistingKeyOnlyAtTheSameOrigin() {
         assertEquals("test-only", SolCcSwitchStore.updatedKey(primary, "https://first.test:443/v2", ""))

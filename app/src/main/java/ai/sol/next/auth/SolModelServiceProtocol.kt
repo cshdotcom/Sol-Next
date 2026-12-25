@@ -136,7 +136,8 @@ internal object SolModelServiceProtocol {
         }
     }
 
-    fun ticket(obj: JsonObject, nowMs: Long, current: () -> Boolean): ModelServiceTicket {
+    fun ticket(obj: JsonObject, nowMs: Long, clock: () -> Long = System::currentTimeMillis,
+               current: () -> Boolean): ModelServiceTicket {
         if (!current()) throw ModelServiceDenied()
         try {
             if (obj.text("model") != MODEL) throw ModelServiceOfferChanged()
@@ -146,7 +147,7 @@ internal object SolModelServiceProtocol {
             require(!raw.isString && positiveInteger.matches(raw.content))
             val expires = raw.content.toLong()
             require(nowMs > 0 && expires > nowMs && expires - nowMs <= TICKET_TTL_MS)
-            return ModelServiceTicket(secret, expires, current)
+            return ModelServiceTicket(secret, expires, current, clock)
         } catch (change: ModelServiceOfferChanged) {
             throw change
         } catch (_: Exception) {

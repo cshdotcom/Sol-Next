@@ -6,6 +6,7 @@ import java.io.DataInputStream
 import java.io.EOFException
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.Semaphore
 import okio.Buffer
 
 /** One request per socket. Never dispatch a valid JSON prefix of an incomplete HTTP body. */
@@ -17,7 +18,30 @@ internal object LoopbackHttp {
     class Request(val method: String, val path: String, val body: ByteArray)
     class Failure(val status: Int) : IOException("HTTP $status")
 
-    fun read(input: BufferedInputStream, authorize: (Map<String, String>) -> Boolean): Request? {
+    // Share across sessions. Charge in KiB before allocating. Small requests have
+    // their own allowance so large attachments cannot starve control traffic.
+    internal class BodyBudget(private val capacityKiB: Int) {
+        private val slots = Semaphore(capacityKiB)
+        inner class Lease : java.io.Closeable {
+            private var held = 0
+            fun reserve(bytes: Int) {
+                val needed = ((bytes - 64 * 1024).coerceAtLeast(0) + 1023) / 1024
+                if (needed <= held) return
+                if (!slots.tryAcquire(needed - held)) throw Failure(429)
+                held = needed
+            }
+            override fun close() {
+                slots.release(held)
+                held = 0
+            }
+        }
+    }
+    private val incoming = BodyBudget((Runtime.getRuntime().maxMemory() / (16 * 1024))
+        .coerceIn(16L * 1024, 64L * 1024).toInt())
+    fun lease() = incoming.Lease()
+
+    fun read(input: BufferedInputStream, lease: BodyBudget.Lease? = null,
+             authorize: (Map<String, String>) -> Boolean): Request? {
         val start = input.line(MAX_HEADERS, allowEmptySocket = true) ?: return null
         val parts = start.split(' ', limit = 3)
         if (parts.size != 3 || !isToken(parts[0]) || !parts[1].startsWith('/') ||
@@ -30,9 +54,13 @@ internal object LoopbackHttp {
             when {
                 transfer != null -> {
                     if (length != null || !transfer.equals("chunked", true) || parts[2] != "HTTP/1.1") throw Failure(400)
-                    input.chunks()
+                    input.chunks(lease)
                 }
-                length != null -> ByteArray(size(length, 10, MAX_BODY)).also { DataInputStream(input).readFully(it) }
+                length != null -> {
+                    val count = size(length, 10, MAX_BODY)
+                    lease?.reserve(count)
+                    ByteArray(count).also { DataInputStream(input).readFully(it) }
+                }
                 else -> ByteArray(0)
             }
         } catch (_: EOFException) {
@@ -88,7 +116,7 @@ internal object LoopbackHttp {
         return n
     }
 
-    private fun BufferedInputStream.chunks(): ByteArray {
+    private fun BufferedInputStream.chunks(lease: BodyBudget.Lease?): ByteArray {
         // Okio reads directly into pooled segments. No chunk-sized temporary arrays.
         val body = Buffer()
         while (true) {
@@ -98,6 +126,7 @@ internal object LoopbackHttp {
                 fields(MAX_HEADERS, trailers = true)
                 return body.readByteArray()
             }
+            lease?.reserve(body.size.toInt() + count)
             body.readFrom(this, count.toLong())
             if (read() != 13 || read() != 10) throw Failure(400)
         }

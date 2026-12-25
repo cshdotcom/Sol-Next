@@ -40,6 +40,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -99,6 +100,13 @@ internal fun computeOtaVisualStage(
     downloading && (progressPct >= 99 || statusText?.contains("校验") == true) -> OtaVisualStage.VERIFYING
     downloading -> OtaVisualStage.DOWNLOADING
     else -> OtaVisualStage.READY_TO_DOWNLOAD
+}
+
+internal fun otaSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> String.format(java.util.Locale.US, "%.2f GiB", bytes / 1073741824.0)
+    bytes >= 1024L * 1024 -> String.format(java.util.Locale.US, "%.2f MiB", bytes / 1048576.0)
+    bytes >= 1024L -> String.format(java.util.Locale.US, "%.1f KiB", bytes / 1024.0)
+    else -> "${bytes.coerceAtLeast(0)} B"
 }
 
 internal fun formatOtaEta(downloadedBytes: Long, totalBytes: Long, speedBytesPerSec: Long): String {
@@ -182,16 +190,23 @@ internal fun SolOtaUpdateSheet(
     onDismiss: () -> Unit,
     onStartOrInstall: () -> Unit,
     installing: Boolean = false,
+    onWaitForUnmetered: (() -> Unit)? = null,
+    onAllowMetered: (() -> Unit)? = null,
+    autoDownload: Boolean = false,
+    isSourceBuild: Boolean = false,
 ) {
     val info = otaState.info ?: return
     val i18n = ai.sol.next.i18n.LocalSolStrings.current
     val apkReady = !otaState.downloadedApkPath.isNullOrBlank()
     val mobile = BuildConfig.SOL_CODEX_MOBILE
-    val installFeedback = otaState.installMessage?.takeIf { mobile && it.isNotBlank() }
+    val plan = otaState.meteredPlan?.takeIf { mobile && !apkReady && !otaState.downloading }
+    val freeSpace = remember(otaState.freeSpaceBytes) { otaSize(otaState.freeSpaceBytes) }
+    val installFeedback = otaState.installMessage?.takeIf { (mobile || isSourceBuild) && it.isNotBlank() }
     val stage = remember(otaState.downloading, otaState.progressPct, apkReady, otaState.statusText) {
         computeOtaVisualStage(otaState.downloading, otaState.progressPct, apkReady, otaState.statusText)
     }
-    val totalBytes = if (otaState.totalBytes > 0L || otaState.patchStage != null) otaState.totalBytes else info.arm64SizeBytes
+    val totalBytes = plan?.bytes ?: if (otaState.totalBytes > 0L || otaState.patchStage != null)
+        otaState.totalBytes else info.arm64SizeBytes
     val sizeLabel = remember(totalBytes) { SolI18n.formatSizeMb(totalBytes) }
     val abiBadge = if (info.selectedAbi.equals("universal", ignoreCase = true)) {
         solTr("通用架构", "Universal ABI")
@@ -296,7 +311,12 @@ internal fun SolOtaUpdateSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        val versionTransitionText = if (mobile) {
+                        val versionTransitionText = if (isSourceBuild) {
+                            solTr(
+                                "源码编译版 → 官方正式版 Build ${info.latestVersionCode}",
+                                "Source build → Official Build ${info.latestVersionCode}",
+                            )
+                        } else if (mobile) {
                             "Build ${BuildConfig.VERSION_CODE} → ${info.latestVersionCode}"
                         } else if (
                             BuildConfig.VERSION_NAME == info.latestVersion &&
@@ -336,7 +356,33 @@ internal fun SolOtaUpdateSheet(
             // 2. Clean Minimal 4-Stage Visual Stepper
             OtaStageStepperRow(palette = palette, activeStage = stage)
 
-            if (mobile && !apkReady) {
+            if (plan != null && onWaitForUnmetered != null && onAllowMetered != null) {
+                Surface(shape = RoundedCornerShape(16.dp), color = palette.blueContainer,
+                    modifier = Modifier.fillMaxWidth().testTag("sol-ota-metered-choice")) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val kind = if (plan.patch) solTr("补丁", "Patch") else solTr("完整安装包", "Full APK")
+                        Text("$kind · ${otaSize(plan.bytes)}", color = palette.onBlueContainer, style = SolType.BodyStrong)
+                        Text(solTr("当前网络按流量计费。可用空间 $freeSpace。",
+                            "Data charges may apply. Free space $freeSpace."),
+                            color = palette.onBlueContainer, style = SolType.Body)
+                        Text(solTr("仅允许本次下载时，切换至更大的安装包会再次询问。",
+                            "One-time permission requires another confirmation for a larger download."),
+                            color = palette.onBlueContainer, style = SolType.Micro)
+                        TextButton(onClick = onWaitForUnmetered, enabled = !installing,
+                            modifier = Modifier.testTag("sol-ota-unmetered-once")) {
+                            Text(if (autoDownload) solTr("本次等非计费网络（如 Wi-Fi）", "Wait for unmetered Wi-Fi this time")
+                                else solTr("本次等 Wi-Fi 后手动下载", "Download manually on Wi-Fi"),
+                                color = palette.onBlueContainer)
+                        }
+                        TextButton(onClick = onAllowMetered, enabled = !installing,
+                            modifier = Modifier.testTag("sol-ota-metered-always")) {
+                            Text(if (autoDownload) solTr("立即更新，以后允许计费网络自动下载", "Update now and allow future metered downloads")
+                                else solTr("立即更新，以后不再询问流量", "Update now and remember my data preference"),
+                                color = palette.onBlueContainer)
+                        }
+                    }
+                }
+            } else if (mobile && !apkReady) {
                 Text(
                     solTr("优先下载补丁，可使用 Wi-Fi 或移动数据。系统要求时需确认安装。",
                         "Patches use Wi-Fi or mobile data. Charges may apply. Android may ask for confirmation."),
@@ -395,6 +441,14 @@ internal fun SolOtaUpdateSheet(
                                 color = palette.blue,
                             )
                         }
+                        if (mobile) {
+                            val received = otaSize(otaState.downloadedBytes)
+                            val target = if (totalBytes > 0L) " / ${otaSize(totalBytes)}" else ""
+                            Text(solTr("已传输 $received$target · 可用空间 $freeSpace",
+                                "Transferred $received$target · Free space $freeSpace"),
+                                style = SolType.Micro, color = palette.ink2,
+                                modifier = Modifier.testTag("sol-ota-bytes"))
+                        }
                         LinearProgressIndicator(
                             progress = { animatedProgress },
                             modifier = Modifier
@@ -412,7 +466,7 @@ internal fun SolOtaUpdateSheet(
                             val connectingFallback = solTr("正在建立高速镜像连接…", "Connecting to high-speed mirror…")
                             Text(
                                 text = buildString {
-                                    if (dlMb.isNotBlank() && sizeLabel.isNotBlank()) append("$dlMb / $sizeLabel")
+                                    if (!mobile && dlMb.isNotBlank() && sizeLabel.isNotBlank()) append("$dlMb / $sizeLabel")
                                     if (otaState.activeMirrorHost.isNotBlank()) {
                                         if (isNotEmpty()) append(" · ")
                                         append(otaState.activeMirrorHost)
@@ -448,6 +502,7 @@ internal fun SolOtaUpdateSheet(
                     installFeedback.contains("安装权限设置") -> solTr(
                         "无法打开安装权限。请在系统设置中允许 codex go 安装应用后重试。",
                         "Allow installs from codex go in system settings and retry.")
+                    installFeedback.contains("非官方签名") || installFeedback.contains("下载/codex-go") || installFeedback.contains("dl.solnext.app/fast") -> installFeedback
                     installFeedback.startsWith("未安装") -> solTr(
                         "尚未安装。再次点击安装后，请允许 codex go 安装应用。", "Not installed. Tap Install again and allow installs from codex go.")
                     else -> solTr("安装未完成。请检查系统安装权限和可用空间后重试。",
@@ -468,13 +523,20 @@ internal fun SolOtaUpdateSheet(
                     ) {
                         OrbitIcon(OrbitIconKind.CHECK, palette.green, 16.dp)
                         Text(
-                            text = if (mobile) solTr(
-                                "安装包和签名已验证。如系统提示，请确认安装。",
-                                "Package and signature verified. Confirm installation if Android asks.",
-                            ) else solTr(
-                                "安装包已通过 SHA-256 与官方证书一致性校验，点击下方按钮立即无损覆盖升级",
-                                "Package passed SHA-256 & official signature verification. Tap below to upgrade seamlessly.",
-                            ),
+                            text = when {
+                                isSourceBuild -> solTr(
+                                    "官方安装包已通过 SHA-256 与签名校验。若当前包名与官方正式版签名不同，请先备份数据并按导出提示切换安装。",
+                                    "Official package passed SHA-256 & signature verification. Back up local data if migrating from a differently signed source build.",
+                                )
+                                mobile -> solTr(
+                                    "安装包和签名已验证。如系统提示，请确认安装。",
+                                    "Package and signature verified. Confirm installation if Android asks.",
+                                )
+                                else -> solTr(
+                                    "安装包已通过 SHA-256 与官方证书一致性校验，点击下方按钮立即无损覆盖升级",
+                                    "Package passed SHA-256 & official signature verification. Tap below to upgrade seamlessly.",
+                                )
+                            },
                             style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp),
                             color = palette.green,
                         )
@@ -675,6 +737,7 @@ internal fun SolOtaUpdateSheet(
                             text = when {
                                 otaState.downloading -> solTr("高速下载中 ${otaState.progressPct}%", "Downloading ${otaState.progressPct}%")
                                 installing -> solTr("正在准备…", "Preparing…")
+                                plan != null -> solTr("仅本次下载并安装", "Update once")
                                 mobile && apkReady -> solTr("安装更新", "Install update")
                                 mobile && hasError -> solTr("重新下载", "Retry download")
                                 mobile -> solTr("下载并安装", "Download & install")

@@ -152,6 +152,54 @@ fn parse_shebang(script: &Path) -> Option<(String, Vec<String>)> {
     }
 }
 
+/// Optional packs register a two-line descriptor. Pass the installed script as an argument
+/// to a bundled interpreter without evaluating any part of the command in a shell.
+fn pack_plan(
+    name: &str,
+    args: &[String],
+    native_lib_dir: &Path,
+    prefix: &Path,
+    root: &Path,
+) -> Option<Result<DispatchPlan, String>> {
+    if !root.is_absolute()
+        || name.len() > 32
+        || !name.starts_with(|c: char| c.is_ascii_lowercase())
+        || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    let descriptor = prefix.join("libexec/pack-bins").join(name);
+    let metadata = descriptor.symlink_metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > 8192 {
+        return None;
+    }
+    let raw = std::fs::read_to_string(descriptor).ok()?;
+    let mut lines = raw.lines();
+    let runtime = lines.next()?;
+    let script = Path::new(lines.next()?);
+    if lines.next().is_some()
+        || !matches!(runtime, "bun" | "node" | "python3" | "bash")
+        || !script.is_absolute()
+    {
+        return None;
+    }
+    let script = script.canonicalize().ok()?;
+    let root = root.canonicalize().ok()?;
+    let mut parts = script.strip_prefix(&root).ok()?.iter();
+    let pack = parts.next()?;
+    if parts.next()? != "versions" {
+        return None;
+    }
+    let version = parts.next()?;
+    if !root.join(pack).join("versions").join(version).join(".ready").is_file() || !script.is_file() {
+        return None;
+    }
+    let mut forwarded = Vec::with_capacity(args.len() + 1);
+    forwarded.push(script.to_str()?.to_owned());
+    forwarded.extend_from_slice(args);
+    Some(build_plan(runtime, runtime, &forwarded, native_lib_dir, prefix))
+}
+
 fn build_plan(
     tool: &str,
     raw_argv0: &str,
@@ -309,6 +357,11 @@ fn build_plan(
             }
         }
         other if !other.is_empty() && other != "sol-exec" && other != "sol_t_exec" && other != "libsol_t_exec.so" => {
+            if let Some(root) = env::var_os("SOL_PACKS_ROOT")
+                && let Some(plan) = pack_plan(other, args, native_lib_dir, prefix, Path::new(&root))
+            {
+                return plan;
+            }
             // Any symlinked BusyBox applet (sh, awk, sed, tar, grep, ls, vi, nc, etc.) dispatches
             // to Termux's Android-native Bionic BusyBox 1.38.0 with isolated LD_LIBRARY_PATH.
             let bionic_lib = prefix.join("bionic-lib").display().to_string();
@@ -493,5 +546,43 @@ mod tests {
             }
             other => panic!("unexpected git plan: {other:?}"),
         }
+    }
+
+    #[test]
+    fn installed_pack_plan_forwards_arguments_without_running_scripts() {
+        let native = Path::new("/data/app/lib/arm64");
+        let tmp = env::temp_dir().join(format!("sol_pack_plan_{}", std::process::id()));
+        let bin = tmp.join("libexec/pack-bins");
+        let root = tmp.join("packs");
+        let version = root.join("reports/versions/1.0");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&version).unwrap();
+        let script = version.join("example report.mjs");
+        std::fs::write(&script, "").unwrap();
+        let descriptor = bin.join("report");
+        let descriptor_text = format!("bun\n{}\n", script.display());
+        std::fs::write(&descriptor, &descriptor_text).unwrap();
+        let args = vec!["--title".to_string(), "test file".to_string()];
+        let plan = || pack_plan("report", &args, native, &tmp, &root);
+        assert!(plan().is_none());
+        std::fs::write(version.join(".ready"), "ready").unwrap();
+        match plan().unwrap().unwrap() {
+            DispatchPlan::MuslLoader { target, args, .. } => {
+                assert_eq!(target, native.join("libsol_t_bun.so"));
+                assert_eq!(args[0], script.canonicalize().unwrap().to_str().unwrap());
+                assert_eq!(args[1..], ["--title", "test file"]);
+            }
+            other => panic!("unexpected plan {other:?}"),
+        }
+        for invalid in [
+            format!("/bin/sh\n{}\n", script.display()),
+            format!("{descriptor_text}unexpected\n"),
+            format!("bun\n{}\n", descriptor.display()),
+        ] {
+            std::fs::write(&descriptor, invalid).unwrap();
+            assert!(plan().is_none());
+        }
+        assert!(pack_plan("../report", &args, native, &tmp, &root).is_none());
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 }

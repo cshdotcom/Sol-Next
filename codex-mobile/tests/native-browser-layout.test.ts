@@ -127,3 +127,62 @@ test("closing the last tab while a resize is queued cancels scanning and detache
   expect(f.frames).toHaveLength(0);
   expect(f.queries()).toBe(scans);
 });
+
+test("opening the sidebar built-in browser dispatches native toggle-browser-panel with matching origin and source", () => {
+  const dispatched: any[] = [];
+  const win: any = {
+    addEventListener() {},
+    visualViewport: { addEventListener() {} },
+    dispatchEvent(evt: any) { dispatched.push(evt); return true; },
+  };
+  const doc = {
+    addEventListener() {},
+    hidden: false,
+    documentElement: { hasAttribute: () => false },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  class FakeMessageEvent {
+    type: string;
+    data: any;
+    origin: string;
+    source: any;
+    constructor(type: string, init: any) {
+      this.type = type;
+      this.data = init?.data;
+      this.origin = init?.origin ?? "";
+      this.source = init?.source ?? null;
+    }
+  }
+  runInNewContext(source, {
+    window: win, document: doc, URL, crypto,
+    location: { origin: "http://127.0.0.1:8214" },
+    MessageEvent: FakeMessageEvent,
+    innerWidth: 400, innerHeight: 800,
+    getComputedStyle: () => ({ visibility: "visible" }),
+    requestAnimationFrame: () => {},
+    MutationObserver: class { observe() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+  });
+  win.solnextBrowser.connect(() => {});
+  expect(win.solnextBrowser.open()).toBe(true);
+  expect(dispatched).toHaveLength(1);
+  expect(dispatched[0].origin).toBe("http://127.0.0.1:8214");
+  expect(dispatched[0].source).toBe(win);
+  expect(dispatched[0].data).toEqual({
+    type: "toggle-browser-panel",
+    open: true,
+    initiator: "side_panel_menu",
+    source: "manual",
+  });
+  expect(win.solnextBrowser.open("https://example.org/")).toBe(true);
+  expect(dispatched).toHaveLength(2);
+  expect(dispatched[1].origin).toBe("http://127.0.0.1:8214");
+  expect(dispatched[1].source).toBe(win);
+  expect(dispatched[1].data).toMatchObject({
+    type: "open-browser-tab",
+    initialUrl: "https://example.org/",
+    initiator: "side_panel_menu",
+    source: "manual",
+  });
+});

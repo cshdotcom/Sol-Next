@@ -6,6 +6,7 @@
  const publish=next=>{if(state!==next){state=next;changed=performance.now();}render();};
  function render(){
   clearTimeout(showTimer);
+  if(location.pathname==='/avatar-overlay')return;
   if(state==='open'){notice?.remove();notice=null;return;}
   if(!document.body||document.hidden)return;
   if(state!=='offline'&&performance.now()-changed<3500){showTimer=setTimeout(render,3500);return;}
@@ -43,7 +44,8 @@
   try {
     const key=sessionStorage.getItem("codex.mobile");
     if(!key)return;
-    socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/__backend/ipc`,["sol-ipc",key]);
+    const roleQuery = location.pathname === '/avatar-overlay' ? '?role=avatar-overlay' : '';
+    socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/__backend/ipc${roleQuery}`,["sol-ipc",key]);
   } catch { return; }
   performance.mark('openblue-ipc-start');
   const messages = [];

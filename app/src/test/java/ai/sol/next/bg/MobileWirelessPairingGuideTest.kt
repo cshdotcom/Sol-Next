@@ -52,6 +52,68 @@ class MobileWirelessPairingGuideTest {
         assertEquals(active.copy(helperOnline = false), active.withHelperStatus(false, 31) { it.english })
     }
 
+    @Test fun losingWifiPreservesTheLiveHelperAndPairingUntilBinderDeath() {
+        val initial = SolWirelessAdb.WirelessUiState(
+            paired = true, wirelessSupported = true, wirelessEnabled = true, discoveredConnectPort = 45678,
+        ).withHelperStatus(true, 36) { it.english }
+        val local = initial.withNetwork(wifi = false, enabled = false, online = true) { it.english }
+        assertTrue(local.helperOnline)
+        assertTrue(local.paired)
+        assertFalse(local.isError)
+        assertEquals(null, local.discoveredConnectPort)
+        assertEquals(Message.LOCAL_ONLINE.english, local.statusMessage)
+        assertFalse(local.canRecover(online = true, pairing = false))
+        val waiting = local.withHelperStatus(false, 36) { it.english }
+        assertTrue(waiting.paired)
+        assertFalse(waiting.helperOnline)
+        assertEquals(Message.WAIT_WIFI.english, waiting.statusMessage)
+        assertEquals(Message.OPEN_WIFI, waiting.reconnectAction)
+        assertFalse(waiting.canRecover(online = false, pairing = false))
+        val wifiOnly = waiting.withNetwork(wifi = true, enabled = false, online = false) { it.english }
+        assertEquals(Message.WAIT_WIRELESS.english, wifiOnly.statusMessage)
+        assertEquals(Message.OPEN_WIRELESS, wifiOnly.reconnectAction)
+        assertFalse(wifiOnly.canRecover(online = false, pairing = false))
+        val ready = wifiOnly.withNetwork(wifi = true, enabled = true, online = false) { it.english }
+        assertEquals(Message.RECONNECT, ready.reconnectAction)
+        assertTrue(ready.canRecover(online = false, pairing = false))
+        assertEquals(Message.DONE.english, ready.withHelperStatus(true, 36) { it.english }.statusMessage)
+    }
+
+    @Test fun hiddenSwitchDoesNotBlockSavedPairingOrOverrideAnActiveSetup() {
+        val initial = SolWirelessAdb.WirelessUiState(
+            paired = true, wirelessSupported = true, wirelessEnabled = null, statusMessage = "active",
+        )
+        assertTrue(initial.canRecover(online = false, pairing = false))
+        assertFalse(initial.canRecover(online = true, pairing = false))
+        assertFalse(initial.canRecover(online = false, pairing = true))
+        assertFalse(initial.copy(paired = false).canRecover(online = false, pairing = false))
+        assertFalse(initial.copy(wirelessSupported = false).canRecover(online = false, pairing = false))
+        for (active in listOf(initial.copy(busy = true), initial.copy(autoWatching = true))) {
+            assertFalse(active.canRecover(online = false, pairing = false))
+            val changed = active.withNetwork(wifi = false, enabled = false, online = false) { it.english }
+            assertEquals("active", changed.statusMessage)
+            assertFalse(changed.wifiConnected)
+        }
+    }
+
+    @Test fun pausingThePairingWatchDropsOldPortAndRequestsOnlyTheMissingSetting() {
+        val waiting = SolWirelessAdb.WirelessUiState(
+            autoWatching = true, wirelessSupported = true, wirelessEnabled = true, discoveredPairingPort = 41555,
+        )
+        val paused = waiting.withNetwork(false, false, false) { it.english }
+        assertTrue(paused.autoWatching)
+        assertEquals(null, paused.discoveredPairingPort)
+        assertEquals(Message.PAIR_NEEDS_WIFI, paused.pairingPrerequisite)
+        val wifi = paused.withNetwork(true, false, false) { it.english }
+        assertEquals(Message.PAIR_NEEDS_WIRELESS, wifi.pairingPrerequisite)
+        for (enabled in listOf(true, null)) {
+            val resumed = wifi.withNetwork(true, enabled, false) { it.english }
+            assertTrue(resumed.autoWatching)
+            assertEquals(null, resumed.discoveredPairingPort)
+            assertEquals(null, resumed.pairingPrerequisite)
+        }
+    }
+
     @Test fun savedPairingAlwaysOffersReconnectUnlessAConnectionOrPairingIsActive() {
         for (paired in listOf(false, true)) {
             assertEquals(Entry.CONNECTED, WirelessPairingGuide.entry(true, true, true, paired))

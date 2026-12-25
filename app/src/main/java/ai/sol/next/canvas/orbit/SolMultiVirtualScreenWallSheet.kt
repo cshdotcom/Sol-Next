@@ -21,6 +21,7 @@ import ai.sol.next.core.graph.SolMultiTaskSplitter
 import ai.sol.next.i18n.LocalSolLanguage
 import ai.sol.next.i18n.SolZeroBlindspotLocalizer
 import ai.sol.next.i18n.solTr
+import ai.sol.next.os.SolRomAdapter
 import ai.sol.next.ui.theme.SolType
 import ai.sol.next.ui.theme.keepsKeyboard
 import android.graphics.SurfaceTexture
@@ -199,7 +200,11 @@ internal fun SolMultiVirtualScreenWallSheet(
             val entry = WirelessPairingGuide.entry(app.bgHelper.connected.value, state.busy, state.autoWatching, state.paired)
             when (entry) {
                 Entry.CONNECTED, Entry.BUSY -> Unit
-                Entry.RECONNECT -> if (reconnecting.compareAndSet(false, true)) {
+                Entry.RECONNECT -> if (state.reconnectAction == Message.OPEN_WIFI) {
+                    SolRomAdapter.openWifiSettings(context)
+                } else if (state.reconnectAction == Message.OPEN_WIRELESS) {
+                    app.wirelessAdb.openWirelessDebuggingSettings(context)
+                } else if (reconnecting.compareAndSet(false, true)) {
                     onToast(Message.CONNECTING.text(latestLang.code))
                     scope.launch {
                         try {
@@ -715,7 +720,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                             else solTr("请通过 USB 启动助手", "Start the helper over USB")
                         } else if (wireless.paired && !wireless.autoWatching) {
                             if (wireless.busy) Message.CONNECTING.text(currentLang.code)
-                            else Message.PAIRED_OFFLINE.text(currentLang.code)
+                            else wireless.pairedStatus(false).text(currentLang.code)
                         } else {
                             solTr("虚拟屏已就绪 · 连接无线调试启用独立屏", "Virtual screen wall ready · Connect Wireless ADB")
                         },
@@ -738,7 +743,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 usbOnly -> Message.CONNECTION_OPTIONS.text(currentLang.code)
                                 wireless.busy -> solTr("连接中", "Connecting")
                                 wireless.autoWatching -> Message.CONNECTION_OPTIONS.text(currentLang.code)
-                                wireless.paired -> Message.RECONNECT.text(currentLang.code)
+                                wireless.paired -> wireless.reconnectAction.text(currentLang.code)
                                 else -> solTr("连接虚拟屏", "Connect")
                             },
                             style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),

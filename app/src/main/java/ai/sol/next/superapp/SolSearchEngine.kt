@@ -8,10 +8,12 @@ package ai.sol.next.superapp
 import ai.sol.next.core.net.SolSharedHttp
 import ai.sol.next.personal.SolLocalCipher
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -22,27 +24,40 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.File
+import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
- * Dual-mode Web Search Engine for Sol Next Android:
- * 1. **Built-in Ready-to-Use Search (`builtin`)**: Works immediately with ZERO API key using
- *    DuckDuckGo HTML/Lite + Wikipedia live fallback + clean HTML parsing.
- * 2. **User-Configurable Search APIs**: Tavily, Serper (Google), Brave Search, Exa, Bocha (博查),
- *    or any custom SearXNG / JSON search endpoint (keys hardware-encrypted at rest).
+ * Multi-mode Web Search & Clean-Markdown Fetch Engine for Sol Next Android:
+ * 1. **Cloud DeepSeek Search & Fetch Proxy (`builtin_instant` when signed in)**: Automatically uses
+ *    Sol's authenticated VPS proxy to DeepSeek Search (`/v1/tools/search`) and Fetch (`/v1/tools/fetch`)
+ *    without embedding any upstream API key in the client binary, falling back seamlessly to zero-key
+ *    local search when signed out or offline.
+ * 2. **User-Configurable BYOK Search APIs**: DeepSeek, Bocha (博查), Tavily, Serper (Google),
+ *    Brave Search, Exa, or any custom SearXNG endpoint (keys hardware-encrypted at rest).
  */
-class SolSearchEngine(context: Context) {
+class SolSearchEngine(
+    context: Context,
+    private val cloudBaseUrlProvider: () -> String = { "" },
+    private val cloudSessionTokenProvider: () -> String = { "" },
+) {
 
     @Serializable
     data class SearchProviderConfig(
         val id: String,
         val name: String,
-        val kind: String, // builtin | tavily | serper | brave | exa | bocha | searxng | custom
+        val kind: String, // builtin | deepseek | tavily | serper | brave | exa | bocha | searxng | custom
         val endpointUrl: String = "",
         val apiKey: String = "",
         val builtIn: Boolean = false,
@@ -73,6 +88,17 @@ class SolSearchEngine(context: Context) {
     )
 
     @Serializable
+    data class FetchResponse(
+        val ok: Boolean,
+        val url: String,
+        val title: String = "",
+        val content: String = "",
+        val providerName: String = "",
+        val elapsedMs: Long = 0L,
+        val error: String = "",
+    )
+
+    @Serializable
     data class PublicProviderView(
         val id: String,
         val name: String,
@@ -97,9 +123,22 @@ class SolSearchEngine(context: Context) {
     private val http by lazy {
         SolSharedHttp.baseClient.newBuilder()
             .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .callTimeout(18, TimeUnit.SECONDS)
             .build()
+    }
+    private val fetchHttp by lazy {
+        SolSharedHttp.baseClient.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(32, TimeUnit.SECONDS)
+            .callTimeout(36, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun isCloudSearchAvailable(): Boolean {
+        val base = runCatching { cloudBaseUrlProvider().trim() }.getOrDefault("")
+        val tok = runCatching { cloudSessionTokenProvider().trim() }.getOrDefault("")
+        return (base.startsWith("https://") || base.startsWith("http://")) && tok.isNotBlank()
     }
 
     private val _config = MutableStateFlow(loadConfig())
@@ -158,20 +197,56 @@ class SolSearchEngine(context: Context) {
             return@withContext SearchResponse(false, q, "", 0L, error = "搜索词不能为空")
         }
         val provider = activeProvider()
+        var effectiveProviderName = provider.name
         val res = runCatching {
             when (provider.kind) {
-                "tavily" -> if (provider.apiKey.isNotBlank()) searchTavily(q, provider, maxResults) else searchBuiltIn(q, maxResults)
-                "serper" -> if (provider.apiKey.isNotBlank()) searchSerper(q, provider, maxResults) else searchBuiltIn(q, maxResults)
-                "brave" -> if (provider.apiKey.isNotBlank()) searchBrave(q, provider, maxResults) else searchBuiltIn(q, maxResults)
-                "bocha" -> if (provider.apiKey.isNotBlank()) searchBocha(q, provider, maxResults) else searchBuiltIn(q, maxResults)
-                "exa" -> if (provider.apiKey.isNotBlank()) searchExa(q, provider, maxResults) else searchBuiltIn(q, maxResults)
-                "searxng" -> if (provider.endpointUrl.isNotBlank()) searchSearxng(q, provider, maxResults) else searchBuiltIn(q, maxResults)
-                else -> searchBuiltIn(q, maxResults)
+                "deepseek" -> if (provider.apiKey.isNotBlank()) {
+                    searchDeepSeek(
+                        query = q,
+                        endpoint = provider.endpointUrl.ifBlank { "https://api.deepseek.com/v1/tools/search" },
+                        bearerToken = provider.apiKey,
+                        limit = maxResults,
+                        sourceLabel = "DeepSeek",
+                    )
+                } else {
+                    searchCloudOrBuiltIn(q, maxResults).also { (name, _) -> effectiveProviderName = name }.second
+                }
+                "tavily" -> if (provider.apiKey.isNotBlank()) searchTavily(q, provider, maxResults) else {
+                    searchCloudOrBuiltIn(q, maxResults).also { (name, _) -> effectiveProviderName = name }.second
+                }
+                "serper" -> if (provider.apiKey.isNotBlank()) searchSerper(q, provider, maxResults) else {
+                    searchCloudOrBuiltIn(q, maxResults).also { (name, _) -> effectiveProviderName = name }.second
+                }
+                "brave" -> if (provider.apiKey.isNotBlank()) searchBrave(q, provider, maxResults) else {
+                    searchCloudOrBuiltIn(q, maxResults).also { (name, _) -> effectiveProviderName = name }.second
+                }
+                "bocha" -> if (provider.apiKey.isNotBlank()) searchBocha(q, provider, maxResults) else {
+                    searchCloudOrBuiltIn(q, maxResults).also { (name, _) -> effectiveProviderName = name }.second
+                }
+                "exa" -> if (provider.apiKey.isNotBlank()) searchExa(q, provider, maxResults) else {
+                    searchCloudOrBuiltIn(q, maxResults).also { (name, _) -> effectiveProviderName = name }.second
+                }
+                "searxng" -> if (provider.endpointUrl.isNotBlank()) searchSearxng(q, provider, maxResults) else {
+                    searchCloudOrBuiltIn(q, maxResults).also { (name, _) -> effectiveProviderName = name }.second
+                }
+                else -> {
+                    searchCloudOrBuiltIn(q, maxResults).also { (name, _) -> effectiveProviderName = name }.second
+                }
             }
         }.getOrElse { e ->
+            if (e is CancellationException) throw e
             // Automatic fallback to zero-key built-in search if external provider fails
-            val fallback = runCatching { searchBuiltIn(q, maxResults) }.getOrNull()
-            if (!fallback.isNullOrEmpty()) fallback else {
+            val fallback = try {
+                searchBuiltIn(q, maxResults)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            if (!fallback.isNullOrEmpty()) {
+                effectiveProviderName = "Sol Built-in (fallback)"
+                fallback
+            } else {
                 val ms = (System.nanoTime() - t0) / 1_000_000L
                 return@withContext SearchResponse(false, q, provider.name, ms, error = e.message ?: "搜索请求失败")
             }
@@ -180,11 +255,154 @@ class SolSearchEngine(context: Context) {
         SearchResponse(
             ok = res.isNotEmpty(),
             query = q,
-            providerName = provider.name,
+            providerName = effectiveProviderName,
             elapsedMs = ms,
             hits = res.take(maxResults),
             error = if (res.isEmpty()) "未检索到公开结果，可尝试更换关键词或切换搜索接口。" else "",
         )
+    }
+
+    private suspend fun executeCancellable(client: OkHttpClient, req: Request): Response =
+        suspendCancellableCoroutine { cont ->
+            val call = client.newCall(req)
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        if (cont.isActive) {
+                            cont.resume(response) { _, _, _ -> runCatching { response.close() } }
+                        } else {
+                            runCatching { response.close() }
+                        }
+                    }
+                },
+            )
+        }
+
+    /**
+     * Fetches clean Markdown page content via BYOK DeepSeek Fetch API or the authenticated
+     * Sol Cloud Fetch Proxy (`POST /v1/tools/fetch`). Returns `ok = false` if unavailable so
+     * callers can gracefully fall back to local SSRF-safe HTML excerpting.
+     */
+    suspend fun fetchMarkdown(url: String): FetchResponse = withContext(Dispatchers.IO) {
+        val t0 = System.nanoTime()
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) {
+            return@withContext FetchResponse(false, cleanUrl, error = "链接不能为空")
+        }
+        val provider = activeProvider()
+        val (endpoint, bearer, label) = when {
+            provider.kind == "deepseek" && provider.apiKey.isNotBlank() -> {
+                val base = provider.endpointUrl
+                    .trim()
+                    .removeSuffix("/v1/tools/search")
+                    .trimEnd('/')
+                    .ifBlank { "https://api.deepseek.com" }
+                Triple("$base/v1/tools/fetch", provider.apiKey, "DeepSeek Fetch")
+            }
+            isCloudSearchAvailable() -> {
+                val base = cloudBaseUrlProvider().trim().trimEnd('/')
+                Triple("$base/v1/tools/fetch", cloudSessionTokenProvider().trim(), "DeepSeek Fetch")
+            }
+            else -> {
+                return@withContext FetchResponse(false, cleanUrl, error = "云端网页读取未启用")
+            }
+        }
+        val body = buildJsonObject { put("url", cleanUrl) }.toString()
+        val req = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer $bearer")
+            .header("Accept", "application/json")
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        try {
+            executeCancellable(fetchHttp, req).use { resp ->
+                val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                if (!resp.isSuccessful) {
+                    return@withContext FetchResponse(false, cleanUrl, providerName = label, elapsedMs = ms, error = "Fetch HTTP ${resp.code}")
+                }
+                val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                val title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val content = (obj["content"] ?: obj["markdown"] ?: obj["text"])
+                    ?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                FetchResponse(
+                    ok = content.isNotBlank(),
+                    url = cleanUrl,
+                    title = title,
+                    content = content,
+                    providerName = label,
+                    elapsedMs = ms,
+                    error = if (content.isBlank()) "网页未返回有效正文" else "",
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+            FetchResponse(false, cleanUrl, providerName = label, elapsedMs = ms, error = e.message ?: "云端网页读取失败")
+        }
+    }
+
+    private suspend fun searchCloudOrBuiltIn(query: String, limit: Int): Pair<String, List<SearchHit>> {
+        if (isCloudSearchAvailable()) {
+            val base = cloudBaseUrlProvider().trim().trimEnd('/')
+            val token = cloudSessionTokenProvider().trim()
+            val cloudHits = try {
+                searchDeepSeek(
+                    query = query,
+                    endpoint = "$base/v1/tools/search",
+                    bearerToken = token,
+                    limit = limit,
+                    sourceLabel = "DeepSeek Search",
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            if (!cloudHits.isNullOrEmpty()) {
+                return "DeepSeek Search" to cloudHits
+            }
+        }
+        return "Sol Built-in" to searchBuiltIn(query, limit)
+    }
+
+    private suspend fun searchDeepSeek(
+        query: String,
+        endpoint: String,
+        bearerToken: String,
+        limit: Int,
+        sourceLabel: String,
+    ): List<SearchHit> {
+        val body = buildJsonObject {
+            put("query", query)
+            put("count", limit.coerceIn(1, 10))
+        }.toString()
+        val req = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer $bearerToken")
+            .header("Accept", "application/json")
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        return executeCancellable(http, req).use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("$sourceLabel HTTP ${resp.code}")
+            val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+            obj["results"]?.jsonArray?.mapNotNull { el ->
+                val o = el.jsonObject
+                val u = o["url"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val t = o["title"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val summary = o["summary"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val snippet = o["snippet"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val bestText = summary.ifBlank { snippet }.take(1_200)
+                if (u.startsWith("http://") || u.startsWith("https://")) {
+                    SearchHit(t.ifBlank { u }, u, bestText, sourceLabel)
+                } else null
+            }.orEmpty()
+        }
     }
 
     /** Zero-key built-in search: DuckDuckGo HTML + Wikipedia OpenSearch fallback. */
@@ -451,16 +669,29 @@ class SolSearchEngine(context: Context) {
     private fun loadConfig(): SearchConfigBlob = runCatching {
         if (!storeFile.exists()) return@runCatching SearchConfigBlob()
         val dec = cipher.decryptStringFromBase64(storeFile.readText())
-        if (dec.isBlank()) SearchConfigBlob() else json.decodeFromString<SearchConfigBlob>(dec)
+        if (dec.isBlank()) {
+            SearchConfigBlob()
+        } else {
+            val loaded = json.decodeFromString<SearchConfigBlob>(dec)
+            val existingIds = loaded.providers.mapTo(HashSet()) { it.id }
+            val missingDefaults = defaultProviders().filter { it.id !in existingIds }
+            if (missingDefaults.isEmpty()) loaded else loaded.copy(providers = loaded.providers + missingDefaults)
+        }
     }.getOrDefault(SearchConfigBlob())
 
     companion object {
         fun defaultProviders(): List<SearchProviderConfig> = listOf(
             SearchProviderConfig(
                 id = "builtin_instant",
-                name = "内置即时搜索（开箱即用）",
+                name = "内置云端搜索（DeepSeek 引擎 · 开箱即用）",
                 kind = "builtin",
                 builtIn = true,
+            ),
+            SearchProviderConfig(
+                id = "search_deepseek",
+                name = "DeepSeek 官方搜索 API",
+                kind = "deepseek",
+                endpointUrl = "https://api.deepseek.com/v1/tools/search",
             ),
             SearchProviderConfig(
                 id = "search_bocha",

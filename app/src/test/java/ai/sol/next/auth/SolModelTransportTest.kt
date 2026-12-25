@@ -86,8 +86,8 @@ class SolModelTransportTest {
         assertNotSame(check.dispatcher, control.dispatcher)
         assertEquals(96, stream.dispatcher.maxRequests)
         assertEquals(16, stream.dispatcher.maxRequestsPerHost)
-        assertEquals(120_000, stream.readTimeoutMillis)
-        assertEquals(300_000, stream.callTimeoutMillis)
+        assertEquals(240_000, stream.readTimeoutMillis)
+        assertEquals(1_800_000, stream.callTimeoutMillis)
         assertEquals(11_000, check.readTimeoutMillis)
         assertEquals(14_000, check.callTimeoutMillis)
         for (client in listOf(stream, check, control)) {
@@ -193,5 +193,24 @@ class SolModelTransportTest {
         assertNotSame(afterVpn, afterDns)
         transport.onNetworkChanged()
         assertNotSame(afterDns, transport.client(chat).connectionPool)
+    }
+
+    @Test fun lateOldNetworkCallbacksCannotReplaceTheNewPool() {
+        transport.available("wifi")
+        transport.capabilitiesChanged("wifi", false)
+        transport.linkChanged("wifi", "a")
+        val previous = transport.client(chat)
+        transport.disconnected("wifi")
+        val retired = transport.client(chat)
+        assertNotSame(previous.connectionPool, retired.connectionPool)
+        transport.available("cell")
+        transport.capabilitiesChanged("cell", true)
+        transport.linkChanged("cell", "b")
+        transport.capabilitiesChanged("wifi", false)
+        transport.linkChanged("wifi", "late")
+        transport.disconnected("wifi")
+        assertSame(retired, transport.client(chat))
+        transport.linkChanged("cell", "changed")
+        assertNotSame(retired, transport.client(chat))
     }
 }

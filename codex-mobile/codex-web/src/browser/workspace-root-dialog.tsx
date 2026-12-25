@@ -34,13 +34,17 @@ function errorMessage(error: unknown): string {
 function WorkspaceRootDialog({
   listDirectory,
   mode = "add",
+  initialDirectory = null,
+  revealedPath = null,
   onClose,
 }: WorkspaceRootDialogOptions & {
   onClose: (value: string | null) => void;
 }): React.ReactElement {
-  const [directoryPath, setDirectoryPath] = useState<string | null>(null);
-  const [userSelectedPath, setUserSelectedPath] = useState<string | null>(null);
+  const browsing = mode === "browse";
+  const [directoryPath, setDirectoryPath] = useState<string | null>(initialDirectory);
+  const [userSelectedPath, setUserSelectedPath] = useState<string | null>(revealedPath);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const selectedRef = useRef<HTMLButtonElement | null>(null);
 
   const directoryQuery = useQuery({
     placeholderData: keepPreviousData,
@@ -51,10 +55,17 @@ function WorkspaceRootDialog({
   const entries = useMemo(
     () =>
       directoryQuery.data?.entries.filter(
-        (entry) => entry.type === "directory",
+        (entry) => browsing || entry.type === "directory",
       ) ?? [],
-    [directoryQuery.data?.entries],
+    [directoryQuery.data?.entries, browsing],
   );
+  const selectedFile = browsing
+    ? entries.find(entry => entry.type === "file" && entry.path === userSelectedPath)
+    : null;
+  useEffect(() => {
+    if (browsing && revealedPath && revealedPath === userSelectedPath)
+      selectedRef.current?.scrollIntoView({ block: "center" });
+  }, [browsing, revealedPath, userSelectedPath, entries]);
   const parentPath = directoryQuery.data?.parentPath ?? null;
   const isBusy = directoryQuery.isFetching;
   const isLoading = directoryQuery.isPending && !directoryQuery.data;
@@ -63,7 +74,7 @@ function WorkspaceRootDialog({
     : null;
 
   function navigateTo(nextDirectoryPath: string): void {
-    setUserSelectedPath(nextDirectoryPath);
+    setUserSelectedPath(browsing ? null : nextDirectoryPath);
     setDirectoryPath(nextDirectoryPath);
   }
 
@@ -98,6 +109,7 @@ function WorkspaceRootDialog({
   }, [onClose]);
 
   const mobile = !!sessionStorage.getItem("codex.mobile");
+  const zh = mobile && /^zh(?:[-_]|$)/i.test(document.documentElement.lang || "zh");
   const roots = directoryQuery.data?.roots;
   const selectedPath = mobile
     ? directoryQuery.data?.directoryPath
@@ -105,6 +117,7 @@ function WorkspaceRootDialog({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
+    if (browsing) return;
     if (selectedPath && !isBusy && !queryError) {
       onClose(selectedPath);
     }
@@ -153,7 +166,7 @@ function WorkspaceRootDialog({
         data-state="open"
         ref={dialogRef}
         role="dialog"
-        style={{ pointerEvents: "auto", zIndex: 1 }}
+        style={{ pointerEvents: "auto", zIndex: 1, maxHeight: "92dvh", overflowY: "auto" }}
         tabIndex={-1}
       >
         <form
@@ -204,11 +217,13 @@ function WorkspaceRootDialog({
                     ].join(" ")}
                     id={TITLE_ID}
                   >
-                    {mobile ? (mode === "pick" ? "选择文件夹" : "添加项目") :
-                      (mode === "pick" ? "Select folder" : "Add remote project")}
+                    {browsing ? (zh ? "浏览文件" : "Browse files") :
+                      zh ? (mode === "pick" ? "选择文件夹" : "添加项目") :
+                      (mode === "pick" ? "Select folder" : mobile ? "Add project" : "Add remote project")}
                   </div>
                   <div className={["sr-only"].join(" ")} id={DESCRIPTION_ID}>
-                    {mobile ? "自由选择手机内外的任意文件夹作为工作目录。" : "Choose a folder on the Codex Web host for your project."}
+                    {browsing ? (zh ? "选择文件后可导出副本。" : "Select a file to export a copy.") :
+                      zh ? "选择有权访问的文件夹作为工作目录。" : "Choose an accessible folder for your project."}
                   </div>
                 </div>
               </div>
@@ -227,17 +242,19 @@ function WorkspaceRootDialog({
               {mobile && <>
                 <div className="flex flex-wrap items-center gap-2">
                   <button type="button" className="px-3 py-2 rounded-lg bg-token-input-background"
-                    disabled={isBusy} onClick={() => setDirectoryPath(null)}>手机工作区</button>
+                    disabled={isBusy} onClick={() => { setDirectoryPath(null); setUserSelectedPath(null); }}>
+                    {zh ? "手机工作区" : "Workspace"}</button>
                   <button type="button" className="px-3 py-2 rounded-lg bg-token-input-background disabled:opacity-40"
                     disabled={isBusy || !roots?.shared}
-                    onClick={() => { if (roots?.shared) navigateTo(roots.shared); }}>共享存储</button>
+                    onClick={() => { if (roots?.shared) navigateTo(roots.shared); }}>{zh ? "共享存储" : "Shared storage"}</button>
                   <button type="button" className="px-3 py-2 rounded-lg bg-token-input-background"
                     disabled={isBusy}
-                    onClick={() => navigateTo(roots?.device || "/")}>全手机 (/)</button>
+                    onClick={() => navigateTo(roots?.device || "/")}>{zh ? "设备根目录 (/)" : "Device root (/)"}</button>
                 </div>
                 {roots && !roots.shared &&
                   <div className="text-sm text-token-description-foreground" role="status">
-                    共享存储暂未授权，可在系统设置中开启「所有文件访问权限」后立即访问 /sdcard。
+                    {zh ? "共享存储暂不可用，请在系统设置中检查文件访问权限。" :
+                      "Shared storage is unavailable. Check file access in system settings."}
                   </div>}
               </>}
               <div className={["flex", "flex-col", "gap-0.5"].join(" ")}>
@@ -246,7 +263,8 @@ function WorkspaceRootDialog({
                     " ",
                   )}
                 >
-                  {mobile ? "点按文件夹进入，确认后使用当前目录" : "Select folder"}
+                  {browsing ? (zh ? "选择文件后可导出副本" : "Select a file to export a copy") :
+                    zh ? "点按文件夹进入，确认后使用当前目录" : "Select folder"}
                 </span>
                 <div
                   className={[
@@ -277,7 +295,7 @@ function WorkspaceRootDialog({
                       ].join(" ")}
                     >
                       <button
-                        aria-label={mobile ? "上一级目录" : "Enclosing folder"}
+                        aria-label={zh ? "上一级目录" : "Enclosing folder"}
                         className={[
                           "border-token-border",
                           "user-select-none",
@@ -318,7 +336,7 @@ function WorkspaceRootDialog({
                         <UpIcon />
                       </button>
                       <input
-                        aria-label={mobile ? "当前目录" : "Selected folder path"}
+                        aria-label={zh ? "当前目录" : "Selected folder path"}
                         className={[
                           "w-full",
                           "min-w-0",
@@ -370,7 +388,7 @@ function WorkspaceRootDialog({
                               "text-token-description-foreground",
                             ].join(" ")}
                           >
-                            {mobile ? "正在读取…" : "Loading..."}
+                            {zh ? "正在读取…" : "Loading..."}
                           </div>
                         ) : queryError ? (
                           <div
@@ -381,7 +399,8 @@ function WorkspaceRootDialog({
                               "text-token-text-error",
                             ].join(" ")}
                           >
-                            {mobile ? "此目录不可用，请返回手机工作区，或在系统设置中授权后重新连接。" : queryError}
+                            {zh ? "此目录不可用，请返回手机工作区，或检查系统文件访问权限。" :
+                              mobile ? "Folder unavailable. Return to the workspace or check storage permissions." : queryError}
                           </div>
                         ) : entries.length === 0 ? (
                           <div
@@ -392,11 +411,11 @@ function WorkspaceRootDialog({
                               "text-token-description-foreground",
                             ].join(" ")}
                           >
-                            {mobile ? "没有子文件夹" : "No folders"}
+                            {browsing ? (zh ? "文件夹为空" : "Empty folder") : zh ? "没有子文件夹" : "No folders"}
                           </div>
                         ) : (
                           entries.map((entry) => {
-                            const selected = entry.path === selectedPath;
+                            const selected = entry.path === (browsing ? userSelectedPath : selectedPath);
                             return (
                               <button
                                 className={[
@@ -418,10 +437,13 @@ function WorkspaceRootDialog({
                                   .filter(Boolean)
                                   .join(" ")}
                                 data-path={entry.path}
+                                ref={selected ? selectedRef : undefined}
+                                aria-pressed={browsing ? selected : undefined}
+                                style={selected && browsing ? { outline: "2px solid currentColor", outlineOffset: "-2px" } : undefined}
                                 key={entry.path}
                                 disabled={mobile && isBusy}
                                 onClick={() => {
-                                  if (mobile) navigateTo(entry.path);
+                                  if (mobile && entry.type === "directory") navigateTo(entry.path);
                                   else setUserSelectedPath(entry.path);
                                 }}
                                 onDoubleClick={() => {
@@ -430,7 +452,11 @@ function WorkspaceRootDialog({
                                 title={entry.path}
                                 type="button"
                               >
-                                <FolderIcon />
+                                {entry.type === "directory" ? <FolderIcon /> :
+                                  <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20"
+                                    fill="none" stroke="currentColor" className="icon-xs shrink-0">
+                                    <path d="M4 2h8l4 4v12H4zM11 2v5h5M7 10h6M7 13h5" />
+                                  </svg>}
                                 <span className={["truncate"].join(" ")}>
                                   {entry.name}
                                 </span>
@@ -490,7 +516,7 @@ function WorkspaceRootDialog({
                   onClick={() => onClose(null)}
                   type="button"
                 >
-                  {mobile ? "取消" : "Cancel"}
+                  {zh ? "取消" : "Cancel"}
                 </button>
                 <button
                   className={[
@@ -516,10 +542,14 @@ function WorkspaceRootDialog({
                     "text-base",
                     "leading-[18px]",
                   ].join(" ")}
-                  disabled={!selectedPath || isBusy || !!queryError}
-                  type="submit"
+                  disabled={!(browsing ? selectedFile : selectedPath) || isBusy || !!queryError}
+                  type={browsing ? "button" : "submit"}
+                  onClick={browsing ? event => {
+                    if (event.isTrusted && selectedFile && !isBusy && !queryError) onClose(selectedFile.path);
+                  } : undefined}
                 >
-                  {mobile ? (mode === "pick" ? "选择此目录" : "添加项目") :
+                  {browsing ? (zh ? "导出文件" : "Export file") :
+                    zh ? (mode === "pick" ? "选择此目录" : "添加项目") :
                     (mode === "pick" ? "Select folder" : "Add project")}
                 </button>
               </div>
@@ -528,7 +558,7 @@ function WorkspaceRootDialog({
         </form>
 
         <button
-          aria-label={mobile ? "关闭" : "Close"}
+          aria-label={zh ? "关闭" : "Close"}
           className={[
             "no-drag",
             "absolute",
@@ -585,7 +615,9 @@ function ensureHost(): HTMLElement {
 }
 
 type WorkspaceRootDialogOptions = {
-  mode?: "add" | "pick";
+  mode?: "add" | "pick" | "browse";
+  initialDirectory?: string | null;
+  revealedPath?: string | null;
   listDirectory: (
     directoryPath: string | null,
   ) => Promise<WorkspaceDirectoryEntries>;
@@ -594,7 +626,12 @@ type WorkspaceRootDialogOptions = {
 export async function openSelectWorkspaceRootDialog({
   listDirectory,
   mode,
+  initialDirectory,
+  revealedPath,
 }: WorkspaceRootDialogOptions): Promise<string | null> {
+  const host = ensureHost();
+  if (host.dataset.busy) return null;
+  host.dataset.busy = "true";
   const activeElement = document.activeElement;
 
   const queryClient = new QueryClient({
@@ -620,12 +657,14 @@ export async function openSelectWorkspaceRootDialog({
     };
   })();
 
-  const reactRoot = createRoot(ensureHost());
+  const reactRoot = createRoot(host);
   reactRoot.render(
     <QueryClientProvider client={queryClient}>
       <WorkspaceRootDialog
         listDirectory={listDirectory}
         mode={mode}
+        initialDirectory={initialDirectory}
+        revealedPath={revealedPath}
         onClose={resolveFn}
       />
     </QueryClientProvider>,
@@ -634,6 +673,8 @@ export async function openSelectWorkspaceRootDialog({
   const result = await promise;
 
   reactRoot.unmount();
+  delete host.dataset.busy;
+  queryClient.clear();
 
   if (activeElement instanceof HTMLElement) {
     activeElement.focus();

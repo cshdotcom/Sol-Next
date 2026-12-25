@@ -44,16 +44,16 @@ enum class SolAsrProvider(
 ) {
     SOL_FREE_CLOUD(
         id = "sol_free_cloud",
-        labelZh = "内置免费云端语音（推荐 · 免 API Key）",
-        subtitleZh = "开箱即用，免下载模型、免配置密钥，亚秒级中英多语识别，断网自动回退本地",
+        labelZh = "内置云端语音（推荐）",
+        subtitleZh = "开箱即用，亚秒级中英多语识别，断网自动回退本地",
         defaultEndpoint = SolFreeCloudVoiceClient.DEFAULT_ASR_URL,
         defaultModel = SolFreeCloudVoiceClient.DEFAULT_ASR_MODEL,
         requiresApiKey = false,
     ),
     SILICONFLOW_FREE(
         id = "siliconflow_free",
-        labelZh = "硅基流动免费语音（国内直连）",
-        subtitleZh = "官方免费语音识别额度，国内直连低延迟，自备硅基流动 API Key 即可使用",
+        labelZh = "硅基流动语音识别（国内直连）",
+        subtitleZh = "官方语音识别接口，国内直连低延迟，自备硅基流动 API Key 即可使用",
         defaultEndpoint = "https://api.siliconflow.cn/v1/audio/transcriptions",
         defaultModel = "FunAudioLLM/SenseVoiceSmall",
     ),

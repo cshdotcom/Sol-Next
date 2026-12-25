@@ -297,6 +297,8 @@ type IpcMainBridgeState = {
     args: unknown[],
     windowId: number,
   ) => void;
+  getAvatarOverlayWindow?: () => RendererWindow | null;
+  markAvatarOverlayReady?: (windowId: number) => void;
 };
 
 function printUsage(): void {
@@ -640,26 +642,48 @@ async function startIpcBridgeServer(options: ServerOptions): Promise<void> {
   };
 
   websocketServer.on("connection", (socket) => {
+    const isAvatarOverlaySocket =
+      (socket as unknown as { role?: string }).role === "avatar-overlay";
     let rendererWindow: RendererWindow | undefined;
     const messagePorts = new Map<string, SocketPortBinding>();
-    // Each tab is a real registered app view, with its own IPC client and ownership.
-    const rendererReady = rendererWindowFactory
-      .then(async (createWindow) => {
-        if (socket.readyState !== 1) return undefined;
-        const window = await createWindow();
-        if (socket.readyState !== 1) {
-          window.destroy();
-          return undefined;
+    // Each primary tab creates a registered app view; the official /avatar-overlay
+    // iframe binds directly to the main process's existing avatarOverlay BrowserWindow.
+    const rendererReady = (async () => {
+      if (isAvatarOverlaySocket) {
+        for (let attempt = 0; attempt < 60 && socket.readyState === 1; attempt++) {
+          const overlayWin = bridgeState.getAvatarOverlayWindow?.();
+          if (overlayWin) {
+            const existing = rendererSockets.get(overlayWin.webContents.id);
+            if (existing && existing.socket !== socket && existing.socket.readyState === 1) {
+              try {
+                existing.socket.close(1000, "Avatar overlay reassigned");
+              } catch {}
+            }
+            rendererWindow = overlayWin;
+            rendererSockets.set(overlayWin.webContents.id, { socket, messagePorts });
+            bridgeState.markAvatarOverlayReady?.(overlayWin.id);
+            return overlayWin;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50));
         }
-        rendererWindow = window;
-        rendererSockets.set(window.webContents.id, { socket, messagePorts });
-        return window;
-      })
-      .catch((error) => {
-        console.error("[ipc-bridge] failed to create renderer window", error);
-        socket.close(1011, "Renderer initialization failed");
+        if (socket.readyState === 1) socket.close(1000, "Avatar overlay closed");
         return undefined;
-      });
+      }
+      const createWindow = await rendererWindowFactory;
+      if (socket.readyState !== 1) return undefined;
+      const window = await createWindow();
+      if (socket.readyState !== 1) {
+        window.destroy();
+        return undefined;
+      }
+      rendererWindow = window;
+      rendererSockets.set(window.webContents.id, { socket, messagePorts });
+      return window;
+    })().catch((error) => {
+      console.error("[ipc-bridge] failed to create renderer window", error);
+      socket.close(1011, "Renderer initialization failed");
+      return undefined;
+    });
     const dispatchPostMessage = (
       channel: string,
       message: unknown,
@@ -686,9 +710,14 @@ async function startIpcBridgeServer(options: ServerOptions): Promise<void> {
       }
       messagePorts.clear();
       if (rendererWindow) {
-        deltaCoalescer?.dispose(rendererWindow.webContents.id);
-        rendererSockets.delete(rendererWindow.webContents.id);
-        rendererWindow.destroy();
+        const currentEntry = rendererSockets.get(rendererWindow.webContents.id);
+        if (!currentEntry || currentEntry.socket === socket) {
+          deltaCoalescer?.dispose(rendererWindow.webContents.id);
+          rendererSockets.delete(rendererWindow.webContents.id);
+        }
+        if (!isAvatarOverlaySocket) {
+          rendererWindow.destroy();
+        }
       }
     });
 

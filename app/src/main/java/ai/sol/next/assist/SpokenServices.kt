@@ -98,6 +98,7 @@ internal class SpokenRecognizer(private val app:SolNextApp) {
     fun resolveEnabledSystemService(): ComponentName? = runCatching {
         val pm = app.packageManager
         fun isServiceEnabled(cn: ComponentName): Boolean {
+            if (cn.packageName == app.packageName) return false
             val info = runCatching { pm.getServiceInfo(cn, 0) }.getOrNull() ?: return false
             val state = runCatching { pm.getComponentEnabledSetting(cn) }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
             val compEnabled = when (state) {
@@ -149,15 +150,8 @@ internal class SpokenRecognizer(private val app:SolNextApp) {
             val r=when {
                 offline && Build.VERSION.SDK_INT>=31 -> SpeechRecognizer.createOnDeviceSpeechRecognizer(app)
                 else -> {
-                    val explicit = resolveEnabledSystemService()
-                    val selected = runCatching {
-                        Settings.Secure.getString(app.contentResolver, "voice_recognition_service")
-                    }.getOrNull().orEmpty().trim()
-                    when {
-                        selected.isNotEmpty() -> SpeechRecognizer.createSpeechRecognizer(app)
-                        explicit != null -> SpeechRecognizer.createSpeechRecognizer(app, explicit)
-                        else -> return finish(null, SpeechRecognizer.ERROR_CLIENT)
-                    }
+                    val explicit = resolveEnabledSystemService() ?: return finish(null, SpeechRecognizer.ERROR_CLIENT)
+                    SpeechRecognizer.createSpeechRecognizer(app, explicit)
                 }
             }
             recognizer=r
@@ -190,7 +184,7 @@ internal class SpokenRecognizer(private val app:SolNextApp) {
     }
 }
 
-internal class SpokenReader(private val app:SolNextApp) {
+internal class SpokenReader(private val app:SolNextApp, private val offlineOnly: Boolean = false) {
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var tts: TextToSpeech? = null
     @Volatile private var ready = false
@@ -313,6 +307,7 @@ internal class SpokenReader(private val app:SolNextApp) {
         val ok = if (voice != null) {
             client.setVoice(voice) == TextToSpeech.SUCCESS
         } else {
+            if (offlineOnly) return
             val res = client.setLanguage(locale)
             res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
         }
@@ -325,6 +320,7 @@ internal class SpokenReader(private val app:SolNextApp) {
         activeCompleted = completed
         runCatching {
             selectVoiceIfNeeded(client, locale)
+            if (offlineOnly) check(configuredLangKey == locale.language + "_" + locale.country && client.voice?.isNetworkConnectionRequired == false)
             val chunks = SpokenText.chunks(text, TextToSpeech.getMaxSpeechInputLength().coerceAtMost(2800))
             if (chunks.isEmpty()) {
                 activeCompleted = null

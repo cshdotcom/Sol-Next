@@ -1,3 +1,91 @@
+## v0.3.8 (Build 1101) — 2026-12-25
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1101)
+
+- **非 Root 全自动无线调试配对与权限极简化**：非 Root 场景自动导航定位「无线调试」并点击「使用配对码配对设备」、自动识别 6 位配对码完成配对；弹出系统安全允许窗时自动避让悬浮窗，用户轻点一次「允许」即自动收尾；无线配对全流程不引导 Root。
+- **无线调试离线使用提示**：在权限设置页与聊天主页新增一行小字提示（「注意：无线调试配对后关闭 Wi-Fi 也可使用，无线调试一直保持连接状态。」）。
+- **扩展多种注册与登录方式**：新增自定义用户名 + 密码注册登录、一键免输入通行码极速账号（含一次性恢复通行码备份卡片与通行码登录）、邮箱验证码重置密码，并优化 GitHub Token 快捷创建入口。
+- **实时查价虚拟屏快切**：新增虚拟屏已装应用列表查询与缺省类目建议；面对机票/酒店/电商等动态查价网页限制时自动 1 次即切换虚拟屏原生 App，避免长时间反复抓取网页。
+- **增量更新通道**：支持 Build 1100 → 1101 仅 32.9 MiB 超小增量补丁（节省 94.2% 流量），同时覆盖 1099 / 1098 / 1097 / 1096 / 1094 / 1093 / 1086 / 1085 历史版本直升。
+
+- **Non-Root Auto Wireless Debugging Pairing**: Bounded Settings auto-navigation, automatic 6-digit pairing code recognition, overlay yield for system consent dialogs, and zero root guidance during wireless setup.
+- **Off-Wi-Fi Wireless Debugging Note**: Concise one-line note on Permissions Settings and Chat Home clarifying that Wireless Debugging remains active after turning Wi-Fi off once paired.
+- **Expanded Registration & Sign-In**: Custom username + password, one-tap passcode quick-start & recovery login, email OTP password reset, and quick GitHub token creation.
+- **Fast Virtual-Screen Native App Pivot**: Adds fast installed-app discovery and 1-strike pivot to native apps on virtual screens for dynamic travel/shopping pricing.
+- **Incremental Delta Updates**: Ships a 32.9 MiB Build 1100 → 1101 patch (saving 94.2%) alongside direct deltas from Builds 1099 through 1085.
+
+## v0.3.8 (Build 1100) — 2026-12-24
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1100)
+
+- **Root 助手 Pro 全面升级**：重构为「设备体检 / 永久 Root / 临时 Root / USB 直刷 & 救砖」四页专业全屏工作台；新增 **KernelSU Next** 支持、**GKI 2.0 KMI 策略引擎**、零刷写 `fastboot boot` **临时 Root** 与独立 PC 一键脚本包、USB-OTG `getvar all` 与实时二次校验 **A/B 槽位切换**、刷前防变砖核对清单以及 Root 后模块/完整性诊断。
+- **官方原生「显示智能伙伴」与「内置浏览器」**：完整启用官方 Codex `/avatar-overlay` 智能伙伴窗口、拖拽与点击透传交互；修复侧边栏「内置浏览器」直接保留并打开 Codex 原生内置浏览器面板。
+- **无线调试配对悬浮窗与自动保活**：配对期间在系统设置上方悬浮展示可拖动配对卡片，支持直接手动输入 6 位配对码与一键「自动识别配对码」；连接后自动完成应用权限配置与后台保活。
+- **虚拟屏编辑器焦点与超长文本粘贴修复**：重构多输入框目标焦点解析、中文段落首行缩进校验与跨进程租约分块粘贴，彻底解决长文写作应用正文焦点错位、长文无法粘贴与 WebView 超长富文本粘贴丢失问题。
+- **界面显示与语音交互打磨**：修复首页中文引导标题跨词换行异常、修复 Android 15 / OneUI 下「Codex CLI 终端」与「Root 助手」状态栏暗遮罩与底部裁切；优化悬浮窗麦克风采集与点击停止即识别，并完善热升级 WebView 缓存失效机制。
+- **过往版本与源码自编译版全链路升级**：提供 Build 1099 → 1100 超小增量补丁（仅 37.0 MiB，节省 93.4% 流量），并为源码自编译版提供自动检测、工作区安全归档与官方正式版迁移指引。
+
+- **Root Assistant Pro**: 4-tab full-screen workbench (Diagnostics / Permanent Root / Temporary Root / USB Fastboot & Unbrick) with KernelSU Next, GKI 2.0 KMI strategy advisor, zero-flash `fastboot boot` temporary-root PC script bundles, USB-OTG `getvar all` & live-verified A/B slot switching, and anti-brick pre-flight checklist.
+- **Official Codex AI Companion & Native Built-in Browser**: Enables Codex's genuine `/avatar-overlay` companion window with drag/pointer passthrough and restores the native built-in browser panel from the sidebar.
+- **Wireless Debugging Pairing Overlay & Auto Keep-Alive**: Draggable floating pairing card over System Settings supporting both direct 6-digit input and one-tap auto-recognition, plus automatic permission and app keep-alive setup.
+- **Virtual Screen Editor Focus & Large-Text Paste**: Rebuilt multi-editor targeting, CJK paragraph indentation readback, and cross-process leased chunked paste across WebView, floating dock, and virtual displays.
+- **UI & Voice Polish**: Fixed Chinese home headline wrapping, Android 15/OneUI full-screen inset clipping on CLI Terminal and Root Assistant, floating voice capture/stop recognition, and warm WebView cache revalidation across upgrades.
+- **Universal & Source-Build Upgrade Path**: Adds a 37.0 MiB Build 1099 → 1100 incremental delta (saving 93.4%) and safe workspace archival + official migration flow for source-compiled builds.
+
+## v0.3.8 (Build 1099) — 2026-12-24
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1099)
+
+- **内置官方 Codex CLI 升级至 `0.181.0-alpha.15`**（`6227901`，同步最新 `models.json` 与 `prompt.md`）。
+- 在普通对话中，点输入框旁的「Codex 实时语音」即可直接开口说话；首次使用按系统提示允许麦克风即可继续，再点一次结束对话。
+- 无线调试配对连接后，关闭 Wi-Fi 或切换至 4G/5G 期间本机助手持续保持在线，应用切回前台或重启后免 Wi-Fi 自动恢复连接。
+- 「系统工具」升级为真机实操级「Root 助手」：实时探测机型代号、Bootloader 状态、A/B 槽位、GKI 2.0 内核 KMI 与目标分区；支持应用内直装官方 Magisk / KernelSU / APatch、免电脑流式解析官方刷机包（`payload.bin` / Pixel 嵌套包 / 三星 `AP_*.tar.md5` LZ4）提取并校验 `init_boot.img` / `boot.img`、自动扫描修补镜像、USB-OTG 手机直刷 Fastboot（解锁 / 试启动 / 刷入 / 原厂救砖 / 重启）、导出含 SHA-256 校验的电脑一键刷机与救砖脚本，以及已 Root 权限验证与分区备份。
+- 「命令面板」升级为内置 Codex CLI 交互式终端命令行：打开即进入命令行，支持直接与 Codex CLI 多轮对话、执行 `!命令` 以及 `/sh` 切换原生 Bash PTY 终端。
+- 扩展工具包取消人工商店入口，登录进入应用后自动在后台按校验值静默下载与增量更新，开箱即用。
+- 全球社区全面升级为 1:1 GitHub Primer 风格（浅色/深色双主题）：全局导航与 `/` 搜索、仓库头与绿色 `Code` 菜单、文件树与语言构成条、GitHub Markdown、Issues / PR 列表与代码差异对比。
+
+- **Bundled official Codex CLI upgraded to `0.181.0-alpha.15`** (`6227901`, with synced `models.json` and `prompt.md`).
+- In a regular chat, tap **Talk with Codex** beside the composer to start speaking directly. Allow microphone access on first use and tap again to stop.
+- After wireless debugging connects, the local helper stays online across Wi-Fi disconnects and mobile data switches, and re-attaches automatically without Wi-Fi when returning to the app.
+- **Root assistant** provides an end-to-end rooting workbench: live hardware/Bootloader/A-B/GKI KMI detection, in-app official Magisk/KernelSU/APatch installation, on-device `init_boot.img`/`boot.img` extraction from `payload.bin`, Pixel factory zips, and Samsung `AP_*.tar.md5` (`.lz4`), patched image verification, phone-to-phone USB-OTG Fastboot flashing (unlock, temp-boot, flash, stock restore, reboot), verified PC flash & unbrick script bundles, and post-root verification/backup.
+- **Command panel** opens directly into an interactive **Codex CLI Terminal** supporting multi-turn Codex CLI conversation, inline `!shell` execution, and `/sh` full Bash PTY mode.
+- Extension packs no longer require a manual store menu; compatible packs download and stay updated automatically inside the app after sign-in.
+- **Global Community** now delivers a 1:1 GitHub Primer experience (Light/Dark themes) with global navigation, `/` search, repository header & green `Code` menu, file browser, language bar, GitHub Markdown, and Issue/PR timelines & unified diffs.
+
+## v0.3.8 (Build 1098) — 2026-12-24
+
+[Android ARM64 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1098)
+
+- 语音对话支持语音识别和回复朗读，沿用当前对话的文字模型。
+- 语音按钮会说明草稿、附件、任务模式或正在生成的回复对开启语音的影响。拒绝麦克风权限后可直接进入应用设置。
+- 关闭 Wi-Fi 或切到移动数据时保留正在运行的本机助手和虚拟屏。权限页分别显示网络、系统无线调试与助手状态。助手退出后，已配对的设备在 Wi-Fi 和无线调试恢复时自动重连。服务启动慢时会逐步延长检查间隔，断网时暂停。
+- 虚拟屏预览缺少首帧时自动重试。连续语音对话按当前会话逐轮朗读，回到输入框时不再沿用旧版界面脚本。
+- 悬浮窗支持拖动吸边、键盘避让和小屏布局。收起后保留浮标，点「隐藏」则关闭。看屏提问失败可编辑重试，说「停止共享」可直接结束共享。
+- 虚拟屏的返回和接管按钮固定在底栏。助手短暂失联时保留屏幕绑定并暂停输入，避免把操作发到别的屏幕。
+- 切换模型或网络后忽略过期的状态查询。社区改进发布校验、同标签草稿恢复、版本比较、协作回复与聊天室重连。
+
+The app transcribes speech into your current chat and reads replies aloud. A running local helper survives temporary network changes where Android permits. If the helper exits, reconnect Wi-Fi and enable Wireless debugging to resume with the saved pairing.
+
+## v0.3.8 (Build 1097) — 2026-12-24
+
+[Android ARM64 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1097) · [桌面布局与使用条件](docs/guides/desktop-on-android.zh-CN.md)
+
+- 仅有一个有效模型时，对话、智能体、视觉、语音、生图和视频自动共用它。手动指定的分工优先。增加第二个模型时，未指定的专项保持空白，删回一个后恢复共用。服务商仍需支持对应能力。
+- 修复长对话中只发“继续”也会超过大小限制的问题。发送前按实际字节数精简旧回执和截图，保留原会话、当前指令及成对的工具记录。
+- 长回复支持持续报告进度，区分网络、授权、限流和额度错误。连接中断后不会自动重发执行状态不明的操作。
+- 手机工作区每批最多 20 个文件，共 2 GiB。按分块确认写入进度，传输中短暂断线可继续。文件保存时核对字节数。
+- 全球社区新增文件预览、代码行链接、文件历史、版本比较、Star、Fork、议题、合并请求和全球聊天室。聊天室新消息提醒默认关闭，其他通知设置保持不变。
+- 实时语音与 Skydive 看屏分开。语音对话沿用当前会话，语音模型可单独选择。
+- 侧栏新增桌面布局和命令面板，可浏览项目、使用终端和 Git、审查改动。玩机助手提供图解与设置入口。
+- 扩展包空闲时按需更新。安装本版后，计费网络上达到 50 MiB 的更新默认先询问。
+- 修复语音回复错位、连续转交消息丢失、重复长按及输入栏反复重排。
+
+Long conversations now fit the outgoing request to the byte limit while preserving the original transcript. Active streams report progress. The client distinguishes authorization, billing and network failures without replaying ambiguous operations.
+
+Voice conversations now use the current chat and a separate voice model setting. Skydive handles screen sharing. The sidebar opens a desktop layout with a command palette, file tree, terminal, Git and change review. Illustrated tips explain the controls.
+
+Extension packs update when idle. Starting with this build, updates of 50 MiB or more on metered networks ask for confirmation by default. Fixes cover delayed voice replies, missed handoffs, repeated long presses and unnecessary changes to the input layout.
+
 ## v0.3.8 (Build 1094) — 2026-12-23
 
 [Android 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1094)
@@ -12,7 +100,7 @@
 
 [Android 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1093)
 
-- **实时看屏与实时语音全面跃升（免 ChatGPT 官方登录，全模型一致流畅）**：无需 ChatGPT 官方账号与订阅，内置免费体验额度与 DeepSeek / Claude / Gemini / Qwen / OpenAI API / 本地模型均可直享更高实时度的看屏操控与流畅语音体验（官方登录同样原生支持）；彻底解决偶发语音中断、声画/操作节奏错位及打开应用后右下角悬浮虚拟屏未能即时显示结果的问题。
+- **实时看屏与实时语音全面跃升（免 ChatGPT 官方登录，全模型一致流畅）**：看屏操控和语音对话支持自配模型。彻底解决偶发语音中断、声画/操作节奏错位及打开应用后右下角悬浮虚拟屏未能即时显示结果的问题。
 - **复杂场景更聪明、稳健安全**：全面提升真实应用里的开屏广告、遮罩弹窗、搜索交互、密集电商页与动态刷新列表的识别与决策成功率，减少无效重复操作，同时严守支付、密码与敏感系统授权确认护栏。
 - **实时语音 ↔ Codex 对话无缝联动**：支持语音直接说「交给 Codex …」或轻点语音悬浮条新增的「转对话」按钮，将实时屏幕信息与任务要求一键带入 Codex 主对话继续深度分析或编程。
 - **全模型继续提速、长时使用更凉爽（零妥协）**：进一步提升全系模型交互吞吐，显著降低长时间开启实时语音与后台虚拟屏的机身发热，同时 100% 保持满血精度、流畅预览与最高实时响应速度。
@@ -22,8 +110,8 @@
 
 [Android 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1086)
 
-- **免 ChatGPT 官方登录：全模型直享手机端 Skydive 级实时操控与实时语音**：无需 ChatGPT 官方账号与订阅，内置免费体验额度及 DeepSeek / Claude / Gemini / Qwen / OpenAI API / 本地模型均可直驱后台虚拟屏，享受实时看屏、实时语音指挥、随时打断改口与跨 App 自主操控（登录官方账号同样原生支持）；新增独立后台虚拟手机桌面与流畅预览、精准点击与克制顺滑滑动、弹窗与敏感操作安全护栏及点击停止瞬间中止。
-- **全模型响应与流式吞吐大幅提速**：深度优化全平台模型的首字响应与流式输出速度，多轮任务与实时交互更干脆跟手；开箱内置免费体验额度（不设并发限制）。
+- **免 ChatGPT 官方登录：全模型直享手机端 Skydive 级实时操控与实时语音**：可使用自配模型在后台虚拟屏看屏、语音指挥、打断任务和跨应用操作。新增独立后台虚拟手机桌面与流畅预览、精准点击与克制顺滑滑动、弹窗与敏感操作安全护栏及点击停止瞬间中止。
+- **全模型响应与流式吞吐大幅提速**：深度优化全平台模型的首字响应与流式输出速度，多轮任务与实时交互更干脆跟手。
 - **彻底解决 UI 卡顿，实时语音不拖慢手机**：全面消除滚动、输入与后台执行期间的卡顿掉帧，实时语音与虚拟屏运行轻盈省资源，不影响整机流畅度。
 - Release tag: `v0.3.8-build.1086` · `Sol-Next-v0.3.8-build.1086-arm64.apk` (`612,355,234` bytes, SHA-256 `dcc4efdf777103b2e90f9a1ab7c48890efbfd51687d4085b91e5bdd74ee5e3d0`) · 增量补丁 `40.8 MiB`（节省 93.0% 流量）
 

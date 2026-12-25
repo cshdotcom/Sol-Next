@@ -43,7 +43,7 @@ export const HARMONY_WORKSPACE_TOOLS: ToolDefinition[] = [
   },
   {
     name: 'web_fetch',
-    description: 'Fetch readable text from a public HTTPS URL using HTTP/2+HTTP/3 turbo transport.',
+    description: 'Fetch readable text from a public HTTPS URL using HTTPS.',
     parameters: {
       type: 'object',
       properties: {
@@ -58,7 +58,7 @@ export interface WorkspaceFsAdapter {
   list(relPath: string): Promise<string[]>;
   read(relPath: string): Promise<string>;
   write(relPath: string, content: string): Promise<number>;
-  fetchHttps(url: string): Promise<string>;
+  fetchHttps?(url: string): Promise<string>;
 }
 
 export function sanitizeWorkspaceRelativePath(raw: string): string | null {
@@ -106,6 +106,7 @@ export async function executeWorkspaceTool(
       return `已写入 ${safe}（${bytes} 字节）`;
     }
     case 'web_fetch': {
+      if (!fs.fetchHttps) return "当前设备未启用网页读取工具。";
       const rawUrl = String(args.url ?? '').trim();
       try {
         const u = new URL(rawUrl);

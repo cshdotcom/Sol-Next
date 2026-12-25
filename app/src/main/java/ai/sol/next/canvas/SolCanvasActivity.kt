@@ -240,7 +240,7 @@ class SolCanvasActivity : ComponentActivity() {
             mobileUiStores ?: MobileStartupRead {
                 ai.sol.next.ui.theme.SolOpticsThemeEngine.hydrateEyeCareWarmth(app)
                 // The constructor reads the saved update policy. It never launches an installer.
-                app.otaManager.mobileChannelAvailable
+                app.otaManager.updateUiEnabled
             }.also { mobileUiStores = it }
     }
 
@@ -709,7 +709,7 @@ class SolCanvasActivity : ComponentActivity() {
             },
         )
         if (mobile) mobileActivityStartup?.resume(lifecycleScope) {
-            if (app.otaManager.mobileChannelAvailable) app.otaManager.onHostActivityResumed(this)
+            if (app.otaManager.updateUiEnabled) app.otaManager.onHostActivityResumed(this)
         } else app.otaManager.onHostActivityResumed(this)
         if (!ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) ai.sol.next.voice.SolWakeWordService.sync(this, app.realtimeVoicePrefs.state.value.wakeWordEnabled)
         app.appScope.launch(Dispatchers.IO) {

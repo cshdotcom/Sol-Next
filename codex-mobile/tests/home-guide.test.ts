@@ -1,10 +1,13 @@
 // Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
 import { expect, test } from "bun:test";
-import { mobileHomeChildren, upgradeHomeHero } from "../renderer-patches.mjs";
+import { mobileChatHomeHeadline, mobileHomeChildren, upgradeHomeHero } from "../renderer-patches.mjs";
 
 // Execute the same standalone function that is embedded into the home renderer.
 const render = Function("return (" + mobileHomeChildren.toString() + ")")();
+const renderChatHeadline = Function("return (" + mobileChatHomeHeadline.toString() + ")")();
 const jsx = (type:string, props:unknown, key:string) => ({type,props,key});
+const jsxs = jsx;
+const cls = (...parts: any[]) => parts.filter(Boolean).join(" ");
 const logo = {}, heading = {};
 const copy = "自然语言对话，Codex 自主判断调用 CLI 或虚拟屏执行任务";
 const workMessage = { props: {id:"home.hero.workModeWhatShouldWeWorkOn"} };
@@ -49,4 +52,21 @@ test("migrate only the legacy injected hero, keeping unrelated strings and proje
     expect(upgradeHomeHero(result)).toBe(result);
     expect(() => upgradeHomeHero(old.replace("data-solnext-home-guide","data-other"))).toThrow();
   }
+});
+
+test("chat home headline renderer splits Chinese guide copy cleanly into two lines", () => {
+  const hidden = renderChatHeadline(jsx, copy, true);
+  expect(hidden.type).toBe("h1");
+  expect(hidden.props["data-solnext-home-guide"]).toBe("");
+  expect(hidden.props.className).toBe("invisible");
+  expect(hidden.props.children.map((x: any) => x.props.children)).toEqual([
+    "自然语言对话，", "Codex 自主判断调用 CLI 或虚拟屏执行任务",
+  ]);
+  const visible = renderChatHeadline(jsx, copy, false, null, cls, jsxs);
+  const guide = visible.props.children.props.children[1];
+  expect(guide.type).toBe("h1");
+  expect(guide.props["data-solnext-home-guide"]).toBe("");
+  // English or custom headline keeps stock heading-xl untouched
+  const english = renderChatHeadline(jsx, "What should we work on?", false, null, cls, jsxs);
+  expect(english.props.className).toContain("heading-xl");
 });

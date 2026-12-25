@@ -1328,10 +1328,13 @@ class SolSessionHub(private val app: SolNextApp) {
         }
     }
 
-    fun testVirtualDisplay(onResult: (String) -> Unit = {}) {
+    fun testVirtualDisplay(onResult: (String) -> Unit = {}) =
+        testVirtualDisplay(app.dualDriver.virtualPreviewSource.value, onResult)
+
+    internal fun testVirtualDisplay(expected: ai.sol.next.bg.SolDualDisplayDriver.PreviewSource?, onResult: (String) -> Unit) {
         app.appScope.launch(Dispatchers.IO) {
-            val result = app.dualDriver.testVirtualDisplay()
-            if (_virtualDisplayActive.value) {
+            val result = app.dualDriver.testVirtualDisplay(expected)
+            if (_virtualDisplayActive.value && (expected == null || app.dualDriver.virtualPreviewSource.value === expected)) {
                 _virtualPhonePipExpanded.value = true
             }
             withContext(Dispatchers.Main) { onResult(result) }

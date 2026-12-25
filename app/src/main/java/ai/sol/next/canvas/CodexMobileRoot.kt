@@ -2,6 +2,8 @@
 package ai.sol.next.canvas
 
 import ai.sol.next.SolNextApp
+import ai.sol.next.BuildConfig
+import ai.sol.next.skydive.CodexVoiceHandoffs
 import ai.sol.next.i18n.solTr
 import ai.sol.next.auth.SolAccountAuthManager
 import ai.sol.next.auth.SolModelServiceClient
@@ -22,6 +24,8 @@ import ai.sol.next.os.SolPermissionBootstrap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -251,6 +255,8 @@ internal fun CodexMobileRoot(
     val permissions = permissionPage != null
     val native = nativePanel || nativeDialog
     val covered = mobileWebCovered(nativePanel, nativeDialog, permissions)
+    var systemTools by rememberSaveable { mutableStateOf(false) }
+    var commandTerminal by rememberSaveable { mutableStateOf(false) }
     var community by remember { mutableStateOf(false) }
     var dotOpen by remember { mutableStateOf(false) }
     var alertsFirst by remember { mutableStateOf(false) }
@@ -296,9 +302,14 @@ internal fun CodexMobileRoot(
     val dock=remember(app,owner){MobileTaskWindow(app)}
     LaunchedEffect(dock){dock.watch()}
     val fromWindow by dock.returning.collectAsState()
-    var floatingTarget by remember { mutableStateOf<DockScreen?>(null) }
+    var floatingTarget by remember(dock) { mutableStateOf<DockScreen?>(null) }
+    var pendingMicDock by remember(dock) { mutableStateOf<MobileTaskWindow?>(null) }
     val requestMic=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){ granted->
-        if(granted) dock.show() else Toast.makeText(context,"请在权限与设备中允许麦克风，文字输入仍可用",Toast.LENGTH_SHORT).show()
+        val requested = pendingMicDock
+        pendingMicDock = null
+        if (requested === dock && dock.ownsSession()) {
+            if(granted) dock.show() else Toast.makeText(context,"请在权限与设备中允许麦克风，文字输入仍可用",Toast.LENGTH_SHORT).show()
+        }
     }
     val officialSkydiveActive by remember {
         officialSkydiveActiveChanges(ai.sol.next.skydive.SolOfficialSkydiveService.state)
@@ -314,8 +325,21 @@ internal fun CodexMobileRoot(
     }.collectAsState(initial = ai.sol.next.skydive.SolUniversalSkydiveService.state.value.activeSlotId)
     val activeSkydiveSlotId = officialSkydiveSlotId ?: universalSkydiveSlotId
     val skydiveRevealEvent by app.vscreenPool.skydiveRevealEvent.collectAsState()
-    val skydiveCodexHandoff by ai.sol.next.skydive.SolUniversalSkydiveService.codexHandoffEvent.collectAsState()
-    var lastCodexHandoffSeq by rememberSaveable { mutableLongStateOf(0L) }
+    val quotes by CodexVoiceHandoffs.pending.collectAsState()
+    var desktopLayout by remember(owner) { mutableStateOf(false) }
+    var chatPath by remember(owner) { mutableStateOf("") }
+    var share by remember(owner, sharedText, sharedFiles?.id, taskRequested) { mutableStateOf<CodexVoiceHandoffs.Item?>(null) }
+    val syncedToChatHint = solTr("已同步到 Codex 对话框", "Synced to Codex chat")
+    val transferFull = solTr("待同步内容已满，请先返回原会话", "Return to the original chat to finish inserting drafts.")
+    fun quote(text: String) {
+        if (!CodexVoiceHandoffs.enqueue(owner, text)) Toast.makeText(app, transferFull, Toast.LENGTH_SHORT).show()
+    }
+    DisposableEffect(owner) {
+        onDispose {
+            val now = app.auth.account.value?.let { it.uid + "@" + it.loggedInAtMs }
+            if (now != owner) CodexVoiceHandoffs.setPath(null, "")
+        }
+    }
     val voiceActive = officialSkydiveActive || universalSkydiveActive
     val connectWirelessVoiceHint = solTr(
         "请先连接无线调试，即可在独立虚拟屏开启 Skydive 实时语音",
@@ -382,7 +406,7 @@ internal fun CodexMobileRoot(
     var targetToken by remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
     var request by remember { mutableStateOf<CodexScreenRequest?>(null) }
-    if (app.otaManager.mobileChannelAvailable) {
+    if (app.otaManager.updateUiEnabled) {
         val updatingBlocked = mobileServiceState.busy || running || request != null || screens.any { it.busy }
         DisposableEffect(web, updatingBlocked) {
             val ref = web?.let { java.lang.ref.WeakReference(it) }
@@ -400,12 +424,92 @@ internal fun CodexMobileRoot(
     val palette = rememberOrbitPalette(webDark)
     val bg = if(webDark) Color(0xff141414) else Color.White
     val fg = if(webDark) Color.White else Color(0xff191919)
-    val visible = !native && !permissions && !community && !dotOpen && officialDot==null
+    val visible = !native && !permissions && !community && !dotOpen && officialDot==null && !systemTools && !commandTerminal
     val lifecycle=LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val account by app.auth.account.collectAsState()
+    val voiceScope = rememberCoroutineScope()
+    val english = solTr("zh", "en") == "en"
+    val notices = remember(owner, channel, english) { MobileDesktopNotices(app, english) }
+    DisposableEffect(notices) { onDispose { notices.clear() } }
+    var requestedDisplay by remember(owner, channel) { mutableStateOf(false) }
+    val allowDisplay by app.settings.keepScreenOnDuringTask.collectAsState()
+    val displayActive = requestedDisplay && allowDisplay && visible && interactive && failure == null &&
+        lifecycle.value == Lifecycle.State.RESUMED && channel?.acknowledged == true &&
+        owner != null && owner == account?.let { it.uid + "@" + it.loggedInAtMs }
+    DisposableEffect(web, displayActive) {
+        val view = web
+        if (displayActive) view?.keepScreenOn = true
+        onDispose { if (displayActive) view?.keepScreenOn = false }
+    }
+    LaunchedEffect(lifecycle.value, notices) {
+        if (lifecycle.value == Lifecycle.State.RESUMED) notices.clear()
+    }
+    val allowSpeech = visible && !tasks && !voiceActive && failure == null && request == null &&
+        !applyRoute && scheduleConsent == null && owner != null && account != null &&
+        interactive && channel?.acknowledged == true && lifecycle.value == Lifecycle.State.RESUMED
+    val canSpeak by rememberUpdatedState(allowSpeech)
+    var retryVoicePath by remember(owner, channel, epoch, connected, english) { mutableStateOf("") }
+    val speech = remember(owner, channel, epoch, connected, english) {
+        val client = channel
+        CodexConversationVoice(app, voiceScope, valid = {
+            canSpeak && client != null && client === channel && client.acknowledged &&
+                lifecycle.value == Lifecycle.State.RESUMED &&
+                app.auth.account.value?.let { it.uid + "@" + it.loggedInAtMs } == owner
+        }, post = { client?.post(it) }, english = english, offerRetry = { retryVoicePath = it })
+    }
+    DisposableEffect(speech) { onDispose { speech.stop() } }
+    var desktopVoiceRequest by remember(speech) { mutableStateOf(false) }
+    var voicePermission by remember(speech) { mutableStateOf("") }
+    var voiceReady by remember(speech) { mutableStateOf("") }
+    val deniedMic = solTr("语音对话需要麦克风权限，可在系统设置中允许后重试", "Allow microphone access in system settings, then try again.")
+    val voiceWrongChat = solTr("对话已切换，请在当前对话重新点语音", "The chat changed. Tap voice in the current chat.")
+    val voiceUnavailable = solTr("对话尚未就绪，请回到当前对话后再试", "Chat isn't ready. Return to your conversation and try again.")
+    var micDenied by remember(speech) { mutableStateOf(false) }
+    fun closeComposerForSpeech() {
+        web?.let { SolImeFocusHelper.cancelPendingIme(it) }
+        keyboard?.hide()
+        web?.clearFocus()
+    }
+    fun acceptsComposerInput() = visible && !speech.active &&
+        voicePermission.isEmpty() && voiceReady.isEmpty() && retryVoicePath.isEmpty() && !micDenied
+    val requestChatMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) voiceReady = voicePermission
+        else { desktopVoiceRequest = false; micDenied = true }
+        voicePermission = ""
+    }
+    LaunchedEffect(speech, allowSpeech, voiceReady, chatPath, lifecycle.value) {
+        if (!allowSpeech) speech.stop()
+        if (!allowSpeech || retryVoicePath != chatPath) retryVoicePath = ""
+        if (voiceReady.isNotEmpty() && lifecycle.value == Lifecycle.State.RESUMED) {
+            if (allowSpeech && chatPath == voiceReady) {
+                closeComposerForSpeech()
+                if (desktopVoiceRequest) speech.startDesktop(chatPath) else speech.start(chatPath)
+            } else Toast.makeText(app, voiceUnavailable, Toast.LENGTH_SHORT).show()
+            desktopVoiceRequest = false
+            voiceReady = ""
+        }
+    }
+    val communityLink = (if (BuildConfig.DEBUG) "http://127.0.0.1:41740/" else "https://dl.solnext.app/community/") +
+        (if (english) "?lang=en" else "?lang=zh")
+    val browserMissing = solTr("无法打开浏览器，请检查系统设置", "No browser available.")
+    fun openCommunity() {
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(communityLink))
+            .addCategory(Intent.CATEGORY_BROWSABLE)) }
+            .onFailure { Toast.makeText(context, browserMissing, Toast.LENGTH_SHORT).show() }
+    }
     var explainOverlay by remember { mutableStateOf(false) }
+    val overlayHint = solTr(
+        "系统设置或授权页可能暂时隐藏悬浮窗。若未显示，请在虚拟屏中退出该页面。",
+        "Android may hide overlays while Settings or a permission page is open. Leave that page on the virtual screen to restore the overlay.",
+    )
     val openFloating = rememberFloatingWindowRequest(app) {
-        if (visible && request == null && scheduleConsent == null) dock.show()
+        if (visible && request == null && scheduleConsent == null && dock.ownsSession()) {
+            dock.show()
+            if (app.vscreenPool.snapshot.value.slots.any { it.displayId > 0 &&
+                    (it.isSecureProtected || it.appPkg == "com.android.settings" || it.appPkg.endsWith(".permissioncontroller")) }) {
+                Toast.makeText(app, overlayHint, Toast.LENGTH_LONG).show()
+            }
+        }
     }
     LaunchedEffect(alertRequest, native, permissions, community, request, lifecycle.value, account) {
         val incoming=alertRequest ?: return@LaunchedEffect
@@ -459,6 +563,7 @@ internal fun CodexMobileRoot(
     val documentTabs = tabs
     DisposableEffect(documentTabs) { onDispose { documentTabs.dispose() } }
     fun replaceDocument() {
+        desktopLayout = false
         // The new port may start sending before Compose runs its next frame.
         tabs.dispose()
         tabs = MobileTabs()
@@ -503,6 +608,7 @@ internal fun CodexMobileRoot(
     fun update() {
         channel?.post(JSONObject().put("type","state").put("task",tasks).put("running",running)
             .put("preview",!tasks && screens.isNotEmpty()).put("modelOffer",modelOffer)
+            .put("chatVoice",speech.active && speech.phase != CodexConversationVoice.Phase.DESKTOP).put("chatPhase",speech.phase.name)
             .put("replyAnimation",replyAnimation).put("voiceActive",voiceActive)
             .put("systemDark",dark).put("action",action).put("target",targetToken).put("model",endpoint?.model.orEmpty()).put("expanded",expanded))
     }
@@ -517,9 +623,28 @@ internal fun CodexMobileRoot(
         channel?.post(JSONObject().put("type","resolved").put("id",id).put("accepted",accepted))
         if(accepted)blur()
     }
+    fun setChatPath(event: JSONObject) {
+        chatPath = mobileChatPath(event.optString("path"))
+        CodexVoiceHandoffs.setPath(owner, chatPath)
+        speech.navigated(chatPath)
+    }
     fun handle(event:JSONObject) {
         when(event.optString("type")) {
+            "desktop-layout" -> desktopLayout = event.optBoolean("wide")
+            "desktop-display" -> requestedDisplay = event.opt("enabled") == true
+            "desktop-notice" -> {
+                val id = event.optString("id")
+                if (event.opt("enabled") != true) notices.dismiss(id)
+                else {
+                    val live = owner != null && owner == app.auth.account.value?.let { it.uid + "@" + it.loggedInAtMs }
+                    val shown = live && lifecycle.value != Lifecycle.State.RESUMED &&
+                        channel?.acknowledged == true && notices.show(id)
+                    channel?.post(JSONObject().put("type", "desktop-notice-result").put("id", id).put("shown", shown))
+                }
+            }
             "ready" -> {
+                desktopLayout = event.optBoolean("wide")
+                setChatPath(event)
                 connected++
                 update()
                 if(draft.text.isNotEmpty()){
@@ -528,6 +653,43 @@ internal fun CodexMobileRoot(
                     channel?.post(JSONObject().put("type","restore").put("path",draft.path).put("draft",draft.text))
                 }
             }
+            "chat-path" -> setChatPath(event)
+            "quote-ack" -> {
+                val id = event.optString("id")
+                val path = mobileChatPath(event.optString("path"))
+                val pending = share
+                if (pending != null && pending.owner == owner && pending.id == id && pending.path == path) {
+                    if (sharedText != null) onTextConsumed()
+                    if (sharedFiles != null) onFilesConsumed(sharedFiles.id)
+                    if (taskRequested) onTaskConsumed()
+                    share = null
+                } else if (CodexVoiceHandoffs.acknowledge(owner, id, path)) {
+                    Toast.makeText(context, syncedToChatHint, Toast.LENGTH_SHORT).show()
+                }
+            }
+            "chat-voice-toggle" -> {
+                when {
+                    speech.active && speech.phase != CodexConversationVoice.Phase.DESKTOP -> speech.stop()
+                    chatPath.isBlank() || chatPath != event.optString("path") ->
+                        Toast.makeText(app, voiceWrongChat, Toast.LENGTH_SHORT).show()
+                    !canSpeak || event.optBoolean("blocked") ->
+                        Toast.makeText(app, voiceUnavailable, Toast.LENGTH_SHORT).show()
+                    else -> {
+                        if (speech.phase == CodexConversationVoice.Phase.DESKTOP) speech.stop()
+                        closeComposerForSpeech()
+                        desktopVoiceRequest = false
+                        if (SolPermissionBootstrap.hasMicrophonePermission(app)) {
+                            voiceReady = chatPath
+                        } else {
+                            voicePermission = chatPath
+                            requestChatMic.launch(android.Manifest.permission.RECORD_AUDIO)
+                        }
+                    }
+                }
+            }
+            "official-voice-ended", "official-voice-mic" -> speech.desktopEvent(event)
+            "chat-voice-end" -> speech.stop()
+            "chat-voice-result", "chat-voice-bound" -> speech.receive(event, chatPath)
             "replyAnimation" -> if (owner != null && account === app.auth.account.value && event.opt("enabled") is Boolean) {
                 val choice = event.optBoolean("enabled")
                 replyAnimation = choice
@@ -564,13 +726,14 @@ internal fun CodexMobileRoot(
                 space=ComposerSpace.from(event)
                 if (event.has("dark")) renderedDark=event.optBoolean("dark")
             }
-            "composer-focus" -> if (visible) {
+            "composer-focus" -> if (acceptsComposerInput()) {
                 web?.let { view -> SolImeFocusHelper.ensureDisplay0ImeReadyForView(app, view, forceShowIme = true) }
             }
-            "composer-typing" -> if (visible) {
+            "composer-typing" -> if (acceptsComposerInput()) {
                 SolImeFocusHelper.snapDisplay0TopFocusAsync(app, throttleMs = 1_200L)
             }
             "voice-toggle" -> if (visible && request == null) {
+                speech.stop()
                 when {
                     ai.sol.next.skydive.SolOfficialSkydiveService.state.value.active -> {
                         ai.sol.next.skydive.SolOfficialSkydiveService.stop(app)
@@ -608,6 +771,9 @@ internal fun CodexMobileRoot(
                     }
                     "permissions" -> permissionPage = MobilePermissionPage.SETTINGS
                     "community" -> community=true
+                    "globe" -> openCommunity()
+                    "system" -> systemTools = true
+                    "commands" -> commandTerminal = true
                     "star" -> openCommunityRepository(app)
                     "mydot" -> { alertsFirst=false; taskListFirst=false; dotOpen=true }
                     "computer" -> officialDot=false
@@ -619,13 +785,25 @@ internal fun CodexMobileRoot(
             }
         }
     }
-    LaunchedEffect(fromWindow, lifecycle.value, request, interactive, connected, native, permissions){
+    LaunchedEffect(dock, fromWindow, lifecycle.value, request, interactive, connected, channel,
+        native, permissions, visible, scheduleConsent, account, chatPath){
         val open=fromWindow ?: return@LaunchedEffect
-        if(!lifecycle.value.isAtLeast(Lifecycle.State.RESUMED) || request!=null)return@LaunchedEffect
+        if(!lifecycle.value.isAtLeast(Lifecycle.State.RESUMED) || request!=null || scheduleConsent!=null ||
+            !dock.ownsSession() || dock.returning.value !== open) return@LaunchedEffect
+        if (community || systemTools || commandTerminal || dotOpen || officialDot != null) {
+            community = false
+            systemTools = false
+            commandTerminal = false
+            dotOpen = false
+            officialDot = null
+        }
         if(open.page.isNotEmpty()){
-            dock.returning.compareAndSet(open,null)
+            if(!dock.returning.compareAndSet(open,null))return@LaunchedEffect
             when(open.page){
-                "microphone" -> requestMic.launch(android.Manifest.permission.RECORD_AUDIO)
+                "microphone" -> {
+                    pendingMicDock = dock
+                    requestMic.launch(android.Manifest.permission.RECORD_AUDIO)
+                }
                 "models","voice" -> {permissionPage=null;onOpenNative(open.page)}
                 "permissions" -> {onOpenNative("");permissionPage=MobilePermissionPage.MAIN_SCREEN}
             }
@@ -633,19 +811,25 @@ internal fun CodexMobileRoot(
         }
         if(native || permissions){onOpenNative("");permissionPage=null;return@LaunchedEffect}
         val client=channel?.takeIf{it.acknowledged && interactive}?:return@LaunchedEffect
+        if(open.draft.isNotEmpty() && chatPath.isBlank())return@LaunchedEffect
+        // Both endpoints run on Main. A rejected handoff must leave the draft in the overlay.
+        if (!open.acceptDraft { CodexVoiceHandoffs.enqueue(owner,it) }) {
+            dock.returning.compareAndSet(open,null)
+            Toast.makeText(app,transferFull,Toast.LENGTH_LONG).show()
+            return@LaunchedEffect
+        }
         if(!dock.returning.compareAndSet(open,null))return@LaunchedEffect
         blur()
         client.post(JSONObject().put("type","float-return"))
         floatingTarget=open.screen
         mode(open.tasks)
-        if(open.draft.isNotEmpty())client.post(JSONObject().put("type","quote").put("text",open.draft))
     }
     // Android handoffs populate the same draft. Opening a link must never submit a task.
-    LaunchedEffect(interactive, visible, channel, connected, request, sharedText, sharedFiles?.id, taskRequested) {
-        val client = channel?.takeIf { it.acknowledged } ?: return@LaunchedEffect
+    LaunchedEffect(owner, endpoint, sharedText, sharedFiles?.id, taskRequested, chatPath.isNotEmpty(), interactive) {
         val session = endpoint ?: return@LaunchedEffect
-        if (!interactive || !visible || request != null) return@LaunchedEffect
+        if (owner == null || !interactive || chatPath.isEmpty() || share != null) return@LaunchedEffect
         if (sharedText == null && sharedFiles == null && !taskRequested) return@LaunchedEffect
+        val target = chatPath
         val text = mutableListOf<String>()
         sharedText?.takeIf { it.isNotBlank() }?.let { text.add(it) }
         if (sharedFiles != null) {
@@ -658,12 +842,23 @@ internal fun CodexMobileRoot(
             }
         }
         ensureActive()
-        if (client !== channel || session !== endpoint || !client.acknowledged) return@LaunchedEffect
-        if (text.isNotEmpty()) client.post(JSONObject().put("type","quote").put("text",text.joinToString("\n")))
-        mode(taskRequested && sharedFiles == null)
-        if (sharedText != null) onTextConsumed()
-        if (sharedFiles != null) onFilesConsumed(sharedFiles.id)
-        if (taskRequested) onTaskConsumed()
+        if (text.isNotEmpty()) {
+            share = CodexVoiceHandoffs.Item(java.util.UUID.randomUUID().toString(), owner, target, text.joinToString("\n"))
+        } else {
+            if (sharedText != null) onTextConsumed()
+            if (sharedFiles != null) onFilesConsumed(sharedFiles.id)
+            if (taskRequested) { mode(true); onTaskConsumed() }
+        }
+    }
+    val nextQuote = share?.takeIf { it.path == chatPath } ?: quotes.firstOrNull { it.owner == owner && it.path == chatPath }
+    LaunchedEffect(nextQuote, channel, connected, interactive, visible, request, speech.active) {
+        val item = nextQuote ?: return@LaunchedEffect
+        val client = channel?.takeIf { it.acknowledged && interactive } ?: return@LaunchedEffect
+        if (!visible || request != null || speech.active || item.owner != owner) return@LaunchedEffect
+        val toTask = item == share && taskRequested && sharedFiles == null
+        mode(toTask)
+        client.post(JSONObject().put("type","quote").put("text",item.text).put("task",toTask)
+            .put("id",item.id).put("path",item.path))
     }
     LaunchedEffect(native) {
         if(native) leftClient=true
@@ -675,32 +870,60 @@ internal fun CodexMobileRoot(
                 endpoint===active) applyRoute=true
         }
     }
-    val syncedToChatHint = solTr("已同步到 Codex 对话框", "Synced to Codex chat")
     val noVoiceContextHint = solTr("暂无可同步的语音记录", "No voice context to sync yet")
-    LaunchedEffect(skydiveCodexHandoff, channel, connected, interactive) {
-        val handoff = skydiveCodexHandoff ?: return@LaunchedEffect
-        if (handoff.first <= lastCodexHandoffSeq) return@LaunchedEffect
-        val client = channel?.takeIf { it.acknowledged && interactive } ?: return@LaunchedEffect
-        lastCodexHandoffSeq = handoff.first
-        client.post(JSONObject().put("type", "quote").put("text", handoff.second))
-        Toast.makeText(context, syncedToChatHint, Toast.LENGTH_SHORT).show()
-    }
     LaunchedEffect(webDark) { onThemeChanged(webDark) }
-    LaunchedEffect(connected,channel,tasks,action,expanded,running,visible,targetToken,dark,preview,modelOffer,replyAnimation,voiceActive) { update() }
+    LaunchedEffect(connected,channel,tasks,action,expanded,running,visible,targetToken,dark,preview,modelOffer,replyAnimation,voiceActive,speech.phase) { update() }
+    val packAutoEligible = owner != null && account != null && interactive && failure == null &&
+        lifecycle.value == Lifecycle.State.RESUMED && !mobileServiceState.busy
+    LaunchedEffect(owner, packAutoEligible) {
+        if (packAutoEligible) app.packManager.autoUpdateWhileIdle()
+    }
+    // MobileSystemTools & MobileCodexTerminalScreen are rendered in-tree inside MobileChatFrame below
+    // so Android 14-16 / Samsung OneUI system bars & IME insets never clip bottom inputs or buttons.
+    if (micDenied && visible) {
+        AlertDialog(onDismissRequest = { micDenied = false },
+            title = { Text(solTr("允许使用麦克风", "Allow microphone access")) },
+            text = { Text(deniedMic) },
+            confirmButton = { TextButton(onClick = {
+                micDenied = false
+                runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.packageName, null))) }
+                    .onFailure { Toast.makeText(app, deniedMic, Toast.LENGTH_LONG).show() }
+            }) { Text(solTr("打开设置", "Open settings")) } },
+            dismissButton = { TextButton(onClick = { micDenied = false }) { Text(solTr("取消","Cancel")) } })
+    }
+    if (retryVoicePath.isNotEmpty() && retryVoicePath == chatPath && allowSpeech && !speech.active) {
+        AlertDialog(onDismissRequest = { retryVoicePath = "" },
+            title = { Text(solTr("语音连接暂不可用", "Voice is unavailable")) },
+            text = { Text(solTr("还没有录音。可以重试连接，或检查语音设置。", "No audio was recorded. Retry the connection or check voice settings.")) },
+            confirmButton = { TextButton(onClick = {
+                voiceReady = retryVoicePath
+                desktopVoiceRequest = false
+                retryVoicePath = ""
+            }) { Text(solTr("重试", "Retry")) } },
+            dismissButton = {
+                TextButton(onClick = {
+                    retryVoicePath = ""
+                    onOpenNative("voice")
+                }) { Text(solTr("语音设置", "Voice settings")) }
+                TextButton(onClick = { retryVoicePath = "" }) { Text(solTr("取消", "Cancel")) }
+            })
+    }
     val activity = LocalContext.current as? Activity
-    if (app.otaManager.mobileChannelAvailable && visible && !applyRoute && !tasks && !mobileServiceState.busy &&
+    if (app.otaManager.updateUiEnabled && visible && !applyRoute && !tasks && !mobileServiceState.busy &&
         request == null && !running && screens.none { it.busy } &&
         lifecycle.value.isAtLeast(Lifecycle.State.RESUMED) && interactive && failure == null) {
         MobileUpdatePrompt(app, palette, web = web)
     }
-    DisposableEffect(native,webDark,activity) {
+    DisposableEffect(native, webDark, commandTerminal, activity) {
         val window = activity?.window?.takeUnless { native }
         val bars = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, it.decorView) }
         val oldStatus = bars?.isAppearanceLightStatusBars
         val oldNav = bars?.isAppearanceLightNavigationBars
         if (bars != null) {
-            bars.isAppearanceLightStatusBars = !webDark
-            bars.isAppearanceLightNavigationBars = !webDark
+            val darkSurface = webDark || commandTerminal
+            bars.isAppearanceLightStatusBars = !darkSurface
+            bars.isAppearanceLightNavigationBars = !darkSurface
         }
         onDispose {
             if (bars != null && oldStatus != null && oldNav != null) {
@@ -726,7 +949,51 @@ internal fun CodexMobileRoot(
         showStops = visible && (!tasks || !hasSpace || failure != null), permissionTick = permissionTick,
         onReviewPermissions = { blur(); permissionPage = MobilePermissionPage.SETTINGS }) {
         // Keep the document mounted. A full-screen native panel owns its IME insets.
+        val desktopTools = desktopLayout && visible && interactive && failure == null && endpoint != null
+        if (desktopTools) {
+            Row(Modifier.fillMaxWidth().background(bg).statusBarsPadding().height(48.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                fun desktopAction(name: String) {
+                    channel?.post(JSONObject().put("type","desktop-action").put("name",name))
+                }
+                TextButton(onClick = { desktopAction("phone") }) {
+                    Text(solTr("手机布局", "Phone layout"), maxLines = 1, color = palette.blue)
+                }
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                    for ((id, label) in listOf(
+                        "commands" to solTr("命令", "Commands"), "files" to solTr("文件", "Files"),
+                        "terminal" to solTr("终端", "Terminal"), "review" to solTr("审查", "Review"),
+                        "tree" to solTr("文件树", "File tree"), "sidebar" to solTr("侧栏", "Sidebar"),
+                        "chats" to solTr("搜索对话", "Chats"), "find" to solTr("页内查找", "Find"),
+                        "folder" to solTr("打开文件夹", "Open folder"), "settings" to solTr("设置", "Settings"),
+                    )) TextButton(onClick = {
+                        if (id == "commands") commandTerminal = true else desktopAction(id)
+                    }) { Text(label, color = fg) }
+                }
+                Box {
+                    var expandedTools by remember { mutableStateOf(false) }
+                    TextButton(onClick = { expandedTools = true }) {
+                        Text(solTr("更多", "More"), maxLines = 1, color = palette.blue)
+                    }
+                    DropdownMenu(expanded = expandedTools, onDismissRequest = { expandedTools = false }) {
+                        for ((id, label) in listOf(
+                            "skills" to solTr("插件与技能", "Plugins and skills"),
+                            "mcp" to solTr("MCP 服务器", "MCP servers"),
+                            "automations" to solTr("计划任务", "Scheduled tasks"),
+                            "browser" to solTr("新建浏览器标签页", "New browser tab"),
+                            "shortcuts" to solTr("键盘快捷键", "Keyboard shortcuts"),
+                            "back" to solTr("后退", "Back"),
+                            "forward" to solTr("前进", "Forward"),
+                        )) DropdownMenuItem(text = { Text(label) }, onClick = {
+                            expandedTools = false
+                            desktopAction(id)
+                        })
+                    }
+                }
+            }
+        }
         val viewport = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+            .padding(top = if (desktopTools) 48.dp else 0.dp)
         Box(if (covered) viewport else viewport.workspaceImeInsets()) {
             val item=endpoint
             if(item!=null && failure==null) key(item, epoch) {
@@ -739,7 +1006,10 @@ internal fun CodexMobileRoot(
                     }
                 },{ if(endpoint===item) channel=it },{ url ->
                     if (url.length <= 8192) channel?.post(JSONObject().put("type", "codex-link").put("url", url))
-                },::handle, covered = covered, onLayout = PhoneLayoutSink { night, available, x, end, y, base ->
+                },
+                // A local callable reference can compare equal after recomposition even
+                // when it captured the pre-ready controller. Deliver to the current chat.
+                { event -> handle(event) }, covered = covered, onDesktopMic = { speech.acceptDesktopMic(chatPath) }, onLayout = PhoneLayoutSink { night, available, x, end, y, base ->
                     space = ComposerSpace.measured(x, end, y, base, available)
                     renderedDark = night
                 }, onDocument={
@@ -778,7 +1048,7 @@ internal fun CodexMobileRoot(
                 onVoiceSettings={ blur();onOpenNative("voice") },
                 onReturnResult={ result ->
                     mode(false)
-                    channel?.post(JSONObject().put("type","quote").put("text",result))
+                    quote(result)
                 },
                 modifier=cardBounds,
             )
@@ -815,7 +1085,7 @@ internal fun CodexMobileRoot(
                             }
                         }){Text(solTr("重新连接", "Reconnect"))}
                         TextButton(onClick={onOpenNative("models")}){Text(solTr("打开 模型设置", "Open model settings"))}
-                        if (app.otaManager.mobileChannelAvailable) {
+                        if (app.otaManager.updateUiEnabled) {
                             MobileUpdateEntry(app, palette, compact = true)
                         }
                     }
@@ -827,6 +1097,7 @@ internal fun CodexMobileRoot(
                 visible = visible && interactive && endpoint != null && failure == null && !applyRoute,
                 revealEvent = skydiveRevealEvent)
         }
+        if (speech.active && allowSpeech) ConversationVoiceBar(speech, webDark)
         if (voiceActive && visible && interactive && failure == null) {
             SkydiveLiveStatusOverlay(
                 app = app,
@@ -857,7 +1128,7 @@ internal fun CodexMobileRoot(
                         }
                     }.trim()
                     if (draft.isNotEmpty()) {
-                        ai.sol.next.skydive.SolUniversalSkydiveService.emitCodexHandoff(draft)
+                        quote(draft)
                     } else {
                         Toast.makeText(context, noVoiceContextHint, Toast.LENGTH_SHORT).show()
                     }
@@ -903,7 +1174,7 @@ internal fun CodexMobileRoot(
                 val client=channel
                 if (client?.acknowledged==true && connected>0 && dotOpen && !permissions && !community && officialDot==null && failure==null && account!=null && account===app.auth.account.value &&
                     !tasks && !running && request==null && interactive && lifecycle.value==Lifecycle.State.RESUMED) {
-                    client.post(JSONObject().put("type","quote").put("text",draft))
+                    quote(draft)
                     dotOpen=false
                 } else {
                     Toast.makeText(context,if (java.util.Locale.getDefault().language=="zh")
@@ -916,6 +1187,23 @@ internal fun CodexMobileRoot(
         if (!native) permissionPage?.let { page ->
             SolFeaturePermissionsScreen(palette.forMobileSetup(), app, osConnected, permissionTick,
                 { permissionPage=null }, onMic, onCalls, onPair, Modifier.fillMaxSize(), page=page)
+        }
+        if (systemTools && !native) {
+            MobileSystemTools(
+                app = app,
+                dark = webDark,
+                onDismiss = { systemTools = false },
+                onPermissions = { systemTools = false; permissionPage = MobilePermissionPage.SETTINGS },
+                onDraft = { quote(it); systemTools = false },
+            )
+        }
+        if (commandTerminal && !native) {
+            MobileCodexTerminalScreen(
+                app = app,
+                dark = webDark,
+                onDismiss = { commandTerminal = false },
+                onOpenModels = { commandTerminal = false; onOpenNative("models") },
+            )
         }
     }
 }
@@ -1048,17 +1336,21 @@ internal fun PhoneBrowser(
     composerBounds: State<ComposerSpace>,
     onView:(WebView?)->Unit, onInteractive:(Boolean)->Unit, onFailure:()->Unit,
     onChannel:(PhonePort?)->Unit, onLink:(String)->Unit, onEvent:(JSONObject)->Unit,
+    onDesktopMic:()->Boolean = { false },
     onDocument:()->Unit = {},
     onRendererFailure:(RendererFault)->Unit = { onFailure() },
     onLayout: PhoneLayoutSink? = null,
     covered: Boolean = false,
 ) {
-    val latestEvent by rememberUpdatedState(onEvent)
+    // Use reference identity for callbacks, including local functions with the same name.
+    val latestEvent = remember { mutableStateOf(onEvent, referentialEqualityPolicy()) }
+    SideEffect { latestEvent.value = onEvent }
     val latestLink by rememberUpdatedState(onLink)
     val latestDocument by rememberUpdatedState(onDocument)
+    val latestMic by rememberUpdatedState(onDesktopMic)
     var documentId by remember(target) { mutableIntStateOf(0) }
     var interactiveId by remember(target) { mutableIntStateOf(-1) }
-    val port=remember(target) { PhonePort(target) { latestEvent(it) } }
+    val port=remember(target) { PhonePort(target) { latestEvent.value(it) } }
     SideEffect { port.layoutSink = onLayout }
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
@@ -1119,7 +1411,12 @@ internal fun PhoneBrowser(
                     val actual = file.canonicalFile
                     check(actual.isFile && actual.canRead())
                     checkNotNull(context.contentResolver.openOutputStream(uri)).use { out ->
-                        actual.inputStream().use { it.copyTo(out) }
+                        actual.inputStream().use { source ->
+                            val expected = source.channel.size()
+                            val copied = source.copyTo(out, 128 * 1024)
+                            out.flush()
+                            check(copied == expected && source.channel.size() == expected)
+                        }
                     }
                 }.isSuccess
             }
@@ -1164,7 +1461,24 @@ internal fun PhoneBrowser(
                 setSupportMultipleWindows(false)
                 cacheMode=WebSettings.LOAD_DEFAULT
                 offscreenPreRaster=false
+                useWideViewPort=true
+                loadWithOverviewMode=true
+                setSupportZoom(true)
+                builtInZoomControls=true
+                displayZoomControls=false
                 textZoom=100
+            }
+            // Evict any previously cached immutable loopback renderer chunks once after an app
+            // upgrade or desktop payload change (e.g. Build 1099 -> 1100 patched renderer JS).
+            runCatching {
+                val payloadSig = runCatching {
+                    app.assets.open("codex-mobile/desktop.sha256").bufferedReader().use { it.readText().trim() }
+                }.getOrDefault("") + ":${ai.sol.next.BuildConfig.VERSION_CODE}"
+                val cachePrefs = app.getSharedPreferences("sol_mobile_web_cache", android.content.Context.MODE_PRIVATE)
+                if (cachePrefs.getString("payload_sig", null) != payloadSig) {
+                    clearCache(true)
+                    cachePrefs.edit().putString("payload_sig", payloadSig).apply()
+                }
             }
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                 runCatching { setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true) }
@@ -1211,7 +1525,14 @@ internal fun PhoneBrowser(
                     return true
                 }
             }
+            val ownerView = this
             webChromeClient=object:WebChromeClient() {
+                override fun onPermissionRequest(request: PermissionRequest) {
+                    val mic = PermissionRequest.RESOURCE_AUDIO_CAPTURE
+                    if (current === ownerView && local(request.origin) && port.acknowledged &&
+                        request.resources.singleOrNull() == mic && SolPermissionBootstrap.hasMicrophonePermission(app) &&
+                        latestMic()) request.grant(arrayOf(mic)) else request.deny()
+                }
                 override fun onShowFileChooser(view:WebView, result:ValueCallback<Array<Uri>>, options:FileChooserParams):Boolean {
                     if (view !== current) return false
                     webCall { callback?.onReceiveValue(null) }

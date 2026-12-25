@@ -52,7 +52,7 @@ class DockScreenObserverTest {
         assertTrue(panel.showScreenPicker)
         assertTrue(panel.copy(grid = true).showScreenPicker)
         assertFalse(panel.copy(open = false).showScreenPicker)
-        assertFalse(panel.copy(voiceSetup = true).showScreenPicker)
+        assertTrue(panel.copy(preparingVoice = true).showScreenPicker)
         assertFalse(panel.copy(confirm = true).showScreenPicker)
         assertFalse(panel.copy(control = true).showScreenPicker)
     }

@@ -2,9 +2,9 @@
 
 ## Project Metadata
 - **Author**: `codex go` (`chongyangzhang92@gmail.com`)
-- **Official Release**: `v0.3.8` (Build 1094; public Android source baseline at Build 1043 plus native `ios/` and `harmonyos/` sources)
+- **Official Release**: `v0.3.8` (Build 1101; public Android source baseline at Build 1101 plus native `ios/` and `harmonyos/` sources)
 - **Platform Scope**: Full virtual-screen automation on **Android 10–17 (API 29–37)**, plus native **iOS (iOS 17+, `.ipa` + `ios/`)** and **HarmonyOS (2/3/4 via ARM64 `.apk`, NEXT 5.0+ via `harmonyos/`)**. Note: iOS and HarmonyOS versions do not support virtual-screen tasks yet (`iOS 和鸿蒙版本暂不支持虚拟屏任务`).
-- **Built-In Free Trial & Speed**: Built-in free trial credit with optimized ~709ms TTFT, up to 268.6 tok/s streaming throughput, and no concurrency limits (plus full BYOK via CC Switch).
+- **Model access and performance**. Use your account or configure your own provider with CC Switch. Available credit and rate limits depend on the provider and account. The phone gateway limits concurrent work to keep controls responsive.
 - **License**: **Apache License 2.0** (see `LICENSE` and `NOTICE`). Copyright (c) 2026 codex go.
 - Use, modification, redistribution, integration and commercial use are permitted under Apache-2.0. Retain applicable notices.
 - AI-assisted development follows the same license. Third-party components retain their licenses.

@@ -21,7 +21,7 @@ export interface PackageInspection {
 }
 
 export const HARMONY_APK_GUIDANCE =
-  '鸿蒙 3/4 可直接唤起系统安装器安装此 APK；鸿蒙 NEXT (5.0+) 系统原生仅安装 .hap，点击下方按钮将通过系统分享/卓易通兼容容器或局域网一键安装链接为您完成安装。';
+  'APK 需要兼容的安装器或容器。鸿蒙 NEXT 无法原生安装 APK。';
 
 export function inspectPackageBytes(fileName: string, bytes: Uint8Array): PackageInspection {
   const isValidZip =
@@ -41,7 +41,7 @@ export function inspectPackageBytes(fileName: string, bytes: Uint8Array): Packag
     wantMimeType = 'application/vnd.android.package-archive';
   } else if (lower.endsWith('.hap') || lower.endsWith('.app')) {
     kind = 'hap';
-    installGuidance = 'HarmonyOS NEXT 原生安装包，可直接唤起系统应用安装服务进行安装。';
+    installGuidance = '已识别鸿蒙安装包文件头，安装由系统处理。';
     wantMimeType = 'application/vnd.harmonyos.package-archive';
   } else if (lower.endsWith('.ipa')) {
     kind = 'ipa';

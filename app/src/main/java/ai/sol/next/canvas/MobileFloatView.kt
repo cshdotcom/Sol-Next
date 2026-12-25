@@ -15,6 +15,7 @@ import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.os.SystemClock
 import android.text.InputFilter
 import android.text.InputType
@@ -38,12 +39,14 @@ internal data class DockState(
     val open:Boolean=false, val sharing:Boolean=false, val listening:Boolean=false,
     val working:Boolean=false, val control:Boolean=false, val confirm:Boolean=false,
     val speaking:Boolean=false, val status:String="", val answer:String="",
-    val voiceSetup:Boolean=false, val marked:Bitmap?=null,
+    val preparingVoice:Boolean=false, val marked:Bitmap?=null,
     val screens:List<DockScreen> = emptyList(), val grid:Boolean=false,
     val freefall:Boolean=false,
 ) {
+    val voiceActive get()=listening || preparingVoice
     val compactLabel get()=when {
         control -> "接回控制"
+        preparingVoice -> "连接中"
         listening -> "正在听"
         speaking -> "朗读中"
         working -> "思考中"
@@ -55,32 +58,46 @@ internal data class DockState(
 
 internal enum class DockAction { OPEN,FOLD,DISMISS,INPUT,VOICE,STOP,SEND,SHARE,CONTROL,SCREENS,CHAT,READ,TASK,FREEFALL }
 internal enum class DockPhase { IDLE, LISTENING, THINKING, WORKING, WAITING, PAUSED, ERROR, DONE }
+internal enum class DockVoiceMode { DICTATE, SHARE, STEER }
+
+internal fun DockState.voiceMode(draft:CharSequence?) = when {
+    confirm || !draft.isNullOrBlank() -> DockVoiceMode.DICTATE
+    control -> DockVoiceMode.STEER
+    allowsSpokenQuestion() -> DockVoiceMode.SHARE
+    else -> DockVoiceMode.DICTATE
+}
+
+internal fun DockState.micLabel(draft:CharSequence?) = when {
+    preparingVoice -> "取消连接"
+    listening -> "结束语音"
+    voiceMode(draft) == DockVoiceMode.DICTATE -> "听写"
+    else -> "实时语音"
+}
 
 internal val DockState.phase:DockPhase get() = when {
     listening -> DockPhase.LISTENING
     control -> DockPhase.WORKING
-    confirm || voiceSetup -> DockPhase.WAITING
+    confirm || preparingVoice -> DockPhase.WAITING
     working -> DockPhase.THINKING
     speaking -> DockPhase.WORKING
     status.startsWith("已结束录音") || answer.startsWith("已停止接管") -> DockPhase.PAUSED
-    listOf("未取得", "无法", "系统限制", "系统未允许", "没有获得", "语音模型不可用", "主屏已变化",
-        "共享的画面暂不可用", "朗读不可用").any { status.startsWith(it) || answer.startsWith(it) } -> DockPhase.ERROR
+    listOf("未取得", "提问未完成", "无法", "系统限制", "系统未允许", "没有获得", "语音模型不可用", "主屏已变化",
+        "共享的画面暂不可用", "朗读不可用", "语音暂不可用", "朗读暂不可用").any { status.startsWith(it) || answer.startsWith(it) } -> DockPhase.ERROR
     answer.isNotBlank() -> DockPhase.DONE
     else -> DockPhase.IDLE
 }
 
-internal val DockState.needsStop get() = control || sharing || listening || working || speaking
-internal val DockState.showScreenPicker get() = open && !control && !voiceSetup && !confirm
-internal val DockState.showFreefall get() = !control && !confirm && !voiceSetup && !working && !listening
-internal val DockState.canSubmitFromKeyboard get() = !voiceSetup && !listening && !(confirm && freefall)
+internal val DockState.needsStop get() = control || sharing || voiceActive || working || speaking
+internal val DockState.showScreenPicker get() = open && !control && !confirm
+internal val DockState.showFreefall get() = !control && !confirm && !working && !voiceActive
+internal val DockState.canSubmitFromKeyboard get() = !voiceActive && !(confirm && freefall)
 internal val DockState.dockNotice:String get() = when {
-    voiceSetup -> "先在 CC Switch 配置语音模型，或直接使用手机自带语音。"
     confirm && freefall -> "点箭头后，当前屏幕画面会发给所选模型，AI 只操作当前应用。可能产生用量，可随时接回。"
     confirm -> "确认后将结束共享，并允许 AI 操作整个手机主屏。输入指令后点箭头确认。"
     control && freefall -> "正在操作当前应用 · 可随时接回"
     control -> "正在操作主屏 · 可随时接回"
     status.isNotBlank() -> status
-    sharing -> "共享中 · 提问时发送当前画面。点麦克风开启连续问答。"
+    sharing -> "共享中 · 提问时发送当前画面。输入框为空时，点麦克风开启实时语音。"
     else -> ""
 }
 
@@ -227,6 +244,7 @@ internal class MobileFloatView(
     private val badge=row().apply {
         elevation=dp(4).toFloat();setPadding(dp(10),0,dp(3),0)
         press(DockAction.OPEN)
+        setOnTouchListener(drag)
     }
     private val dot=DockGlyph(context,"dot")
     private val caption=line("",12f).apply {maxWidth=dp(84)}
@@ -262,20 +280,13 @@ internal class MobileFloatView(
         scaleType=ImageView.ScaleType.FIT_CENTER;contentDescription="本次共享画面中的位置提示"
     }
     private val grid=column()
-    private val extras=object:ScrollView(context) {
-        override fun onMeasure(w:Int,h:Int){
-            val cap=min(dp(292),resources.displayMetrics.heightPixels/3)
-            val limit=if(MeasureSpec.getMode(h)==MeasureSpec.UNSPECIFIED)cap else min(cap,MeasureSpec.getSize(h))
-            super.onMeasure(w,MeasureSpec.makeMeasureSpec(limit,MeasureSpec.AT_MOST))
-        }
-    }.apply {
-        addView(column().apply {
-            addView(grid,LinearLayout.LayoutParams(full,wrap))
-            addView(mark,LinearLayout.LayoutParams(full,dp(158)))
-            addView(answer,LinearLayout.LayoutParams(full,wrap))
-        },LayoutParams(full,wrap))
-    }
-    private val tools=row().apply {setPadding(dp(2),dp(2),dp(2),dp(2))}
+    // Only the drag handle, handback and fold controls must stay pinned. On a
+    // short landscape window even the notice and the action rows may need to scroll.
+    private val body=column()
+    private val scroll=ScrollView(context).apply { addView(body,LayoutParams(full,wrap)) }
+    private val tools=column().apply {setPadding(dp(2),dp(2),dp(2),dp(2))}
+    private val firstRow=row()
+    private val secondRow=row()
     private val share=action("共享屏幕",DockAction.SHARE)
     private val control=action("接管主屏",DockAction.CONTROL)
     private val freefall=action("接管应用",DockAction.FREEFALL).apply {
@@ -289,20 +300,25 @@ internal class MobileFloatView(
         setPadding(dp(3),dp(6),dp(3),0)
         accessibilityLiveRegion=ACCESSIBILITY_LIVE_REGION_POLITE
     }
-    val input: EditText=object:EditText(context){
-        override fun onKeyPreIme(keyCode:Int,event:KeyEvent):Boolean {
-            if(keyCode==KeyEvent.KEYCODE_BACK){
-                if(event.action==KeyEvent.ACTION_UP)act(DockAction.FOLD)
-                return true
-            }
-            return super.onKeyPreIme(keyCode,event)
-        }
-    }.apply {
+    val input=EditText(context).apply {
         background=null;textSize=14f;typeface=Typeface.DEFAULT
-        setPadding(0,0,dp(4),0);setSingleLine(true);gravity=Gravity.CENTER_VERTICAL
+        setPadding(0,0,dp(4),0);setSingleLine(false);maxLines=4;isVerticalScrollBarEnabled=true;gravity=Gravity.CENTER_VERTICAL
         importantForAutofill=IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-        filters=arrayOf(InputFilter.LengthFilter(4000));inputType=InputType.TYPE_CLASS_TEXT
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            importantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+        }
+        filters=arrayOf(InputFilter.LengthFilter(200_000))
+        inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         imeOptions=EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        // The first tap may only give EditText view focus. Android then skips performClick
+        // and the overlay would stay FLAG_NOT_FOCUSABLE until a second tap.
+        setOnTouchListener { view, event ->
+            if (event.actionMasked == MotionEvent.ACTION_UP && !view.hasWindowFocus() &&
+                event.x >= 0 && event.y >= 0 && event.x < view.width && event.y < view.height) {
+                act(DockAction.INPUT)
+            }
+            false // Leave cursor placement, selection and accessibility click handling to EditText.
+        }
         setOnClickListener {act(DockAction.INPUT)}
         setOnFocusChangeListener { _,_ -> updateField() }
         setOnEditorActionListener { _,id,event ->
@@ -312,15 +328,17 @@ internal class MobileFloatView(
                 true
             } else false
         }
-        // Only the send action's visibility depends on draft text. Rewriting
-        // accessibility labels for all controls on every keystroke is redundant.
-        doAfterTextChanged {send.show(canSend());changed()}
+        doAfterTextChanged {send.show(canSend());updateMicLabel(it);changed()}
     }
-    private fun canSend():Boolean=!input.text.isNullOrBlank() && !state.voiceSetup && !state.listening &&
+    private fun updateMicLabel(text:CharSequence?) {
+        val label=state.micLabel(text)
+        if (mic.contentDescription!=label) mic.contentDescription=label
+    }
+    private fun canSend():Boolean=!input.text.isNullOrBlank() && !state.voiceActive &&
         (!state.working || state.control)
     private fun buttons(){
         send.show(canSend())
-        mic.show(!state.voiceSetup)
+        updateMicLabel(input.text)
         stop.show(state.needsStop);smallStop.show(state.needsStop)
         send.contentDescription=when {
             state.confirm && state.freefall -> "确认仅接管当前应用"
@@ -332,6 +350,7 @@ internal class MobileFloatView(
         val stopLabel=when {
             state.control -> "立即接回控制权"
             state.sharing -> "停止共享"
+            state.preparingVoice -> "取消连接"
             state.listening -> "结束听写"
             else -> "停止"
         }
@@ -361,24 +380,167 @@ internal class MobileFloatView(
         setPadding(dp(6),dp(6),dp(6),dp(8))
         compact.addView(launcher,cell(70,70))
         badge.addView(dot,cell(6,6).apply {rightMargin=dp(7)})
-        badge.addView(caption);badge.addView(smallStop,cell(40,40))
-        compact.addView(badge,LinearLayout.LayoutParams(wrap,dp(40)).apply {topMargin=-dp(4)})
+        badge.addView(caption);badge.addView(smallStop,cell(44,44))
+        compact.addView(badge,LinearLayout.LayoutParams(wrap,dp(44)))
         addView(compact,LayoutParams(wrap,wrap,Gravity.CENTER_HORIZONTAL))
         header.addView(title,weight(40))
         header.addView(headerDot,cell(6,6));header.addView(label)
         header.addView(read,cell(42,42));header.addView(stop,cell(44,44))
-        header.addView(close,cell(40,42));header.addView(fold,cell(34,42))
+        header.addView(close,cell(44,44));header.addView(fold,cell(44,44))
         panel.addView(header,LinearLayout.LayoutParams(full,dp(44)))
         bar.addView(mic,cell(44,44));bar.addView(input,weight(44));bar.addView(send,cell(44,44))
-        panel.addView(bar,LinearLayout.LayoutParams(full,dp(46)))
-        panel.addView(status,LinearLayout.LayoutParams(full,wrap))
-        tools.addView(share,weight(42));tools.addView(control,weight(42));tools.addView(freefall,weight(42,1.1f))
-        tools.addView(screens,weight(42))
-        panel.addView(tools,LinearLayout.LayoutParams(full,wrap).apply {topMargin=dp(8)})
-        panel.addView(extras,LinearLayout.LayoutParams(full,wrap).apply {topMargin=dp(8)})
+        body.addView(bar,LinearLayout.LayoutParams(full,dp(46)))
+        body.addView(status,LinearLayout.LayoutParams(full,wrap))
+        firstRow.addView(share,weight(44));firstRow.addView(control,weight(44))
+        firstRow.addView(freefall,weight(44,1.1f));firstRow.addView(screens,weight(44))
+        tools.addView(firstRow,LinearLayout.LayoutParams(full,wrap))
+        tools.addView(secondRow,LinearLayout.LayoutParams(full,wrap))
+        body.addView(tools,LinearLayout.LayoutParams(full,wrap).apply {topMargin=dp(8)})
+        body.addView(grid,LinearLayout.LayoutParams(full,wrap).apply {topMargin=dp(8)})
+        body.addView(mark,LinearLayout.LayoutParams(full,dp(158)).apply {topMargin=dp(8)})
+        body.addView(answer,LinearLayout.LayoutParams(full,wrap).apply {topMargin=dp(8)})
+        panel.addView(scroll,LinearLayout.LayoutParams(full,wrap))
         addView(panel,LayoutParams(full,wrap))
         refreshTheme()
         bind(state)
+    }
+
+    var onAreaChanged:(()->Unit)?=null
+    private val checkArea=Runnable { if(isAttachedToWindow)onAreaChanged?.invoke() }
+    private val legacyLayout=ViewTreeObserver.OnGlobalLayoutListener { queueAreaCheck() }
+    private fun queueAreaCheck(){
+        removeCallbacks(checkArea)
+        postOnAnimation(checkArea)
+    }
+    override fun onAttachedToWindow(){
+        super.onAttachedToWindow()
+        if(Build.VERSION.SDK_INT<30)viewTreeObserver.addOnGlobalLayoutListener(legacyLayout)
+        queueAreaCheck()
+    }
+    override fun onApplyWindowInsets(insets:WindowInsets):WindowInsets {
+        queueAreaCheck()
+        return super.onApplyWindowInsets(insets)
+    }
+    override fun onConfigurationChanged(newConfig:android.content.res.Configuration){
+        super.onConfigurationChanged(newConfig)
+        queueAreaCheck()
+    }
+    override fun onDetachedFromWindow(){
+        removeCallbacks(checkArea)
+        if(Build.VERSION.SDK_INT<30)viewTreeObserver.removeOnGlobalLayoutListener(legacyLayout)
+        unregisterBack()
+        super.onDetachedFromWindow()
+    }
+
+    fun availableArea(windows:WindowManager):DockArea {
+        // An overlay's rootWindowInsets can be clipped to its own tiny rectangle.
+        // Measure the window's parent frame, including any IME already on screen.
+        if(Build.VERSION.SDK_INT>=30)runCatching {
+            val metrics=windows.currentWindowMetrics
+            val bounds=metrics.bounds
+            val insets=metrics.windowInsets
+            val bars=insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            var ime=insets.getInsets(WindowInsets.Type.ime()).bottom
+            if(ime==0 && rootWindowInsets?.isVisible(WindowInsets.Type.ime())==true){
+                val visible=Rect()
+                getWindowVisibleDisplayFrame(visible)
+                if(!visible.isEmpty)ime=(bounds.bottom-visible.bottom).coerceAtLeast(0)
+            }
+            if(bounds.width()>0 && bounds.height()>0)
+                return DockArea.fitted(bounds.width(),bounds.height(),bars.left,bars.top,bars.right,bars.bottom,ime)
+        }
+        // API 29 delivers keyboard changes through global layout, before typed insets.
+        if(isAttachedToWindow){
+            val visible=Rect()
+            getWindowVisibleDisplayFrame(visible)
+            if(!visible.isEmpty)return DockArea(visible.width(),visible.height())
+        }
+        val size=resources.displayMetrics
+        return DockArea(size.widthPixels.coerceAtLeast(1),size.heightPixels.coerceAtLeast(1))
+    }
+
+    fun measureWithin(area:DockArea){
+        val w=min(dp(if(state.open)364 else 166),(area.width-dp(6)).coerceAtLeast(1))
+        val short=area.height<dp(128)
+        setPadding(dp(6),dp(if(short)2 else 6),dp(6),dp(if(short)2 else 8))
+        if(state.open){
+            val pad=dp(if(w<dp(220))6 else 12)
+            panel.setPadding(pad,dp(2),pad,dp(if(short)2 else 10))
+            val inside=w-paddingLeft-paddingRight-2*pad
+            val fixed=listOf(fold,stop,read,close).filter{it.visibility==VISIBLE}.sumOf{it.layoutParams.width}
+            // A landscape keyboard can leave less room than two rows. Keep
+            // the fold and stop targets beside, instead of above, the editor.
+            val beside=area.height<dp(108) && inside-fixed>=dp(158)
+            val handle=fixed+dp(16)
+            panel.orientation=if(beside)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            val headerWidth=if(beside)handle else full
+            if(header.layoutParams.width!=headerWidth){
+                header.layoutParams=LinearLayout.LayoutParams(headerWidth,dp(44))
+                scroll.layoutParams=if(beside)LinearLayout.LayoutParams(0,wrap,1f)
+                    else LinearLayout.LayoutParams(full,wrap)
+            }
+            title.show(!beside)
+            val content=if(beside)inside-handle else inside
+            val remaining=if(beside)0 else content-fixed-dp(6)
+            headerDot.show(remaining>0)
+            label.show(remaining>=dp(48))
+            label.maxWidth=remaining.coerceIn(1,dp(70))
+            val row=if(content<dp(238))secondRow else firstRow
+            if(freefall.parent!==row){
+                for(button in listOf(freefall,screens)){
+                    (button.parent as ViewGroup).removeView(button)
+                    row.addView(button,weight(44,if(button===freefall)1.1f else 1f))
+                }
+            }
+            secondRow.show(row===secondRow && (freefall.visibility==VISIBLE || screens.visibility==VISIBLE))
+            val columns=if(content<dp(238))1 else 2
+            if(columns!=gridColumns){
+                gridColumns=columns
+                if(grid.visibility==VISIBLE)fillGrid(state)
+            }
+        } else {
+            val room=(w-paddingLeft-paddingRight).coerceAtLeast(1)
+            compact.orientation=if(short)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            compact.gravity=Gravity.CENTER
+            badge.show(state.needsStop || (!short && state.compactLabel.isNotEmpty()))
+            dot.show(!short);caption.show(!short)
+            badge.setPadding(if(short)0 else dp(10),0,if(short)0 else dp(3),0)
+            caption.maxWidth=(room-dp(if(state.needsStop)70 else 26)).coerceIn(1,dp(84))
+            val side=minOf(dp(70),area.height-paddingTop-paddingBottom,
+                room-if(short && state.needsStop)dp(44) else 0).coerceAtLeast(1)
+            if(launcher.layoutParams.width!=side)launcher.layoutParams=LinearLayout.LayoutParams(side,side)
+        }
+        measure(MeasureSpec.makeMeasureSpec(w,if(state.open)MeasureSpec.EXACTLY else MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec(min(area.height,dp(540)),MeasureSpec.AT_MOST))
+    }
+
+    private var removeBackCallback:(()->Unit)?=null
+    private fun unregisterBack(){
+        removeBackCallback?.invoke()
+        removeBackCallback=null
+    }
+    override fun onWindowFocusChanged(hasWindowFocus:Boolean){
+        super.onWindowFocusChanged(hasWindowFocus)
+        updateBackHandler()
+    }
+    private fun updateBackHandler(){
+        if(!state.open || !isAttachedToWindow || !hasWindowFocus()){
+            unregisterBack()
+        } else if(Build.VERSION.SDK_INT>=33 && removeBackCallback==null){
+            val dispatcher=findOnBackInvokedDispatcher() ?: return
+            val callback=android.window.OnBackInvokedCallback {
+                if(state.open && hasWindowFocus())act(DockAction.FOLD)
+            }
+            dispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY,callback)
+            removeBackCallback={dispatcher.unregisterOnBackInvokedCallback(callback)}
+        }
+    }
+    override fun dispatchKeyEventPreIme(event:KeyEvent):Boolean {
+        if(state.open && (event.keyCode==KeyEvent.KEYCODE_BACK || event.keyCode==KeyEvent.KEYCODE_ESCAPE)){
+            if(event.action==KeyEvent.ACTION_UP && !event.isCanceled)act(DockAction.FOLD)
+            return true
+        }
+        return super.dispatchKeyEventPreIme(event)
     }
     override fun dispatchTouchEvent(ev:MotionEvent):Boolean {
         if(ev.actionMasked==MotionEvent.ACTION_OUTSIDE && state.open){
@@ -386,8 +548,22 @@ internal class MobileFloatView(
         }
         return super.dispatchTouchEvent(ev)
     }
+    private var gridColumns=2
+    private fun fillGrid(s:DockState){
+        grid.removeAllViews()
+        for(group in s.screens.chunked(gridColumns))grid.addView(row().apply {
+            for(item in group)addView(line("屏 "+item.number+"  ·  "+item.status,13f).apply {
+                setOnClickListener{select(item)}
+            },weight(44))
+        })
+        grid.addView(row().apply {
+            addView(action("进入对话",DockAction.CHAT),weight(44))
+            addView(action("虚拟屏任务",DockAction.TASK),weight(44))
+        })
+    }
     fun bind(s:DockState) {
         val before=state;state=s
+        if(before.open!=s.open)updateBackHandler()
         val night=context.isNight()
         val retint=theme.dark!=night
         if(retint){theme=DockTheme(night);refreshTheme()}
@@ -403,12 +579,12 @@ internal class MobileFloatView(
             caption.setPadding(0,0,if(s.needsStop)0 else dp(10),0)
             return
         }
-        val active=s.listening||s.sharing||s.control||s.speaking
+        val active=s.voiceActive||s.sharing||s.control||s.speaking
         val notice=s.dockNotice
         val labelText=when {
+            s.preparingVoice -> "连接中"
             s.listening -> "正在听"
             s.control -> "执行中"
-            s.voiceSetup -> "语音设置"
             s.confirm -> "等待确认"
             s.working -> "思考中"
             s.speaking -> "朗读中"
@@ -426,44 +602,28 @@ internal class MobileFloatView(
             active -> "说话或打字"
             else -> "你想做什么？"
         }
-        mic.symbol=if(s.listening)"wave" else "mic"
-        mic.contentDescription=when {
-            s.listening->"结束语音"
-            s.sharing&&!s.confirm->"开启连续语音问答"
-            else->"语音输入"
-        }
-        share.text=when {s.voiceSetup->"手机语音";s.sharing->"停止共享";else->"共享屏幕"}
-        share.show(!s.control && (!s.confirm || s.voiceSetup))
-        control.text=when {s.voiceSetup->"配置模型";s.control->"立即接回";s.confirm->"取消接管";else->"接管主屏"}
+        mic.symbol=if(s.voiceActive)"wave" else "mic"
+        share.text=if(s.sharing)"停止共享" else "共享屏幕"
+        share.show(!s.control && !s.confirm)
+        control.text=when {s.control->"立即接回";s.confirm->"取消接管";else->"接管主屏"}
         control.setTextColor(if(s.confirm||s.control)theme.cutaway else theme.ink)
         freefall.show(s.showFreefall)
         screens.text=when {s.grid->"收起";s.screens.isEmpty()->"虚拟屏";else->"虚拟屏 "+s.screens.size}
         screens.show(s.showScreenPicker)
-        close.show(!s.needsStop && !s.confirm && !s.voiceSetup)
-        read.show(s.answer.isNotBlank()&&!s.confirm&&!s.control&&!s.voiceSetup)
+        close.show(!s.needsStop && !s.confirm)
+        read.show(s.answer.isNotBlank()&&!s.confirm&&!s.control)
         read.text=if(s.speaking)"停读" else "朗读"
-        if(answer.text.toString()!=s.answer){answer.text=s.answer;extras.scrollTo(0,0)}
-        val withResult=!s.confirm&&!s.control&&!s.voiceSetup&&!s.grid
+        if(before.answer!=s.answer || !before.open)answer.text=s.answer
+        if(!before.open || before.answer!=s.answer || before.confirm!=s.confirm ||
+            before.grid && !s.grid)scroll.scrollTo(0,0)
+        val withResult=!s.confirm&&!s.control&&!s.grid
         answer.show(withResult&&s.answer.isNotBlank())
         mark.show(withResult&&s.marked!=null)
         status.maxLines=if(s.confirm)Int.MAX_VALUE else 3
         status.text=notice;status.show(notice.isNotEmpty())
         val showGrid=s.grid&&s.showScreenPicker
         grid.show(showGrid)
-        extras.show(showGrid || (withResult&&(s.answer.isNotBlank()||s.marked!=null)))
-        if(showGrid && (retint||!before.grid||before.screens!=s.screens||!before.open)){
-            extras.scrollTo(0,0)
-            grid.removeAllViews()
-            for(group in s.screens.chunked(2))grid.addView(row().apply {
-                for(item in group)addView(line("屏 "+item.number+"  ·  "+item.status,13f).apply {
-                    setOnClickListener{select(item)}
-                },weight(44))
-            })
-            grid.addView(row().apply {
-                addView(action("进入对话",DockAction.CHAT),weight(44))
-                addView(action("虚拟屏任务",DockAction.TASK),weight(44))
-            })
-        }
+        if(showGrid && (retint||!before.grid||before.screens!=s.screens||!before.open))fillGrid(s)
         if(!before.open && ValueAnimator.areAnimatorsEnabled() && !s.control){
             panel.animate().cancel();panel.alpha=.82f
             panel.animate().alpha(1f).setDuration(180).start()

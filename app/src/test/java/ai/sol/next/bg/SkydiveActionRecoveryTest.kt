@@ -79,6 +79,9 @@ class SkydiveActionRecoveryTest {
         assertEquals("/system/bin/input -d 7 tap 719 43", command(7, 719))
         assertEquals("/system/bin/input -d 7 swipe 2 43 2 43 750", command(7, 2, 750L))
         assertTrue(SkydiveActionPolicy.allowsReplay("搜索", false, false))
+        assertFalse(SkydiveActionPolicy.allowsReplay("搜索", false, false, longPress = true))
+        assertFalse(SkydiveActionPolicy.allowsReplay("搜索", false, false, clicks = 2))
+        assertFalse(SkydiveActionPolicy.allowsReplay("", false, false, clicks = 3))
         for (label in listOf("付款", "删除", "发送", "确认订单", "7", "Submit")) {
             assertFalse(label, SkydiveActionPolicy.allowsReplay(label, false, false))
         }
@@ -134,5 +137,34 @@ class SkydiveActionRecoveryTest {
         assertTrue(already.changed)
         assertEquals("already_present", already.mode)
         assertFalse(SkydiveVirtualCore.matchesEnteredText("目标", "目标 "))
+        // Post-write readback accepts CJK full-width paragraph auto-indent (\u3000) while strictly preserving
+        // ASCII spacing, code indentation, newlines, and rejecting truncated/partial pastes!
+        val chapter = "晚上七点零六分，陆燃的手机在茶几上连续震动了三下。\n他没有立刻去拿，而是盯着窗外被霓虹灯染成橘红色的雨幕看了一会儿，直到第四声震动打破屋里的寂静，才伸手把屏幕按亮。"
+        val indented = "\u3000\u3000" + chapter.replace("\n", "\n\n\u3000\u3000")
+        assertTrue(SkydiveVirtualCore.matchesEnteredText(indented, chapter, allowEditorParagraphIndent = true))
+        // Pre-write check MUST stay strict even for surrounding whitespace, CJK indent, or double trailing newline appends
+        assertFalse(SkydiveVirtualCore.matchesEnteredText("  目标  ", "目标", allowEditorParagraphIndent = false))
+        assertFalse(SkydiveVirtualCore.matchesEnteredText(indented, chapter, allowEditorParagraphIndent = false))
+        assertFalse(SkydiveVirtualCore.matchesEnteredText(chapter, "$chapter\n", allowEditorParagraphIndent = true))
+        assertFalse(SkydiveVirtualCore.matchesEnteredText("$chapter\n", "$chapter\n\n", allowEditorParagraphIndent = true))
+        val codeSample = "fun main() {\n    val x = 1\n    println(x)\n}\n".repeat(4)
+        assertFalse(SkydiveVirtualCore.matchesEnteredText(codeSample.replace("    ", ""), codeSample, allowEditorParagraphIndent = true))
+        val longChapter = chapter.repeat(6)
+        assertFalse(SkydiveVirtualCore.matchesEnteredText(longChapter.take(320), longChapter, allowEditorParagraphIndent = true))
+        assertFalse(SkydiveVirtualCore.matchesEnteredText("完全不同的另一段内容".repeat(12), chapter, allowEditorParagraphIndent = true))
+        // Appending a newline or paragraph onto an existing 300+ char draft must never be treated as text_unchanged
+        var appended = false
+        val existingLong = chapter.repeat(4)
+        val appendSuffix = "\n"
+        val appendRes = SkydiveActionPolicy.verifyText(
+            text = appendSuffix,
+            clear = false,
+            read = { if (appended) existingLong + appendSuffix else existingLong },
+        ) { _, _, _ ->
+            appended = true
+            true
+        }
+        assertTrue(appendRes.changed)
+        assertTrue(appended)
     }
 }

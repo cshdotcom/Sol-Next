@@ -10,7 +10,7 @@
 export const VIRTUAL_SCREEN_SHORT_NOTICE = 'iOS 和鸿蒙版本暂不支持虚拟屏任务';
 
 export const VIRTUAL_SCREEN_UNSUPPORTED_MESSAGE =
-  'iOS 和鸿蒙版本暂不支持虚拟屏任务。您仍可在当前版本正常使用极速多协议对话、深度推理、代码编写、本地工作区文件操作、安装包校验与网页检索等完整能力。';
+  'iOS 和鸿蒙版本暂不支持虚拟屏任务。您仍可在当前版本正常使用极速多协议对话、深度推理、代码编写、本地工作区文件操作与安装包格式检查。';
 
 export const VIRTUAL_SCREEN_SYSTEM_DIRECTIVE =
   'Platform capability notice (iOS & HarmonyOS): Virtual-screen phone automation tasks are removed on iOS and HarmonyOS. ' +

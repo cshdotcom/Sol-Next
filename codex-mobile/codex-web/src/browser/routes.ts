@@ -23,6 +23,10 @@ export function mapBrowserPathToInitialRoute(pathname: string, search: string) {
 }
 
 function mapBrowserPathToRoute(pathname: string): string {
+  if (pathname === "/avatar-overlay") {
+    return "/avatar-overlay";
+  }
+
   const match = pathname.match(/^\/thread\/([^/]+)$/);
   if (match) {
     try {
@@ -36,6 +40,10 @@ function mapBrowserPathToRoute(pathname: string): string {
 }
 
 export function mapMemoryPathToBrowserPath(pathname: string) {
+  if (pathname === "/avatar-overlay") {
+    return null;
+  }
+
   if (pathname === "/") {
     return { path: "/", titleChange: "codex go" };
   }

@@ -169,6 +169,24 @@ class MobileVoiceGateTest {
         assertFalse(g.active)
     }
 
+    @Test fun dictationGateAcceptsBrightHighPassPhoneSpeechWhileRejectingSilenceAndDc() {
+        val g = MobileVoiceGate(
+            silenceMs = 700,
+            minDb = -54.0,
+            marginDb = 8.0,
+            maxVariationRatio = 0.65,
+        )
+        // Silence and DC never trigger speech even under relaxed dictation parameters
+        feed(g, 30, zero)
+        feed(g, 30, frame { 4000 })
+        assertFalse(g.speechDetected)
+        // Bright 1200 Hz high-pass speech at moderate phone gain (~-42 dB) must trigger cleanly
+        feed(g, 15, zero)
+        feed(g, 10, tone(peak = 360, hz = 1200))
+        assertTrue(g.speechDetected)
+        assertTrue(g.audio().isNotEmpty())
+    }
+
     /** Optional local upstream fixtures, never downloaded by the test or bundled into an APK. */
     @Test fun replayPinnedFreefallVoiceFixturesWhenAvailable() {
         val source = System.getProperty("freefall.voiceFixtures")

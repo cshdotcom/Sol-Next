@@ -1,6 +1,6 @@
 # Codex Go for HarmonyOS / 鸿蒙版 (ArkTS · Stage Model API 12+)
 
-Native HarmonyOS NEXT edition of **Codex Go** (`ai.sol.next.harmony`) built with ArkTS Stage Model, featuring ultra-low-latency multi-protocol inference, HarmonyOS `@ohos.net.connection` + HTTP/2/HTTP/3 streaming turbo, local sandboxed workspace, and a built-in APK/HAP validator + one-tap system installer / EasyAbroad (卓易通) handoff.
+Native HarmonyOS NEXT edition of **Codex Go** (`ai.sol.next.harmony`) built with ArkTS Stage Model, featuring ultra-low-latency multi-protocol inference, HarmonyOS `@ohos.net.connection` + HTTP/2 streaming, local sandboxed workspace, and a built-in APK/HAP validator + one-tap system installer / EasyAbroad (卓易通) handoff.
 
 > **平台与功能边界说明**：**`iOS 和鸿蒙版本暂不支持虚拟屏任务`**（`iOS and HarmonyOS versions do not support virtual-screen tasks yet`）。本版本已彻底移除虚拟屏手机自动化模块；当发起虚拟屏任务时，应用会明确提示 `iOS 和鸿蒙版本暂不支持虚拟屏任务`。如需后台虚拟屏自动化，请使用 Android 版本。
 
@@ -9,10 +9,10 @@ Native HarmonyOS NEXT edition of **Codex Go** (`ai.sol.next.harmony`) built with
 ## 先确认你的鸿蒙系统版本，再看下载哪个 & 怎么安装
 
 ### 情况一：鸿蒙 2.x / 3.x / 4.x（HarmonyOS 2 / 3 / 4）
-- **下载哪个文件**：直接下载官方 Android ARM64 安装包 **`Sol-Next-v0.3.8-build.1093-arm64.apk`**
+- **下载哪个文件**：直接下载官方 Android ARM64 安装包（562.5 MiB）**`Sol-Next-v0.3.8-build.1101-arm64.apk`**
   - 高速下载页（推荐）：https://dl.solnext.app/fast/
-  - 官网直连：https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1093-arm64.apk
-  - GitHub Release：https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1093/Sol-Next-v0.3.8-build.1093-arm64.apk
+  - 官网直连：https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk
+  - GitHub Release：https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/Sol-Next-v0.3.8-build.1101-arm64.apk
 - **怎么安装**：
   1. 下载完成后直接点击 `.apk` 文件按系统提示安装即可。
   2. 如果弹出纯净模式提示，前往「**设置 → 系统和更新 → 纯净模式**」关闭增强防护或允许外部来源安装。
@@ -33,9 +33,9 @@ Native HarmonyOS NEXT edition of **Codex Go** (`ai.sol.next.harmony`) built with
 
 #### 方式 B：免电脑通过华为「卓易通 / EasyAbroad」安装（推荐普通用户）
 1. 打开手机上的 **华为应用市场**，搜索并安装官方兼容工具 **「卓易通」**（海外机型为 EasyAbroad）。
-2. 下载 **`Sol-Next-v0.3.8-build.1093-arm64.apk`**（[高速下载](https://dl.solnext.app/fast/) · [官网直连](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1093-arm64.apk)）。
+2. 下载 **`Sol-Next-v0.3.8-build.1101-arm64.apk`**（[高速下载](https://dl.solnext.app/fast/) · [官网直连](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk)）。
 3. 在手机「文件管理」中找到下载好的 `.apk`，点击选择用 **「卓易通」** 打开即可完成安装。
-4. 原生鸿蒙版 App 内同样内置了 **APK / HAP 安装器**，支持校验本地安装包（ZIP 魔数 + SHA-256）并通过系统 `ohos.want.action.viewData` 一键唤起系统安装器或「卓易通」。
+4. 原生版仅检查本地 APK / HAP 文件的扩展名和 ZIP 文件头，随后通过系统 `ohos.want.action.viewData` 请求打开。请在安装前自行核对来源、签名和完整性。实际安装能力取决于设备和现有兼容应用。
 
 ---
 
@@ -45,6 +45,8 @@ Native HarmonyOS NEXT edition of **Codex Go** (`ai.sol.next.harmony`) built with
   - OpenAI Responses API、OpenAI Chat Completions（`stream_options`、DeepSeek `64K` + `reasoning_content` 续传）、Anthropic Messages（Extended Thinking + 签名思考续传 + 3 断点 Prompt Caching + `64K` 输出）、Google Gemini Native（`thinkingConfig` + `thoughtSignature` + `65K` 输出）及零探测自动协议识别。
 - **鸿蒙极速网络栈**：
   - `@ohos.net.connection` 实时监听 Wi-Fi ↔ 5G ↔ VPN 切网并防抖预热 TLS，`@ohos.net.http` 零缓冲 `requestInStream` SSE 实时输出。
+
+本地工作区支持列目录、读取和写入 UTF-8 文本。聊天页仅向模型提供已接入的文件工具，未启用网页抓取。
 
 ## Run Core Unit Tests
 

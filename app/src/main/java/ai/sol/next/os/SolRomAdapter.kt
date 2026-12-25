@@ -643,15 +643,21 @@ object SolRomAdapter {
         }
         if (grantedRuntime > 0) configured += "运行权限(${grantedRuntime}项)"
 
-        // 2. Battery whitelist + background keepalive + anti-auto-revoke + special AppOps declared in codexMobile manifest
+        // 2. App-scoped battery whitelist, active standby bucket, background keepalive & anti-auto-revoke.
+        // Strictly scoped to this package (never mutates unrelated device-wide global/DeviceConfig flags automatically).
         val wlOk = runOk("忽略电池优化", "dumpsys deviceidle whitelist +$pkg")
         val bgOp = runChecked("cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow")
         runChecked("cmd appops set $pkg RUN_IN_BACKGROUND allow")
         runChecked("cmd appops set $pkg START_FOREGROUND allow")
+        if (sdkInt >= Build.VERSION_CODES.P) {
+            val bucketRes = runChecked("am set-standby-bucket $pkg active")
+            if (bucketRes != null && bucketRes.first == 0) configured += "后台保活"
+        }
         if (sdkInt >= Build.VERSION_CODES.R) {
             runChecked("cmd appops set $pkg AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore")
         }
         if (!wlOk && bgOp != null && bgOp.first == 0) configured += "后台运行白名单"
+
         runOk("受限设置放行", "cmd appops set $pkg ACCESS_RESTRICTED_SETTINGS allow")
         runOk("悬浮窗授权", "cmd appops set $pkg SYSTEM_ALERT_WINDOW allow")
         runOk("允许安装更新", "cmd appops set $pkg REQUEST_INSTALL_PACKAGES allow")

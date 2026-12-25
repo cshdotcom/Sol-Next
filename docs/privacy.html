@@ -6,7 +6,7 @@
 <title>Privacy Policy · codex go (ai.sol.next)</title>
 <link rel="icon" type="image/png" href="/media/codex-go.png">
 <link rel="apple-touch-icon" href="/media/codex-go.png">
-<meta name="description" content="How codex go for Android handles sign-in, permissions, model requests, optional hosted service, manual top-ups and account deletion.">
+<meta name="description" content="How codex go for Android handles sign-in, model requests, voice chat and DeepSeek speech processing, community accounts, permissions, top-ups and deletion.">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#faf7f5">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0d0a0f">
 <link rel="canonical" href="https://solnext.app/privacy.html">
@@ -125,25 +125,29 @@ html[lang="zh-CN"] span.zh-only{display:inline}
 <main class="wrap">
   <header class="hero">
     <div class="en-only">
-      <span class="eyebrow">Android · v0.3.8 · Build 1066</span>
+      <span class="eyebrow">Android · v0.3.8 · Build 1101</span>
       <h1>codex go <em>Privacy Policy</em></h1>
       <p>Chongyang publishes codex go independently. The app has no affiliation with OpenAI. Its Android package ID, signing identity and domain remain unchanged.</p>
-      <div class="meta-row"><span><code>ai.sol.next</code></span><span>Updated December 16, 2026</span><span>Controller · codex go</span></div>
+      <div class="meta-row"><span><code>ai.sol.next</code></span><span>Updated December 24, 2026</span><span>Controller · codex go</span></div>
       <div class="summary-grid">
-        <div class="s-card"><b>Sign in first</b><p>Register or sign in to use the app. Review permissions and grant access as needed.</p></div>
+        <div class="s-card"><b>Sign in first</b><p>The public Android app requires a codex go account even if you use your own model. Grant permissions as needed.</p></div>
         <div class="s-card"><b>Choose your model</b><p>Configure your own model in CC Switch or opt in to the hosted model service.</p></div>
+        <div class="s-card"><b>Voice chat</b><p>Once you grant microphone access, tapping the voice button starts listening. By default, codex go can send audio and reply text to DeepSeek. <a href="#speech">See how speech is processed</a>.</p></div>
+        <div class="s-card"><b>Community posts are public</b><p>Publishing and sending messages in global chat require a <a href="#community">separate community account</a>.</p></div>
         <div class="s-card"><b>Control what you share</b><p>Screen content and task results can reach your chosen model. Check for sensitive information first.</p></div>
         <div class="s-card"><b>Optional top-ups</b><p>You confirm the payment. An operator verifies it before adding credit. There is no automatic renewal.</p></div>
       </div>
     </div>
     <div class="zh-only">
-      <span class="eyebrow">Android · v0.3.8 · Build 1066</span>
+      <span class="eyebrow">Android · v0.3.8 · Build 1101</span>
       <h1>codex go <em>隐私政策</em></h1>
-      <p>codex go 由 codex go 独立发行，与 OpenAI 无隶属关系。应用包名、签名和域名保持不变。</p>
-      <div class="meta-row"><span><code>ai.sol.next</code></span><span>更新于 2026 年 12 月 16 日</span><span>个人信息处理者 · codex go</span></div>
+      <p>codex go 由 Chongyang 独立发行，与 OpenAI 无隶属关系。应用包名、签名和域名保持不变。</p>
+      <div class="meta-row"><span><code>ai.sol.next</code></span><span>更新于 2026 年 12 月 24 日</span><span>个人信息处理者 · codex go</span></div>
       <div class="summary-grid">
-        <div class="s-card"><b>先登录，再按需授权</b><p>使用前须注册或登录。登录后查看权限引导，按所需功能决定是否授权。</p></div>
+        <div class="s-card"><b>先登录，再按需授权</b><p>安卓公开版需要登录 codex go 账号，使用自配模型也要登录。设备权限可按需授予。</p></div>
         <div class="s-card"><b>自行选择模型</b><p>你可以通过 CC Switch 自行配置模型，也可以自愿开通托管模型服务。</p></div>
+        <div class="s-card"><b>语音对话</b><p>授权麦克风后，点语音按钮即可开始收音。默认情况下，codex go 可能将录音和回复文字转发给 DeepSeek。<a href="#speech">查看语音处理方式</a>。</p></div>
+        <div class="s-card"><b>社区发言公开可见</b><p>发布作品或在全球聊天室发言，需要登录<a href="#community">独立社区账号</a>。</p></div>
         <div class="s-card"><b>核对分享范围</b><p>任务截图和工具结果可能发给所选模型。分享前请检查是否含有敏感信息。</p></div>
         <div class="s-card"><b>充值由本人确认</b><p>你自行确认付款。工作人员核账后增加额度，不自动续费。</p></div>
       </div>
@@ -151,6 +155,8 @@ html[lang="zh-CN"] span.zh-only{display:inline}
 
     <nav class="toc" aria-label="Table of contents">
       <a href="#on-device"><span class="en-only">1. Account and models</span><span class="zh-only">1. 账号与模型</span></a>
+      <a href="#speech"><span class="en-only">1.1 Speech and chat</span><span class="zh-only">1.1 语音与对话</span></a>
+      <a href="#community"><span class="en-only">1.2 Community</span><span class="zh-only">1.2 社区</span></a>
       <a href="#network"><span class="en-only">2. Network and top-ups</span><span class="zh-only">2. 联网与充值</span></a>
       <a href="#accessibility-disclosure"><span class="en-only">3. Accessibility</span><span class="zh-only">3. 无障碍服务</span></a>
       <a href="#permissions"><span class="en-only">4. Permissions</span><span class="zh-only">4. 权限管理</span></a>
@@ -163,17 +169,49 @@ html[lang="zh-CN"] span.zh-only{display:inline}
   <section class="doc-sec" id="on-device">
     <div class="en-only">
       <h2>1. Account and models</h2>
-      <p><strong>Sign-in.</strong> The account service processes your sign-in identifier, verification data and session information to authenticate you and keep your account accessible. A registered account is required even if you use your own model.</p>
+      <p><strong>Sign-in.</strong> The account service processes your sign-in identifier, verification data and session information to authenticate you and keep your account accessible. Sign-in to codex go is separate from signing in to ChatGPT or another model provider.</p>
       <p><strong>On your phone.</strong> Codex CLI and virtual screens run on Android. Local tasks can access files, apps and visible screen content within the permissions you grant. Remote model requests can include messages, attachments, tool output and screenshots.</p>
       <p><strong>Your own model.</strong> You can configure a local model or a provider in CC Switch. A remote endpoint receives the request and any credentials needed to authenticate it. Check the endpoint and its data practices before entering a key.</p>
       <p><strong>Hosted model service.</strong> New and existing users can opt in after signing in. Confirming activation links a separate service account for credit, usage and billing. You choose separately whether to use that service for chat. When selected, the service forwards task context to a model provider for processing.</p>
     </div>
     <div class="zh-only">
       <h2>1. 账号与模型</h2>
-      <p><strong>账号登录。</strong>账号服务处理登录标识、验证信息和会话信息，用于核验身份并保持登录。使用自配模型也需要登录应用。</p>
+      <p><strong>账号登录。</strong>账号服务处理登录标识、验证信息和会话信息，用于核验身份并保持登录。应用账号与 ChatGPT 或其他模型服务账号相互独立。</p>
       <p><strong>手机端执行。</strong>Codex CLI 和虚拟屏在安卓手机上运行。任务可以在已获授权的范围内访问文件、应用和屏幕内容。调用远程模型时，请求可能包含对话、附件、工具结果和任务截图。</p>
       <p><strong>自配模型。</strong>你可以在 CC Switch 中配置本地模型或其他服务。远程端点会收到请求和鉴权所需的凭据。填写密钥前，请确认服务地址并了解其数据处理方式。</p>
       <p><strong>托管模型服务。</strong>新老账号登录后均可自愿开通。确认开通后，应用会绑定独立的服务账号，用于管理额度、用量和结算。是否切换到该服务进行对话，由你另行确认。使用时，服务会将任务上下文转交模型提供方处理。</p>
+    </div>
+    <div id="speech">
+      <div class="en-only">
+        <h3>1.1 Speech and chat</h3>
+        <p><strong>Starting voice chat.</strong> Tap “Talk with Codex” in a regular chat to start listening. If Android asks for microphone access, allowing it starts the session. With the default settings and no separate voice model, the app uses DeepSeek speech when available, even with your own text model.</p>
+        <p><strong>Audio and reply text.</strong> The codex go voice service verifies your app session. It forwards microphone clips to DeepSeek for transcription and the text to be read aloud for speech synthesis. To enforce limits, the service records requests per minute and daily totals for audio duration and text units under a pseudonymous account identifier.</p>
+        <p><strong>The current chat.</strong> The app automatically sends recognized messages to the current chat. Your chosen model receives the transcript and generates the reply under its usual terms. A remote model may also receive a screenshot when you ask about a shared screen.</p>
+        <p><strong>Other voice services.</strong> If you choose a separate voice model, its provider may receive audio for transcription or text for readout. Speech processing depends on your settings, device support and service availability. Even when the phone handles speech processing, a remote chat model can receive the transcript.</p>
+        <p><strong>Floating window.</strong> With an empty message box, voice can send questions during screen sharing or instructions during control. Otherwise, dictation fills in the message box for review. A speech service, including DeepSeek via codex go, may receive audio for transcription before you confirm sending the text.</p>
+        <p><strong>Your controls.</strong> Tap the voice button again to stop. You can type instead or revoke microphone access in Android Settings.</p>
+      </div>
+      <div class="zh-only">
+        <h3>1.1 语音与对话</h3>
+        <p><strong>开始语音对话。</strong>在普通对话中点「Codex 实时语音」即可开始收音。首次使用时，如果安卓系统提示授权，允许使用麦克风后即开始。默认情况下，只要没有单独指定语音模型，应用就会优先使用可用的 DeepSeek 语音服务。自配文字模型也适用。</p>
+        <p><strong>录音与朗读文字。</strong>codex go 语音服务会核验应用登录状态，将麦克风录音片段转发给 DeepSeek 进行转写，并将待朗读的文字转发给 DeepSeek 合成语音。为执行用量限制，语音服务使用由账号生成的化名标识，记录每分钟请求次数、每日录音时长和朗读文本用量。</p>
+        <p><strong>当前对话。</strong>识别出的消息会自动发送到当前对话。你选择的聊天模型会收到转写文字，按原有服务条款生成回复。对共享画面提问时，远程模型还可能收到屏幕截图。</p>
+        <p><strong>其他语音服务。</strong>如果单独选择语音模型，相应服务商可能会收到用于转写的录音或待朗读的文字。实际处理方式取决于设置、设备支持和服务可用性。即使手机在本机完成语音处理，转写文字仍可能发给远程聊天模型。</p>
+        <p><strong>悬浮窗语音。</strong>输入框为空时，语音可在共享屏幕期间发送问题，或在接管期间发送补充指令。其他情况下，听写结果先填入输入框供你核对。即使尚未确认发送文字，听写录音也可能已经发给语音服务进行转写，包括由 codex go 转发给 DeepSeek。</p>
+        <p><strong>如何控制。</strong>再点一次语音按钮即可结束。你可以改用文字输入，或在安卓系统设置中撤销麦克风权限。</p>
+      </div>
+    </div>
+    <div id="community">
+      <div class="en-only">
+        <h3>1.2 Community</h3>
+        <p><strong>Community sign-in.</strong> The community opens in your browser. Anyone can browse published projects and read global chat. To publish or send messages, sign in with a separate community account. The community stores your username and a salted password hash, and uses a browser cookie for your session.</p>
+        <p><strong>Files and posts.</strong> Selecting files for upload sends their contents and relative paths to the community before publication. Saved drafts are stored on the server. Published projects, files, comments and global chat messages are public and can be copied by others. Check for personal information and credentials before uploading.</p>
+      </div>
+      <div class="zh-only">
+        <h3>1.2 社区</h3>
+        <p><strong>社区登录。</strong>社区在浏览器中打开。任何人都可以浏览已发布的项目、阅读全球聊天室消息。发布作品或发送消息需要单独登录社区账号。社区保存用户名和加盐后的密码哈希，并使用浏览器 Cookie 维持登录。</p>
+        <p><strong>文件与发言。</strong>选取文件上传时，文件内容和相对路径会在发布前发到社区。保存的草稿存放在社区服务器上。已发布的项目、文件、评论和全球聊天室消息对外公开，其他人可以复制。上传前请检查有无个人信息或密钥。</p>
+      </div>
     </div>
   </section>
 
@@ -217,7 +255,7 @@ html[lang="zh-CN"] span.zh-only{display:inline}
       <p>After sign-in, review the permission guide. You can skip optional access or revoke it in Android Settings. Related features may then be unavailable.</p>
       <table><thead><tr><th>Access</th><th>What it enables</th><th>Choice</th></tr></thead><tbody>
         <tr><td><strong>Overlay and sharing</strong></td><td>Preview virtual screens or share a selected app or the screen. Stop sharing when finished.</td><td>Optional</td></tr>
-        <tr><td><strong>Microphone</strong></td><td>Voice commands and voice interaction. Audio may reach a configured speech service.</td><td>Optional</td></tr>
+        <tr><td><strong>Microphone</strong></td><td>Voice commands and conversations. Regular chat can send audio to DeepSeek via codex go or to your selected service. Review <a href="#speech">what voice chat sends</a> before starting.</td><td>Optional</td></tr>
         <tr><td><strong>Phone and contacts</strong></td><td>AI assistance with incoming or outgoing calls on supported devices. Check consent before sharing call content.</td><td>Optional</td></tr>
         <tr><td><strong>Files and media</strong></td><td>Open or edit selected content and include attachments in a task.</td><td>Optional</td></tr>
         <tr><td><strong>Notifications and background activity</strong></td><td>Show progress and keep tasks or updates running.</td><td>Optional</td></tr>
@@ -229,7 +267,7 @@ html[lang="zh-CN"] span.zh-only{display:inline}
       <p>登录后请查看权限引导。你可以跳过可选授权，也可以在安卓系统设置中撤销。相关功能可能因此无法使用。</p>
       <table><thead><tr><th>授权项</th><th>用途</th><th>选择</th></tr></thead><tbody>
         <tr><td><strong>悬浮窗和屏幕共享</strong></td><td>预览虚拟屏，或共享选定应用或整个屏幕。完成后请停止共享。</td><td>可选</td></tr>
-        <tr><td><strong>麦克风</strong></td><td>语音指令和语音交流。音频可能发给你配置的语音服务。</td><td>可选</td></tr>
+        <tr><td><strong>麦克风</strong></td><td>语音指令和语音交流。普通对话录音可能经 codex go 转发给 DeepSeek，或发给你选择的语音服务。开始前可查看<a href="#speech">语音处理方式</a>。</td><td>可选</td></tr>
         <tr><td><strong>电话和联系人</strong></td><td>在支持的设备上使用 AI 接打电话。分享通话内容前请确认对方同意。</td><td>可选</td></tr>
         <tr><td><strong>文件和媒体</strong></td><td>打开、编辑所选内容，或将附件加入任务。</td><td>可选</td></tr>
         <tr><td><strong>通知和后台运行</strong></td><td>显示进度，支持任务执行和后台更新。</td><td>可选</td></tr>
@@ -244,12 +282,14 @@ html[lang="zh-CN"] span.zh-only{display:inline}
       <p>Signing out or uninstalling the app leaves your account in place. Back up anything you want to keep before requesting permanent deletion.</p>
       <p>Open your account page and choose <strong>Delete Account Permanently</strong>. Complete the verification and confirm. The authenticated deletion endpoint is <code>DELETE /v1/auth/account</code>. You may also use the <a href="#contact">privacy contact</a> below. We process email requests within 30 days.</p>
       <p>Deletion removes the app account and ends its sessions. Files exported to shared storage, browser data, records held by providers and payment verification records may remain separately. Contact us about linked service records or a pending payment.</p>
+      <p>Deleting your app account does not automatically delete your community account or posts. For requests about community data, <a href="#contact">contact us</a> and specify your community username. Never send your password.</p>
     </div>
     <div class="zh-only">
       <h2>5. 注销账号</h2>
       <p>退出登录或卸载应用会保留账号。永久注销前，请先备份你想保留的内容。</p>
       <p>打开账号中心，选择<strong>永久注销此账号</strong>，按提示验证身份并确认。已登录用户也可通过 <code>DELETE /v1/auth/account</code> 接口提交，或通过下方<a href="#contact">隐私联系方式</a>申请处理。邮件申请会在 30 日内处理。</p>
       <p>注销会删除应用账号并终止其会话。已导出到共享存储的文件、浏览器数据、其他服务保存的记录和付款核账凭证可能单独留存。如需处理关联服务记录或尚未核实的付款，请联系我们。</p>
+      <p>注销应用账号不会自动删除社区账号或已发布的内容。如需处理社区数据，请<a href="#contact">联系我们</a>并注明社区用户名，切勿提供密码。</p>
     </div>
   </section>
 
@@ -276,12 +316,12 @@ html[lang="zh-CN"] span.zh-only{display:inline}
   <section class="doc-sec" id="contact">
     <div class="en-only">
       <h2>7. Contact</h2>
-      <p>codex go independently publishes codex go. For privacy or account requests email <a href="mailto:chongyangzhang92@gmail.com">chongyangzhang92@gmail.com</a>. Include only what is needed to identify the request.</p>
+      <p>For privacy or account requests email <a href="mailto:chongyangzhang92@gmail.com">chongyangzhang92@gmail.com</a>. Include only what is needed to identify the request.</p>
       <p><a href="security-and-privacy.html#checksums">APK checksums and signing certificates</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go">Published source</a></p>
     </div>
     <div class="zh-only">
       <h2>7. 联系我们</h2>
-      <p>codex go 由codex go独立发行。隐私或账号相关申请请发至 <a href="mailto:chongyangzhang92@gmail.com">chongyangzhang92@gmail.com</a>，只需提供核实请求所需的信息。</p>
+      <p>隐私或账号相关申请请发至 <a href="mailto:chongyangzhang92@gmail.com">chongyangzhang92@gmail.com</a>，只需提供核实请求所需的信息。</p>
       <p><a href="security-and-privacy.html#checksums">安装包与签名证书校验值</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go">已公开源码</a></p>
     </div>
   </section>

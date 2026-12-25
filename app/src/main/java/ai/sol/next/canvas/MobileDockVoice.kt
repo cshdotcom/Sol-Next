@@ -8,7 +8,13 @@ import ai.sol.next.assist.SpokenRecognizer
 import ai.sol.next.assist.SpokenText
 import ai.sol.next.superapp.SolCcSwitchStore
 import ai.sol.next.superapp.SolCcSwitchStore.ProviderProfile
+import ai.sol.next.voice.SolAsrResult
 import ai.sol.next.voice.SolCloudAsrClient
+import ai.sol.next.voice.SolFreeCloudVoice
+import ai.sol.next.voice.SolRealtimeVoiceConfig
+import ai.sol.next.voice.SolSenseVoiceModelManager
+import ai.sol.next.voice.SolSenseVoiceOnDeviceEngine
+import ai.sol.next.voice.SolVoiceEngineMode
 import ai.sol.next.voice.SolVoiceTts
 import ai.sol.next.voice.encodePcm16ToWav
 import ai.sol.next.voice.singleVoiceUpload
@@ -19,17 +25,21 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.*
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import android.speech.SpeechRecognizer
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -108,12 +118,15 @@ internal class DockVoiceRoute private constructor(
         return request("speech", json.toRequestBody("application/json; charset=utf-8".toMediaType()))
     }
 
-    suspend fun transcribe(wav: ByteArray): String? {
+    suspend fun transcribe(wav: ByteArray): String? = transcribeClip(wav).takeIf { it.isNotBlank() }
+
+    /** Preserve a valid empty transcript so continuous capture can listen for another utterance. */
+    suspend fun transcribeClip(wav: ByteArray): String {
         val raw = post(transcription(wav), 128 * 1024).toString(Charsets.UTF_8).trim()
         if (raw.isEmpty() || raw.startsWith('{') && !raw.endsWith('}')) throw java.io.EOFException()
         if (!raw.startsWith("{")) throw VoiceFailure(MobileDockVoice.ERROR_MODEL)
         val result = SolCloudAsrClient(http).parseTranscriptionText(raw) ?: throw VoiceFailure(MobileDockVoice.ERROR_MODEL)
-        return SolCloudAsrClient.cleanTranscript(result).takeIf { it.isNotBlank() }
+        return SolCloudAsrClient.cleanTranscript(result)
     }
 
     /** Continuous speech has one transient retry. The manual recording workflow stays single-send. */
@@ -159,13 +172,34 @@ internal class DockVoiceRoute private constructor(
     }
 }
 
-/** A synthesis-only profile never authorizes system speech recognition. */
-internal fun DockVoiceRoute?.canListen(phoneApproved: Boolean): Boolean =
-    this?.recognizes == true || phoneApproved
+/** A ready relay and an offline recognizer never grant access to networked system speech. */
+internal fun DockVoiceRoute?.canListen(
+    phoneApproved: Boolean,
+    onDeviceReady: Boolean = false,
+    relayReady: Boolean = false,
+): Boolean = this?.recognizes == true || relayReady || onDeviceReady || phoneApproved
+
+/** Pin each turn to its original settings. Even a quick local -> cloud -> local
+ * switch invalidates queued audio and pending playback. */
+internal class MobileVoicePolicy(
+    private val settings: StateFlow<SolRealtimeVoiceConfig>,
+    private val version: StateFlow<Long>,
+    onlyDevice: Boolean = false,
+) {
+    constructor(app: SolNextApp, onlyDevice: Boolean = false) :
+        this(app.realtimeVoicePrefs.state, app.realtimeVoicePrefs.configVersion, onlyDevice)
+
+    private val revision = version.value
+    private val mode = settings.value.engineMode
+    val localOnly = onlyDevice || mode == SolVoiceEngineMode.LOCAL_ONLY
+    fun current() = mode == settings.value.engineMode && revision == version.value
+    fun permitsCloud() = !localOnly && current()
+    suspend fun awaitChange() { version.first { it != revision } }
+}
 
 private class VoiceFailure(val code: Int) : Exception()
 
-/** Only an explicit model recording needs this app's own microphone service. */
+/** Audio captured by the app is tied to one cancellable microphone service. */
 internal class DockMic(val continuous: Boolean = false, private val cancelRecording: (Int) -> Unit) {
     val id = SystemClock.elapsedRealtimeNanos()
     val ready = CompletableDeferred<Boolean>()
@@ -240,32 +274,43 @@ internal class MobileDockVoiceService : Service() {
 }
 
 /** Main-thread controller for a single user-initiated turn. close() also invalidates late callbacks. */
-internal class MobileDockVoice(private val app: SolNextApp) {
+internal class MobileDockVoice(
+    private val app: SolNextApp,
+    private val sponsored: SponsoredSpeech? = null,
+    private val onlyDevice: Boolean = false,
+    private val offlineReader: Boolean = false,
+) {
     companion object {
         const val ERROR_BACKGROUND = -21
         const val ERROR_MODEL = -22
+        const val ERROR_LOCAL = -23
+        const val ERROR_SETTINGS = -24
+        const val DOWNLOAD_ASR = "语音暂不可用，请稍后重试或打字"
+        const val DOWNLOAD_TTS = "朗读暂不可用，回复已保留"
+        const val SETTINGS_CHANGED = "语音设置已更改，请重新开始语音"
     }
 
-    private class Turn(val owner: Pair<String, Long>) {
+    private class Turn(val owner: Pair<String, Long>, val policy: MobileVoicePolicy) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val stop = AtomicBoolean()
         var mic: DockMic? = null
         var onStop: (() -> Unit)? = null
         var player: MediaPlayer? = null
+        var reader: SpokenReader? = null
     }
 
     private val recognizer = SpokenRecognizer(app)
-    private val reader = SpokenReader(app)
     private var current: Turn? = null
     private fun owner() = app.auth.account.value?.let { it.uid to it.loggedInAtMs }
-    private fun voiceProfile() = app.ccSwitch.explicitModuleProfile("voice")
+    private fun voiceProfile() = if (offlineReader) explicitConversationVoice(app) else app.ccSwitch.explicitModuleProfile("voice")
     private fun route() = DockVoiceRoute.from(voiceProfile())
-    fun recognitionRoute() = route()?.takeIf { it.recognizes }
+    val localOnly get() = onlyDevice || app.realtimeVoicePrefs.state.value.engineMode == SolVoiceEngineMode.LOCAL_ONLY
+    fun recognitionRoute() = if (localOnly) null else route()?.takeIf { it.recognizes }
 
     private fun begin(): Turn? {
         close()
         val account = owner()?.takeIf { it.first.isNotBlank() } ?: return null
-        val turn = Turn(account)
+        val turn = Turn(account, MobileVoicePolicy(app, onlyDevice))
         current = turn
         turn.scope.launch {
             app.auth.account.first { it?.uid != account.first || it.loggedInAtMs != account.second }
@@ -283,7 +328,7 @@ internal class MobileDockVoice(private val app: SolNextApp) {
         turn.scope.cancel()
         turn.mic?.close()
         recognizer.close()
-        reader.close()
+        turn.reader?.close()
         runCatching { turn.player?.release() }
         turn.player = null
     }
@@ -293,24 +338,46 @@ internal class MobileDockVoice(private val app: SolNextApp) {
         if (turn.stop.compareAndSet(false, true)) turn.onStop?.invoke()
     }
 
-    fun start(route: DockVoiceRoute?, phoneApproved: Boolean, onPartial: (String) -> Unit, onResult: (String?, Int) -> Unit) {
+    fun start(route: DockVoiceRoute?, phoneApproved: Boolean, relay: SponsoredSpeech? = null,
+              onPartial: (String) -> Unit, onResult: (String?, Int) -> Unit) {
         val turn = begin() ?: return onResult(null, SpeechRecognizer.ERROR_CLIENT)
         fun finish(value: String?, error: Int) {
             if (!live(turn)) return
             close()
+            if (!turn.policy.current()) return onResult(null, ERROR_SETTINGS)
             val text = value?.trim()?.takeIf { it.isNotEmpty() && error == 0 }
             onResult(text, if (text == null && error == 0) SpeechRecognizer.ERROR_NO_MATCH else error)
         }
+        turn.scope.launch { turn.policy.awaitChange(); finish(null, ERROR_SETTINGS) }
+        if (!turn.policy.current()) return finish(null, ERROR_SETTINGS)
         if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             return finish(null, SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
         }
         if (!unlocked()) return finish(null, ERROR_BACKGROUND)
-        if (!route.canListen(phoneApproved)) return finish(null, ERROR_MODEL)
-        if (route == null) {
-            val offline = recognizer.localAvailable()
-            if (!offline && !runCatching { SpeechRecognizer.isRecognitionAvailable(app) }.getOrDefault(false)) {
-                return finish(null, SpeechRecognizer.ERROR_CLIENT)
-            }
+        val local = turn.policy.localOnly
+        val profile = voiceProfile()
+        val cloud = route?.takeIf { !local && relay == null }
+        val device = cloud == null && relay == null
+        val useSenseVoice = device && SolSenseVoiceModelManager.isReady(app)
+        // Strictly honor the user's "Built-in Free Cloud Voice" privacy toggle before selecting or falling back.
+        fun freeCloudAllowed(): Boolean = !turn.policy.localOnly &&
+            turn.policy.permitsCloud() &&
+            app.realtimeVoicePrefs.state.value.useBuiltInFreeCloudVoice
+        val useFreeCloudFallback = device && !useSenseVoice && freeCloudAllowed() && !SolFreeCloudVoice.isAsrCoolingDown()
+        fun routeCurrent() = when {
+            relay != null -> turn.policy.permitsCloud() && voiceProfile() == profile &&
+                offerSponsoredSpeech(app.realtimeVoicePrefs.state.value, app.ccSwitch.state.value, profile)
+            cloud != null -> cloud.recognizes && cloud.unchanged(voiceProfile())
+            useFreeCloudFallback -> freeCloudAllowed()
+            else -> true
+        }
+        if (!routeCurrent()) return finish(null, ERROR_SETTINGS)
+        val offline = device && !useSenseVoice && !useFreeCloudFallback && recognizer.localAvailable()
+        if (!cloud.canListen(!local && phoneApproved, useSenseVoice || offline, relay != null || useFreeCloudFallback)) {
+            return finish(null, if (local) ERROR_LOCAL else ERROR_MODEL)
+        }
+        if (device && !useSenseVoice && !useFreeCloudFallback) {
+            if (!offline && !recognizer.hasUsableSystemService()) return finish(null, ERROR_MODEL)
             turn.onStop = {
                 turn.scope.launch {
                     delay(3_000)
@@ -322,14 +389,20 @@ internal class MobileDockVoice(private val app: SolNextApp) {
                 delay(MAX_LISTEN_MS)
                 if (live(turn)) stop()
             }
+            if (!turn.policy.current()) return finish(null, ERROR_SETTINGS)
             recognizer.start(Locale.getDefault().toLanguageTag(), offline, { text ->
-                if (live(turn) && !turn.stop.get()) onPartial(text)
+                if (live(turn) && turn.policy.current() && !turn.stop.get()) onPartial(text)
             }, { text, code ->
-                if (unlocked()) finish(text, code) else finish(null, ERROR_BACKGROUND)
+                when {
+                    !unlocked() -> finish(null, ERROR_BACKGROUND)
+                    local && code in setOf(SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_NETWORK,
+                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE,
+                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED) -> finish(null, ERROR_LOCAL)
+                    else -> finish(text, code)
+                }
             })
             return
         }
-        if (!route.recognizes || !route.unchanged(voiceProfile())) return finish(null, ERROR_MODEL)
         if (activeMic != null) return finish(null, SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
         val mic = DockMic { finish(null, it) }
         activeMic = mic
@@ -337,20 +410,101 @@ internal class MobileDockVoice(private val app: SolNextApp) {
         turn.onStop = { if (!mic.ready.isCompleted) finish(null, SpeechRecognizer.ERROR_NO_MATCH) }
         turn.scope.launch {
             val text = try {
-                val wav = try {
+                val pcm = try {
                     val intent = Intent(app, MobileDockVoiceService::class.java).putExtra(MIC_ID, mic.id)
                     if (runCatching { app.startForegroundService(intent) }.getOrNull() == null ||
                         withTimeoutOrNull(4_000L) { mic.ready.await() } != true) throw VoiceFailure(ERROR_BACKGROUND)
                     if (!live(turn) || !unlocked()) throw VoiceFailure(ERROR_BACKGROUND)
-                    if (!route.unchanged(voiceProfile())) throw VoiceFailure(ERROR_MODEL)
+                    if (!turn.policy.current() || !routeCurrent()) throw VoiceFailure(ERROR_SETTINGS)
                     withContext(Dispatchers.IO) { record(turn.stop) }
                 } finally {
                     mic.close()
                 }
                 if (!live(turn) || !unlocked()) throw VoiceFailure(ERROR_BACKGROUND)
-                if (!route.unchanged(voiceProfile())) throw VoiceFailure(ERROR_MODEL)
-                withTimeoutOrNull(18_000L) { withContext(Dispatchers.IO) { route.transcribe(wav) ?: "" } }
-                    ?: throw VoiceFailure(SpeechRecognizer.ERROR_NETWORK_TIMEOUT)
+                if (!turn.policy.current()) throw VoiceFailure(ERROR_SETTINGS)
+                if (useSenseVoice) {
+                    withContext(Dispatchers.Default) {
+                        SolSenseVoiceOnDeviceEngine(app).use { engine ->
+                            if (!engine.ensureLoaded()) throw VoiceFailure(ERROR_LOCAL)
+                            engine.transcribe(MobileLiveTalk.pcm16LeToShortArray(pcm)).text.trim()
+                        }
+                    }
+                } else {
+                    withTimeoutOrNull(18_000L) { withContext(Dispatchers.IO) {
+                        val wav = encodePcm16ToWav(pcm)
+                        ensureActive()
+                        if (!turn.policy.permitsCloud() || !routeCurrent()) throw VoiceFailure(ERROR_SETTINGS)
+                        suspend fun transcribeFreeCloudCancellable(): SolAsrResult =
+                            kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+                                val aborted = AtomicBoolean(false)
+                                val activeCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
+                                fun isAborted(): Boolean = aborted.get() || !cont.isActive ||
+                                    !turn.policy.permitsCloud() || !routeCurrent() || !freeCloudAllowed()
+                                cont.invokeOnCancellation {
+                                    aborted.set(true)
+                                    activeCall.getAndSet(null)?.cancel()
+                                }
+                                Dispatchers.IO.dispatch(cont.context) {
+                                    val result = try {
+                                        if (isAborted()) {
+                                            SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, "cancelled")
+                                        } else {
+                                            SolFreeCloudVoice.transcribeWav(
+                                                wav,
+                                                onCall = { call ->
+                                                    activeCall.set(call)
+                                                    if (isAborted()) call.cancel()
+                                                },
+                                                isCancelled = ::isAborted,
+                                            )
+                                        }
+                                    } finally {
+                                        activeCall.set(null)
+                                    }
+                                    if (cont.isActive) {
+                                        cont.resumeWith(Result.success(result))
+                                    }
+                                }
+                            }
+                        when {
+                            relay != null -> {
+                                val relayResult = try {
+                                    relay.transcribe(wav).orEmpty().trim()
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Throwable) {
+                                    ""
+                                }
+                                if (relayResult.isNotEmpty()) {
+                                    relayResult
+                                } else {
+                                    ensureActive()
+                                    if (!turn.policy.permitsCloud() || !routeCurrent()) throw VoiceFailure(ERROR_SETTINGS)
+                                    if (freeCloudAllowed() && !SolFreeCloudVoice.isAsrCoolingDown()) {
+                                        when (val fb = transcribeFreeCloudCancellable()) {
+                                            is SolAsrResult.Text -> fb.text.trim()
+                                            is SolAsrResult.Failure -> ""
+                                        }
+                                    } else ""
+                                }
+                            }
+                            useFreeCloudFallback -> {
+                                ensureActive()
+                                if (!freeCloudAllowed()) throw VoiceFailure(ERROR_SETTINGS)
+                                when (val fb = transcribeFreeCloudCancellable()) {
+                                    is SolAsrResult.Text -> fb.text.trim()
+                                    is SolAsrResult.Failure -> when (fb.kind) {
+                                        SolAsrResult.Kind.EMPTY -> ""
+                                        SolAsrResult.Kind.NETWORK, SolAsrResult.Kind.RATE_LIMITED ->
+                                            throw java.io.IOException("free_cloud_asr_${fb.kind}")
+                                        else -> throw VoiceFailure(ERROR_MODEL)
+                                    }
+                                }
+                            }
+                            else -> checkNotNull(cloud).transcribe(wav) ?: ""
+                        }
+                    } } ?: throw VoiceFailure(SpeechRecognizer.ERROR_NETWORK_TIMEOUT)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -358,14 +512,14 @@ internal class MobileDockVoice(private val app: SolNextApp) {
                     is VoiceFailure -> e.code
                     is SecurityException -> ERROR_BACKGROUND
                     is IOException -> SpeechRecognizer.ERROR_NETWORK
-                    else -> SpeechRecognizer.ERROR_AUDIO
+                    else -> if (relay != null) ERROR_MODEL else SpeechRecognizer.ERROR_AUDIO
                 }
                 finish(null, error)
                 return@launch
             }
             when {
                 !unlocked() -> finish(null, ERROR_BACKGROUND)
-                !route.unchanged(voiceProfile()) -> finish(null, ERROR_MODEL)
+                !routeCurrent() -> finish(null, ERROR_SETTINGS)
                 else -> finish(text, 0)
             }
         }
@@ -381,30 +535,67 @@ internal class MobileDockVoice(private val app: SolNextApp) {
         val format = AudioFormat.ENCODING_PCM_16BIT
         val minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE, channel, format)
         if (minBuffer <= 0) throw VoiceFailure(SpeechRecognizer.ERROR_AUDIO)
-        val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE,
-            channel, format, maxOf(6400, minBuffer))
+        val bufferBytes = maxOf(6400, minBuffer * 2)
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+        )
+        var recorder: AudioRecord? = null
+        for (src in sources) {
+            val candidate = runCatching { AudioRecord(src, SAMPLE_RATE, channel, format, bufferBytes) }.getOrNull()
+            if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                recorder = candidate
+                break
+            }
+            runCatching { candidate?.release() }
+        }
+        val activeRecorder = recorder ?: throw VoiceFailure(SpeechRecognizer.ERROR_AUDIO)
+        val aec = runCatching {
+            if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(activeRecorder.audioSessionId)?.apply { enabled = true } else null
+        }.getOrNull()
+        val ns = runCatching {
+            if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(activeRecorder.audioSessionId)?.apply { enabled = true } else null
+        }.getOrNull()
         val chunk = ByteArray(640)
-        val vad = MobileVoiceGate()
+        // Mobile microphones (especially Samsung/Xiaomi high-pass DSP) have higher spectral
+        // variation ratios and lower gain than desktop headsets; keep noise rejection while
+        // reliably capturing bright Mandarin/English speech.
+        val vad = MobileVoiceGate(
+            silenceMs = 720,
+            minDb = -54.0,
+            marginDb = 8.0,
+            maxVariationRatio = 0.65,
+        )
+        val rawFallback = ByteArrayOutputStream(32_000)
+        var consecutiveSpeechFrames = 0
+        var maxConsecutiveSpeechFrames = 0
+        var silencedStrikes = 0
         try {
-            if (recorder.state != AudioRecord.STATE_INITIALIZED) throw VoiceFailure(SpeechRecognizer.ERROR_AUDIO)
             currentCoroutineContext().ensureActive()
             if (stopping.get()) throw VoiceFailure(SpeechRecognizer.ERROR_NO_MATCH)
-            recorder.startRecording()
-            if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw VoiceFailure(ERROR_BACKGROUND)
+            activeRecorder.startRecording()
+            if (activeRecorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw VoiceFailure(ERROR_BACKGROUND)
             val start = SystemClock.elapsedRealtime()
             var offset = 0
-            var nextCheck = start
+            // Grace period for Android audio-focus transition so transient t=0ms silenced flags do not abort capture.
+            var nextCheck = start + 650L
             while (!stopping.get()) {
                 currentCoroutineContext().ensureActive()
                 val now = SystemClock.elapsedRealtime()
                 if (now >= nextCheck) {
-                    if (!unlocked() || recorder.activeRecordingConfiguration?.isClientSilenced == true) {
-                        throw VoiceFailure(ERROR_BACKGROUND)
+                    if (!unlocked()) throw VoiceFailure(ERROR_BACKGROUND)
+                    val silenced = activeRecorder.activeRecordingConfiguration?.isClientSilenced == true
+                    if (silenced) {
+                        silencedStrikes++
+                        if (silencedStrikes >= 2) throw VoiceFailure(ERROR_BACKGROUND)
+                    } else {
+                        silencedStrikes = 0
                     }
-                    nextCheck = now + 350
+                    nextCheck = now + 350L
                 }
-                if (now - start >= MAX_LISTEN_MS || !vad.speechDetected && now - start >= 6_000L) break
-                val count = recorder.read(chunk, offset, chunk.size - offset, AudioRecord.READ_NON_BLOCKING)
+                if (now - start >= MAX_LISTEN_MS || !vad.speechDetected && now - start >= 8_000L) break
+                val count = activeRecorder.read(chunk, offset, chunk.size - offset, AudioRecord.READ_NON_BLOCKING)
                 if (count < 0) throw VoiceFailure(SpeechRecognizer.ERROR_AUDIO)
                 offset += count
                 if (offset < chunk.size) {
@@ -412,14 +603,56 @@ internal class MobileDockVoice(private val app: SolNextApp) {
                     continue
                 }
                 offset = 0
+                if (!vad.speechDetected && rawFallback.size() < MAX_LISTEN_MS * 32) {
+                    rawFallback.write(chunk)
+                    // Reject DC offset / single impulse clicks: compute AC RMS around frame mean + zero crossings.
+                    var sum = 0.0
+                    var idx = 0
+                    while (idx < chunk.size) {
+                        val s = ((chunk[idx].toInt() and 255) or (chunk[idx + 1].toInt() shl 8)).toShort().toDouble()
+                        sum += s
+                        idx += 2
+                    }
+                    val mean = sum / 320.0
+                    var acEnergy = 0.0
+                    var zeroCrossings = 0
+                    var prevCentered = 0.0
+                    idx = 0
+                    while (idx < chunk.size) {
+                        val s = ((chunk[idx].toInt() and 255) or (chunk[idx + 1].toInt() shl 8)).toShort().toDouble() - mean
+                        acEnergy += s * s
+                        if (idx > 0 && ((prevCentered >= 0.0 && s < 0.0) || (prevCentered < 0.0 && s >= 0.0))) {
+                            zeroCrossings++
+                        }
+                        prevCentered = s
+                        idx += 2
+                    }
+                    val acDb = if (acEnergy > 0.0) 10.0 * kotlin.math.log10(acEnergy / (32768.0 * 32768.0 * 320.0)) else -120.0
+                    if (acDb > -52.0 && zeroCrossings in 4..180) {
+                        consecutiveSpeechFrames++
+                        if (consecutiveSpeechFrames > maxConsecutiveSpeechFrames) {
+                            maxConsecutiveSpeechFrames = consecutiveSpeechFrames
+                        }
+                    } else {
+                        consecutiveSpeechFrames = 0
+                    }
+                }
                 if (vad.accept(chunk)) break
             }
         } finally {
-            runCatching { recorder.stop() }
-            recorder.release()
+            runCatching { ns?.release() }
+            runCatching { aec?.release() }
+            runCatching { activeRecorder.stop() }
+            activeRecorder.release()
         }
-        if (!vad.speechDetected) throw VoiceFailure(SpeechRecognizer.ERROR_NO_MATCH)
-        return encodePcm16ToWav(vad.audio())
+        if (vad.speechDetected) return vad.audio()
+        // Only on deliberate manual stop, allow relaxed recovery when sustained non-DC speech-like frames
+        // (>= 3 consecutive 20 ms frames = 60 ms) were captured so silent timeouts / single pops never upload.
+        val captured = rawFallback.toByteArray()
+        if (stopping.get() && maxConsecutiveSpeechFrames >= 3 && captured.size >= 12_800) {
+            return captured
+        }
+        throw VoiceFailure(SpeechRecognizer.ERROR_NO_MATCH)
     }
 
     fun speak(text: String, completed: (Boolean) -> Unit) {
@@ -427,28 +660,37 @@ internal class MobileDockVoice(private val app: SolNextApp) {
         fun finish(ok: Boolean) {
             if (!live(turn)) return
             close()
-            completed(ok)
+            completed(ok && turn.policy.current())
         }
-        if (text.isBlank() || !unlocked()) return finish(false)
+        turn.scope.launch { turn.policy.awaitChange(); finish(false) }
+        if (text.isBlank() || !unlocked() || !turn.policy.current()) return finish(false)
         turn.onStop = { finish(false) }
-        val route = route()?.takeUnless { it.recognizes }
-        if (route == null) {
+        val route = if (turn.policy.localOnly || sponsored != null) null else route()?.takeUnless { it.recognizes }
+        fun speakLocally() {
+            if (!turn.policy.current()) return finish(false)
             val locale = Locale.getDefault()
             val language = if (locale.language != "ja" && text.any { it in '\u4e00'..'\u9fff' }) Locale.CHINA else locale
             turn.scope.launch {
                 delay(12_000L + text.length * 750L)
                 finish(false)
             }
+            val reader = SpokenReader(app, offlineReader || turn.policy.localOnly || sponsored != null)
+            turn.reader = reader
             reader.speak(text, language, ::finish)
-            return
         }
+        if (turn.policy.localOnly || route == null && sponsored == null) return speakLocally()
         turn.scope.launch {
+            var startedPlayback = false
             val ok = try {
                 for (part in SpokenText.chunks(text.trim(), 800)) {
                     if (part.isBlank()) continue
-                    if (!live(turn) || !unlocked() || !route.unchanged(voiceProfile())) return@launch finish(false)
-                    val bytes = withContext(Dispatchers.IO) { route.synthesize(part) }
-                    if (!live(turn) || !unlocked() || !route.unchanged(voiceProfile())) return@launch finish(false)
+                    if (!live(turn) || !unlocked() || route?.unchanged(voiceProfile()) == false) return@launch finish(false)
+                    val bytes = withContext(Dispatchers.IO) {
+                        if (!turn.policy.permitsCloud()) throw VoiceFailure(ERROR_SETTINGS)
+                        route?.synthesize(part) ?: checkNotNull(sponsored).read(part)
+                    }
+                    if (!live(turn) || !turn.policy.current() || !unlocked() || route?.unchanged(voiceProfile()) == false) return@launch finish(false)
+                    startedPlayback = true
                     if (!play(turn, bytes)) return@launch finish(false)
                 }
                 true
@@ -457,7 +699,9 @@ internal class MobileDockVoice(private val app: SolNextApp) {
             } catch (_: Exception) {
                 false
             }
-            finish(ok)
+            // Never repeat an already audible chunk after a network or playback failure.
+            if (!ok && !startedPlayback && sponsored != null && live(turn) && unlocked()) speakLocally()
+            else finish(ok)
         }
     }
 
@@ -472,7 +716,7 @@ internal class MobileDockVoice(private val app: SolNextApp) {
             player.setOnCompletionListener { done.complete(true) }
             player.setOnErrorListener { _, _, _ -> done.complete(false); true }
             player.setOnPreparedListener {
-                if (live(turn) && turn.player === it) runCatching { it.start() }.onFailure { done.complete(false) }
+                if (live(turn) && turn.policy.current() && turn.player === it) runCatching { it.start() }.onFailure { done.complete(false) }
             }
             player.setDataSource(object : MediaDataSource() {
                 override fun getSize() = bytes.size.toLong()

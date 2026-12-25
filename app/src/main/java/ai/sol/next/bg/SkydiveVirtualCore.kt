@@ -203,15 +203,19 @@ class SkydiveVirtualCore(
         allowImage: Boolean,
         confirmSensitive: (suspend (title: String, detail: String) -> Boolean)?,
     ): ToolResult {
+        val op = args.str("op").lowercase(Locale.ROOT)
+        if (op.isEmpty()) {
+            return ToolResult(false, "Missing required parameter: op")
+        }
+        if (op == "list_apps") {
+            val query = args.str("query").ifEmpty { args.str("app") }.ifEmpty { args.str("text") }
+            return listInstalledAppsResult(query)
+        }
         if (!app.bgHelper.connected.value) {
             return ToolResult(
                 ok = false,
                 text = "虚拟屏助手未连接。请先打开「后台虚拟屏 / 权限与连接」完成无线调试连接后再操作手机应用。",
             )
-        }
-        val op = args.str("op").lowercase(Locale.ROOT)
-        if (op.isEmpty()) {
-            return ToolResult(false, "Missing required parameter: op")
         }
         val screenParam = args.str("screen")
         val bound = app.vscreenPool.ensureSkydiveSlot(screenParam)
@@ -385,7 +389,11 @@ class SkydiveVirtualCore(
                 val query = args.str("app").ifEmpty { args.str("package") }.ifEmpty { args.str("target") }
                 if (query.isEmpty()) return ToolResult(false, "open_app requires 'app' (app name or package name).")
                 val resolved = resolveAppPackage(query)
-                    ?: return ToolResult(false, "未找到已安装应用「$query」。请确认应用名称或包名。")
+                    ?: run {
+                        val suggestions = formatInstalledAppSuggestions(query)
+                        val suffix = if (suggestions.isNotEmpty()) "\n$suggestions" else " 可先调用 op='list_apps' 查看本机已安装应用。"
+                        return ToolResult(false, "未找到已安装应用「$query」。$suffix")
+                    }
                 val (pkg, appLabel) = resolved
                 executeOpenApp(slotId, vd, pkg, appLabel, attachPostScreen, allowImage, expectSpec)
             }
@@ -630,6 +638,7 @@ class SkydiveVirtualCore(
                 if (targetItem?.isPassword == true) return ToolResult(false, "type_text: protected editor")
                 val focusX = targetItem?.nx ?: rawNx
                 val focusY = targetItem?.ny ?: rawNy
+                var resolvedEditor: UiItem? = null
                 if (targetItem?.focused != true && focusX != null && focusY != null) {
                     val focusResult = performVerifiedTap(vd, focusX, focusY, label = "聚焦输入框", canAct = ::canAct)
                     if (!focusResult.changed && focusResult.mode != "no_ui_change") {
@@ -637,11 +646,11 @@ class SkydiveVirtualCore(
                     }
                 }
                 if (focusX != null && focusY != null) {
-                    val fields = readScreenTree(vd, recordState = false).items.filter { it.editable }
-                    val editor = fields.singleOrNull { it.focused } ?: fields.singleOrNull()
-                    if (editor == null || editor.isPassword || !SkydiveActionPolicy.matchesTargetEditor(editor, targetItem, focusX, focusY)) {
+                    val focusedOrDirect = ensureTargetEditorFocused(vd, targetItem, focusX, focusY, ::canAct)
+                    if (focusedOrDirect == null || focusedOrDirect.isPassword) {
                         return ToolResult(false, "type_text: focused editor could not be matched to target")
                     }
+                    resolvedEditor = focusedOrDirect
                 }
                 if (!canAct()) return ToolResult(false, "type_text: screen unavailable")
 
@@ -653,7 +662,27 @@ class SkydiveVirtualCore(
                 vd.boostPreview(2_400L)
                 app.vscreenPool.updateSkydiveSlotProgress(slotId, "Skydive 输入文字…", status = "running", logLine = "type: ${text.length} chars")
 
-                val write = performVerifiedText(vd, text, clear, ::canAct)
+                val targetEditorQuery = resolvedEditor?.resId?.takeIf { it.isNotBlank() }
+                    ?: targetItem?.takeIf { it.editable }?.resId?.takeIf { it.isNotBlank() }
+                val targetSnap = if (focusX != null && focusY != null) readScreenTree(vd, recordState = false) else null
+                val targetPxX = if (focusX != null && targetSnap != null) {
+                    ((focusX.coerceIn(0, 999) / 999.0) * (targetSnap.width - 1).coerceAtLeast(1)).roundToInt()
+                } else null
+                val targetPxY = if (focusY != null && targetSnap != null) {
+                    ((focusY.coerceIn(0, 999) / 999.0) * (targetSnap.height - 1).coerceAtLeast(1)).roundToInt()
+                } else null
+                val write = performVerifiedText(
+                    vd = vd,
+                    text = text,
+                    clear = clear,
+                    canAct = ::canAct,
+                    targetEditorQuery = targetEditorQuery,
+                    targetPxX = targetPxX,
+                    targetPxY = targetPxY,
+                    targetItem = resolvedEditor ?: targetItem,
+                    focusX = focusX,
+                    focusY = focusY,
+                )
                 val typedOk = write.changed
                 val method = write.mode
                 var submitNote = ""
@@ -1002,7 +1031,7 @@ class SkydiveVirtualCore(
                 ToolResult(true, "Annotated virtual screen #$displayId ($style) '$label'")
             }
 
-            else -> ToolResult(false, "Unsupported skydive op '$op'. Supported: open_app, open_url, read_screen, zoom, tap, double_tap, long_press, type_text, scroll, swipe, path_drag, pinch, press, wait_for, find, collect, screenshot, annotate_screen, do_steps.")
+            else -> ToolResult(false, "Unsupported skydive op '$op'. Supported: list_apps, open_app, open_url, read_screen, zoom, tap, double_tap, long_press, type_text, scroll, swipe, path_drag, pinch, press, wait_for, find, collect, screenshot, annotate_screen, do_steps.")
         }
     }
 
@@ -1104,9 +1133,10 @@ class SkydiveVirtualCore(
         if (hits.any { it.isPassword } || sensitive.any { !confirmed || it != label }) {
             return SkydiveActionOutcome(false, "protected_target")
         }
-        val repeatable = !confirmed && sensitive.isEmpty() && hits.all {
-            SkydiveActionPolicy.allowsReplay(it.label.ifBlank { it.hint }, it.checkable, it.isPassword)
-        } && SkydiveActionPolicy.allowsReplay(label, false, false)
+        val repeatable = !confirmed && sensitive.isEmpty() &&
+            SkydiveActionPolicy.allowsReplay(label, false, false, longPress, clicks) && hits.all {
+                SkydiveActionPolicy.allowsReplay(it.label.ifBlank { it.hint }, it.checkable, it.isPassword)
+            }
         if (!canAct() || (window.isNotBlank() && quickWindowSig(id) != window)) return SkydiveActionOutcome(false, "stale_screen")
         val count = if (longPress) 1 else clicks.coerceIn(1, 3)
         if (count > 1) SkydiveVirtualHud.emitDoubleTap(id, nx.toFloat(), ny.toFloat(), label)
@@ -1168,17 +1198,88 @@ class SkydiveVirtualCore(
         )
     }
 
+    /**
+     * Reliably focuses a target editable field on a secondary VirtualDisplay, including multi-editor
+     * screens (e.g. Title + Body novel/note editors) where Display 0 holds IME focus and a raw touch
+     * tap alone can take 60–200 ms to propagate `isFocused` or require direct Accessibility `ACTION_FOCUS`.
+     */
+    private suspend fun ensureTargetEditorFocused(
+        vd: SolVirtualDisplay,
+        targetItem: UiItem?,
+        focusX: Int,
+        focusY: Int,
+        canAct: () -> Boolean,
+    ): UiItem? {
+        val displayId = vd.displayId
+        fun findMatched(): Pair<UiItem?, UiItem?> {
+            val tree = readScreenTree(vd, recordState = false)
+            val fields = tree.items.filter { it.editable }
+            val focused = fields.singleOrNull { it.focused } ?: fields.singleOrNull()
+            if (focused != null && !focused.isPassword &&
+                SkydiveActionPolicy.matchesTargetEditor(focused, targetItem, focusX, focusY)
+            ) {
+                return focused to focused
+            }
+            val direct = fields.filter {
+                !it.isPassword && SkydiveActionPolicy.matchesTargetEditor(it, targetItem, focusX, focusY)
+            }.singleOrNull()
+            // Never accept an unfocused direct match if a *different* editable field currently holds focus.
+            val otherFocused = fields.any { it.focused && it != direct }
+            return null to if (otherFocused) null else direct
+        }
+
+        // Brief settle poll after touch tap so virtual display focus propagation finishes.
+        for (waitMs in longArrayOf(0L, 65L, 110L)) {
+            if (waitMs > 0L) delay(waitMs)
+            if (!canAct()) return null
+            val (focused, _) = findMatched()
+            if (focused != null) return focused
+        }
+
+        // Escalate to direct Accessibility ACTION_FOCUS + ACTION_CLICK on the exact editable node.
+        val snap = readScreenTree(vd, recordState = false)
+        val px = ((focusX.coerceIn(0, 999) / 999.0) * (snap.width - 1).coerceAtLeast(1)).roundToInt()
+        val py = ((focusY.coerceIn(0, 999) / 999.0) * (snap.height - 1).coerceAtLeast(1)).roundToInt()
+        val preferredResId = targetItem?.takeIf { it.editable }?.resId?.takeIf { it.isNotBlank() }
+        val access = SolOsAccessibilityService.instance
+        val nudged = if (access != null) {
+            access.focusEditableAtPoint(displayId, px, py, preferredResId)
+        } else {
+            vd.performNodeAction("$px,$py", SolShellUiTree.ACTION_CLICK_AT_COORD) == 1
+        }
+        if (nudged) {
+            for (waitMs in longArrayOf(55L, 95L, 130L)) {
+                delay(waitMs)
+                if (!canAct()) return null
+                val (focused, _) = findMatched()
+                if (focused != null) return focused
+            }
+        }
+        // On some Android 14–16 ROMs, a secondary VirtualDisplay keeps reporting `isFocused=false`
+        // while Display 0 holds window focus, even though the target editable node is unambiguously
+        // identified and accepts direct `ACTION_SET_TEXT` / `ACTION_PASTE`.
+        val (focused, uniqueDirect) = findMatched()
+        return focused ?: uniqueDirect
+    }
+
     internal suspend fun performVerifiedText(
         vd: SolVirtualDisplay,
         text: String,
         clear: Boolean,
         canAct: () -> Boolean,
+        targetEditorQuery: String? = null,
+        targetPxX: Int? = null,
+        targetPxY: Int? = null,
+        targetItem: UiItem? = null,
+        focusX: Int? = null,
+        focusY: Int? = null,
     ): SkydiveActionOutcome {
         val id = vd.displayId
         if (id <= 0 || !canAct() || !vd.aliveCached || vd.isSecureProtected) return SkydiveActionOutcome(false, "unavailable")
         val pkg = vd.topPackage().trim()
         val window = quickWindowSig(id)
         val access = SolOsAccessibilityService.instance
+        val hasExplicitTarget = !targetEditorQuery.isNullOrBlank() || (targetPxX != null && targetPxY != null)
         val before = readScreenTree(vd, recordState = false)
         if (before.items.any { it.isPassword && (it.focused || before.items.none { e -> e.editable && e.focused }) }) {
             return SkydiveActionOutcome(false, "protected_password_field")
@@ -1188,23 +1289,78 @@ class SkydiveVirtualCore(
                 screenText = before.items.joinToString(" ") { it.label }.take(2048), policy = app.settings.currentSensitivePolicy(),
             )?.requiresConfirmation == true
         ) return SkydiveActionOutcome(false, "protected_editor")
+        fun shellFocusedMatchesExplicitTarget(): Boolean {
+            if (!hasExplicitTarget) return true
+            val tree = readScreenTree(vd, recordState = false)
+            val fields = tree.items.filter { it.editable }
+            val focused = fields.singleOrNull { it.focused } ?: return false
+            if (focused.isPassword) return false
+            if (focusX != null && focusY != null) {
+                return SkydiveActionPolicy.matchesTargetEditor(focused, targetItem, focusX, focusY)
+            }
+            val cleanRes = targetEditorQuery?.trim()?.substringAfterLast('/').orEmpty()
+            return cleanRes.isNotEmpty() && focused.resId.substringAfterLast('/') == cleanRes
+        }
+        fun a11yNodeMatchesExplicitTarget(editor: AccessibilityNodeInfo): Boolean {
+            if (!hasExplicitTarget) return true
+            val cleanRes = targetEditorQuery?.trim()?.substringAfterLast('/').orEmpty()
+            val nodeRes = editor.viewIdResourceName?.substringAfterLast('/')?.trim().orEmpty()
+            if (cleanRes.isNotEmpty() && nodeRes.isNotEmpty() && nodeRes != cleanRes) return false
+            if (targetPxX != null && targetPxY != null) {
+                val r = android.graphics.Rect()
+                editor.getBoundsInScreen(r)
+                if (!r.isEmpty && targetPxX in r.left..r.right && targetPxY in r.top..r.bottom) return true
+            }
+            return cleanRes.isNotEmpty() && nodeRes == cleanRes
+        }
         fun read(): String? {
             if (!canAct() || !vd.aliveCached || vd.isSecureProtected ||
                 !SkydiveActionPolicy.sameScreen(pkg, window, vd.topPackage().trim(), quickWindowSig(id))
             ) return null
-            val live = access?.readFocusedInputReadback(id, allowUniqueEditableFallback = true, expectedPackage = pkg.ifBlank { null })
-            if (live?.isPassword == true) return null
-            if (live?.available == true) return live.text.takeIf { live.isEditable }
+            if (access != null) {
+                val live = access.readFocusedInputReadback(
+                    displayId = id,
+                    allowUniqueEditableFallback = !hasExplicitTarget,
+                    expectedPackage = pkg.ifBlank { null },
+                    targetResId = targetEditorQuery,
+                    targetPxX = targetPxX,
+                    targetPxY = targetPxY,
+                )
+                if (live.isPassword) return null
+                if (live.available) return live.text.takeIf { live.isEditable }
+                if (hasExplicitTarget) return null
+            }
+            if (hasExplicitTarget && !shellFocusedMatchesExplicitTarget()) return null
             return vd.readFocusedInputText()
         }
         return vd.withSkydiveInputFocus {
             SkydiveActionPolicy.verifyText(text, clear, ::read) { method, original, expected ->
                 when (method) {
                     SkydiveActionPolicy.Write.SET_TEXT ->
-                        (access?.performTypeTextOnDisplay(id, expected, clearFirst = true) == true) ||
-                            vd.performNodeAction(null, SolShellUiTree.ACTION_SET_TEXT, expected) == 1
+                        (access?.performTypeTextOnDisplay(
+                            displayId = id,
+                            text = expected,
+                            clearFirst = true,
+                            targetResId = targetEditorQuery,
+                            targetPxX = targetPxX,
+                            targetPxY = targetPxY,
+                        ) == true) ||
+                            (!hasExplicitTarget && vd.performNodeAction(null, SolShellUiTree.ACTION_SET_TEXT, expected) == 1) ||
+                            (!targetEditorQuery.isNullOrBlank() && shellFocusedMatchesExplicitTarget() &&
+                                vd.performNodeAction(targetEditorQuery, SolShellUiTree.ACTION_SET_TEXT, expected) == 1) ||
+                            (hasExplicitTarget && targetEditorQuery.isNullOrBlank() && shellFocusedMatchesExplicitTarget() &&
+                                vd.performNodeAction(null, SolShellUiTree.ACTION_SET_TEXT, expected) == 1)
                     SkydiveActionPolicy.Write.PASTE ->
-                        vd.performNodeAction(original, SolShellUiTree.ACTION_INPUT_PASTE, expected) == 1
+                        (access?.performClipboardPasteOnDisplay(
+                            displayId = id,
+                            text = expected,
+                            clearFirst = true,
+                            targetResId = targetEditorQuery,
+                            targetPxX = targetPxX,
+                            targetPxY = targetPxY,
+                        ) == true) ||
+                            (shellFocusedMatchesExplicitTarget() &&
+                                vd.performNodeAction(original, SolShellUiTree.ACTION_INPUT_PASTE, expected) == 1)
                     SkydiveActionPolicy.Write.IME -> {
                         // The global accessibility IME usually points to Display 0. A package check
                         // alone is insufficient when the same app has two windows.
@@ -1219,6 +1375,7 @@ class SkydiveVirtualCore(
                             var editor: AccessibilityNodeInfo? = null
                             try {
                                 editor = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@runCatching false
+                                if (!a11yNodeMatchesExplicitTarget(editor)) return@runCatching false
                                 if (editor.windowId != win.id || editor.packageName?.toString() != pkg ||
                                     !SolShellUiTree.selectVerifiedDraft(id, editor, original) || !canAct() ||
                                     binding != access.currentImeBinding()) return@runCatching false
@@ -1231,8 +1388,9 @@ class SkydiveVirtualCore(
                     }
                     SkydiveActionPolicy.Write.INJECT -> {
                         // injectText appends (including KEYCODE_PASTE for Unicode). Never clear an
-                        // existing draft merely because a delayed edit could not be confirmed.
-                        if (clear && original.isNotEmpty()) false else vd.injectText(text)
+                        // existing draft merely because a delayed edit could not be confirmed, and
+                        // always verify focused editor matches explicit target before injecting.
+                        if ((clear && original.isNotEmpty()) || !shellFocusedMatchesExplicitTarget()) false else vd.injectText(text)
                     }
                 }
             }
@@ -2167,6 +2325,34 @@ class SkydiveVirtualCore(
         return fresh
     }
 
+    private fun listInstalledAppsResult(query: String): ToolResult {
+        val index = loadLaunchableAppIndex(force = false)
+        val matched = filterInstalledApps(index, query)
+        val helperState = if (app.bgHelper.connected.value) "connected" else "disconnected"
+        return ToolResult(
+            ok = true,
+            text = buildString {
+                if (query.isBlank()) {
+                    appendLine("Installed launchable apps (showing ${matched.size} of ${index.size}, vscreen_helper=$helperState):")
+                } else {
+                    appendLine("Installed apps matching '$query' (${matched.size} found, vscreen_helper=$helperState):")
+                }
+                if (matched.isEmpty()) {
+                    appendLine("(none matched '$query'; try a shorter keyword or omit query to list installed apps, or use op='open_url' in the real mobile browser)")
+                } else {
+                    matched.forEach { (pkg, label) -> appendLine("- $label ($pkg)") }
+                }
+            }.trim(),
+        )
+    }
+
+    private fun formatInstalledAppSuggestions(query: String): String {
+        val index = loadLaunchableAppIndex(force = false)
+        val hints = filterInstalledApps(index, query, limit = 8)
+        if (hints.isEmpty()) return ""
+        return "本机已安装的相关应用：" + hints.joinToString("、") { (pkg, label) -> "$label ($pkg)" }
+    }
+
     private fun resolveAppPackage(query: String): Pair<String, String>? {
         val clean = query.trim()
         if (clean.isEmpty()) return null
@@ -2400,7 +2586,11 @@ class SkydiveVirtualCore(
         ): Boolean = !changed && !windowChanged && diffCells == 0 &&
             (beforeHash == 0L || afterHash == 0L || beforeHash == afterHash)
 
-        internal fun matchesEnteredText(actual: String?, expected: String): Boolean {
+        internal fun matchesEnteredText(
+            actual: String?,
+            expected: String,
+            allowEditorParagraphIndent: Boolean = false,
+        ): Boolean {
             if (actual == null) return false
             fun normalize(value: String): String = java.text.Normalizer.normalize(
                 value.replace('\u00A0', ' '),
@@ -2408,7 +2598,27 @@ class SkydiveVirtualCore(
             )
             val live = normalize(actual)
             val target = normalize(expected)
-            return live == target || (target == target.trim() && live.trim() == target)
+            if (live == target) return true
+            // Pre-write checks must remain strictly exact so trimming/whitespace edits are never skipped.
+            if (!allowEditorParagraphIndent) return false
+            if (target == target.trim(' ') && live.trim(' ') == target) return true
+            // Post-write readback ONLY: Chinese novel/article editors (e.g. Fanqie Writer) auto-insert
+            // full-width CJK paragraph indentation (\u3000) at line starts and normalize CRLF / blank
+            // lines between paragraphs. Preserve ALL ASCII spaces, tabs, code indentation, word
+            // separators, and exact trailing newline counts so whitespace edits are never skipped.
+            if (target.length >= 80) {
+                fun normalizeCjkParagraphIndent(s: String): String {
+                    val lf = s.replace("\r\n", "\n").replace('\r', '\n')
+                    val trailingNl = lf.takeLastWhile { it == '\n' }
+                    val body = lf.dropLast(trailingNl.length)
+                    val lines = body.split('\n')
+                        .map { it.trimStart('\u3000') }
+                        .filter { it.isNotEmpty() }
+                    return lines.joinToString("\n") + trailingNl
+                }
+                if (normalizeCjkParagraphIndent(live) == normalizeCjkParagraphIndent(target)) return true
+            }
+            return false
         }
 
         internal fun shellSwipeCommand(
@@ -2677,7 +2887,20 @@ class SkydiveVirtualCore(
             "百度" to "com.baidu.searchbox",
             "夸克" to "com.quark.browser",
             "京东" to "com.jingdong.app.mall",
+            "携程旅行" to "ctrip.android.view",
             "携程" to "ctrip.android.view",
+            "飞猪旅行" to "com.taobao.trip",
+            "飞猪" to "com.taobao.trip",
+            "去哪儿旅行" to "com.Qunar",
+            "去哪儿" to "com.Qunar",
+            "同程旅行" to "com.tongcheng.android",
+            "同程" to "com.tongcheng.android",
+            "航旅纵横" to "com.umetrip.android.msky.app",
+            "飞常准" to "com.feeyo.vz.pro.dom",
+            "铁路12306" to "com.MobileTicket",
+            "智行火车票" to "com.yipiao",
+            "智行" to "com.yipiao",
+            "番茄作家助手" to "com.dragon.read.oversea.writer",
             "飞书" to "com.ss.android.lark",
             "钉钉" to "com.alibaba.android.rimet",
             "知乎" to "com.zhihu.android",
@@ -2746,15 +2969,77 @@ class SkydiveVirtualCore(
             return candidate.takeIf { it.length >= 2 }
         }
 
+        internal fun filterInstalledApps(
+            index: List<Pair<String, String>>,
+            query: String,
+            limit: Int = 30,
+        ): List<Pair<String, String>> {
+            val q = query.trim().lowercase(Locale.ROOT)
+            if (q.isEmpty()) return index.take(limit)
+            val categoryKeywords = when {
+                TRAVEL_QUERY_REGEX.containsMatchIn(q) -> TRAVEL_APP_KEYWORDS
+                SHOPPING_QUERY_REGEX.containsMatchIn(q) -> SHOPPING_APP_KEYWORDS
+                FOOD_QUERY_REGEX.containsMatchIn(q) -> FOOD_APP_KEYWORDS
+                BROWSER_QUERY_REGEX.containsMatchIn(q) -> BROWSER_APP_KEYWORDS
+                else -> emptyList()
+            }
+            val direct = index.filter { (pkg, label) ->
+                label.lowercase(Locale.ROOT).contains(q) || pkg.lowercase(Locale.ROOT).contains(q)
+            }
+            if (categoryKeywords.isEmpty()) return direct.take(limit)
+            val seen = LinkedHashSet<String>()
+            val out = ArrayList<Pair<String, String>>(limit)
+            for (item in direct) {
+                if (seen.add(item.first)) out += item
+                if (out.size >= limit) return out
+            }
+            for (item in index) {
+                if (item.first in seen) continue
+                val lowLabel = item.second.lowercase(Locale.ROOT)
+                val lowPkg = item.first.lowercase(Locale.ROOT)
+                if (categoryKeywords.any { kw -> lowLabel.contains(kw) || lowPkg.contains(kw) }) {
+                    seen.add(item.first)
+                    out += item
+                    if (out.size >= limit) break
+                }
+            }
+            return out
+        }
+
+        private val TRAVEL_QUERY_REGEX = Regex("(?:机票|航班|飞机|火车|高铁|动车|酒店|出行|机酒|旅游|携程|去哪儿|飞猪|同程|航旅|12306|flight|ticket|hotel|travel|train)", RegexOption.IGNORE_CASE)
+        private val TRAVEL_APP_KEYWORDS = listOf(
+            "ctrip", "携程", "qunar", "去哪儿", "taobao.trip", "fliggy", "飞猪",
+            "tongcheng", "同程", "umetrip", "航旅", "mobileticket", "12306",
+            "feeyo", "飞常准", "yipiao", "智行", "meituan", "美团", "alipay", "支付宝",
+            "amap", "高德", "trip.com", "booking", "expedia", "skyscanner", "tencent.mm", "微信",
+        )
+        private val SHOPPING_QUERY_REGEX = Regex("(?:购物|比价|商品|价格|多少钱|淘宝|京东|拼多多|闲鱼|得物|电商|shop|price|buy)", RegexOption.IGNORE_CASE)
+        private val SHOPPING_APP_KEYWORDS = listOf(
+            "taobao", "淘宝", "jingdong", "京东", "pinduoduo", "拼多多", "idlefish", "闲鱼",
+            "meituan", "美团", "xhs", "小红书", "aweme", "抖音", "tmall", "天猫", "shizhuang", "得物", "amazon",
+        )
+        private val FOOD_QUERY_REGEX = Regex("(?:外卖|点餐|奶茶|咖啡|餐厅|美食|饿了么|美团|food|delivery)", RegexOption.IGNORE_CASE)
+        private val FOOD_APP_KEYWORDS = listOf(
+            "meituan", "美团", "ele", "饿了么", "dianping", "大众点评", "jingdong", "京东", "taobao", "淘宝",
+        )
+        private val BROWSER_QUERY_REGEX = Regex("(?:浏览器|网页|browser|chrome|edge|quark|uc)", RegexOption.IGNORE_CASE)
+        private val BROWSER_APP_KEYWORDS = listOf(
+            "chrome", "edge", "firefox", "quark", "夸克", "ucmobile", "browser", "浏览器", "via", "sbrowser",
+        )
+
         fun mcpSchema() = kotlinx.serialization.json.buildJsonObject {
             put("op", kotlinx.serialization.json.buildJsonObject {
                 put("type", JsonPrimitive("string"))
                 put("enum", JsonArray(listOf(
-                    "open_app", "open_url", "read_screen", "zoom", "tap", "double_tap", "long_press",
+                    "list_apps", "open_app", "open_url", "read_screen", "zoom", "tap", "double_tap", "long_press",
                     "type_text", "scroll", "swipe", "path_drag", "pinch", "press", "wait_for",
                     "find", "collect", "screenshot", "annotate_screen", "do_steps",
                 ).map(::JsonPrimitive)))
                 put("description", JsonPrimitive("Skydive + NOCA virtual-screen action"))
+            })
+            put("query", kotlinx.serialization.json.buildJsonObject {
+                put("type", JsonPrimitive("string"))
+                put("description", JsonPrimitive("Optional keyword or category (e.g. '机票', 'travel', '购物', '外卖', 'browser') for op='list_apps'"))
             })
             put("screen", kotlinx.serialization.json.buildJsonObject {
                 put("type", JsonPrimitive("string"))

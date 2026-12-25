@@ -19,7 +19,8 @@ import {
   isVirtualScreenTaskRequest,
 } from '../core/virtualScreenGuard';
 import { UnifiedModelClient } from '../core/unifiedModelClient';
-import { HARMONY_WORKSPACE_TOOLS } from '../core/workspaceTools';
+import { runHarmonyAgent } from '../core/agentLoop';
+import { HarmonyWorkspace } from '../core/HarmonyWorkspace';
 import { PackageInspection, inspectPackageBytes } from '../core/apkInstaller';
 import { HarmonyNetworkTurbo, NetworkStatus } from '../net/networkTurbo';
 
@@ -30,6 +31,8 @@ struct Index {
   @State draft: string = '';
   @State messages: ChatMessage[] = [];
   @State isStreaming: boolean = false;
+  @State failure: string = '';
+  private requestId: number = 0;
   @State streamingText: string = '';
   @State streamingReasoning: string = '';
   @State lastMetrics: string = '';
@@ -66,6 +69,10 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.requestId++;
+    this.isStreaming = false;
+    this.streamingText = '';
+    this.streamingReasoning = '';
     this.networkTurbo.destroy();
   }
 
@@ -73,6 +80,7 @@ struct Index {
     const text = this.draft.trim();
     if (!text || this.isStreaming) return;
     this.draft = '';
+    this.failure = '';
     this.messages = [
       ...this.messages,
       { id: `${Date.now()}-u`, role: 'user', content: text, timestamp: Date.now() },
@@ -95,100 +103,34 @@ struct Index {
     this.isStreaming = true;
     this.streamingText = '';
     this.streamingReasoning = '';
-    const startMs = Date.now();
-    let ttftMs = 0;
-
+    const id = ++this.requestId;
     try {
       const systemMsg: ChatMessage = {
-        id: 'sys',
-        role: 'system',
-        content: `You are Codex Go running natively on HarmonyOS NEXT. ${VIRTUAL_SCREEN_SYSTEM_DIRECTIVE}`,
-        timestamp: 0,
+        id: 'sys', role: 'system', timestamp: 0,
+        content: 'You are Codex Go on HarmonyOS NEXT. Use local workspace tools for file requests. ' +
+          VIRTUAL_SCREEN_SYSTEM_DIRECTIVE,
       };
-      const turnMsgs = [systemMsg, ...this.messages];
-      let wire = this.client.resolveEffectiveWire(this.profile);
-      let res = { status: 0, bodyText: '' };
-      for (let attempt = 0; attempt < 3; attempt++) {
+      const context = getContext(this) as common.UIAbilityContext;
+      const reply = await runHarmonyAgent(
+        this.client, this.profile, [systemMsg, ...this.messages], new HarmonyWorkspace(context.filesDir),
+        (url, headers, body, emit) => this.networkTurbo.streamPostLines(url, headers, body, emit),
+        (text, thought) => {
+          this.streamingText = text;
+          this.streamingReasoning = thought;
+        },
+        () => this.requestId === id,
+      );
+      if (this.requestId !== id) return;
+      this.lastMetrics = reply.wire + ' · 首字 ' + reply.firstTokenMs + 'ms · 总计 ' + reply.totalMs + 'ms';
+      this.messages = [...this.messages, ...reply.messages];
+    } catch (err) {
+      if (this.requestId === id) this.failure = '请求失败，请检查当前进度。' + String(err);
+    } finally {
+      if (this.requestId === id) {
+        this.isStreaming = false;
         this.streamingText = '';
         this.streamingReasoning = '';
-        const { url, headers } = this.client.buildEndpointAndHeaders(this.profile, wire);
-        let payloadObj: Record<string, unknown>;
-        if (wire === 'anthropic') {
-          payloadObj = this.client.buildAnthropicPayload(this.profile, this.profile.baseUrl, turnMsgs, HARMONY_WORKSPACE_TOOLS);
-        } else if (wire === 'gemini') {
-          payloadObj = this.client.buildGeminiPayload(this.profile, this.profile.baseUrl, turnMsgs, HARMONY_WORKSPACE_TOOLS);
-        } else if (wire === 'openai_responses') {
-          payloadObj = this.client.buildOpenAIResponsesPayload(this.profile, turnMsgs, HARMONY_WORKSPACE_TOOLS, `hm-${this.profile.id}`);
-        } else {
-          payloadObj = this.client.buildOpenAIChatPayload(this.profile, this.profile.baseUrl, turnMsgs, HARMONY_WORKSPACE_TOOLS, {
-            promptCacheKey: `hm-${this.profile.id}`,
-          });
-        }
-
-        res = await this.networkTurbo.streamPostLines(url, headers, JSON.stringify(payloadObj), (line) => {
-          if (!line.startsWith('data:')) return;
-          const raw = line.slice(5).trim();
-          if (!raw || raw === '[DONE]') return;
-          try {
-            const obj = JSON.parse(raw) as Record<string, unknown>;
-            const choices = obj.choices as Array<Record<string, unknown>> | undefined;
-            const delta = choices?.[0]?.delta as Record<string, unknown> | undefined;
-            const token =
-              (delta?.content as string) ??
-              (obj.type === 'response.output_text.delta' ? (obj.delta as string) : undefined) ??
-              (((obj.delta as Record<string, unknown>)?.type === 'text_delta') ? ((obj.delta as Record<string, unknown>).text as string) : undefined) ??
-              (((obj.candidates as Array<Record<string, unknown>>)?.[0]?.content as Record<string, unknown>)?.parts as Array<Record<string, unknown>>)?.[0]?.text as string | undefined;
-            if (token) {
-              if (ttftMs === 0) ttftMs = Math.max(1, Date.now() - startMs);
-              this.streamingText += token;
-            }
-            const thought = (delta?.reasoning_content as string) ?? (delta?.reasoning as string);
-            if (thought) {
-              if (ttftMs === 0) ttftMs = Math.max(1, Date.now() - startMs);
-              this.streamingReasoning += thought;
-            }
-          } catch {
-            // ignore non-JSON keepalive frames
-          }
-        });
-
-        const nextWire = this.client.handleAutoStatusFallback(this.profile, wire, res.status);
-        if (nextWire) {
-          wire = nextWire;
-          continue;
-        }
-        break;
       }
-
-      const totalMs = Math.max(1, Date.now() - startMs);
-      this.lastMetrics = `${wire} · 首字 ${ttftMs || totalMs}ms · 总计 ${totalMs}ms`;
-      const finalReply = res.status >= 200 && res.status < 300
-        ? (this.streamingText || '（模型返回空响应）')
-        : `模型服务返回 HTTP ${res.status}：${res.bodyText.slice(0, 200)}`;
-      this.messages = [
-        ...this.messages,
-        {
-          id: `${Date.now()}-a`,
-          role: 'assistant',
-          content: finalReply,
-          reasoning: this.streamingReasoning || undefined,
-          timestamp: Date.now(),
-        },
-      ];
-    } catch (err) {
-      this.messages = [
-        ...this.messages,
-        {
-          id: `${Date.now()}-err`,
-          role: 'assistant',
-          content: `请求失败：${String(err)}`,
-          timestamp: Date.now(),
-        },
-      ];
-    } finally {
-      this.isStreaming = false;
-      this.streamingText = '';
-      this.streamingReasoning = '';
     }
   }
 
@@ -196,7 +138,7 @@ struct Index {
     try {
       const ctx = getContext(this) as common.UIAbilityContext;
       const docPicker = new picker.DocumentViewPicker(ctx);
-      const uris = await docPicker.select({ maxSelectNumber: 1, fileSuffixFilters: ['.apk', '.hap', '.app', '.ipa'] });
+      const uris = await docPicker.select({ maxSelectNumber: 1, fileSuffixFilters: ['.apk', '.hap', '.app'] });
       if (!uris || uris.length === 0) return;
       const uri = uris[0];
       const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
@@ -204,10 +146,14 @@ struct Index {
         const stat = fs.statSync(file.fd);
         const buf = new ArrayBuffer(Math.min(stat.size, 64));
         fs.readSync(file.fd, buf);
-        const name = uri.split('/').pop() || 'package.apk';
+        const name = uri.split('/').pop() || '';
         const info = inspectPackageBytes(name, new Uint8Array(buf));
         this.inspectedPkg = { ...info, sizeBytes: stat.size };
         this.installerStatus = info.installGuidance;
+        if (!info.isValidZipArchive || !['apk', 'hap'].includes(info.kind)) {
+          this.installerStatus = '文件名或 ZIP 文件头不符合要求，未打开安装器。';
+          return;
+        }
         // Launch system Want to hand off `.apk` / `.hap` to system installer or EasyAbroad (卓易通)
         await ctx.startAbility({
           action: 'ohos.want.action.viewData',
@@ -244,7 +190,7 @@ struct Index {
               ListItem() {
                 Column({ space: 8 }) {
                   Text('Codex Go for HarmonyOS').fontSize(20).fontWeight(FontWeight.Bold)
-                  Text('全协议极低延迟满血推理 · HTTP/3 + HTTP/2 网络加速 · 本地工作区 · 内置安装包校验与一键唤起。')
+                  Text('多协议对话 · HTTP/2 流式传输 · 本地文件工作区 · 安装包格式检查')
                     .fontSize(13)
                     .fontColor('#475569')
                   Text(`说明：${VIRTUAL_SCREEN_SHORT_NOTICE}`)
@@ -261,7 +207,8 @@ struct Index {
                 .borderRadius(14)
               }
             }
-            ForEach(this.messages, (msg: ChatMessage) => {
+            ForEach(this.messages.filter((item: ChatMessage) => item.role !== 'tool' &&
+              (item.role !== 'assistant' || item.content.length > 0)), (msg: ChatMessage) => {
               ListItem() {
                 Column({ space: 4 }) {
                   Text(msg.role === 'user' ? '你' : 'Codex Go')
@@ -278,6 +225,9 @@ struct Index {
               }
             }, (msg: ChatMessage) => msg.id)
 
+            if (this.failure) {
+              ListItem() { Text(this.failure).fontSize(14).fontColor('#B42318').padding(12) }
+            }
             if (this.isStreaming) {
               ListItem() {
                 Text(this.streamingText || '正在极速推理…')
@@ -347,10 +297,10 @@ struct Index {
 
             Divider()
             Text('内置 APK / HAP 安装器').fontSize(18).fontWeight(FontWeight.Bold)
-            Text('支持直接选取本地 .apk / .hap 安装包，自动完成完整性校验并一键唤起鸿蒙系统安装器 / 卓易通兼容容器。')
+            Text('仅检查扩展名和 ZIP 文件头。请自行核对来源、签名和文件完整性。能否安装取决于系统及可用的兼容应用。')
               .fontSize(12)
               .fontColor('#475569')
-            Button('选择并安装本地 APK / HAP 安装包')
+            Button('选择 APK / HAP 并请求系统打开')
               .onClick(() => { this.pickAndInspectPackage(); })
             if (this.installerStatus) {
               Text(this.installerStatus).fontSize(12).fontColor('#2563EB')

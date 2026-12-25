@@ -198,6 +198,11 @@ if (html.includes("startup-loader") || html.includes("openai-blossom") ||
     !html.includes('<div id="root"></div>') || !html.includes('src="/assets/preload.js"') ||
     !html.includes('src="/native-browser.js"')) throw new Error("Unexpected startup document");
 save(path.join(view,'index.html'),html);
+// Ensure official detached-window.html exists on disk so Codex main process's
+// windowManager.loadURL check (`existsSync(detached-window.html)`) succeeds for /avatar-overlay.
+if (!fs.existsSync(path.join(view, "detached-window.html"))) {
+  save(path.join(view, "detached-window.html"), html);
+}
 for(const name of ["src","vite.browser.config.ts","package.json"])copy(path.join(repo,name),path.join(stage,name));
 for(const [name,target] of [["node_modules",path.resolve(process.env.CODEX_WEB_MODULES||path.join(repo,"node_modules"))],["scratch",path.join(runtime,"scratch")]]){
  const link=path.join(stage,name);

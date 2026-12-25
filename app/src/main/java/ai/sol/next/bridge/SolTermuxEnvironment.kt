@@ -187,6 +187,9 @@ class SolTermuxEnvironment(
             }
             if (!needsFullSync && missingBundledLinks(nativeDir)) syncBinSymlinks(nativeDir)
         }
+        runCatching {
+            (context.applicationContext as? ai.sol.next.SolNextApp)?.packManager?.syncInstalledBins(this)
+        }
         lastStampedNativeDir = currentStamp
 
         inspectCapabilitiesLocked(nativeDir)
@@ -275,6 +278,9 @@ class SolTermuxEnvironment(
         env["SOL_NATIVE_LIB_DIR"] = nativeDir.absolutePath
         env["SOL_WORKSPACE"] = workspaceDir.absolutePath
         env["SOL_SOURCE_DIR"] = selfSourceDir.absolutePath
+        (context.applicationContext as? ai.sol.next.SolNextApp)?.let { app ->
+            env["SOL_PACKS_ROOT"] = app.packManager.rootDir.absolutePath
+        }
         context.applicationInfo?.sourceDir?.takeIf { it.isNotBlank() }?.let { env["SOL_INSTALLED_APK"] = it }
         env["HOME"] = effectiveHome.absolutePath
         env["SHELL"] = resolvePreferredShell().absolutePath
@@ -454,6 +460,11 @@ class SolTermuxEnvironment(
             }
             if (caps.hasCurl || caps.hasRipgrep || caps.hasFd || caps.hasJq || caps.hasSqlite3) {
                 appendLine("- Developer CLI utilities ready on PATH: `rg`, `fd`, `jq`, `curl`, `sqlite3`, `pkg`, `sol-run`.")
+            }
+            runCatching {
+                (context.applicationContext as? ai.sol.next.SolNextApp)?.packManager?.promptContextSummary()
+            }.getOrNull()?.takeIf { it.isNotBlank() }?.let { summary ->
+                appendLine("- Installed on-demand Codex Go extension packs: $summary.")
             }
             appendLine("- Android DNS + HTTPS/HTTP internet access and trusted root CA bundle (`SSL_CERT_FILE`) are pre-configured automatically via loopback proxy.")
             val sysAudit = runCatching { ai.sol.next.os.SolPermissionBootstrap.systemManagementAudit(context) }.getOrNull()

@@ -40,6 +40,39 @@ object SolBgHelperMain {
     private const val PER_USER_RANGE = 100_000
     private val RETRY_DELAYS_MS = longArrayOf(0L, 1_000L, 3_000L, 8_000L)
 
+    /** Cutpoint passed to addOnUidImportanceListener so background->foreground transitions always trigger. */
+    internal fun uidImportanceCutpoint(mobileMode: Boolean): Int =
+        if (mobileMode) {
+            ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+        } else {
+            ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
+        }
+
+    /** Pure policy check: in mobile mode only re-attach when the user opens the app (never on cached/dead states). */
+    internal fun shouldRedeliverForUidImportance(importance: Int, mobileMode: Boolean): Boolean =
+        if (mobileMode) {
+            importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+        } else {
+            importance != ActivityManager.RunningAppProcessInfo.IMPORTANCE_GONE
+        }
+
+    /** Pure policy check: reconcile foreground status if UID importance fired before Binder death. */
+    internal fun shouldReconnectImmediatelyAfterDeath(
+        mobileMode: Boolean,
+        latestImportance: Int,
+        alreadyRetrying: Boolean,
+    ): Boolean = mobileMode && !alreadyRetrying && shouldRedeliverForUidImportance(latestImportance, mobileMode = true)
+
+    /** Pure policy check: keep the detached helper alive across app restarts off Wi-Fi when UID watching is active. */
+    internal fun shouldStayAliveOnAppDeath(
+        mobileMode: Boolean,
+        packageStillInstalled: Boolean,
+        uidWatcherRegistered: Boolean,
+    ): Boolean {
+        if (!packageStillInstalled) return false
+        return if (mobileMode) uidWatcherRegistered else true
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
         if (args.size < 3) {
@@ -78,6 +111,9 @@ object SolBgHelperMain {
         private var appToken: IBinder? = null
         private var retrying = false
         private var dormantCheckScheduled = false
+        private var uidWatcherRegistered = false
+        @Volatile
+        private var latestUidImportance = ActivityManager.RunningAppProcessInfo.IMPORTANCE_GONE
 
         private val dormantReattachTick = Runnable {
             dormantCheckScheduled = false
@@ -108,7 +144,7 @@ object SolBgHelperMain {
                 when (deliver(initialNonce)) {
                     DeliveryOutcome.ACCEPTED -> {
                         killOlderHelpers()
-                        watchAppUid()
+                        uidWatcherRegistered = watchAppUid()
                     }
                     DeliveryOutcome.REJECTED -> exitProcess(0)
                     DeliveryOutcome.FAILED -> exitProcess(1)
@@ -193,56 +229,87 @@ object SolBgHelperMain {
             if (appToken !== deadToken) return
             appToken = null
             runCatching { service.destroyAll() }
-            // Never resurrect a crashed/force-stopped application by polling its ContentProvider.
-            // A user reopening the app can reconnect using the existing pairing.
-            if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) exitProcess(0)
-            if (!isPackageStillInstalled()) {
-                Log.i(TAG, "$packageName uninstalled; exiting helper")
+            val installed = isPackageStillInstalled()
+            val mobileMode = ai.sol.next.BuildConfig.SOL_CODEX_MOBILE
+            if (!shouldStayAliveOnAppDeath(mobileMode, installed, uidWatcherRegistered)) {
+                Log.i(TAG, "$packageName ended (installed=$installed, watcher=$uidWatcherRegistered); exiting helper")
                 exitProcess(0)
+            }
+            if (mobileMode) {
+                // Stay quietly dormant without polling ContentProvider so a crashed/force-stopped app
+                // is never resurrected, while reopening the app off Wi-Fi re-attaches via Binder immediately.
+                // Also reconcile fast-restart races where foreground onUidImportance arrived before Binder death.
+                if (shouldReconnectImmediatelyAfterDeath(mobileMode = true, latestUidImportance, retrying)) {
+                    Log.i(TAG, "$packageName already foreground on death callback; scheduling immediate Binder reconnect")
+                    worker.postDelayed({ if (appToken == null && !retrying) redeliver(0) }, 150L)
+                } else {
+                    Log.i(TAG, "$packageName process ended; waiting via UID watcher for zero-WiFi Binder reconnect")
+                }
+                return
             }
             Log.i(TAG, "$packageName process ended; staying alive for zero-WiFi Binder reconnect")
             scheduleDormantReattach()
         }
 
         @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
-        private fun watchAppUid() {
-            runCatching {
-                val manager = ActivityManager::class.java
-                    .getDeclaredConstructor(Context::class.java, Handler::class.java)
-                    .apply { isAccessible = true }
-                    .newInstance(context, worker)
-                val listenerClass = Class.forName("android.app.ActivityManager\$OnUidImportanceListener")
-                val listener = Proxy.newProxyInstance(
-                    SolBgHelperMain::class.java.classLoader,
-                    arrayOf(listenerClass),
-                ) { proxy, method, argv ->
-                    when (method.name) {
-                        "onUidImportance" -> {
-                            val uid = argv[0] as Int
-                            val importance = argv[1] as Int
-                            if (uid == appUid && importance != ActivityManager.RunningAppProcessInfo.IMPORTANCE_GONE) {
+        private fun watchAppUid(): Boolean = runCatching {
+            val manager = ActivityManager::class.java
+                .getDeclaredConstructor(Context::class.java, Handler::class.java)
+                .apply { isAccessible = true }
+                .newInstance(context, worker)
+            val listenerClass = Class.forName("android.app.ActivityManager\$OnUidImportanceListener")
+            val listener = Proxy.newProxyInstance(
+                SolBgHelperMain::class.java.classLoader,
+                arrayOf(listenerClass),
+            ) { proxy, method, argv ->
+                when (method.name) {
+                    "onUidImportance" -> {
+                        val uid = argv[0] as Int
+                        val importance = argv[1] as Int
+                        if (uid == appUid) {
+                            latestUidImportance = importance
+                            if (importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_GONE) {
+                                worker.post {
+                                    if (appToken == null && !isPackageStillInstalled()) {
+                                        Log.i(TAG, "$packageName uninstalled; exiting helper")
+                                        exitProcess(0)
+                                    }
+                                }
+                            } else if (shouldRedeliverForUidImportance(importance, ai.sol.next.BuildConfig.SOL_CODEX_MOBILE)) {
                                 worker.post {
                                     if (appToken == null && !retrying) redeliver(0)
                                 }
                             }
-                            null
                         }
-                        "hashCode" -> System.identityHashCode(proxy)
-                        "equals" -> proxy === argv?.getOrNull(0)
-                        "toString" -> "SolBgUidWatcher"
-                        else -> null
+                        null
                     }
+                    "hashCode" -> System.identityHashCode(proxy)
+                    "equals" -> proxy === argv?.getOrNull(0)
+                    "toString" -> "SolBgUidWatcher"
+                    else -> null
                 }
-                ActivityManager::class.java
-                    .getMethod("addOnUidImportanceListener", listenerClass, Int::class.javaPrimitiveType)
-                    .invoke(manager, listener, ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED)
-            }.onFailure {
-                Log.w(TAG, "UID watcher unavailable; helper will remain alive until restarted", it)
             }
-        }
+            ActivityManager::class.java
+                .getMethod("addOnUidImportanceListener", listenerClass, Int::class.javaPrimitiveType)
+                .invoke(manager, listener, uidImportanceCutpoint(ai.sol.next.BuildConfig.SOL_CODEX_MOBILE))
+            true
+        }.onFailure {
+            val detail = if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) {
+                "UID watcher unavailable; helper will exit if app terminates"
+            } else {
+                "UID watcher unavailable; helper will remain alive until restarted"
+            }
+            Log.w(TAG, detail, it)
+        }.getOrDefault(false)
 
         private fun redeliver(attempt: Int) {
             if (appToken != null) return
+            if (attempt > 0 && ai.sol.next.BuildConfig.SOL_CODEX_MOBILE &&
+                !shouldRedeliverForUidImportance(latestUidImportance, mobileMode = true)
+            ) {
+                retrying = false
+                return
+            }
             when (deliver(nextNonce)) {
                 DeliveryOutcome.ACCEPTED -> retrying = false
                 DeliveryOutcome.REJECTED -> exitProcess(0)
@@ -250,6 +317,17 @@ object SolBgHelperMain {
                     retrying = attempt + 1 < RETRY_DELAYS_MS.size
                     if (retrying) {
                         worker.postDelayed({ redeliver(attempt + 1) }, RETRY_DELAYS_MS[attempt + 1])
+                    } else if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) {
+                        // If the app is still foreground after transient startup failures, retry once more after 15s.
+                        if (shouldRedeliverForUidImportance(latestUidImportance, mobileMode = true)) {
+                            worker.postDelayed({
+                                if (appToken == null && !retrying &&
+                                    shouldRedeliverForUidImportance(latestUidImportance, mobileMode = true)
+                                ) {
+                                    redeliver(0)
+                                }
+                            }, 15_000L)
+                        }
                     } else {
                         scheduleDormantReattach()
                     }

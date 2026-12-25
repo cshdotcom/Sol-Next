@@ -498,6 +498,131 @@ class ManagedResponsesStreamTest {
         assertFalse(delivery.claimError())
     }
 
+    @Test fun longReasoningAndHeartbeatFramesProduceOnlyBoundedPublicProgress() {
+        val out = ByteArrayOutputStream()
+        var clock = 0L
+        val delivery = ManagedResponsesStream.Delivery({ clock }, { true })
+        val hidden = chunk("""{"reasoning_content":"private-value"}""")
+        val pieces = listOf(hidden, ": private-comment\n\n", hidden,
+            "event: ping\ndata: {\"type\":\"ping\"}\n\n",
+            chunk("""{"content":"answer"}""", "stop") + usage)
+        var step = 0
+        val source = object : Source {
+            override fun timeout() = Timeout.NONE
+            override fun close() = Unit
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                if (step == pieces.size) return -1L
+                clock = TimeUnit.SECONDS.toNanos(listOf(1L, 16L, 18L, 32L, 33L)[step])
+                return Buffer().writeUtf8(pieces[step++]).read(sink, byteCount)
+            }
+        }.buffer()
+        ManagedResponsesStream.forward(source, out, Service.CLI_MODEL, null, delivery)
+        val wire = out.toString("UTF-8")
+        assertFalse("private" in wire)
+        val stream = events(wire)
+        assertEquals(1, stream.count { it.type() == "response.created" })
+        assertEquals(1, stream.count { it.type() == "response.in_progress" })
+        assertEquals("response.completed", stream.last().type())
+        assertEquals(JsonPrimitive("answer"), stream.single { it.type() == "response.output_text.done" }["text"])
+    }
+
+    @Test fun longPrivateReasoningCanExceedEightMiBWithoutBeingEmittedOrClippedForReplay() {
+        val route = ToolReasoningCache().Route("owner", "https://relay.example.org/v1", "ordinary-model")
+        route.remember(listOf("a1"), JsonPrimitive("earlier"))
+        val source = Buffer()
+        val large = chunk(buildJsonObject { put("reasoning_content", "private-".repeat(8192)) }.toString())
+        repeat(130) { source.writeUtf8(large) }
+        source.writeUtf8(call(0, "a1", "inspect", "{}") + chunk("{}", "tool_calls") + done)
+        assertTrue(source.size > 8 * 1024 * 1024)
+        val out = ByteArrayOutputStream()
+        ManagedResponsesStream.forwardChat(source, out, "m", chatRequest, ManagedResponsesStream.Delivery(), route)
+        val wire = out.toString("UTF-8")
+        assertFalse("private" in wire)
+        assertEquals("response.completed", events(wire).last().type())
+        assertNull(replayed(route, "a1"))
+    }
+
+    @Test fun splitCrLfBareCrAndCleanTextEndAreAcceptedWithoutRelaxingToolTermination() {
+        val text = chunk("""{"content":"完🌟"}""", "stop")
+        val body = "\uFEFF: hello\r\revent: message\r" + text.replace("\r\n", "\r") +
+            usage.replace("\n", "\r").trimEnd()
+        val input = Buffer().writeUtf8(body)
+        val out = ByteArrayOutputStream()
+        val source = object : Source {
+            override fun timeout() = Timeout.NONE
+            override fun close() = Unit
+            override fun read(sink: Buffer, byteCount: Long) = input.read(sink, 1)
+        }.buffer()
+        ManagedResponsesStream.forward(source, out, Service.CLI_MODEL)
+        val wire = out.toString("UTF-8")
+        assertEquals("response.completed", events(wire).last().type())
+        assertTrue("完🌟" in wire)
+        assertTrue("response.completed" in chat(text.trimEnd()))
+        assertFailed(forward(text + usage.removeSuffix(done)))
+        assertFailed(forward(text + usage.dropLast(5)))
+        assertFailed(chat(text + "data: [DO"))
+        assertFailed(chat(text + "data: {"))
+        assertFailed(forward(call(0, "a1", "inspect", "{}") + chunk("{}", "tool_calls") + usage.trimEnd()))
+        assertFailed(chat(call(0, "a1", "inspect", "{}") + chunk("{}", "tool_calls") + done.trimEnd()))
+    }
+
+    @Test fun repeatedEquivalentUsageDoesNotDoubleBillAndConflictsStayFatal() {
+        val text = chunk("""{"content":"answer"}""", "stop")
+        val trailer = usage.removeSuffix(done)
+        val wire = forward(text + trailer + usage)
+        assertEquals("response.completed", events(wire).last().type())
+        assertEquals(1, events(wire).count { it["response"]?.jsonObject?.containsKey("usage") == true })
+        assertFailed(forward(text + trailer + usage.replace("cached_tokens\":4", "cached_tokens\":3")))
+        assertFailed(forward(text + trailer + usage.replace("\"choices\":", "\"id\":\"other\",\"choices\":")))
+        assertFailed(forward(text + trailer + usage.replace("\"choices\":", "\"model\":\"other\",\"choices\":")))
+        assertFailed(forward(text + "event: ping\ndata: {\"error\":\"private\"}\n\n" + usage))
+    }
+
+    @Test fun managedFailureCategoriesPreserveProgressWithoutForwardingRawMessages() {
+        val prefix = chunk("""{"content":"partial"}""")
+        for (code in listOf("completion_timeout", "completion_truncated")) {
+            val wire = forward(prefix + "data: " + """{"error":{"code":"$code","message":"private"}}""" + "\n\n")
+            assertFailed(wire)
+            assertTrue(wire.contains(code))
+            assertTrue(wire.contains("partial"))
+        }
+        val limited = forward(prefix + chunk("{}", "length") + usage)
+        assertFailed(limited)
+        assertTrue(limited.contains("output_limit"))
+    }
+
+    @Test fun truncationAndFilteredOutputAreNeverSuccessfulEvenWithUsageAndDone() {
+        for (reason in listOf("length", "content_filter")) {
+            val body = chunk("""{"content":"partial"}""") + chunk("{}", reason)
+            assertFailed(chat(body + done))
+            assertFailed(chat(body))
+            assertFailed(forward(body + usage))
+        }
+        val text = chunk("""{"content":"partial"}""", "stop")
+        val badDelta = """[{"index":0,"delta":{"error":"private"}}]"""
+        assertFailed(chat(text + usage.replace("[]", badDelta)))
+        assertFailed(chat(text + usage.replace("[]", """[{"finish_reason":"length"}]""")))
+    }
+
+    @Test fun repeatedUnindexedIdsRouteToOneCallAndAmbiguousOrMissingArgumentsFailClosed() {
+        val first = call(0, "a1", "inspect", "{").replace("\"index\":0,", "")
+        val second = call(1, "a2", "inspect", "{}")
+        val end = chunk("{}", "tool_calls") + done
+        val rest = call(0, "a1", null, "}").replace("\"index\":0,", "")
+        val wire = chat(first + second + rest + end)
+        val stream = events(wire)
+        assertEquals("response.completed", stream.last().type())
+        assertEquals(2, stream.count { it.type() == "response.function_call_arguments.done" })
+        assertFailed(chat(first + second + call(0, null, null, "}").replace("\"index\":0,", "") + end))
+        val request = Json.parseToJsonElement("""
+            {"tools":[{"type":"function","name":"inspect","parameters":{"type":"object",
+            "properties":{"path":{"type":"string"}},"required":["path"]}}]}
+        """).jsonObject
+        for (args in listOf("", "{}", """{"x":1}""", "{")) {
+            assertFailed(chat(call(0, "a1", "inspect", args) + end, request = request))
+        }
+    }
+
     @Test fun byokChatToleratesRealWorldRelayQuirksWithoutBreakingManagedStrictness() {
         val quirky = buildString {
             append("event: ping\n\n")

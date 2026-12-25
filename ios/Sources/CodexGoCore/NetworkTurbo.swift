@@ -34,6 +34,11 @@ public final class CodexNetworkTurbo: @unchecked Sendable {
     private var warmURLsProvider: (() -> [String])?
     private var started = false
 
+    init(session: URLSession) {
+        self.session = session
+        self.warmSession = session
+    }
+
     public init() {
         let config = URLSessionConfiguration.ephemeral
         config.httpMaximumConnectionsPerHost = 12

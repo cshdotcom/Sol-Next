@@ -132,7 +132,7 @@ exact_mapping = {
     "assets/codex-mobile/desktop.zip": "build/codex-mobile/assets/codex-mobile/desktop.zip",
     "assets/codex-mobile/desktop.sha256": "build/codex-mobile/assets/codex-mobile/desktop.sha256",
     "lib/arm64-v8a/libsol_kernel.so": "build/rehydrated/kernel/arm64-v8a/libsol_kernel.so",
-    "lib/arm64-v8a/libsol_termux_exec.so": "build/rehydrated/kernel/arm64-v8a/libsol_termux_exec.so",
+    "lib/arm64-v8a/libsol_t_exec.so": "build/rehydrated/kernel/arm64-v8a/libsol_t_exec.so",
     "lib/arm64-v8a/libsol_agent_rt.so": "build/rehydrated/agent-rt/arm64-v8a/libsol_agent_rt.so",
 }
 
@@ -160,6 +160,8 @@ with zipfile.ZipFile(apk_path, "r") as zf:
         if zname in name_set:
             extract_one(zf, zname, rel)
     for zname in names:
+        if zname in exact_mapping:
+            continue
         if zname.startswith("lib/arm64-v8a/libsol_t_") or zname.startswith("lib/arm64-v8a/libsol_py_"):
             base = os.path.basename(zname)
             extract_one(zf, zname, f"build/rehydrated/termux/jni/arm64-v8a/{base}")

@@ -62,6 +62,8 @@ class SolDeepResearchEngine(
     private val braveTimeoutMs: Long = DEFAULT_BRAVE_TIMEOUT_MS,
     private val domesticProbeDelayMs: Long = DEFAULT_DOMESTIC_PROBE_DELAY_MS,
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
+    private val primarySearchProvider: (suspend (query: String, maxResults: Int) -> List<WebSource>)? = null,
+    private val primaryFetchProvider: (suspend (url: String) -> String?)? = null,
 ) {
     data class WebSource(
         val index: Int,
@@ -142,7 +144,7 @@ class SolDeepResearchEngine(
             }
         }
 
-        val synth = runCatching {
+        val synth = try {
             mesh.chatDirect(
                 modelAlias = modelAlias,
                 messages = listOf(
@@ -155,7 +157,11 @@ class SolDeepResearchEngine(
                 maxTokens = 2_000,
                 reasoningEffort = if (depth.equals("fast", true)) "low" else "high",
             )
-        }.getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
 
         val reportMd = buildString {
             val llmText = synth?.text?.trim().orEmpty()
@@ -188,7 +194,7 @@ class SolDeepResearchEngine(
     }
 
     private suspend fun planSubQueries(query: String, maxQueries: Int, modelAlias: String): List<String> {
-        val resp = runCatching {
+        val resp = try {
             mesh.chatDirect(
                 modelAlias = modelAlias,
                 messages = listOf(
@@ -200,8 +206,12 @@ class SolDeepResearchEngine(
                 ),
                 maxTokens = 180,
                 reasoningEffort = "none",
-            )
-        }.getOrNull()?.text.orEmpty()
+            )?.text.orEmpty()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            ""
+        }
 
         val parsed = resp.lineSequence()
             .map { it.trim().replace(Regex("""^[\d.\-•*)\s]+"""), "").trim() }
@@ -252,6 +262,21 @@ class SolDeepResearchEngine(
      */
     internal suspend fun fetchSearchResultsSuspend(query: String, maxResults: Int = 5): List<WebSource> = coroutineScope {
         val count = maxResults.coerceIn(1, 10)
+        val noTestOverrides = searchEndpointOverride.isNullOrBlank() &&
+            braveEndpointOverride.isNullOrBlank() &&
+            domesticFallbackEndpointsOverride == null
+        if (noTestOverrides && primarySearchProvider != null) {
+            val primaryHits = try {
+                primarySearchProvider.invoke(query, count).take(count)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (primaryHits.isNotEmpty()) {
+                return@coroutineScope primaryHits
+            }
+        }
         val enc = URLEncoder.encode(query, "UTF-8")
         val braveKey = runCatching { braveApiKeyProvider().trim() }.getOrDefault("")
         val hasBrave = braveKey.isNotEmpty() && searchEndpointOverride.isNullOrBlank()
@@ -285,7 +310,13 @@ class SolDeepResearchEngine(
 
         val remainingBraveMs = (braveTimeoutMs - if (cooling) 0L else domesticProbeDelayMs).coerceAtLeast(300L)
         val braveRes = if (braveJob.isCompleted) {
-            runCatching { braveJob.await() }.getOrNull()
+            try {
+                braveJob.await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
         } else {
             withTimeoutOrNull(remainingBraveMs) { braveJob.await() }
         }
@@ -421,6 +452,24 @@ class SolDeepResearchEngine(
     suspend fun fetchPageExcerpt(url: String): String = withContext(Dispatchers.IO) {
         val baseClient = if (httpClient === defaultHttp) safePageExcerptHttp else buildSsrfSafePageClient(httpClient)
         var currentUrl = url.trim()
+        val initialParsed = runCatching { URI(currentUrl) }.getOrNull()
+        val initialScheme = initialParsed?.scheme?.lowercase().orEmpty()
+        val initialHost = initialParsed?.host?.lowercase().orEmpty()
+        if ((initialScheme == "https" || initialScheme == "http") &&
+            initialParsed?.rawUserInfo.isNullOrEmpty() &&
+            isAllowedPublicHostName(initialHost) &&
+            searchEndpointOverride.isNullOrBlank() &&
+            primaryFetchProvider != null
+        ) {
+            val cloudMd = try {
+                primaryFetchProvider.invoke(currentUrl)?.trim().orEmpty()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                ""
+            }
+            if (cloudMd.isNotBlank()) return@withContext cloudMd.take(8_000)
+        }
         for (hop in 0..MAX_SAFE_REDIRECTS) {
             val parsed = runCatching { URI(currentUrl) }.getOrNull() ?: return@withContext ""
             val scheme = parsed.scheme?.lowercase().orEmpty()
@@ -644,7 +693,7 @@ class SolDeepResearchEngine(
         internal fun sanitizeHeaderValue(raw: String): String =
             raw.filter { ch -> ch == '\t' || ch in '\u0020'..'\u007E' }.trim()
 
-        internal fun isAllowedPublicHostName(host: String): Boolean {
+        fun isAllowedPublicHostName(host: String): Boolean {
             val h = host.trim()
                 .removePrefix("[")
                 .removeSuffix("]")

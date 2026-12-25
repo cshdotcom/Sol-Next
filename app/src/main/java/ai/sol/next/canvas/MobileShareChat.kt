@@ -58,13 +58,13 @@ internal class MobileShareChat(private val app: SolNextApp) {
     val annotated: Bitmap?
         get() = memory.annotation(MobileScreenShare.sessionId, app.auth.account.value?.let { it.uid to it.loggedInAtMs })
 
-    suspend fun ask(sessionId: Long, question: String, jpeg: ByteArray): String = coroutineScope {
+    suspend fun ask(sessionId: Long, question: String, jpeg: ByteArray): ShareVision.Reply = coroutineScope {
         val query = question.trim().take(4096)
         if (sessionId != 0L && sessionId != MobileScreenShare.sessionId) throw CancellationException("共享已结束")
         if (sessionId == 0L || query.isBlank() || jpeg.isEmpty()) clear()
-        if (sessionId == 0L) return@coroutineScope "请先开启屏幕共享。"
-        if (query.isBlank()) return@coroutineScope "请说出或输入问题。"
-        if (jpeg.isEmpty()) return@coroutineScope "没有获取到共享画面，请重试。"
+        if (sessionId == 0L) return@coroutineScope ShareVision.Reply(false, "请先开启屏幕共享。")
+        if (query.isBlank()) return@coroutineScope ShareVision.Reply(false, "请说出或输入问题。")
+        if (jpeg.isEmpty()) return@coroutineScope ShareVision.Reply(false, "没有获取到共享画面，请重试。")
         val owner = app.auth.account.value?.let { it.uid to it.loggedInAtMs } ?: throw CancellationException()
         // activeVisionProfile() can fall back to an unrelated chat profile.
         fun selected() = app.ccSwitch.explicitModuleProfile("vision")
@@ -103,7 +103,7 @@ internal class MobileShareChat(private val app: SolNextApp) {
                 checkLive()
                 val reply = route.send(client.newCall(request))
                 checkLive()
-                if (!reply.ok) return@coroutineScope reply.text
+                if (!reply.ok) return@coroutineScope reply
                 val parsed = ShareGuide.parse(query, reply.text)
                 val preview = parsed.box?.let { box ->
                     withContext(Dispatchers.Default) { ShareGuide.draw(jpeg, box) }
@@ -113,14 +113,14 @@ internal class MobileShareChat(private val app: SolNextApp) {
                 parsed.text
             }
             checkLive()
-            answer
+            ShareVision.Reply(route != null, answer)
         } catch (cancel: CancellationException) {
             memory.invalidate(job)
             throw cancel
         } catch (_: Exception) {
             checkLive()
-            if (route == null) "未发送截图。本机文字识别不可用，请在 CC Switch 中配置视觉模型。"
-            else "无法完成画面问答，请检查 CC Switch 的视觉模型和网络。"
+            ShareVision.Reply(false, if (route == null) "未发送截图。本机文字识别不可用，请在 CC Switch 中配置视觉模型。"
+                else "无法完成画面问答，请检查 CC Switch 的视觉模型和网络。")
         } finally {
             watcher.cancel()
             memory.finish(job)

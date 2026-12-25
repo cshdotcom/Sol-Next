@@ -29,12 +29,12 @@ esac
 mode="${1:---verify}"
 base="$(cd "$(dirname "$0")/../codex-mobile/upstream" && pwd -P)"
 web="$base/codex-web-7045904.tar.gz"
-cli="$base/openai-codex-0.180.0.tar.gz"
+cli="$base/openai-codex-0.181.0-alpha.15.tar.gz"
 switch_src="$base/cc-switch-4.0.55.tar.gz"
 switch_commit=82082b4c32a037206b04cfa071ebbde67ec785dd
 switch_root="cc-switch-$switch_commit"
 web_commit=704590431654ed216cb06d73d6a6771d0c5a9ae7
-cli_commit=cc8ab2ea5654c15673ca3095fee461c88429a0c3
+cli_commit=62279012702d49d41e4328aea02c0404ed4af7a8
 web_root="codex-web-${web_commit:0:7}"
 cli_root="codex-$cli_commit"
 
@@ -52,7 +52,7 @@ check_snapshot() {
 }
 
 check_snapshot "$web" 21fe93dc0642ab9db96073aec96c1c78a35302864a68b70cf79b1a87565694ac "$web_commit"
-check_snapshot "$cli" d99c99c008e5d5614a81bc0495a4c80a97d1c1dc6ab884bf44245ea526756245 "$cli_commit"
+check_snapshot "$cli" c7fe943bd9346051e7d9991008c5ebd3a349fcb6a4cc3788bf161183838d948c "$cli_commit"
 check_snapshot "$switch_src" a8c84016e8268c487e22aeea311e52d6ad7aaa273c80a81e5420bf3c64a5beed "$switch_commit"
 tar -xOzf "$switch_src" "$switch_root/LICENSE" | grep -Fx 'MIT License' >/dev/null || fail "Missing CC Switch license"
 printf 'Verified farion1231/cc-switch 4.0.55 MIT %s\n' "$switch_commit"
@@ -61,11 +61,11 @@ for field in '"name": "codex-web"' '"version": "0.0.1"' '"license": "MIT"' '0xca
     [[ "$manifest" == *"$field"* ]] || fail "Missing web package field $field"
 done
 manifest="$(tar -xOzf "$cli" "$cli_root/codex-rs/Cargo.toml")"
-grep -Fx 'version = "0.180.0"' <<< "$manifest" >/dev/null || fail "Wrong Codex workspace version"
+grep -Fx 'version = "0.181.0-alpha.15"' <<< "$manifest" >/dev/null || fail "Wrong Codex workspace version"
 grep -Fx 'license = "Apache-2.0"' <<< "$manifest" >/dev/null || fail "Wrong Codex workspace license"
 tar -xOzf "$cli" "$cli_root/LICENSE" | grep -F 'Version 2.0, January 2004' >/dev/null || fail "Missing Apache license"
 tar -xOzf "$cli" "$cli_root/NOTICE" | grep -Fx 'OpenAI Codex' >/dev/null || fail "Missing Codex notices"
-printf 'Verified 0xcaff/codex-web 0.0.1 MIT %s\nVerified openai/codex 0.180.0 Apache-2.0 %s\n' "$web_commit" "$cli_commit"
+printf 'Verified 0xcaff/codex-web 0.0.1 MIT %s\nVerified openai/codex 0.181.0-alpha.15 Apache-2.0 %s\n' "$web_commit" "$cli_commit"
 [[ "$mode" != --verify ]] || exit 0
 
 target=aarch64-unknown-linux-musl
@@ -133,7 +133,7 @@ strip --strip-debug --strip-unneeded "$binary"
 LC_ALL=C readelf -h "$binary" | grep -F 'AArch64' >/dev/null || fail "Expected AArch64 ELF"
 headers="$(LC_ALL=C readelf -l -d "$binary")"
 [[ "$headers" != *INTERP* && "$headers" != *NEEDED* ]] || fail "Expected a static executable"
-[[ "$("$binary" --version)" == 'codex-cli 0.180.0' ]] || fail "Unexpected CLI build"
+[[ "$("$binary" --version)" == 'codex-cli 0.181.0-alpha.15' ]] || fail "Unexpected CLI build"
 runtime="$out/rt/arm64-v8a/libsol_agent_rt.so"
 install -Dm755 "$binary" "$runtime"
 sha256sum "$runtime"

@@ -1,6 +1,7 @@
 // Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
 package ai.sol.next.canvas
 
+import ai.sol.next.bg.SolVirtualDisplay.DisplayContentState
 import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -15,8 +16,29 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
+
+// The first non-black copy can set ACTIVE before the upright preview is published.
+// A pre-launch bitmap is never evidence of a successful launch.
+internal fun missingChatPreview(state: DisplayContentState, hasBitmap: Boolean): Boolean = when (state) {
+    DisplayContentState.AWAITING_FIRST_FRAME, DisplayContentState.FRAME_UNAVAILABLE -> true
+    DisplayContentState.ACTIVE -> !hasBitmap
+    else -> false
+}
+
+/** Retry the existing refresh action only while this card is mounted and waiting.
+ * Leave surface repair to the display watchdog. A late frame still removes the notice. */
+internal suspend fun retryMissingChatPreview(waiting: () -> Boolean, refresh: () -> Unit): Boolean {
+    for (pauseMs in longArrayOf(300L, 600L, 1_200L)) {
+        delay(pauseMs)
+        if (!waiting()) return false
+        refresh()
+    }
+    delay(2_400L)
+    return waiting()
+}
 
 /** The layout observes dimensions only. A new frame of the same size only invalidates draw. */
 internal class MobilePreviewUpdates {

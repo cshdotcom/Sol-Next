@@ -285,12 +285,26 @@ pub(super) async fn models(
         Ok(Json(catalog_entry()))
     }
 }
+fn request_too_large() -> ApiError {
+    api_error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "request_too_large",
+        "Reduce the input size.",
+    )
+}
 pub(super) async fn chat(
     State(s): State<AppState>,
     OriginalUri(uri): OriginalUri,
     h: HeaderMap,
-    body: Bytes,
+    body: Result<Bytes, axum::extract::rejection::BytesRejection>,
 ) -> ApiResult<Response> {
+    let body = body.map_err(|e| {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            request_too_large()
+        } else {
+            invalid()
+        }
+    })?;
     if uri.query().is_some() {
         return Err(invalid());
     }
@@ -316,26 +330,40 @@ pub(super) async fn chat(
             fields.remove("store");
         }
     }
-    let prepared = proxy::prepare(data, MODEL, cfg.limit).map_err(|_| bad())?;
-    inference(prepared, &key).await.map_err(|(status, _)| {
-        let (kind, message) = match status.as_u16() {
-            402 => (
-                "insufficient_quota",
-                "Check your available credit in codex go.",
-            ),
-            429 => (
-                "rate_limit_exceeded",
-                "Too many requests. Please wait before retrying.",
-            ),
-            400 => (
-                "invalid_request_error",
-                "Unsupported Chat Completions request.",
-            ),
-            _ => (
-                "model_unavailable",
-                "The model did not return a usable response.",
-            ),
-        };
-        api_error(status, kind, message)
-    })
+    let prepared = proxy::prepare(data, MODEL, cfg.limit).map_err(|e| {
+        if e.status == StatusCode::PAYLOAD_TOO_LARGE {
+            request_too_large()
+        } else {
+            bad()
+        }
+    })?;
+    inference(prepared, &key)
+        .await
+        .map_err(|(status, Json(details))| {
+            let (kind, message) = match status.as_u16() {
+                413 => return request_too_large(),
+                504 => ("completion_timeout", "The model request timed out."),
+                502 if details["error"]["code"] == "completion_truncated" => (
+                    "completion_truncated",
+                    "The model response ended unexpectedly.",
+                ),
+                402 => (
+                    "insufficient_quota",
+                    "Check your available credit in codex go.",
+                ),
+                429 => (
+                    "rate_limit_exceeded",
+                    "Too many requests. Please wait before retrying.",
+                ),
+                400 => (
+                    "invalid_request_error",
+                    "Unsupported Chat Completions request.",
+                ),
+                _ => (
+                    "model_unavailable",
+                    "The model did not return a usable response.",
+                ),
+            };
+            api_error(status, kind, message)
+        })
 }

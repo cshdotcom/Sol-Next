@@ -102,4 +102,128 @@ class MobileOtaPolicyTest {
         assertFalse(MobileOtaPolicy.matchesRelease(1059, 1059, 1059, false, setOf("a"), setOf("a")))
         assertFalse(MobileOtaPolicy.matchesRelease(1058, 1059, 1059, false, emptySet(), emptySet()))
     }
+
+    @Test fun sourceBuildUpgradePolicyDistinguishesOfficialAndSourceBuilds() {
+        val officialSigner = setOf(SourceBuildUpgradePolicy.OFFICIAL_SIGNER_SDK33_PLUS)
+        val legacySigner = setOf(SourceBuildUpgradePolicy.OFFICIAL_SIGNER_LINEAGE_LEGACY)
+        val customSigner = setOf("f".repeat(64))
+
+        // Official signed public release is NEVER treated as a source build
+        assertFalse(SourceBuildUpgradePolicy.isSourceCompiledBuild(official, false, false, officialSigner))
+        assertFalse(SourceBuildUpgradePolicy.isSourceCompiledBuild(official, false, false, legacySigner))
+        // Private dev channel remains isolated when configured as private mobile channel
+        assertFalse(SourceBuildUpgradePolicy.isSourceCompiledBuild(developer, false, true, customSigner))
+
+        // Debug, dev, lab, aurora, and self-signed official-package builds ARE source-compiled builds
+        assertTrue(SourceBuildUpgradePolicy.isSourceCompiledBuild(developer, true, false, customSigner))
+        assertTrue(SourceBuildUpgradePolicy.isSourceCompiledBuild(developer, false, false, customSigner))
+        assertTrue(SourceBuildUpgradePolicy.isSourceCompiledBuild("ai.sol.next.coretest", true, false, customSigner))
+        assertTrue(SourceBuildUpgradePolicy.isSourceCompiledBuild("ai.sol.next.aurora", true, false, customSigner))
+        assertTrue(SourceBuildUpgradePolicy.isSourceCompiledBuild(official, true, false, officialSigner))
+        assertTrue(SourceBuildUpgradePolicy.isSourceCompiledBuild(official, false, false, customSigner))
+
+        // Only self-signed `ai.sol.next` needs uninstall first; `.dev`/`.coretest`/`.aurora` install directly
+        assertTrue(SourceBuildUpgradePolicy.requiresUninstallBeforeOfficialInstall(official, customSigner))
+        assertFalse(SourceBuildUpgradePolicy.requiresUninstallBeforeOfficialInstall(official, officialSigner))
+        assertFalse(SourceBuildUpgradePolicy.requiresUninstallBeforeOfficialInstall(developer, customSigner))
+        assertFalse(SourceBuildUpgradePolicy.requiresUninstallBeforeOfficialInstall("ai.sol.next.coretest", customSigner))
+    }
+
+    @Test fun sourceBuildUpgradePolicyStrictlyPinsOfficialReleaseCertificates() {
+        val sdk33Signer = setOf(SourceBuildUpgradePolicy.OFFICIAL_SIGNER_SDK33_PLUS)
+        val legacySigner = setOf(SourceBuildUpgradePolicy.OFFICIAL_SIGNER_LINEAGE_LEGACY)
+        val fullLineage = setOf(
+            SourceBuildUpgradePolicy.OFFICIAL_SIGNER_LINEAGE_LEGACY,
+            SourceBuildUpgradePolicy.OFFICIAL_SIGNER_SDK33_PLUS,
+        )
+        val spoofed = setOf("e".repeat(64))
+
+        // Valid official release APK on API 33+ and API 29-32
+        assertTrue(
+            SourceBuildUpgradePolicy.isOfficialReleaseArchiveValid(
+                official, 1099, 1099, 0, false, 35, sdk33Signer, fullLineage,
+            ),
+        )
+        assertTrue(
+            SourceBuildUpgradePolicy.isOfficialReleaseArchiveValid(
+                official, 1099, 1099, 1098, false, 31, legacySigner, legacySigner,
+            ),
+        )
+        // Reject spoofed cert, debuggable APK, wrong package, wrong versionCode, downgrade, or extra signer
+        assertFalse(
+            SourceBuildUpgradePolicy.isOfficialReleaseArchiveValid(
+                official, 1099, 1099, 0, false, 35, spoofed, spoofed,
+            ),
+        )
+        assertFalse(
+            SourceBuildUpgradePolicy.isOfficialReleaseArchiveValid(
+                official, 1099, 1099, 0, false, 35, legacySigner, legacySigner,
+            ),
+        )
+        assertFalse(
+            SourceBuildUpgradePolicy.isOfficialReleaseArchiveValid(
+                official, 1099, 1099, 0, true, 35, sdk33Signer, fullLineage,
+            ),
+        )
+        assertFalse(
+            SourceBuildUpgradePolicy.isOfficialReleaseArchiveValid(
+                developer, 1099, 1099, 0, false, 35, sdk33Signer, fullLineage,
+            ),
+        )
+        assertFalse(
+            SourceBuildUpgradePolicy.isOfficialReleaseArchiveValid(
+                official, 1099, 1099, 1099, false, 35, sdk33Signer, fullLineage,
+            ),
+        )
+        assertFalse(
+            SourceBuildUpgradePolicy.isOfficialReleaseArchiveValid(
+                official, 1098, 1099, 0, false, 35, sdk33Signer, fullLineage,
+            ),
+        )
+        assertFalse(
+            SourceBuildUpgradePolicy.isOfficialReleaseArchiveValid(
+                official, 1099, 1099, 0, false, 31, legacySigner, setOf(SourceBuildUpgradePolicy.OFFICIAL_SIGNER_LINEAGE_LEGACY, "e".repeat(64)),
+            ),
+        )
+    }
+
+    @Test fun sourceBuildVersionComparisonAndExportFilenameHandleSameVersionNameAndAbi() {
+        // When official slot is NOT installed (code == 0), same versionName ("0.3.8") must still offer official upgrade.
+        assertTrue(
+            SourceBuildUpgradePolicy.isOfficialReleaseNewerForSourceBuild(
+                installedOfficialVersionCode = 0L,
+                latestVersionCode = 1100,
+                latestVersion = "0.3.8",
+                currentVersion = "0.3.8",
+            ),
+        )
+        assertTrue(
+            SourceBuildUpgradePolicy.isOfficialReleaseNewerForSourceBuild(
+                installedOfficialVersionCode = 1099L,
+                latestVersionCode = 1100,
+                latestVersion = "0.3.8",
+                currentVersion = "0.3.8-source",
+            ),
+        )
+        assertFalse(
+            SourceBuildUpgradePolicy.isOfficialReleaseNewerForSourceBuild(
+                installedOfficialVersionCode = 1100L,
+                latestVersionCode = 1100,
+                latestVersion = "0.3.8",
+                currentVersion = "0.3.8",
+            ),
+        )
+        assertEquals(
+            "Sol-Next-v0.3.8-build.1100-arm64.apk",
+            SourceBuildUpgradePolicy.exportDisplayNameForOfficialApk("0.3.8", 1100, "arm64"),
+        )
+        assertEquals(
+            "Sol-Next-v0.3.8-build.1100-universal.apk",
+            SourceBuildUpgradePolicy.exportDisplayNameForOfficialApk("0.3.8", 1100, "universal"),
+        )
+        assertEquals(
+            "Sol-Next-v0.3.8-build.1100-x86_64.apk",
+            SourceBuildUpgradePolicy.exportDisplayNameForOfficialApk("0.3.8", 1100, "x86_64"),
+        )
+    }
 }

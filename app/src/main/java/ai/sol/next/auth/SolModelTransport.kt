@@ -41,7 +41,7 @@ internal class SolModelTransport(private val queueMs: Long = 12_000L) {
         // A chat may keep its callback occupied for minutes. Heartbeats do not reset
         // the overall deadline. Never replay a request after an ambiguous disconnect.
         val chat = control.newBuilder().dispatcher(streams)
-            .readTimeout(120, TimeUnit.SECONDS).callTimeout(300, TimeUnit.SECONDS).build()
+            .readTimeout(4, TimeUnit.MINUTES).callTimeout(30, TimeUnit.MINUTES).build()
         // Allow both server-side account lookups plus network latency.
         val status = control.newBuilder().dispatcher(checks)
             .connectTimeout(5, TimeUnit.SECONDS).readTimeout(11, TimeUnit.SECONDS)
@@ -81,7 +81,7 @@ internal class SolModelTransport(private val queueMs: Long = 12_000L) {
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
                     capabilitiesChanged(network, caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
                 override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
-                    linkChanged(linkSignature(linkProperties))
+                    linkChanged(network, linkSignature(linkProperties))
                 override fun onLost(network: Network) = disconnected(network)
             })
         } catch (_: RuntimeException) {
@@ -99,31 +99,36 @@ internal class SolModelTransport(private val queueMs: Long = 12_000L) {
 
     @Synchronized internal fun available(next: Any) {
         if (network == next && !lost) return
-        if (network != null) rotate()
+        if (network != null && !lost) rotate()
         network = next
         lost = false
+        vpnActive = null
+        linkSig = ""
     }
 
     @Synchronized internal fun disconnected(previous: Any) {
-        if (network == previous) lost = true
+        if (network != previous || lost) return
+        lost = true
+        // Retire idle connections immediately. An in-flight stream keeps its socket.
+        rotate()
     }
 
     @Synchronized internal fun capabilitiesChanged(currentNet: Any, vpn: Boolean) {
-        val prevVpn = vpnActive
+        if (network == null) available(currentNet)
+        if (currentNet != network || lost) return
+        val previous = vpnActive
         vpnActive = vpn
-        if (network != currentNet) {
-            available(currentNet)
-        } else if (prevVpn != null && prevVpn != vpn) {
-            rotate()
-        }
+        if (previous != null && previous != vpn) rotate()
+    }
+
+    @Synchronized internal fun linkChanged(currentNet: Any, signature: String) {
+        if (currentNet == network && !lost) linkChanged(signature)
     }
 
     @Synchronized internal fun linkChanged(signature: String) {
-        val prev = linkSig
+        val previous = linkSig
         linkSig = signature
-        if (prev.isNotEmpty() && prev != signature) {
-            rotate()
-        }
+        if (previous.isNotEmpty() && previous != signature) rotate()
     }
 
     @Synchronized internal fun onNetworkChanged() {
@@ -177,7 +182,7 @@ internal class SolModelTransport(private val queueMs: Long = 12_000L) {
         if (withTimeoutOrNull(queueMs) { started.await() } == null && started.complete(false)) {
             result.cancel()
             if (SolModelStatus.accepts(request)) throw ModelStatusFailure(StatusProblem.TIMEOUT)
-            throw ModelServiceUnavailable()
+            throw ModelServiceUnavailable(stage = ManagedFailureStage.QUEUE)
         }
         result.await()
     }

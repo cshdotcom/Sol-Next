@@ -1,14 +1,15 @@
 import type { mobileConfig } from "../server/mobile-config";
 
-const errors = {
-  invalid: "TOML 格式有误，请检查引号、括号和重复键。",
-  conflict: "配置已被其他操作修改。请先复制所需更改，再重新读取文件。",
-  unavailable: "无法访问当前账户的配置，请检查存储空间或重新连接。",
-  size: "配置文件不能超过 512 KB。",
-};
-
 export async function openConfigEditor(invoke: (command: object) => Promise<unknown>) {
   if (document.getElementById("solnext-config-editor")) return;
+  const zh = /^zh(?:[-_]|$)/i.test(document.documentElement.lang || "zh");
+  const label = (cn: string, en: string) => zh ? cn : en;
+  const errors = {
+    invalid: label("TOML 格式有误，请检查引号、括号和重复键。", "Check TOML quotes, brackets and duplicate keys."),
+    conflict: label("配置已被其他操作修改。请先复制所需更改，再重新读取文件。", "Configuration changed elsewhere. Copy your edits before reloading."),
+    unavailable: label("无法访问当前账户的配置，请检查存储空间或重新连接。", "Configuration unavailable. Check storage or reconnect."),
+    size: label("配置文件不能超过 512 KB。", "The configuration file cannot exceed 512 KB."),
+  };
   const dialog = document.createElement("dialog");
   dialog.id = "solnext-config-editor";
   dialog.setAttribute("aria-labelledby", "solnext-config-name");
@@ -16,13 +17,14 @@ export async function openConfigEditor(invoke: (command: object) => Promise<unkn
   // Keep file contents out of markup, browser storage, and the conversation.
   dialog.innerHTML = `<div style="display:flex;flex-direction:column;gap:12px;height:100%">
     <strong id="solnext-config-name">config.toml</strong>
-    <textarea aria-label="当前账户配置" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"
+    <textarea autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"
       style="flex:1;min-height:0;resize:none;border:1px solid #8886;border-radius:10px;padding:10px;white-space:pre;overflow:auto;font:14px/1.5 monospace;color:inherit;background:transparent;user-select:text"></textarea>
     <p role="status" aria-live="polite" style="font-size:13px"></p>
-    <div style="display:flex;gap:8px;justify-content:flex-end">
-      <button type="button">重新读取</button><button type="button">取消</button><button type="button">保存</button>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end">
+      <button type="button"></button><button type="button"></button><button type="button"></button>
     </div></div>`;
   const area = dialog.querySelector("textarea")!;
+  area.setAttribute("aria-label", label("当前账户配置", "Current account configuration"));
   const status = dialog.querySelector("p")!;
   const [reload, cancel, save] = Array.from(dialog.querySelectorAll("button"));
   for (const button of [reload, cancel, save]) {
@@ -33,20 +35,26 @@ export async function openConfigEditor(invoke: (command: object) => Promise<unkn
   let original = "";
   let saving = false;
   let busy = false;
+  let pending: "close" | "reload" | null = null;
+  const edited = () => area.value !== original;
   function update() {
-    save.disabled = busy || !revision || area.value === original;
+    save.disabled = busy || !revision || !edited() || !!pending;
+    save.hidden = !!pending;
+    save.textContent = label("保存", "Save");
     save.style.opacity = save.disabled ? "0.4" : "1";
     area.readOnly = busy || !revision;
     reload.disabled = busy;
+    reload.textContent = pending ? label("丢弃更改", "Discard changes") : label("重新读取", "Reload");
     cancel.disabled = saving;
-    cancel.textContent = revision && area.value === original ? "关闭" : "取消";
+    cancel.textContent = pending ? label("继续编辑", "Keep editing")
+      : revision && !edited() ? label("关闭", "Close") : label("取消", "Cancel");
   }
   async function run(write: boolean) {
     if (busy) return;
     busy = true;
     saving = write;
     update();
-    status.textContent = write ? "正在保存…" : "正在读取…";
+    status.textContent = write ? label("正在保存…", "Saving…") : label("正在读取…", "Reading…");
     try {
       const result = await invoke(write ? { action: "write", revision, text: area.value } :
         { action: "read" }) as Awaited<ReturnType<typeof mobileConfig>>;
@@ -58,23 +66,43 @@ export async function openConfigEditor(invoke: (command: object) => Promise<unkn
       revision = result.snapshot.revision;
       area.value = result.snapshot.text;
       original = area.value;
-      status.textContent = write ? "已保存，部分更改需重新连接后生效。" : "当前账户的配置可能含有敏感信息，请勿分享。";
+      status.textContent = write
+        ? label("已保存，部分更改需重新连接后生效。", "Saved. Some changes require reconnecting.")
+        : label("当前账户的配置可能含有敏感信息，请勿分享。", "This configuration may contain sensitive information. Keep it private.");
     } catch { status.textContent = errors.unavailable; }
     finally { busy = saving = false; update(); }
   }
-  area.oninput = () => { status.textContent = ""; update(); };
+  function keepEditing() {
+    pending = null;
+    status.textContent = "";
+    update();
+  }
+  function confirmDiscard(intent: "close" | "reload") {
+    pending = intent;
+    status.textContent = intent === "close"
+      ? label("关闭将丢弃未保存的更改。", "Closing will discard your unsaved changes.")
+      : label("重新读取将丢弃未保存的更改。", "Reloading will discard your unsaved changes.");
+    update();
+    cancel.focus();
+  }
+  function requestClose() {
+    if (saving) return;
+    if (pending) {
+      keepEditing();
+      area.focus();
+    } else if (edited()) confirmDiscard("close");
+    else dialog.close();
+  }
+  area.oninput = keepEditing;
   reload.onclick = () => {
-    if (area.value !== original && reload.textContent !== "丢弃更改") {
-      reload.textContent = "丢弃更改";
-      status.textContent = "重新读取将丢弃未保存的更改。";
-      return;
-    }
-    reload.textContent = "重新读取";
+    if (pending === "close") return dialog.close();
+    if (!pending && edited()) return confirmDiscard("reload");
+    pending = null;
     void run(false);
   };
   save.onclick = () => { void run(true); };
-  cancel.onclick = () => dialog.close();
-  dialog.oncancel = event => { if (saving) event.preventDefault(); };
+  cancel.onclick = requestClose;
+  dialog.oncancel = event => { event.preventDefault(); requestClose(); };
   dialog.onclose = () => { area.value = original = ""; dialog.remove(); };
   dialog.addEventListener("keydown", event => event.stopPropagation());
   document.body.append(dialog);

@@ -386,7 +386,7 @@
   let inSettings = false;
   function sync() {
     syncPending = false;
-    const side = phone.matches && document.getElementById("app-shell-sidebar")?.closest(leftSelector);
+    const side = phone.matches ? document.getElementById("app-shell-sidebar")?.closest(leftSelector) : null;
     const isSettingsRail = !!side?.querySelector("#settings-search");
     if (isSettingsRail) {
       inSettings = true;

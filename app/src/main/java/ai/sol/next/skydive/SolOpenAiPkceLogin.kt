@@ -366,7 +366,7 @@ class SolOpenAiPkceLogin(context: Context) {
             val status = request.responseCode
             if (status != 200) throw ExchangeFailed(status)
             val result = request.inputStream.use {
-                JSONObject(String(it.readNBytes(131_072), Charsets.UTF_8))
+                JSONObject(it.readSkydiveUtf8(131_072))
             }
             val access = SolChatCredentials.exchanged(result, refreshing)
             val idToken = result.optString("id_token")

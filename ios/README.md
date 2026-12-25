@@ -35,7 +35,7 @@ Native iOS edition of **Codex Go** (`ai.sol.next.ios`) built with SwiftUI, featu
    git clone https://github.com/chongyangzhang92-hub/codex-go.git
    cd codex-go/ios
    ```
-2. 用 **Xcode 16+** 打开 `ios/` 目录，在 **Signing & Capabilities** 选择你的 Apple Developer Team，连接 iPhone/iPad 点击 **Run** 即可真机安装。
+2. 用 **Xcode 16+** 打开 `ios/CodexGo.xcodeproj`，选中 CodexGo 应用目标，在 **Signing & Capabilities** 选择你的 Apple Developer Team，连接 iPhone/iPad 点击 **Run** 即可真机安装。
 
 ---
 

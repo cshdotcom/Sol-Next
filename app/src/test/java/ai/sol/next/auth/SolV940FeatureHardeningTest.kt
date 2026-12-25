@@ -18,6 +18,31 @@ import org.junit.Test
 import java.util.concurrent.ConcurrentHashMap
 
 class SolV940FeatureHardeningTest {
+    @Test
+    fun loginChannelsFollowTheSpecificProviderAndIdentifier() = runBlocking {
+        MockWebServer().use { server ->
+            val auth = SolAccountAuthManager(
+                prefs = MemoryPrefs(),
+                cipherAlias = "login-channels-test",
+                authBaseUrl = server.url("/v1/auth").toString().trimEnd('/'),
+                httpClient = OkHttpClient(),
+            )
+            server.enqueue(MockResponse().setBody("""{"ok":true,"email_otp":true,"google":true,"google_web":false,"github":true}"""))
+            val email = auth.fetchAuthCapabilities()
+            assertTrue(email.acceptsCodeFor("user@example.org", "+86"))
+            assertFalse(email.acceptsCodeFor("13800138000", "+86"))
+            assertFalse(email.acceptsCodeFor("bad@", "+86"))
+            assertFalse(email.googleWebReady)
+            assertTrue(email.githubReady)
+            val sms = SolAccountAuthManager.AuthCapabilities(phoneOtpReady = true)
+            assertTrue(sms.acceptsCodeFor("13800138000", "+86"))
+            assertFalse(sms.acceptsCodeFor("user@example.org", "+86"))
+            assertFalse(sms.githubReady)
+            server.enqueue(MockResponse().setBody("""{"ok":false,"email_otp":true,"github":true}"""))
+            assertEquals(SolAccountAuthManager.AuthCapabilities(), auth.fetchAuthCapabilities())
+        }
+    }
+
 
     @Test
     fun cloudOtpAndSocialSessionCallbackWorkEndToEndWithoutFakes() = runBlocking {

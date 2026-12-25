@@ -1,0 +1,38 @@
+[Unit]
+Description=codex go Community
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/srv/community-volume
+ConditionPathIsMountPoint=/srv/community-volume
+
+[Service]
+Type=simple
+User=cgcommunity
+Group=cgcommunity
+WorkingDirectory=/opt/cg-community
+ExecStart=/usr/bin/node /opt/cg-community/server.mjs
+Environment=COMMUNITY_ORIGIN=https://community.solnext.app
+Environment=COMMUNITY_DATA_DIR=/var/lib/cg-community
+Environment=COMMUNITY_FILES_DIR=/srv/community-volume
+Environment=COMMUNITY_PORT=41738
+Restart=on-failure
+RestartSec=5
+UMask=0077
+StateDirectory=cg-community
+StateDirectoryMode=0700
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/cg-community /srv/community-volume/codex-go-community-files
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TimeoutStopSec=620
+
+[Install]
+WantedBy=multi-user.target

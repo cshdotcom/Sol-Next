@@ -14,17 +14,20 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import kotlinx.coroutines.delay
 
 internal enum class OverlayReturn { WAIT, DISCARD, DENIED, ENABLE }
 
 /** Android returns no reliable result code for the overlay settings screen. */
 internal fun overlayReturn(
-    requestedBy: String?, currentOwner: String?, returned: Boolean, resumed: Boolean, allowed: () -> Boolean,
+    requestedBy: String?, currentOwner: String?, returned: Boolean, resumed: Boolean,
+    leftForSettings: Boolean = false, allowed: () -> Boolean,
 ): OverlayReturn = when {
     requestedBy.isNullOrBlank() || requestedBy != currentOwner -> OverlayReturn.DISCARD
-    !returned || !resumed -> OverlayReturn.WAIT
+    !resumed || (!returned && !leftForSettings) -> OverlayReturn.WAIT
     allowed() -> OverlayReturn.ENABLE
     else -> OverlayReturn.DENIED
 }
@@ -33,7 +36,10 @@ internal fun overlayReturn(
 @Composable
 internal fun rememberFloatingWindowRequest(app: SolNextApp, enable: () -> Unit): () -> Unit {
     val context = LocalContext.current
-    val lifecycle = LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val host = LocalLifecycleOwner.current.lifecycle
+    val lifecycle = host.currentStateAsState()
+    val account by app.auth.account.collectAsState()
+    val onEnabled by rememberUpdatedState(enable)
     val denied = solTr("悬浮窗未开启，仍可在应用内使用对话。", "Overlay off. You can still chat in the app.")
     val unavailable = solTr("无法打开悬浮窗设置，请在系统设置中搜索「显示在其他应用上层」。",
         "Could not open settings. Search Android settings for “Display over other apps”.")
@@ -43,31 +49,49 @@ internal fun rememberFloatingWindowRequest(app: SolNextApp, enable: () -> Unit):
     }
     var requestedBy by rememberSaveable { mutableStateOf<String?>(null) }
     var returned by rememberSaveable { mutableStateOf(false) }
+    var leftForSettings by rememberSaveable { mutableStateOf(false) }
+    // Register before launching Settings. Some ROMs resume the host without an activity result.
+    DisposableEffect(host) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE && requestedBy != null) leftForSettings = true
+        }
+        host.addObserver(observer)
+        onDispose { host.removeObserver(observer) }
+    }
     val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (requestedBy != null) returned = true
     }
     if (requestedBy != null) {
-        LaunchedEffect(requestedBy, returned, lifecycle.value) {
-            val result = overlayReturn(requestedBy, owner(), returned, lifecycle.value == Lifecycle.State.RESUMED) {
+        LaunchedEffect(requestedBy, returned, leftForSettings, lifecycle.value, account?.uid, account?.loggedInAtMs) {
+            fun outcome() = overlayReturn(requestedBy, owner(), returned, host.currentState == Lifecycle.State.RESUMED, leftForSettings) {
                 SolPermissionBootstrap.hasOverlayPermission(app)
+            }
+            var result = outcome()
+            if (result == OverlayReturn.DENIED) {
+                // The app-op change can trail the Activity result by a few frames.
+                delay(200L)
+                result = outcome()
             }
             if (result == OverlayReturn.WAIT) return@LaunchedEffect
             requestedBy = null
             returned = false
+            leftForSettings = false
             when (result) {
-                OverlayReturn.ENABLE -> enable()
+                OverlayReturn.ENABLE -> onEnabled()
                 OverlayReturn.DENIED -> Toast.makeText(context, denied, Toast.LENGTH_SHORT).show()
                 else -> Unit
             }
         }
     }
     return request@{
-        if (requestedBy != null || lifecycle.value != Lifecycle.State.RESUMED) return@request
+        if (requestedBy != null || host.currentState != Lifecycle.State.RESUMED) return@request
         val current = owner() ?: return@request
         if (SolPermissionBootstrap.hasOverlayPermission(app)) {
-            enable()
+            onEnabled()
             return@request
         }
+        returned = false
+        leftForSettings = false
         requestedBy = current
         runCatching {
             settings.launch(checkNotNull(SolPermissionBootstrap.intentForSpecial(context, "overlay")))

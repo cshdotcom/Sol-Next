@@ -117,24 +117,32 @@ class MobileWirelessUiTest {
                 wifiConnected = true, devOptionsOn = true, adbWifiOn = true,
             ),
         )
-        // 11. Active pairing (autoWatching=true) MUST stay on STEP_PAIR_CODE even if OEM hides adb_wifi_enabled!
-        assertEquals(
-            WirelessAutoSetupStep.STEP_PAIR_CODE,
-            resolveWirelessAutoSetupStep(
+    }
+
+    @Test fun activePairingRequestsTheMissingSettingAndKeepsWatchingWhenSwitchVisibilityIsUnknown() {
+        for (paired in listOf(false, true)) {
+            fun step(wifi: Boolean, switch: Boolean?) = resolveWirelessAutoSetupStep(
                 helperConnected = false, allCoreReady = false, shizukuRunning = false,
-                sdkInt = 36, paired = false, autoWatching = true,
-                wifiConnected = true, devOptionsOn = true, adbWifiOn = false,
-            ),
+                sdkInt = 36, paired = paired, autoWatching = true,
+                wifiConnected = wifi, devOptionsOn = true, adbWifiOn = switch,
+            )
+            assertEquals(WirelessAutoSetupStep.STEP_WIFI, step(false, false))
+            assertEquals(WirelessAutoSetupStep.STEP_ENABLE_WIRELESS, step(true, false))
+            assertEquals(WirelessAutoSetupStep.STEP_PAIR_CODE, step(true, null))
+            assertEquals(WirelessAutoSetupStep.STEP_PAIR_CODE, step(true, true))
+        }
+    }
+
+    @Test fun aRunningHelperIsUsableOffWifiAndLosingItOnlyRequestsTheMissingPrerequisite() {
+        fun step(helper: Boolean, wifi: Boolean, switch: Boolean?) = resolveWirelessAutoSetupStep(
+            helperConnected = helper, allCoreReady = helper, shizukuRunning = false,
+            sdkInt = 36, paired = true, autoWatching = false,
+            wifiConnected = wifi, devOptionsOn = true, adbWifiOn = switch,
         )
-        // 12. Paired device with WRITE_SECURE_SETTINGS can auto-enable Wireless Debugging -> 1-tap RECONNECT_PAIRED!
-        assertEquals(
-            WirelessAutoSetupStep.RECONNECT_PAIRED,
-            resolveWirelessAutoSetupStep(
-                helperConnected = false, allCoreReady = false, shizukuRunning = false,
-                sdkInt = 36, paired = true, autoWatching = false,
-                wifiConnected = true, devOptionsOn = true, adbWifiOn = false,
-                canAutoEnableAdbWifi = true,
-            ),
-        )
+        assertEquals(WirelessAutoSetupStep.ALL_READY, step(true, false, false))
+        assertEquals(WirelessAutoSetupStep.STEP_WIFI, step(false, false, false))
+        assertEquals(WirelessAutoSetupStep.STEP_ENABLE_WIRELESS, step(false, true, false))
+        assertEquals(WirelessAutoSetupStep.RECONNECT_PAIRED, step(false, true, true))
+        assertEquals(WirelessAutoSetupStep.RECONNECT_PAIRED, step(false, true, null))
     }
 }

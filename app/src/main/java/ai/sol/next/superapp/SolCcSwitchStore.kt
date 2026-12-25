@@ -155,20 +155,11 @@ class SolCcSwitchStore(
     private val _state = MutableStateFlow(loadInitial())
     val state: StateFlow<CcSwitchState> = _state.asStateFlow()
 
-    private fun isBundledLocalTemplateUntouched(p: ProviderProfile): Boolean =
-        p.id in BUNDLED_LOCAL_TEMPLATE_IDS &&
-            p.apiKey.isBlank() &&
-            p.status == "unconfigured" &&
-            p.lastTtftMs == null &&
-            p.cachedModels.isEmpty() &&
-            p.requestCount == 0L
-
     fun isProfileConfigured(p: ProviderProfile?): Boolean =
         isProfileConfiguredInState(p, _state.value)
 
     /** Returns the sole configured user model profile when exactly one model profile exists; null otherwise. */
-    fun singleAutoProfile(): ProviderProfile? =
-        singleAutoUniversalProfile(_state.value) { isProfileConfiguredInState(it, _state.value) }
+    fun singleAutoProfile(): ProviderProfile? = singleAutoUniversalProfile(_state.value)
 
     /**
      * True ONLY when CC-Switch has a usable route backed by a real API key or a user-edited /
@@ -401,13 +392,15 @@ class SolCcSwitchStore(
                         p.status
                     }
                     val withStatus = if (activatedLocalStatus != p.status) p.copy(status = activatedLocalStatus) else p
-                    if (!cleanOverride.isNullOrBlank()) {
+                    // Passing null selects a profile. An empty voice field explicitly restores automatic speech.
+                    if (module.equals("voice", true) && cleanOverride != null) {
+                        withStatus.copy(voiceModel = cleanOverride)
+                    } else if (!cleanOverride.isNullOrBlank()) {
                         when (module.lowercase()) {
                             "agent" -> withStatus.copy(agentModel = cleanOverride)
                             "vision" -> withStatus.copy(visionModel = cleanOverride)
                             "image" -> withStatus.copy(imageModel = cleanOverride)
                             "video" -> withStatus.copy(videoModel = cleanOverride)
-                            "voice" -> withStatus.copy(voiceModel = cleanOverride)
                             else -> withStatus.copy(chatModel = cleanOverride)
                         }
                     } else withStatus
@@ -467,6 +460,13 @@ class SolCcSwitchStore(
             val finalId = existing?.id ?: id?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,96}")) } ?: ("prof_" + UUID.randomUUID().toString().replace("-", "").take(8))
             val resolvedBaseUrl = normUrl.ifBlank { existing?.baseUrl.orEmpty() }
             val finalKey = updatedKey(existing, resolvedBaseUrl, apiKey)
+            // The model catalog, latency and quota are specific to the service and account.
+            val sameRoute = existing?.takeIf {
+                it.baseUrl == resolvedBaseUrl && it.apiKey == finalKey &&
+                    SolProviderGateway.normalizeProtocol(it.protocol) == normProto
+            }
+            val configured = (finalKey.isNotBlank() || isLocalEndpoint(resolvedBaseUrl)) &&
+                !isPlaceholderEndpoint(resolvedBaseUrl)
             val updated = ProviderProfile(
                 id = finalId,
                 name = name.trim().ifBlank { existing?.name ?: kind.uppercase() },
@@ -481,17 +481,18 @@ class SolCcSwitchStore(
                 ),
                 agentModel = agentModel?.trim() ?: existing?.agentModel.orEmpty(),
                 visionModel = visionModel?.trim() ?: existing?.visionModel.orEmpty(),
-                imageModel = imageModel.trim().ifBlank { existing?.imageModel.orEmpty() },
-                videoModel = videoModel.trim().ifBlank { existing?.videoModel.orEmpty() },
+                imageModel = if (BuildConfig.SOL_CODEX_MOBILE) imageModel.trim() else imageModel.trim().ifBlank { existing?.imageModel.orEmpty() },
+                videoModel = if (BuildConfig.SOL_CODEX_MOBILE) videoModel.trim() else videoModel.trim().ifBlank { existing?.videoModel.orEmpty() },
                 voiceModel = voiceModel?.trim() ?: existing?.voiceModel.orEmpty(),
-                cachedModels = existing?.takeIf {
-                    it.baseUrl == resolvedBaseUrl && it.apiKey == finalKey &&
-                        SolProviderGateway.normalizeProtocol(it.protocol) == normProto
-                }?.cachedModels.orEmpty(),
+                cachedModels = sameRoute?.cachedModels.orEmpty(),
                 portalUrl = portalUrl.trim().ifBlank { existing?.portalUrl.orEmpty() },
-                quotaLabel = existing?.quotaLabel.orEmpty(),
-                lastTtftMs = existing?.lastTtftMs,
-                status = if ((finalKey.isNotBlank() || isLocalEndpoint(normUrl)) && !isPlaceholderEndpoint(normUrl)) "ok" else "unconfigured",
+                quotaLabel = sameRoute?.quotaLabel.orEmpty(),
+                lastTtftMs = sameRoute?.takeIf { it.status == "ok" }?.lastTtftMs,
+                status = when {
+                    !configured -> "unconfigured"
+                    sameRoute?.status == "degraded" -> "degraded"
+                    else -> "ok"
+                },
                 // ONLY the two pre-installed relay templates are builtInRelay; user-created newapi/sub2api profiles MUST be deletable!
                 builtInRelay = existing?.builtInRelay ?: (finalId == "relay_newapi" || finalId == "relay_sub2api"),
                 requestCount = existing?.requestCount ?: 0,
@@ -521,10 +522,8 @@ class SolCcSwitchStore(
                     activeVideoProfileId = finalId,
                 )
             }
-            // When the user has only configured a single model and hasn't assigned separate purpose slots,
-            // automatically bind all unassigned/unconfigured purpose slots to this sole model.
-            next = autoBindSingleModelSlots(next) { isProfileConfiguredInState(it, next) }
-            next
+            // Only chat needs a stored selection. Specialists follow the current profile count.
+            autoBindSingleModelSlots(next)
         }
         val finalProfile = result!!
         val stAfter = _state.value
@@ -585,20 +584,10 @@ class SolCcSwitchStore(
             if (existing.builtInRelay) return false // Built-in New API & Sub2API relays stay available
             val deletingActive = cur.activeChatProfileId == profileId
             val matchedSettingsRoute = settings.matchesCustomRoute(existing.baseUrl, existing.apiKey)
-            val rem = cur.profiles.filterNot { it.id == profileId }
-            val configuredFallback = if (BuildConfig.SOL_CODEX_MOBILE) null else rem.firstOrNull { isProfileConfigured(it) }
+            val configuredFallback = if (BuildConfig.SOL_CODEX_MOBILE) null else
+                cur.profiles.firstOrNull { it.id != profileId && isProfileConfigured(it) }
             val fallbackId = configuredFallback?.id.orEmpty()
-            val nextRaw = cur.copy(
-                profiles = rem,
-                activeChatProfileId = if (cur.activeChatProfileId == profileId) fallbackId else cur.activeChatProfileId,
-                activeAgentProfileId = if (cur.activeAgentProfileId == profileId) fallbackId else cur.activeAgentProfileId,
-                activeVisionProfileId = if (cur.activeVisionProfileId == profileId) fallbackId else cur.activeVisionProfileId,
-                activeImageProfileId = if (cur.activeImageProfileId == profileId) fallbackId else cur.activeImageProfileId,
-                activeVideoProfileId = if (cur.activeVideoProfileId == profileId) fallbackId else cur.activeVideoProfileId,
-                activeVoiceProfileId = if (cur.activeVoiceProfileId == profileId) fallbackId else cur.activeVoiceProfileId,
-            )
-            // If deleting a model leaves exactly 1 configured model, automatically promote it for all purposes.
-            val next = autoBindSingleModelSlots(nextRaw) { isProfileConfiguredInState(it, nextRaw) }
+            val next = afterRemoval(cur, profileId, fallbackId)
             val promotedSolo = singleAutoUniversalProfile(next) { isProfileConfiguredInState(it, next) }
             persistLocked(next)
             _state.value = next
@@ -830,7 +819,7 @@ class SolCcSwitchStore(
                 append("**已就绪线路（云端 + 本地）**：\n")
                 activeList.forEach { p ->
                     val tag = if (isLocalEndpoint(p.baseUrl)) "本地0费用" else if (p.builtInRelay) "内置中转" else "云端"
-                    val lat = p.lastTtftMs?.let { "${it}ms" } ?: "未测速"
+                    val lat = if (p.status == "degraded") "上次测试失败" else p.lastTtftMs?.let { "${it}ms" } ?: "未测速"
                     append("- **${p.publicName}** [$tag] · `${p.chatModel}` · `$lat` · 请求 ${p.requestCount} 次\n")
                 }
             }
@@ -851,36 +840,26 @@ class SolCcSwitchStore(
         val localModelsFallback = if (!fetched.ok && isLocal) probeLocalModels(http, prof.baseUrl) else null
         val effectiveOk = fetched.ok || localModelsFallback != null
         val effectiveModels = if (fetched.models.isNotEmpty()) fetched.models else localModelsFallback.orEmpty()
-        val effectiveMs = fetched.latencyMs.takeIf { it > 0 } ?: ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-        val quota = if (prof.apiKey.isNotBlank() && !isLocal) {
+        val effectiveMs = fetched.latencyMs.takeIf { fetched.ok && it > 0 }
+            ?: ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+        val quota = if (!effectiveOk) {
+            ""
+        } else if (prof.apiKey.isNotBlank() && !isLocal) {
             probeRelayQuota(prof.baseUrl, prof.apiKey)
         } else if (isLocal) {
             "本地 API · 0 费用"
         } else {
             prof.quotaLabel
         }
+        var applied = false
         mutate { cur ->
-            cur.copy(
-                profiles = cur.profiles.map { p ->
-                    if (p.id != profileId) p
-                    else {
-                        val keepUntouchedLocal = !effectiveOk && isBundledLocalTemplateUntouched(p)
-                        p.copy(
-                            cachedModels = if (effectiveModels.isNotEmpty()) effectiveModels.take(80) else p.cachedModels,
-                            chatModel = p.chatModel.ifBlank { effectiveModels.firstOrNull().orEmpty() },
-                            lastTtftMs = if (keepUntouchedLocal) p.lastTtftMs else effectiveMs,
-                            quotaLabel = quota.ifBlank { p.quotaLabel },
-                            status = when {
-                                effectiveOk -> "ok"
-                                keepUntouchedLocal -> "unconfigured"
-                                p.apiKey.isBlank() && !isLocal -> "unconfigured"
-                                else -> "degraded"
-                            },
-                        )
-                    }
-                },
-            )
+            val current = cur.profiles.firstOrNull { it.id == profileId } ?: return@mutate cur
+            val checked = applyCatalogResult(current, prof, effectiveOk, effectiveModels, effectiveMs, quota)
+                ?: return@mutate cur
+            applied = true
+            cur.copy(profiles = cur.profiles.map { if (it.id == profileId) checked else it })
         }
+        if (!applied) return@withContext false to "配置已更改，已忽略旧的测试结果。请重新测试。"
         if (effectiveOk) {
             val extra = buildList {
                 add("${effectiveModels.size} 个模型")
@@ -976,7 +955,7 @@ class SolCcSwitchStore(
                     cachedModels = p.cachedModels.take(60),
                     portalUrl = p.portalUrl,
                     quotaLabel = if (p.id == SolTrialGatewayClient.TRIAL_PROFILE_ID) "" else p.quotaLabel,
-                    lastTtftMs = p.lastTtftMs,
+                    lastTtftMs = p.lastTtftMs.takeIf { p.status == "ok" },
                     status = p.status,
                     builtInRelay = p.builtInRelay,
                     failoverPriority = p.failoverPriority,
@@ -1125,6 +1104,8 @@ class SolCcSwitchStore(
         val savedUrl = settings.customApiBaseUrl.value
         val savedModel = settings.customModelId.value
         if (BuildConfig.SOL_CODEX_MOBILE && !loadFailed) {
+            val selected = setOf(base.activeImageProfileId, base.activeVideoProfileId)
+            profiles = profiles.map { if (it.id in selected) it else mobileTemplate(it) }
             val legacy = settings.customModelProfiles.value
             val activeId = settings.activeModelProfileId.value
             val named = legacy.firstOrNull { it.id == activeId }
@@ -1132,7 +1113,8 @@ class SolCcSwitchStore(
             if (named == null && savedUrl.isNotBlank() &&
                 (savedKey.isNotBlank() || isLocalEndpoint(savedUrl)) &&
                 !isPlaceholderEndpoint(savedUrl) && !savedUrl.contains("/v2/trial/") &&
-                profiles.none { it.baseUrl == savedUrl && it.apiKey == savedKey && it.chatModel == savedModel }) {
+                profiles.none { it.baseUrl == savedUrl && it.apiKey == savedKey &&
+                    (it.chatModel == savedModel || (it.id == base.activeChatProfileId && primaryModelId(it) == savedModel)) }) {
                 imports += SolSettingsStore.CustomModelProfile("legacy", savedModel, savedUrl, savedModel, savedKey,
                     protocol = settings.customApiProtocol.value)
             }
@@ -1178,6 +1160,28 @@ class SolCcSwitchStore(
     }
 
     companion object {
+        /** A finished request may belong to a previous address or account on the same card. */
+        internal fun applyCatalogResult(
+            current: ProviderProfile, tested: ProviderProfile, ok: Boolean,
+            models: List<String>, latencyMs: Long, quota: String,
+        ): ProviderProfile? {
+            if (current.id != tested.id || current.baseUrl != tested.baseUrl ||
+                current.apiKey != tested.apiKey || current.protocol != tested.protocol) return null
+            if (!ok && isBundledLocalTemplateUntouchedStatic(current)) return current
+            return current.copy(
+                cachedModels = if (ok) models.take(80) else current.cachedModels,
+                chatModel = if (ok && current.chatModel.isBlank() && tested.chatModel.isBlank())
+                    models.firstOrNull().orEmpty() else current.chatModel,
+                lastTtftMs = latencyMs.takeIf { ok },
+                quotaLabel = quota.takeIf { ok }.orEmpty(),
+                status = when {
+                    ok -> "ok"
+                    current.apiKey.isBlank() && !isLocalEndpoint(current.baseUrl) -> "unconfigured"
+                    else -> "degraded"
+                },
+            )
+        }
+
         private fun isBundledLocalTemplateUntouchedStatic(p: ProviderProfile): Boolean =
             p.id in BUNDLED_LOCAL_TEMPLATE_IDS &&
                 p.apiKey.isBlank() &&
@@ -1228,6 +1232,23 @@ class SolCcSwitchStore(
                     primaryModelId(it).isNotBlank()
             }
             return configured.singleOrNull()
+        }
+
+        /** Project the voice route just like the other tasks. Never persist this projection. */
+        internal fun conversationVoiceProfile(state: CcSwitchState): ProviderProfile? =
+            resolveExplicitOrSingleAutoModule(state, "voice")
+
+        internal fun afterRemoval(state: CcSwitchState, id: String, chatFallback: String = ""): CcSwitchState {
+            val remaining = state.copy(
+                profiles = state.profiles.filterNot { it.id == id },
+                activeChatProfileId = if (state.activeChatProfileId == id) chatFallback else state.activeChatProfileId,
+                activeAgentProfileId = state.activeAgentProfileId.takeUnless { it == id } ?: chatFallback,
+                activeVisionProfileId = state.activeVisionProfileId.takeUnless { it == id } ?: chatFallback,
+                activeVoiceProfileId = state.activeVoiceProfileId.takeUnless { it == id } ?: chatFallback,
+                activeImageProfileId = state.activeImageProfileId.takeUnless { it == id } ?: chatFallback,
+                activeVideoProfileId = state.activeVideoProfileId.takeUnless { it == id } ?: chatFallback,
+            )
+            return autoBindSingleModelSlots(remaining)
         }
 
         internal fun resolveExplicitOrSingleAutoModule(
@@ -1331,6 +1352,17 @@ class SolCcSwitchStore(
             if (octets.size != 4 || octets.any { it !in 0..255 }) return false
             return octets[0] == 127 || octets[0] == 10 ||
                 (octets[0] == 192 && octets[1] == 168) || (octets[0] == 172 && octets[1] in 16..31)
+        }
+
+        // Suggested media model names are not user assignments. Keep old configured cards intact.
+        internal fun mobileTemplate(p: ProviderProfile): ProviderProfile {
+            if (p.status != "unconfigured" || p.apiKey.isNotBlank() || p.requestCount != 0L || p.lastTtftMs != null) return p
+            val original = mediaTemplates[p.id] ?: return p
+            return if (p == original) p.copy(imageModel = "", videoModel = "") else p
+        }
+
+        private val mediaTemplates by lazy {
+            defaultProfiles().filter { it.imageModel.isNotBlank() || it.videoModel.isNotBlank() }.associateBy { it.id }
         }
 
         fun defaultProfiles(): List<ProviderProfile> = listOf(

@@ -1,62 +1,104 @@
 {
   "packageName": "ai.sol.next",
-  "tag": "v0.3.8-build.1094",
+  "tag": "v0.3.8-build.1101",
   "versionName": "0.3.8",
-  "versionCode": 1094,
-  "version_code": 1094,
-  "publishedAt": "2026-12-23T05:04:34Z",
-  "releasePageUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1094",
-  "notes": "codex go · Android ARM64 · Build 1094\n\n【重磅双核心升级：同步官方 Codex CLI 0.180.0 + 官方桌面端 26.1218 + 移动端设置中心全面焕新】\n\n- 官方 Codex CLI 核心连跨 3 个版本升级至 0.180.0：\n  • 原生支持多 Agent 会话指挥中心（codex agents）、任务运行中实时排队追加指令（codex queue）、一键环境与配置自检（codex doctor），长会话历史加载更稳更轻。\n- 同步官方 Codex Desktop 26.1218 最新工作台：\n  • 升级新版聊天渲染与长文本流式输出表现，超长对话高频流式响应更轻更顺滑。\n  • 完整带来新版侧边栏与 17 个设置分页（新增钩子 Hooks、导入 Import、设备存储、插件、电脑操控、浏览器、Worktrees / 环境 / Git、迷你界面与智能伙伴等），支持全局设置搜索。\n  • 针对手机窄屏深度打磨设置界面：顶部单行返回/搜索/全部展开切换 + 顺滑横向分类条 + 手机端专属快捷设置入口，17 个子页零遮挡、零溢出，退出设置顺滑回到对话主界面。\n- 安装包更精炼（560.2 MiB，较上版减重近 30 MiB），完整保留全部实时体验优势：\n  • 免 ChatGPT 官方登录，内置免费体验额度及 DeepSeek / Claude / Gemini / Qwen / OpenAI API / 本地模型均可直享实时看屏、实时语音与后台虚拟屏操控，以及实时语音一键转交 Codex 对话和低发热省电体验。\n- 支持二进制增量 OTA 升级：Build 1093 / 1086 / 1085 用户可在应用内直接通过增量补丁升级（因双引擎大版本同步，本次补丁约 351.7 MiB，仍较完整包节省 37% 流量）。\n\n[Major Core Sync: Official Codex CLI 0.180.0 + Codex Desktop 26.1218 + Polished Mobile Settings]\n- Official Codex CLI Upgraded to 0.180.0 (from 0.177.4):\n  • Adds multi-agent command center (`codex agents`), live in-flight message queueing (`codex queue`), one-command diagnostics (`codex doctor`), and faster paginated session history.\n- Official Codex Desktop Workspace Upgraded to 26.1218 (from 26.1103):\n  • Smoother long-reply streaming performance and refreshed workspace navigation.\n  • Brings all 17 updated Settings panels to mobile — including Hooks, Import, Device Storage, Plugins, Computer Use, Browser, Worktrees, Environments, Git, and Mini & Companion — with global settings search.\n  • Mobile-first Settings layout polish: clean top category strip, expandable full settings drawer, Android quick-setting shortcuts, and zero-overlap back navigation.\n- Leaner 560.2 MiB Package (~30 MiB smaller than Build 1093) while preserving every Build 1093 capability:\n  • Zero ChatGPT login required across built-in free trial credit and any BYOK model (DeepSeek, Claude, Gemini, Qwen, OpenAI API, local models) with full real-time voice, background virtual screens, Voice-to-Codex handoff, and cooler extended sessions.\n- Binary Delta OTA included for Build 1093 (351.7 MiB), Build 1086 (365.2 MiB), and Build 1085 (374.6 MiB), plus chunk delta for earlier builds.",
+  "versionCode": 1101,
+  "version_code": 1101,
+  "publishedAt": "2026-12-25T01:30:00Z",
+  "releasePageUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1101",
+  "notes": "codex go · Android ARM64 · Build 1101\n\n• 非 Root 全自动无线调试配对与权限极简化：大幅减少非 Root 场景手动步骤——支持自动定位「无线调试」、自动打开「使用配对码配对设备」、自动识别 6 位配对码并完成配对；遇到系统安全允许弹窗时自动避让悬浮窗，轻点一次「允许」后全自动收尾，配对过程中不引导 Root。\n• 无线调试离线保活说明：权限设置页与聊天主页新增一行小字说明（注意：无线调试配对后关闭 Wi-Fi 也可使用，无线调试一直保持连接状态），方便用户清晰了解断网/切换流量后仍可照常使用。\n• 注册与登录方式全面拓展：新增自定义用户名 + 密码注册登录（免手机号/免邮箱）、免输入一键通行码极速体验与通行码恢复登录、邮箱验证码自助重置密码，并优化 GitHub Token 快捷创建入口。\n• 动态页面智能避障与虚拟屏快切：优化机票/酒店/电商等动态查价任务路由，新增毫秒级已装应用检索与类目建议，遇到网页访问限制时自动优先切至手机虚拟屏原生 App 完成实时查询，不再长时间重试网页抓取。\n• 超小增量升级：支持 Build 1100 / 1099 / 1098 / 1097 / 1096 / 1094 / 1093 / 1086 / 1085 直接增量更新（Build 1100 → 1101 补丁仅 32.9 MiB，节省 94.2% 流量）。\n\nStreamlines non-root Wireless Debugging setup with bounded Settings navigation, automatic 6-digit pairing code recognition, overlay yield for system security confirmation dialogs, and zero root guidance during pairing. Adds a concise one-line note on both Permissions Settings and Chat Home clarifying that Wireless Debugging stays active even after turning Wi-Fi off once paired. Expands account registration and sign-in with custom username + password, one-tap recovery passcode quick-start & sign-in, email OTP password reset, and quick GitHub token creation. Improves dynamic travel/shopping task routing with fast installed-app discovery and 1-strike pivot to native phone apps on virtual screens. Includes a 32.9 MiB Build 1100 → 1101 incremental delta patch (saving 94.2%).",
   "mirrors": [],
-  "tag_name": "v0.3.8-build.1094",
-  "name": "codex go 0.3.8 · 同步官方 Codex CLI 0.180.0 与桌面版 26.1218、全新移动端设置中心 · Build 1094",
-  "html_url": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1094",
-  "published_at": "2026-12-23T05:04:34Z",
+  "tag_name": "v0.3.8-build.1101",
+  "name": "codex go 0.3.8 · 非 Root 全自动无线配对、扩展注册登录与虚拟屏快切 · Build 1101",
+  "html_url": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1101",
+  "published_at": "2026-12-25T01:30:00Z",
   "draft": false,
   "prerelease": false,
   "assets": [
     {
-      "name": "Sol-Next-v0.3.8-build.1094-arm64.apk",
-      "size": 587398718,
-      "digest": "sha256:8b8d8cc119dcec5f0bc904d4bcc177a0091e8bd79317753437ac03c1a85225cf",
-      "sha256": "8b8d8cc119dcec5f0bc904d4bcc177a0091e8bd79317753437ac03c1a85225cf",
-      "browser_download_url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1094-arm64.apk",
+      "name": "Sol-Next-v0.3.8-build.1101-arm64.apk",
+      "size": 589811121,
+      "digest": "sha256:c3722044a9b13486083ddf813d9bb8be24310748f2598fa7cf04b8ea4c6f8543",
+      "sha256": "c3722044a9b13486083ddf813d9bb8be24310748f2598fa7cf04b8ea4c6f8543",
+      "browser_download_url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk",
       "content_type": "application/vnd.android.package-archive",
       "state": "uploaded"
     }
   ],
-  "arm64Url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1094-arm64.apk",
-  "arm64SizeBytes": 587398718,
-  "arm64Sha256": "8b8d8cc119dcec5f0bc904d4bcc177a0091e8bd79317753437ac03c1a85225cf",
-  "body": "## codex go v0.3.8 · Build 1094 — 同步官方 Codex CLI 0.180.0 与桌面版 26.1218、全新移动端设置体验\n\n> **这一版带来什么？** 一次性将手机内嵌双引擎同步至官方最新大版本——**Codex CLI `0.180.0`**（连跨 3 个版本）与 **Codex Desktop `26.1218`**（跨 1.5 个月迭代），并对全新 17 分页设置中心完成移动端深度打磨；同时 **100% 保留 Build 1093 全部实时语音、后台虚拟屏、全模型免官方登录与低发热体验**，完整安装包还顺势减重近 **30 MiB**（560.2 MiB）。\n\n💬 **官方 X 用户交流群 / Official X User Group**: https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l (`@sqr5u4`) · **⭐ Star on GitHub**: https://github.com/chongyangzhang92-hub/codex-go\n\n> **100% 同步开源 / 100% Source Synced (Apache-2.0)**：本版本全部公开源码已随 `v0.3.8-build.1094` 标签同步更新至 GitHub `main`（每次更新公开源码同步发布）。Full Build 1094 source code is synced directly on GitHub under Apache-2.0 with every release.\n\n---\n\n### 核心更新说明（中文）\n\n#### 1. 官方 Codex CLI 核心同步升级至 `0.180.0`（原 `0.177.4`）\n- **最新 CLI 工具链与会话能力上手机**：完整同步官方 `0.180.0` 原生 ARM64 核心，对齐新版工作台协议，带来更丰富的命令行与自动化工作流：\n  - **`codex agents`**：多 Agent 会话指挥中心，集中浏览与切换并发会话。\n  - **`codex queue`**：任务执行中支持随时排队追加后续指令，无需干等当前轮次结束。\n  - **`codex doctor`**：一键诊断本地配置、登录状态与运行环境健康度。\n  - **长会话与历史管理升级**：支持分页历史记录迁移与更稳健的本地数据读写，长对话加载更轻更快。\n\n#### 2. 官方 Codex Desktop 工作台同步升级至 `26.1218`（原 `26.1103`）\n- **长回复流式渲染更轻更顺滑**：升级至官方新版对话渲染器，超长代码与多段回复高速输出时更轻快、滚动更跟手。\n- **新版 17 分页设置中心与新功能面板完整落地**：同步官方最新侧边栏与全套设置页面，新增/升级 **钩子（Hooks）**、**导入（Import）**、**设备存储**、**插件**、**电脑操控**、**浏览器**、**Worktrees / 环境 / Git**、**迷你界面与智能伙伴** 以及 **全局设置搜索**。\n- **手机端设置界面深度适配**：顶部单行「返回应用 + 搜索 + 全部设置展开」、顺滑横向分类条、无重叠标题栏与无杂线卡片布局，同时在常规/外观/配置/电脑操控等页面原生嵌入手机端快捷设置入口，17 个设置分页在手机窄屏下零报错、零溢出，点击「返回应用」一步干净回到主界面。\n\n#### 3. 完整保留 Build 1093 全部实时能力，且安装包更轻巧（`560.2 MiB`）\n- **无需 ChatGPT 官方登录，全模型一致实时体验**：开箱即享**内置免费体验额度**（低延迟调优、不设并发限制），也可自由接入 **DeepSeek、Claude、Gemini、Qwen、OpenAI API 或本地模型**，畅享 Skydive 级实时看屏、实时语音指挥、后台虚拟屏跨 App 执行与「实时语音 ↔ Codex 对话」一键无缝交接（已登录 ChatGPT 官方账号同样原生支持）。\n- **包体更精炼、持久更凉爽**：完整包体由 589.8 MiB 缩减至 **560.2 MiB**（净减近 30 MiB），继续保持长时间语音与虚拟屏运行的低发热与流畅响应。\n\n#### 4. 二进制增量 OTA 与多端支持\n- **应用内增量更新**：因本次同时完成 Codex CLI 与桌面工作台两大核心跨版本升级，Build `1093` 用户在应用内更新需下载 **351.7 MiB** 二进制增量补丁（仍较完整包节省 **37.2%** 流量）；Build `1086` / `1085` 用户为 **365.2 MiB / 374.6 MiB**；更早版本自动通过分块增量更新。\n- **多端生态说明**：仓库与 Release 同步提供原生 **iOS（`CodexGo-v0.3.8-build.1085-iOS.ipa` / `ios/`）** 与 **鸿蒙 NEXT（`harmonyos/`）** 版本；**注：iOS 和鸿蒙版本暂不支持虚拟屏任务**，完整实时语音与后台虚拟屏操控为 Android 10–17 专属。\n\n---\n\n### Release Notes (English)\n\n#### 1. Official Codex CLI Upgraded to `0.180.0` (from `0.177.4`)\n- **Latest On-Device CLI Capabilities**: Bundles the official `0.180.0` native ARM64 engine aligned with the latest desktop workspace protocol:\n  - **`codex agents`**: Multi-agent command center to browse and switch across active sessions.\n  - **`codex queue`**: Queue follow-up instructions directly into an active session without waiting.\n  - **`codex doctor`**: One-command diagnostics for local installation, config, auth, and runtime health.\n  - **Stronger Session Storage**: Paginated thread history migration and improved local storage reliability.\n\n#### 2. Official Codex Desktop Workspace Upgraded to `26.1218` (from `26.1103`)\n- **Smoother Long-Reply Streaming**: Upgrades to the latest desktop chat renderer for lighter, smoother scrolling during long streaming replies.\n- **All 17 Updated Settings Panels & Global Search**: Brings the latest desktop sidebar and full Settings suite — including **Hooks**, **Import**, **Device Storage**, **Plugins**, **Computer Use**, **Browser**, **Worktrees / Environments / Git**, and **Mini & Companion** — right to your phone.\n- **Polished Mobile-First Settings UX**: Clean single-row header (`Back` + `Search` + `All Settings`), smooth horizontal category strip, zero header overlap, built-in Android quick-setting cards, and clean return-to-chat navigation verified across all 17 tabs with zero horizontal overflow.\n\n#### 3. Leaner `560.2 MiB` Package (~30 MiB Smaller) with All Build 1093 Live Capabilities Preserved\n- **Zero ChatGPT Official Sign-In Required**: Run Skydive-grade real-time voice piloting, isolated background virtual screens, and one-tap **Live Voice ↔ Codex Chat** handoff right out of the box with **built-in free trial credit** or any model you bring (**DeepSeek, Claude, Gemini, Qwen, OpenAI API, or local models** — official ChatGPT sign-in is also natively supported).\n- **Lighter Footprint & Cooler Sessions**: Shrinks full APK size from 589.8 MiB to **560.2 MiB** while keeping extended voice and virtual-screen sessions fast, accurate, and cool.\n\n#### 4. Binary Delta OTA & Multi-Platform Editions\n- **In-App Delta Updates**: Because both core engines (CLI `0.180.0` + Desktop `26.1218`) upgraded together, Build `1093` users update via a **351.7 MiB** binary delta (**37.2% smaller** than the 560.2 MiB full APK); Build `1086` / `1085` via **365.2 MiB / 374.6 MiB**; earlier builds update automatically via chunk delta.\n- **Multi-Platform Note**: Native iOS (`CodexGo-v0.3.8-build.1085-iOS.ipa` / `ios/`) and HarmonyOS NEXT (`harmonyos/`) editions remain available alongside Android. Virtual-screen automation is Android 10–17 only (`iOS 和鸿蒙版本暂不支持虚拟屏任务`).\n\n---\n\n### 🎬 5.7 秒真机无剪辑实录 / 5.7s Uncut Real-Phone Demo (`DeepSeek V4.1 Flash 1214` · Zero ChatGPT Login)\n\n<a href=\"https://dl.solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4\"><img src=\"https://raw.githubusercontent.com/chongyangzhang92-hub/codex-go/main/docs/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash-preview.gif\" width=\"220\" alt=\"codex go 5.7s uncut real-phone demo: Skydive-grade real-time voice & virtual-screen control without ChatGPT official login on DeepSeek V4.1 Flash 1214\"></a>\n\n- **▶ 高清原片直连 / Watch HD MP4**: [国内高速直连](https://dl.solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4) · [Official Website](https://solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4) · [GitHub Mirror](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1086/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4)\n\n---\n\n### 升级与校验 / Updating & Checksums\n\n直接覆盖安装即可，无需卸载或清空数据（含 Android 10–12L 与 Android 13–17 完整 v3/v3.1 签名轮换链）。\n\nInstall directly over your existing app without uninstalling or clearing data (dual-signed with Android 10–12L and Android 13–17 v3/v3.1 signing lineage).\n\nAndroid 10–17 · ARM64 · `ai.sol.next` · `versionCode=1094`\n\n[高速下载页与旧版更新助手 / Fast download & optional updater](https://dl.solnext.app/fast/) · [iOS ARM64 直装包 (.ipa)](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa) · [官方 X 用户交流群 / Official X User Group](https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l)\n\nCodex and its logo belong to OpenAI. This project is independently distributed and is unaffiliated with OpenAI.\n\n- `Sol-Next-v0.3.8-build.1094-arm64.apk` (`587,398,718` bytes) SHA-256: `8b8d8cc119dcec5f0bc904d4bcc177a0091e8bd79317753437ac03c1a85225cf`\n- `arm64-1093-1094.snd.gz` (`368,834,434` bytes) SHA-256: `0d5f08b5c901eb1b8884d68ae860a79db263413ed07435436a811fcea7b635db`\n- `arm64-1086-1094.snd.gz` (`382,991,837` bytes) SHA-256: `afc799be6f39a60fc1d80d26570be399d1f33f98ae32cacbcf0d5c4746ba1cd6`\n- `arm64-1085-1094.snd.gz` (`392,808,332` bytes) SHA-256: `87313e448a0e407646fac7dfe82e71f8043bb4dfa5bd3bdba602c78a545358eb`\n- `arm64-1094.sidx` (`1,650,788` bytes) SHA-256: `7b5c2d5818a186ede98b524374a2e8bd1091ae61cbd25c0903a18c74c6c8ce6d`\n- `CodexGo-v0.3.8-build.1085-iOS.ipa` (`338,699` bytes) SHA-256: `15e8ee81ef056d008135285f2622a1f8742f277cb75866ab43d300c02f190d38`\n",
-  "arm64GithubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1094/Sol-Next-v0.3.8-build.1094-arm64.apk",
+  "arm64Url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk",
+  "arm64SizeBytes": 589811121,
+  "arm64Sha256": "c3722044a9b13486083ddf813d9bb8be24310748f2598fa7cf04b8ea4c6f8543",
+  "body": "## codex go 0.3.8 · Build 1101\n\ncodex go · Android ARM64 · Build 1101\n\n• 非 Root 全自动无线调试配对与权限极简化：大幅减少非 Root 场景手动步骤——支持自动定位「无线调试」、自动打开「使用配对码配对设备」、自动识别 6 位配对码并完成配对；遇到系统安全允许弹窗时自动避让悬浮窗，轻点一次「允许」后全自动收尾，配对过程中不引导 Root。\n• 无线调试离线保活说明：权限设置页与聊天主页新增一行小字说明（注意：无线调试配对后关闭 Wi-Fi 也可使用，无线调试一直保持连接状态），方便用户清晰了解断网/切换流量后仍可照常使用。\n• 注册与登录方式全面拓展：新增自定义用户名 + 密码注册登录（免手机号/免邮箱）、免输入一键通行码极速体验与通行码恢复登录、邮箱验证码自助重置密码，并优化 GitHub Token 快捷创建入口。\n• 动态页面智能避障与虚拟屏快切：优化机票/酒店/电商等动态查价任务路由，新增毫秒级已装应用检索与类目建议，遇到网页访问限制时自动优先切至手机虚拟屏原生 App 完成实时查询，不再长时间重试网页抓取。\n• 超小增量升级：支持 Build 1100 / 1099 / 1098 / 1097 / 1096 / 1094 / 1093 / 1086 / 1085 直接增量更新（Build 1100 → 1101 补丁仅 32.9 MiB，节省 94.2% 流量）。\n\nStreamlines non-root Wireless Debugging setup with bounded Settings navigation, automatic 6-digit pairing code recognition, overlay yield for system security confirmation dialogs, and zero root guidance during pairing. Adds a concise one-line note on both Permissions Settings and Chat Home clarifying that Wireless Debugging stays active even after turning Wi-Fi off once paired. Expands account registration and sign-in with custom username + password, one-tap recovery passcode quick-start & sign-in, email OTP password reset, and quick GitHub token creation. Improves dynamic travel/shopping task routing with fast installed-app discovery and 1-strike pivot to native phone apps on virtual screens. Includes a 32.9 MiB Build 1100 → 1101 incremental delta patch (saving 94.2%).\n\n**Availability** Voice, desktop, and device tooling features depend on device capabilities, system permissions, account sign-in, and configured providers. Community publishing uses a separate account. No shared third-party API key is embedded in the client. This project is independently developed and unaffiliated with OpenAI.\n\nAndroid ARM64 · `ai.sol.next` · `versionCode=1101` · Android 10+\n\n- [Sol-Next-v0.3.8-build.1101-arm64.apk](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk) · 589,811,121 bytes (562.5 MiB)\n- SHA-256 `c3722044a9b13486083ddf813d9bb8be24310748f2598fa7cf04b8ea4c6f8543`\n- Direct incremental updates from Builds 1100, 1099, 1098, 1097, 1096, 1094, 1093, 1086 and 1085. The Build 1100 → 1101 patch is 32.9 MiB (saves 94.2% over the full APK). Android may ask for installation confirmation.\n- iOS remains on Build 1085. Universal Build 1059 is a manual download.\n",
+  "arm64GithubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/Sol-Next-v0.3.8-build.1101-arm64.apk",
   "patchV1": {
     "index": {
-      "name": "arm64-1094.sidx",
-      "size": 1650788,
-      "sha256": "7b5c2d5818a186ede98b524374a2e8bd1091ae61cbd25c0903a18c74c6c8ce6d"
+      "name": "arm64-1101.sidx",
+      "size": 1659328,
+      "sha256": "6f4c721690ba135fc1ffb95c5e453594a5b66581367a222380fc49adb85b310b"
     },
     "from": [
       {
+        "versionCode": 1100,
+        "baseSha256": "0dcfdaf3b876f268c9704fc33536eafa6a62c3326d54427be4247de0c94f8fd6",
+        "name": "arm64-1100-1101.snd.gz",
+        "size": 34499575,
+        "sha256": "ddfbf2d4c751dbdd759c02e518b4ce859c7e786e368594ea0b144042ed5e25f4"
+      },
+      {
+        "versionCode": 1099,
+        "baseSha256": "0651e3c2f29ab48256e5d88cb968922c7e8639d7ea09728807987b50709f8951",
+        "name": "arm64-1099-1101.snd.gz",
+        "size": 43534826,
+        "sha256": "4135797699bf7b375ff9de0caba8a6e009e10d8c40fff2bedd96bfd36ff53239"
+      },
+      {
+        "versionCode": 1098,
+        "baseSha256": "f421d4696f93e9e8b6316729c5a2605e369ae8cb3678dfe54e75cc093e24da0e",
+        "name": "arm64-1098-1101.snd.gz",
+        "size": 176728693,
+        "sha256": "b7a6e5f8dc2c209c9175435a1ffec7b2bda149eede20873a2efa397e0de763f6"
+      },
+      {
+        "versionCode": 1097,
+        "baseSha256": "86a0424b78de8e667e5d98d4afa35cd661998aedfeae74c5f280b824a94913a8",
+        "name": "arm64-1097-1101.snd.gz",
+        "size": 176660923,
+        "sha256": "72dc0a5e9d06c2cc664f86b507ecca57909393a2db981604a794dac18e3337f0"
+      },
+      {
+        "versionCode": 1096,
+        "baseSha256": "593bb395e267024aa9f09d0efe63b1c23a9787221090fba9f2cad0e55c8012e7",
+        "name": "arm64-1096-1101.snd.gz",
+        "size": 176661441,
+        "sha256": "a8995ef2cb4aea941b9901e33e877ab447f44cf32507b1caa5cbeea22f367bed"
+      },
+      {
+        "versionCode": 1094,
+        "baseSha256": "8b8d8cc119dcec5f0bc904d4bcc177a0091e8bd79317753437ac03c1a85225cf",
+        "name": "arm64-1094-1101.snd.gz",
+        "size": 177220426,
+        "sha256": "ae404493fbed1a2054622ab5e331840064914dc0069254d99dc9a80ff1e347d3"
+      },
+      {
         "versionCode": 1093,
         "baseSha256": "8e386b0fcf402d748f135cef7c577fb38fdfd46b1f318c4ac248d336c46f7e19",
-        "name": "arm64-1093-1094.snd.gz",
-        "size": 368834434,
-        "sha256": "0d5f08b5c901eb1b8884d68ae860a79db263413ed07435436a811fcea7b635db"
+        "name": "arm64-1093-1101.snd.gz",
+        "size": 383325647,
+        "sha256": "dc3167c8ae481cd39d1a8bf5d2905ba49f8140ba1a948d51ad589b9239bb944a"
       },
       {
         "versionCode": 1086,
         "baseSha256": "dcc4efdf777103b2e90f9a1ab7c48890efbfd51687d4085b91e5bdd74ee5e3d0",
-        "name": "arm64-1086-1094.snd.gz",
-        "size": 382991837,
-        "sha256": "afc799be6f39a60fc1d80d26570be399d1f33f98ae32cacbcf0d5c4746ba1cd6"
+        "name": "arm64-1086-1101.snd.gz",
+        "size": 389014880,
+        "sha256": "2ee6e46b3ef45c709fba0f8cafbc134bb231499e74f41e2804103166e7bf2388"
       },
       {
         "versionCode": 1085,
         "baseSha256": "39e315c5c355317868d0a76e24238a6bc317ca2a98146f47df3f02ee5290d660",
-        "name": "arm64-1085-1094.snd.gz",
-        "size": 392808332,
-        "sha256": "87313e448a0e407646fac7dfe82e71f8043bb4dfa5bd3bdba602c78a545358eb"
+        "name": "arm64-1085-1101.snd.gz",
+        "size": 395546822,
+        "sha256": "74fde156fed60d7db609df6db3504594ec835d11e092461061298d6253d3860f"
       }
     ]
   },

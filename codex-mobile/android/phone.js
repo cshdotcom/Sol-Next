@@ -21,6 +21,13 @@
     models:'<path d="M3 6h3m5 0h10M3 12h10m5 0h3M3 18h5m5 0h8"/><circle cx="8.5" cy="6" r="2.4"/><circle cx="15.5" cy="12" r="2.4"/><circle cx="10.5" cy="18" r="2.4"/>',
     github:'<path d="M6 6v12M18 6v2a5 5 0 0 1-5 5h-2a5 5 0 0 0-5 5"/><circle cx="6" cy="4" r="2"/><circle cx="18" cy="4" r="2"/><circle cx="6" cy="20" r="2"/>',
     plugins:'<path d="M9 15l6-6m-7 3-2 2a4 4 0 0 0 6 6l3-3m-6-10 3-3a4 4 0 0 1 6 6l-2 2"/>',
+    desktop:'<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 3v14M4.5 7h1m-1 3h1M12 17v4m-4 0h8"/>',
+    commands:'<rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/>',
+    globe:'<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18M5 6.5q7 3 14 0M5 17.5q7-3 14 0"/>',
+    tips:'<path d="M9 18h6M10 21h4M9 15c0-3-4-3-4-7a7 7 0 0 1 14 0c0 4-4 4-4 7Z"/><path d="m10 8 2 2 2-2m-2 2v5"/>',
+    system:'<rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>',
+    speak:'<path d="M3 10v4m4.5-8v12M12 3v18m4.5-14v10M21 9v6" stroke-width="2.5"/>',
+    packs:'<path d="M12 2.5 3.5 7v10L12 21.5l8.5-4.5V7L12 2.5Z"/><path d="M3.5 7 12 11.5 20.5 7M12 11.5v10"/>',
     history:'<path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/>',
     permissions:'<path d="M12 2 4 5v6c0 5 3 8 8 11 5-3 8-6 8-11V5Zm-4 9 3 3 5-5"/>',
     mydot:'<circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/><path d="M4.5 16a8.5 8.5 0 1 1 4.3 4M5 15.5 3 21l5.8-1.6"/>',
@@ -31,7 +38,7 @@
     offer:'<path d="M10 3c.9 5.5 2.5 7.1 8 8-5.5.9-7.1 2.5-8 8-.9-5.5-2.5-7.1-8-8 5.5-.9 7.1-2.5 8-8Z"/><path d="M19 2v5m-2.5-2.5h5M19 16v5m-2.5-2.5h5"/>',
     dismiss:'<path d="m6 6 12 12M6 18 18 6"/>',
     arrow:'<path d="M12 20V4M5 11l7-7 7 7"/>',
-    codexVoice:'<rect class="vb1" x="3.1" y="7.0" width="1.8" height="6.0" rx="0.9" fill="currentColor" stroke="none"/><rect class="vb2" x="7.3" y="3.3" width="1.8" height="13.4" rx="0.9" fill="currentColor" stroke="none"/><rect class="vb3" x="11.5" y="5.5" width="1.8" height="9.0" rx="0.9" fill="currentColor" stroke="none"/><rect class="vb4" x="15.7" y="8.2" width="1.8" height="3.6" rx="0.9" fill="currentColor" stroke="none"/>',
+    codexVoice:'<path class="skydive-mark" fill="currentColor" stroke="none" fill-rule="evenodd" d="M 511.74 76.27 C 580.36 57.96 656.61 75.72 710.44 129.55 C 764.28 183.39 782.04 259.64 763.73 328.26 L 763.73 328.27 C 813.90 378.54 836.64 453.46 816.94 527.00 C 797.24 600.54 740.08 654.04 671.49 672.50 L 671.49 672.50 C 653.04 741.08 599.54 798.24 526.00 817.94 C 452.46 837.64 377.54 814.90 327.27 764.73 L 327.27 764.73 C 258.64 783.04 182.39 765.28 128.56 711.45 C 74.72 657.61 56.96 581.36 75.27 512.74 L 75.27 512.74 C 25.10 462.46 2.36 387.55 22.06 314.01 C 41.76 240.47 98.92 186.96 167.51 168.51 L 167.51 168.51 C 185.96 99.92 239.46 42.77 313.01 23.06 C 386.55 3.35 461.46 26.10 511.74 76.27 Z M 337.58 287.59 C 309.75 277.98 283.34 305.63 292.50 334.76 L 366.52 569.59 C 376.71 601.87 419.46 604.28 432.91 573.34 L 474.36 477.92 L 565.52 434.55 C 595.09 420.47 592.80 375.73 561.95 365.06 L 337.58 287.59 Z"/>',
   };
   const svg=(name,vb="0 0 24 24",sz=19)=>'<svg viewBox="'+vb+'" width="'+sz+'" height="'+sz+'" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+paths[name]+'</svg>';
   function button(icon,label,handler) {
@@ -47,7 +54,9 @@
     return el;
   }
   let port=null, active=false, preview=false, busy=false, taskRunning=false, voiceActive=false, target="", action="运行";
-  let pending=null, current=null, lastLayout=null, queued=false, alertTimer=0, draftResult=null;
+  let pending=null, current=null, lastLayout=null, queued=false, alertTimer=0;
+  const quotes=[], received=new Map();
+  let chatVoice=false, spokenTurn=null, voiceTimer=0;
   let currentPath=location.pathname;
   let controlsDirty=true, layoutLayers=null, mountedWidth=0;
   const visible=el=>!!el?.isConnected && !!el.getClientRects().length && !el.closest('[inert],[aria-hidden=true],[hidden]');
@@ -60,10 +69,23 @@
       return visible(layer)&&layer.dataset.state!=="closed"&&getComputedStyle(layer).visibility!=="hidden";
     });
   const post=data=>{ if(port)port.postMessage(JSON.stringify(data)) };
+  window.codexDesktopSignal=(signal,enabled,id)=>{
+    if(typeof enabled!=="boolean")return;
+    if(signal==="display")post({type:"desktop-display",enabled});
+    if(signal==="notice"&&typeof id==="string"&&/^[0-9a-f-]{36}$/.test(id))
+      post({type:"desktop-notice",enabled,id});
+  };
   // These are Android destinations, separate from the renderer's own controls.
   const mobileStrings = new Map([
     ["我的 Dot","My Dot"],["连接电脑","Connect computer"],
     ["模型设置","Models"],["权限与设备","Permissions & devices"],["含悬浮窗","Includes overlay"],
+    ["桌面布局","Desktop layout"],["手机布局","Phone layout"],["命令面板","Codex terminal"],
+    ["全球社区","Global community"],["玩机助手","Tips"],["Root 助手","Root assistant"],
+    ["请查看对话中的代码","See the code in chat"],["Codex 实时语音","Talk with Codex"],["结束语音对话","End voice chat"],
+    ["Skydive 实时看屏","Skydive live screen"],["停止 Skydive","Stop Skydive"],
+    ["返回对话","Back to chat"],["启动中虚拟屏任务","Starting virtual screen"],["连接虚拟屏任务","Connect virtual screen"],
+    ["输入虚拟屏任务","Type on virtual screen"],["补充虚拟屏任务","Add instructions"],
+    ["扩展与工具包","Extension packs"],["按需热下载","On-demand packs"],
     ["语音模型","Voice models"],["AI 接打电话","AI phone calls"],["手机权限","Device permissions"],
     ["模型配置","Model profiles"],["悬浮窗与共享","Overlay & sharing"],["内置浏览器","Browser"],
     ["权限与连接","Permissions & connections"],["重新连接","Reconnect"],["手机工具","Phone tools"],["用户群与支持","Community & support"],
@@ -74,6 +96,15 @@
     ["浏览器尚未就绪，请稍后重试","Browser isn't ready yet. Try again shortly."],
     ["逐字显示回复","Animate reply text"],
     ["已开启","On"],["已关闭","Off"],
+    ["正在连接手机服务","Connecting to phone services"],
+    ["请先提交或保存草稿，再开启语音","Send or save your draft before starting voice."],
+    ["请先处理输入框中的附件","Send or remove attachments first."],
+    ["请先完成正在输入的文字","Finish composing your text first."],
+    ["请先关闭打开的菜单或弹窗","Close the open menu or dialog first."],
+    ["当前回复结束后即可开始语音","Wait for the current reply to finish."],
+    ["请返回普通对话再开启语音","Switch back to regular chat to start voice."],
+    ["请先结束 Skydive 看屏语音","End Skydive before starting voice chat."],
+    ["请先处理待插入的内容","Review pending content before starting voice."],
   ]);
   const localLabel=label=>/^zh(?:[-_]|$)/i.test(root.lang||"zh")?label:(mobileStrings.get(label)||label);
   const settingsActions=new Map([
@@ -114,13 +145,13 @@
     const actions=settingsActions.get(slug);
     const heading=actions && (host.querySelector('[class~="group/settings"] header h1')?.closest("header") ||
       host.querySelector('.settings-dialog-panel-header'));
-    if(heading && settingsRow?.dataset.phoneSettings===slug && settingsRow.previousElementSibling===heading)return;
+    if(heading && settingsRow?.lang===root.lang && settingsRow?.dataset.phoneSettings===slug && settingsRow.previousElementSibling===heading)return;
     settingsRow?.remove();
     settingsRow=null;
     replyToggle=replyHint=null;
     if(!heading)return;
     const row=document.createElement("div");
-    row.dataset.phoneSettings=slug;
+    row.dataset.phoneSettings=slug;row.lang=root.lang;
     row.setAttribute("role","group");
     row.setAttribute("aria-label",localLabel("Android 手机设置"));
     for(const [page,textLabel,help] of actions){
@@ -195,14 +226,14 @@
   }
   const toggle=button("phone","虚拟屏任务",()=>choose(!active));
   toggle.id="codex-phone-toggle";
-  toggle.insertAdjacentHTML("beforeend","<span>虚拟屏</span><i></i>");
+  toggle.insertAdjacentHTML("beforeend","<span>"+localLabel("虚拟屏")+"</span><i></i>");
   const send=button("arrow","运行虚拟屏任务",()=>submit());
   send.id="codex-phone-send";
   const voiceBtn=document.createElement("button");
   voiceBtn.type="button";
   voiceBtn.id="codex-phone-voice";
-  voiceBtn.setAttribute("aria-label",localLabel("实时语音"));
-  voiceBtn.innerHTML=svg("codexVoice","0 0 20 20",18);
+  voiceBtn.setAttribute("aria-label",localLabel("Skydive 实时看屏"));
+  voiceBtn.innerHTML=svg("codexVoice","0 0 840 840",20);
   voiceBtn.addEventListener("pointerdown",e=>e.preventDefault());
   voiceBtn.addEventListener("click",e=>{
     e.preventDefault();e.stopPropagation();
@@ -210,6 +241,22 @@
     if(!port){toast("正在连接手机服务");return}
     post({type:"voice-toggle"});
   });
+  const chatBtn=button("speak",localLabel("Codex 实时语音"),()=>{
+    if(!port)return toast(localLabel("正在连接手机服务"));
+    if(currentPath!==location.pathname)sync();
+    if(chatVoice)return post({type:"chat-voice-end"});
+    const el=editor(),path=location.pathname;
+    const reason=voiceActive?"请先结束 Skydive 看屏语音":
+      active || path!==draftPath()?"请返回普通对话再开启语音":
+      busy?"请等待任务提交完成":!visible(el)?"浏览器尚未就绪，请稍后重试":
+      composingEditor?"请先完成正在输入的文字":plainText(el)?"请先提交或保存草稿，再开启语音":
+      hasAttachments(el)?"请先处理输入框中的附件":overlay(blockers)?"请先关闭打开的菜单或弹窗":
+      restore || quotes.some(q=>q.path===path)?"请先处理待插入的内容":
+      generatingReply()?"当前回复结束后即可开始语音":"";
+    if(reason)return toast(localLabel(reason));
+    post({type:"chat-voice-toggle",path});
+  });
+  chatBtn.id="codex-chat-voice";
   // Work and regular chat mount different groups in the same native “+” picker.
   const contextSection=':is([data-mention-section-id="context-actions"],[data-mention-section-id="chatgpt-context"],[data-mention-section-id="chatgpt-primary"]) [data-mention-section-items]';
   function closeContextActions(){
@@ -241,7 +288,7 @@
     if(!list || !current || list.contains(taskItem))return;
     const source=list.querySelector('button[data-list-navigation-item]');
     if(!source)return;
-    const label=active?"返回对话":"虚拟屏任务";
+    const label=localLabel(active?"返回对话":"虚拟屏任务");
     taskItem.setAttribute("aria-label",label);
     taskItem.firstChild.lastChild.textContent=label;
     {
@@ -260,23 +307,134 @@
     root.toggleAttribute("data-phone-running",taskRunning);
     toggle.disabled=busy;
     send.disabled=busy||action==="启动中";
-    send.setAttribute("aria-label",action+"虚拟屏任务");
-    send.title=action;
+    send.setAttribute("aria-label",localLabel(action+"虚拟屏任务"));
+    send.title=localLabel(action+"虚拟屏任务");
     send.toggleAttribute("data-pending",busy||action==="启动中");
     voiceBtn.setAttribute("aria-pressed",String(voiceActive));
     voiceBtn.toggleAttribute("data-voice-active",voiceActive);
-    const vLabel=localLabel(voiceActive?"停止实时语音":"实时语音");
+    const vLabel=localLabel(voiceActive?"停止 Skydive":"Skydive 实时看屏");
+    chatBtn.title=localLabel(chatVoice?"结束语音对话":"Codex 实时语音");
+    chatBtn.setAttribute("aria-label",chatBtn.title);
+    chatBtn.setAttribute("aria-pressed",String(chatVoice));
     voiceBtn.setAttribute("aria-label",vLabel);
     voiceBtn.title=vLabel;
   }
+  // A different viewport on the same renderer keeps open tabs, the draft, and live streams intact.
+  const desktopCommands=new Map([
+    ["commands",{type:"command-menu",source:"sidebar"}],
+    ["files",{type:"file-search-command-menu"}],
+    ["chats",{type:"chat-search-command-menu",source:"command_menu"}],
+    ["find",{type:"find-in-thread"}],
+    ["settings",{type:"run-command",id:"settings"}],
+    ["folder",{type:"run-command",id:"openFolder"}],
+    ["terminal",{type:"run-command",id:"toggleTerminal"}],
+    ["tree",{type:"run-command",id:"toggleFileTreePanel"}],
+    ["review",{type:"run-command",id:"openReviewTab"}],
+    ["skills",{type:"run-command",id:"openSkills"}],
+    ["mcp",{type:"run-command",id:"mcpSettings"}],
+    ["automations",{type:"run-command",id:"manageTasks"}],
+    ["shortcuts",{type:"run-command",id:"keyboardShortcuts"}],
+    ["browser",{type:"run-command",id:"newTab"}],
+    ["back",{type:"run-command",id:"navigateBack"}],
+    ["forward",{type:"run-command",id:"navigateForward"}],
+    ["sidebar",{type:"toggle-sidebar"}],
+  ]);
+  let desktop=false, originalViewport=null;
+  function desktopAction(name) {
+    if(name==="desktop"||name==="phone"){
+      const enable=name==="desktop";
+      if(desktop===enable)return;
+      let meta=document.querySelector('meta[name="viewport"]');
+      if(!meta){
+        meta=document.createElement("meta");
+        meta.name="viewport";document.head.append(meta);
+      }
+      if(enable)originalViewport=meta.content;
+      desktop=enable;
+      root.toggleAttribute("data-phone-wide",desktop);
+      // Leave the initial scale unspecified so WebView fits both orientations.
+      meta.content=desktop?"width=1180, minimum-scale=0.15, maximum-scale=5, user-scalable=yes":
+        (originalViewport||"width=device-width, initial-scale=1");
+      post({type:"desktop-layout",wide:desktop});
+      shortcuts?.remove();shortcuts=null;
+      schedule();
+      return;
+    }
+    const data=desktopCommands.get(name);
+    if(data && !document.hidden && !overlay())
+      window.dispatchEvent(new MessageEvent("message",{data:{...data},origin:location.origin,source:window}));
+  }
+  // Delegate to the shipped renderer's own command registry, including its
+  // account checks, launch policy, WebRTC transport and thread lifecycle.
+  // An unavailable desktop command never falls through to a second microphone.
+  let official=null;
+  function voiceCommand(id){
+    window.dispatchEvent(new MessageEvent("message",{data:{type:"run-command",id},
+      origin:location.origin,source:window}));
+  }
+  function endOfficial(unavailable=false){
+    const call=official;
+    if(!call)return;
+    official=null;
+    clearInterval(call.watch);
+    if(call.media.getUserMedia===call.scoped) {
+      if(call.descriptor)Object.defineProperty(call.media,"getUserMedia",call.descriptor);
+      else delete call.media.getUserMedia;
+    }
+    for(const track of call.tracks)track.stop();
+    voiceCommand("realtimeVoice.endCall");
+    post({type:"official-voice-ended",id:call.id,unavailable});
+  }
+  function startOfficial(msg){
+    const media=window.navigator?.mediaDevices, el=editor();
+    if(official?.id===msg.id)return;
+    const reject=()=>post({type:"official-voice-ended",id:msg.id,unavailable:true});
+    if(official||!media?.getUserMedia||!visible(el)||chatVoice||voiceActive||active||busy||
+      document.hidden||composingEditor||plainText(el)||hasAttachments(el)||overlay(blockers)||
+      !msg.id||msg.path!==location.pathname||msg.path!==draftPath()||msg.path==="/")return reject();
+    const get=media.getUserMedia.bind(media);
+    const call={id:msg.id,media,descriptor:Object.getOwnPropertyDescriptor(media,"getUserMedia"),
+      path:msg.path,at:now(),tracks:[],requested:false};
+    call.scoped=async constraints=>{
+      if(official!==call||call.requested||!constraints?.audio||constraints.video||
+         document.hidden||location.pathname!==call.path)throw new DOMException("Voice permission expired","NotAllowedError");
+      call.requested=true;
+      try {
+        const stream=await get(constraints);
+        if(official!==call||document.hidden||location.pathname!==call.path){
+          stream.getTracks().forEach(track=>track.stop());
+          throw new DOMException("Voice permission expired","NotAllowedError");
+        }
+        call.tracks=stream.getAudioTracks();
+        if(!call.tracks.length)throw new Error("No microphone track");
+        post({type:"official-voice-mic",id:call.id});
+        return stream;
+      }catch(error){if(official===call)endOfficial(true);throw error}
+    };
+    try {Object.defineProperty(media,"getUserMedia",{value:call.scoped,configurable:true})}
+    catch{return reject()}
+    official=call;
+    call.watch=setInterval(()=>{
+      if(official!==call)return;
+      if(document.hidden||location.pathname!==call.path||active||voiceActive)return endOfficial();
+      if(call.tracks.length)return call.tracks.some(t=>t.readyState==="live")?undefined:endOfficial();
+      if(now()-call.at>=12000)endOfficial(true);
+    },400);
+    voiceCommand("composer.startVoiceMode");
+  }
+  document.addEventListener("visibilitychange",()=>{if(document.hidden)endOfficial()});
+  window.addEventListener("pagehide",()=>endOfficial());
   const destinations=[
+    ["desktop","桌面布局"],["commands","命令面板"],
+    ["globe","全球社区"],["system","Root 助手"],
     ["floating","悬浮窗与共享"],["browser","内置浏览器"],["calls","AI 接打电话"],
     ["mydot","我的 Dot"],["computer","连接电脑"],
     ["models","模型设置"],["permissions","权限与连接"],["community","用户群与支持"],["reconnect","重新连接"]
   ];
-  // Desktop 26.1103 profileFooter.showPet and showMini both dispatch
-  // avatar-overlay-open. Its Electron BrowserWindow has no Android surface.
-  // Keep the renderer's localized label, Radix selection and focus restoration.
+  // Desktop profileFooter.showPet / hidePet / showMini dispatch official
+  // avatar-overlay-open directly to Codex main process (rendered via official
+  // /avatar-overlay companion frame). Only hide desktop keyboard shortcut hints
+  // and close the mobile drawer when the user taps the item.
   const profileMenu='[role="menu"][aria-labelledby]';
   const menuKey='[data-menu-row-content] > span.ms-2.text-xs.text-codex-description';
   const petIcon='[data-leading-icon-slot="menu"] svg :is(path[d^="M8.72925 8.8789V7.93135"],use[href*="pet-egg-"],g[id="window-mini"])';
@@ -288,8 +446,6 @@
   function petRow(item){
     if(!item || item.closest('[data-plugin-id],[data-skill-id]'))return false;
     const hint=item.querySelector(menuKey);
-    // The shortcut can be localized, changed or unset. The leading asset is
-    // stable across those variants in the pinned renderer.
     return !!item.querySelector(petIcon) || /^Alt\+(?:Super|Meta)\+P$/i.test(hint?.textContent.trim());
   }
   function mountProfileMenu(){
@@ -300,38 +456,22 @@
       }
     }
   }
-  let petPending=false;
   function routePet(event){
     if(!port || !event.isTrusted || event.defaultPrevented || document.hidden)return;
     const item=event.target.closest?.('[role="menuitem"]');
     if(!item || !profileOwner(item.closest(profileMenu)) || !petRow(item) || !visible(item) ||
        item.closest('[aria-disabled="true"],[data-disabled],[data-state="closed"]'))return;
-    const bridge=window.electronBridge,send=bridge?.sendMessageFromView;
-    if(typeof send!=="function")return;
-    if(petPending || event.repeat){
-      event.preventDefault();event.stopImmediatePropagation();return;
-    }
-    // Limit the adapter to this trusted gesture. Renderer dispatch is synchronous
-    // and reads electronBridge on every call. No JS event can open a native page.
-    const client=port;
-    let selected=false;
-    function forward(message,...args){
-      if(message?.type!=="avatar-overlay-open" || !event.eventPhase)
-        return send.call(this,message,...args);
-      selected=true;
-      return Promise.resolve();
-    }
-    if(!Reflect.set(bridge,"sendMessageFromView",forward))return;
-    petPending=true;
+    // Allow official Codex Desktop avatar-overlay-open flow to run untouched;
+    // simply fold the mobile sidebar drawer afterward so the companion is visible.
     requestAnimationFrame(()=>{
-      if(bridge.sendMessageFromView===forward)Reflect.set(bridge,"sendMessageFromView",send);
-      petPending=false;
-      if(!selected || client!==port || document.hidden)return;
-      if(busy){toast(localLabel("请等待任务提交完成"));return}
       if(root.hasAttribute("data-codex-drawer-open"))window.__codexMobile?.closeIfOpen();
-      post({type:"open",page:"mydot"});
     });
   }
+  new MutationObserver(()=>{
+    if(!port)return;
+    shortcuts?.remove();shortcuts=null;
+    reflect();queueSettings();schedule();
+  }).observe(root,{attributes:true,attributeFilter:["lang"]});
   let shortcuts=null;
   function mountSidebar(){
     const nav=document.getElementById?.("app-shell-sidebar");
@@ -344,10 +484,11 @@
     group.setAttribute("role","group");
     group.setAttribute("aria-label",localLabel("手机工具"));
     for(const [name,textLabel] of destinations){
-      const label=localLabel(textLabel);
-      const entry=button(name,label,()=>{
+      const label=localLabel(name==="desktop"&&desktop?"手机布局":textLabel);
+      const entry=button(name==="desktop"&&desktop?"phone":name,label,()=>{
         if(!port || !group.isConnected || group!==shortcuts)return;
         if(busy){toast(localLabel("请等待任务提交完成"));return}
+        if(name==="desktop"){desktopAction(desktop?"phone":"desktop");return}
         const client=port;
         if(root.hasAttribute("data-codex-drawer-open"))window.__codexMobile?.closeIfOpen();
         requestAnimationFrame(()=>{
@@ -380,9 +521,17 @@
   let modelOffer="", offerDismissed=false;
   const offerRows={home:null,sidebar:null};
   let homeCommunityBar=null;
+  let homeWirelessNote=null;
   function removeHomeCommunity() {
     homeCommunityBar?.remove();
     homeCommunityBar=null;
+    homeWirelessNote?.remove();
+    homeWirelessNote=null;
+  }
+  function wirelessNoteText(lang) {
+    if(/^zh[-_](?:Hant|TW|HK|MO)(?:[-_]|$)/i.test(lang))return "注意：無線偵錯配對後關閉 Wi-Fi 也可使用，無線偵錯一直保持連線狀態。";
+    if(/^zh(?:[-_]|$)/i.test(lang))return "注意：无线调试配对后关闭 Wi-Fi 也可使用，无线调试一直保持连接状态。";
+    return "Note: After pairing Wireless debugging, it stays connected even if you turn off Wi-Fi.";
   }
   function mountHomeCommunity() {
     if(!port || location.pathname!=="/" || active || preview || busy || taskRunning || browserSurfaces.size){
@@ -391,10 +540,12 @@
     }
     const host=document.querySelector(homeFeedComposer);
     if(!host?.isConnected){removeHomeCommunity();return}
-    const english=!/^zh(?:[-_]|$)/i.test(root.lang||"zh");
-    const langTag=english?"en":"zh";
+    const rawLang=root.lang||"zh";
+    const english=!/^zh(?:[-_]|$)/i.test(rawLang);
+    const langTag=english?"en":(/^zh[-_](?:Hant|TW|HK|MO)(?:[-_]|$)/i.test(rawLang)?"zh-TW":"zh");
     if(homeCommunityBar?.isConnected && homeCommunityBar.parentElement===host &&
-        homeCommunityBar.dataset.homeCommunityLang===langTag)return;
+        homeCommunityBar.dataset.homeCommunityLang===langTag &&
+        homeWirelessNote?.isConnected && homeWirelessNote.parentElement===host)return;
     removeHomeCommunity();
     const client=port;
     const bar=document.createElement("div");
@@ -424,7 +575,12 @@
     starBtn.append(starText);
     bar.append(joinBtn,starBtn);
     homeCommunityBar=bar;
-    host.append(bar);
+    const note=document.createElement("p");
+    note.dataset.phoneWirelessNote="";
+    note.dataset.wirelessNoteLang=langTag;
+    note.textContent=wirelessNoteText(rawLang);
+    homeWirelessNote=note;
+    host.append(bar,note);
   }
   function removeOffer(slot) {
     offerRows[slot]?.remove();
@@ -565,7 +721,7 @@
     composingEditor=null;
     committedAt=event.timeStamp??now();
     deferCheckpoint();
-    if(restore || draftResult)schedule();
+    if(restore || quotes.length)schedule();
   },true);
   // Some IMEs emit a second, unmarked Enter immediately after committing.
   // A key release or the next physical key starts a new gesture.
@@ -605,7 +761,7 @@
   function insertPending(){
     const el=editor();
     followEditor(el);
-    if((!restore && !draftResult) || !el || composingEditor===el || overlay())return;
+    if((!restore && !quotes.length) || !el || composingEditor===el || overlay(blockers) || !visible(el))return;
     const path=draftPath();
     if(restore && restore.path===path){
       const text=plainText(el);
@@ -618,8 +774,230 @@
         restore=null;
       }
     }
-    if(draftResult && draftResult.path===path && window.codexAppendDraft?.(draftResult.text,el))draftResult=null;
+    if(location.pathname!==path || spokenTurn || chatVoice)return;
+    const index=quotes.findIndex(q=>q.path===path);
+    if(index<0)return;
+    const q=quotes[index];
+    if(!window.codexAppendDraft?.(q.text,el))return;
+    quotes.splice(index,1);
+    checkpoint();
+    if(q.id) {
+      received.set(q.id,path);
+      if(received.size>128)received.delete(received.keys().next().value);
+      post({type:"quote-ack",id:q.id,path});
+    }
+    if(quotes.some(x=>x.path===path))schedule();
   }
+  // This is a turn in the existing chat. Never route speech through the screen executor.
+  // Use the installed desktop renderer (26.1218). Only load its GPU worker during a voice session.
+  let orb=null;
+  async function showVoiceOrb(phase){
+    if(!chatVoice || document.hidden){
+      const old=orb;orb=null;
+      old?.abort.abort();old?.renderer?.dispose();old?.host.remove();
+      return;
+    }
+    const voiceActivity=phase==="WAIT"?"thinking":phase==="READ"?"speaking":"listening";
+    if(orb){
+      if(orb.inputs.voiceActivity!==voiceActivity){
+        orb.inputs.voiceActivity=voiceActivity;
+        orb.renderer?.setInputs({...orb.inputs});
+      }
+      return;
+    }
+    const host=document.createElement("div");
+    host.id="codex-chat-voice-orb";
+    host.setAttribute("data-realtime-voice-orb","");
+    host.setAttribute("aria-hidden","true");
+    chatBtn.append(host);
+    const session=orb={host,abort:new AbortController(),inputs:{
+      paletteIndex:0,phase:"active",voiceActivity,previewAudioLevel:0
+    }};
+    try {
+      const [module,colors]=await Promise.all([
+        import("/assets/async/929368.8d5f58cfd8.js"),
+        import("/assets/async/677363.55f76fda63.js")
+      ]);
+      if(orb!==session)return;
+      const palette={},exports={};
+      const dependencies=id=>{
+        if(id==="cfty")return palette;
+        if(id==="EjEZ")return {l:{blue:"var(--phone-orb-blue)"}};
+        throw Error("Incompatible Codex voice renderer");
+      };
+      dependencies.p="/";
+      dependencies.b=document.baseURI;
+      dependencies.u=id=>id===327154?"assets/async/327154.f6047f457d.js":"";
+      dependencies.d=(target,getters,values)=>{
+        for(const [key,get] of Object.entries(getters))Object.defineProperty(target,key,{get});
+        if(values)Object.assign(target,values);
+      };
+      colors.__webpack_modules__.cfty({},palette,dependencies);
+      module.__webpack_modules__.skUn({},exports,dependencies);
+      const renderer=await exports.HorizonVoiceOrbController.create(host,{
+        signal:session.abort.signal,getSize:()=>host.clientWidth,displayScale:0.85,
+        presentation:"overlay",onDraw:()=>{},onRenderError:()=>host.setAttribute("data-fallback","")
+      });
+      if(orb!==session){renderer.dispose();return}
+      session.renderer=renderer;
+      renderer.setInputs({...session.inputs});
+    }catch{
+      if(orb===session)host.setAttribute("data-fallback","");
+    }
+  }
+  document.addEventListener("visibilitychange",()=>{
+    if(document.hidden && chatVoice){
+      chatVoice=false;cancelSpoken();showVoiceOrb();post({type:"chat-voice-end"});
+    }
+  });
+  window.navigation?.addEventListener("currententrychange",()=>{
+    if(chatVoice && currentPath!==location.pathname)schedule();
+  });
+  // The navigation marker wraps the entire transcript, including old turns.
+  const userText="[data-user-message-bubble]";
+  const answerText='[data-completed-response-item] [data-markdown-text-style="assistant-message"]';
+  const voiceRow=user=>user?.closest("[data-content-search-turn-key]") || user?.closest("[data-turn-key]");
+  const voiceKey=row=>row?.dataset.contentSearchTurnKey || row?.dataset.turnKey;
+  // Some Chat Completions providers never set the optional final_answer phase.
+  // A completed item alone could still be a progress update. Observe only the
+  // local desktop's turn lifecycle, and never read text from a window message.
+  window.addEventListener("message",event=>{
+    const turn=spokenTurn, msg=event.data;
+    if(!turn?.sent || event.source!==window || event.origin!==location.origin ||
+       msg?.type!=="mcp-notification" || msg.hostId!=="local" ||
+       (msg.method!=="turn/started" && msg.method!=="turn/completed"))return;
+    const {threadId,turn:rpc}=msg.params||{};
+    if(typeof threadId!=="string" || !/^[A-Za-z0-9_-]{1,160}$/.test(threadId) ||
+       typeof rpc?.id!=="string" || !rpc.id || rpc.id.length>256)return;
+    const path="/thread/"+threadId;
+    if(turn.path!=="/" && turn.path!==path)return;
+    const observed=turn.replies.get(path);
+    if(msg.method==="turn/started"){
+      if(!observed && turn.replies.size<16)turn.replies.set(path,{id:rpc.id});
+    }else if(observed?.id===rpc.id && observed.ended==null){
+      observed.ended=now();
+      observed.success=rpc.status==="completed";
+    }
+  });
+  // The desktop creates a local UUID before app-server assigns a thread.
+  // Keep Android on the original route until the real thread is available.
+  const creatingSpokenThread=()=>spokenTurn?.sent && spokenTurn.path==="/" &&
+    /^\/thread\/client-new-thread(?:%3A|:)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(location.pathname);
+  const stopPattern=/^(停止|Stop|中止|Detener|Arrêter|Stopp)/i;
+  const spokenIds=new Set();
+  const generatingReply=()=>!!current && [...current.querySelectorAll('button[aria-label],[data-testid="stop-button"]')].some(b=>
+    b!==voiceBtn && b!==chatBtn && visible(b) && (b.dataset.testid==="stop-button" ||
+    (stopPattern.test(b.ariaLabel||"") && !(official?.path===location.pathname &&
+      /^(Stop voice chat|停止语音(?:聊天|对话)?)$/i.test(b.ariaLabel)))));
+  function cancelSpoken(){
+    clearTimeout(voiceTimer);spokenTurn=null;
+  }
+  function finishSpoken(turn,text=""){
+    if(turn!==spokenTurn)return;
+    cancelSpoken();
+    post({type:"chat-voice-result",id:turn.id,path:location.pathname,text});
+    schedule();
+  }
+  function monitorSpoken(turn) {
+    if(turn!==spokenTurn)return;
+    // The first reply may open a thread without a layout change. Android must
+    // observe chat-path on this port before it accepts the binding or result.
+    if(currentPath!==location.pathname)sync();
+    const {pathname:path}=location;
+    if(creatingSpokenThread() && now()-turn.at<12000 && !document.hidden && !active && !voiceActive){
+      voiceTimer=setTimeout(()=>monitorSpoken(turn),200);
+      return;
+    }
+    if(document.hidden || now()-turn.at>180000 || active || voiceActive ||
+       (path!==turn.path && !(turn.path==="/" && path===draftPath() && path!=="/")))
+      return finishSpoken(turn);
+    const reply=turn.replies.get(path);
+    if(reply?.ended!=null && (!reply.success || now()-reply.ended>10000))return finishSpoken(turn);
+    const user=[...document.querySelectorAll(userText)].at(-1);
+    const row=voiceRow(user), key=voiceKey(row);
+    // An optimistic row may disappear, receive a server key, or remount when
+    // history is virtualized. Node identity is not a durable turn identifier.
+    // Ignore the previous row even if the user speaks the same prompt again.
+    const previous=user===turn.previous || (key && key===turn.previousKey);
+    if(visible(user) && !previous && user.textContent.trim()===turn.text) {
+      turn.seen=true;
+      if(turn.path!==path){turn.path=path;post({type:"chat-voice-bound",id:turn.id,path})}
+      const answer=[...(row?.querySelectorAll(answerText)||[])].filter(el=>{
+        const item=el.closest("[data-completed-response-item]")?.dataset;
+        if(!item || path!=="/thread/"+item.responseUpdateThread)return false;
+        if(reply && item.responseUpdateTurn && reply.id!==item.responseUpdateTurn)return false;
+        const complete=reply ? reply.success && item.responseUpdateTurn===reply.id :
+          item.finalResponse==="true" || item.finalResponse==="";
+        return complete && item.finalResponse!=="false" &&
+          (user.compareDocumentPosition(el)&Node.DOCUMENT_POSITION_FOLLOWING) && visible(el);
+      }).at(-1);
+      const value=answer?.textContent?.trim()||"";
+      if(value!==turn.value){turn.value=value;turn.changed=now()}
+      if(value && !generatingReply() && now()-turn.changed>(reply?.success?250:1200)) {
+        const copy=answer.cloneNode(true);
+        copy.querySelectorAll("button,pre,script,style,[aria-hidden=true]").forEach(el=>el.remove());
+        return finishSpoken(turn,(copy.textContent.trim()||localLabel("请查看对话中的代码")).slice(0,3500));
+      }
+    }else if((turn.seen && !previous && visible(user)) ||
+             (!turn.seen && !reply && now()-turn.at>12000))return finishSpoken(turn);
+    voiceTimer=setTimeout(()=>monitorSpoken(turn),350);
+  }
+  function sendSpoken(msg) {
+    // Ignore redelivery both during a turn and after its result. Sending a
+    // second, empty result would make Android cancel a still-running turn.
+    if(typeof msg.id!=="string" || !msg.id.trim() || msg.id.length>128 ||
+       spokenTurn?.id===msg.id || spokenIds.has(msg.id))return;
+    spokenIds.add(msg.id);
+    if(spokenIds.size>256)spokenIds.delete(spokenIds.values().next().value);
+    const reject=()=>post({type:"chat-voice-result",id:msg.id,path:location.pathname,text:""});
+    if(currentPath!==location.pathname)sync();
+    const el=editor(), path=location.pathname;
+    if(!chatVoice || active || voiceActive || spokenTurn || typeof msg.text!=="string" || !msg.text.trim() ||
+       msg.path!==path || path!==draftPath() ||
+       !visible(el) || document.hidden || composingEditor || busy || hasAttachments(el) ||
+       plainText(el) || overlay(blockers) || restore || quotes.some(q=>q.path===path))return reject();
+    const canSend=()=>[...current.querySelectorAll("[data-composer-trailing-controls] button")].find(b=>
+      b!==send && b!==chatBtn && b!==voiceBtn && !b.disabled && b.getAttribute("aria-disabled")!=="true" && visible(b) &&
+      !stopPattern.test(b.ariaLabel||"") && /^(发送|提交|Send|Envoyer|Enviar|送信|전송|Senden|Invia|Отправить)/i.test(b.ariaLabel||""));
+    if(generatingReply())return reject();
+    // The desktop insertion command requires focus, but a voice turn must not
+    // summon the keyboard, even when the send button mounts on a later frame.
+    const mode=el.getAttribute("inputmode");
+    let appended=false;
+    try {
+      el.setAttribute("inputmode","none");
+      appended=window.codexAppendDraft?.(msg.text,el);
+    } catch {
+      // Preserve any partial draft and let Android finish this turn once.
+    } finally {
+      if(document.activeElement===el && !composingEditor)el.blur();
+      if(mode===null)el.removeAttribute("inputmode");
+      else el.setAttribute("inputmode",mode);
+    }
+    if(!appended)return reject();
+    const previous=[...document.querySelectorAll(userText)].at(-1);
+    const turn=spokenTurn={id:msg.id,path,text:msg.text.trim(),at:now(),replies:new Map(),
+      previous,previousKey:voiceKey(voiceRow(previous))};
+    function sendOnce(){
+      if(spokenTurn!==turn)return;
+      if(!chatVoice || active || voiceActive || busy || document.hidden || path!==location.pathname ||
+         el!==editor() || !visible(el) || generatingReply() ||
+         overlay(blockers) || composingEditor || hasAttachments(el) || plainText(el).trim()!==turn.text)
+        return finishSpoken(turn);
+      const button=canSend();
+      if(!button){
+        if(now()-turn.at>1200)return finishSpoken(turn);
+        voiceTimer=setTimeout(sendOnce,80);
+        return;
+      }
+      turn.sent=true;
+      button.click();
+      if(document.activeElement===el && !composingEditor)el.blur();
+      voiceTimer=setTimeout(()=>monitorSpoken(turn),250);
+    }
+    requestAnimationFrame(sendOnce);
+  }
+
   function reconnect(){
     const el=editor();
     if(composingEditor){toast("请先确认输入法候选词");return}
@@ -651,14 +1029,14 @@
   }
   function mountControls(){
     const next=findComposer();
-    if(!next){followEditor(null);current=null;toggle.remove();send.remove();voiceBtn.remove();return}
+    if(!next){followEditor(null);current=null;toggle.remove();send.remove();voiceBtn.remove();chatBtn.remove();return}
     current=next;
     mountContextActions();
     const lead=next.querySelector("[data-composer-leading-controls]")?.firstElementChild;
     if(active && lead && toggle.parentElement!==lead)lead.append(toggle);
     else if(!active)toggle.remove();
     const trail=next.querySelector("[data-composer-trailing-controls]");
-    const regular=trail && [...trail.querySelectorAll("button")].find(el=>el!==send && el!==voiceBtn &&
+    const regular=trail && [...trail.querySelectorAll("button")].find(el=>el!==send && el!==voiceBtn && el!==chatBtn &&
       (el.querySelector(".icon-primary-action") || /^(发送|Send|提交|补充|排队|停止|Stop|Queue|Steer)/i.test(el.getAttribute("aria-label")||"")));
     const previous=next.querySelector("[data-codex-phone-primary]");
     if(!active){
@@ -672,26 +1050,20 @@
     }else if(previous && previous!==regular){
       previous.removeAttribute("data-codex-phone-primary");
     }
-    if(active && regular) {
-      if(previous!==regular)regular.setAttribute("data-codex-phone-primary","");
-      if(send.previousElementSibling!==regular)regular.after(send);
-    }else if(active && trail) {
-      if(!trail.contains(send))trail.append(send);
-    }else send.remove();
-    // Official Codex Desktop composer trailing slot: place the realtime voice waveform
-    // button directly to the left of the primary circular send/stop button.
-    const anchor=active ? send : regular;
-    if(trail) {
-      if(anchor && anchor.parentElement) {
-        if(voiceBtn.nextElementSibling!==anchor || voiceBtn.parentElement!==anchor.parentElement) {
-          anchor.before(voiceBtn);
-        }
-      } else if(!trail.contains(voiceBtn)) {
-        trail.append(voiceBtn);
+    // One stable order. Observing our own changes must converge in a single pass.
+    if(active && regular && previous!==regular)regular.setAttribute("data-codex-phone-primary","");
+    if(!active || !trail)send.remove();
+    if(trail){
+      const parent=regular?.parentElement || trail;
+      if(active && (send.parentElement!==parent || (regular && send.previousElementSibling!==chatBtn))) {
+        if(regular)regular.after(send);else parent.append(send);
       }
-    } else {
-      voiceBtn.remove();
-    }
+      const anchor=active ? send : regular;
+      if(chatBtn.parentElement!==parent || (anchor && chatBtn.nextElementSibling!==anchor)){
+        if(anchor)anchor.before(chatBtn);else parent.append(chatBtn);
+      }
+      if(voiceBtn.nextElementSibling!==chatBtn || voiceBtn.parentElement!==parent)chatBtn.before(voiceBtn);
+    }else{voiceBtn.remove();chatBtn.remove()}
     insertPending();
   }
   function sync(mount=true) {
@@ -699,7 +1071,8 @@
     if(currentPath!==location.pathname) {
       mount=true;
       currentPath=location.pathname;
-      restore=null;draftResult=null;lastDraft=null;
+      restore=null;lastDraft=null;
+      if(!creatingSpokenThread())post({type:"chat-path",path:location.pathname});
       followEditor(null);
       post({type:"checkpoint",path:draftPath(),draft:""});
       if(active&&!busy){active=false;reflect();post({type:"mode",task:false})}
@@ -771,6 +1144,7 @@
   window.addEventListener("message",event=>{
     if(event.data!=="codex.mobile/1" || event.ports?.length!==1 || event.source!=null)return;
     if(port && busy){pending=null;busy=false;toast("连接已恢复，请先核对当前任务进度")}
+    endOfficial();cancelSpoken();chatVoice=false;showVoiceOrb();
     port?.close();
     removeOffer("home");
     removeOffer("sidebar");
@@ -785,6 +1159,13 @@
       let msg;
       try {msg=JSON.parse(e.data)}catch{return}
       if(!msg || typeof msg.type!=="string")return;
+      if(msg.type==="official-voice-open"){startOfficial(msg);return}
+      if(msg.type==="official-voice-close"){if(official?.id===msg.id)endOfficial();return}
+      if(msg.type==="desktop-action" && desktop){desktopAction(msg.name);return}
+      if(msg.type==="desktop-notice-result"){
+        window.dispatchEvent(new CustomEvent("codex-notice-result",{detail:{id:msg.id,shown:msg.shown}}));
+        return;
+      }
       if(msg.type==="float-return"){
         closeContextActions();
         if(!document.querySelector('dialog[open],[role="alertdialog"],[role="dialog"]')){
@@ -812,6 +1193,11 @@
         modelOffer=!offerDismissed && msg.modelOffer==="plans"?"plans":"";
         preview=msg.preview===true;
         voiceActive=msg.voiceActive===true;
+        const entering=msg.chatVoice===true && !chatVoice;
+        chatVoice=msg.chatVoice===true;
+        if(entering && !composingEditor && document.activeElement===editor())document.activeElement?.blur();
+        if(!chatVoice)cancelSpoken();
+        showVoiceOrb(msg.chatPhase);
         active=!!msg.task;target=msg.target||"";taskRunning=!!msg.running;action=msg.action||"运行";reflect();
       }else if(msg.type==="resolved"&&pending?.id===msg.id){
         const task=pending;
@@ -819,15 +1205,24 @@
         if(msg.accepted)clearIfUnchanged(task);
         else toast("指令未确认，请先核对屏幕。草稿已保留");
         reflect();
+      }else if(msg.type==="chat-level"){
+        if(chatVoice && orb?.renderer)orb.renderer.setAudioLevels(msg.levels);
+        return;
+      }else if(msg.type==="chat-voice-send"){
+        sendSpoken(msg);return;
       }else if(msg.type==="quote"){
-        active=false;reflect();draftResult={path:draftPath(),text:msg.text};
+        const path=msg.path || draftPath(), id=msg.id || "";
+        if(id && received.get(id)===path){post({type:"quote-ack",id,path});return}
+        if(id && quotes.some(q=>q.id===id))return;
+        if(quotes.length>=64 || !msg.text)return;
+        active=msg.task===true;reflect();quotes.push({path,text:msg.text,id});
       }
       schedule();
     };
     browserSurfaces.clear();
     window.solnextBrowser?.connect(forwardBrowser);
     root.setAttribute("data-phone-client","");
-    reflect();sync();syncSettings();post({type:"ready"});
+    reflect();sync();syncSettings();post({type:"ready",path:location.pathname,wide:desktop});
   },true);
   window.addEventListener("keydown",event=>{
     if((event.key==="Enter" || event.key===" ")&&!event.isComposing)routePet(event);
@@ -869,13 +1264,125 @@
     event.preventDefault();event.stopImmediatePropagation();
     if(event.isTrusted&&!commitEcho(event))submit();
   },true);
+  // Protect large-text / rich-HTML paste in Android WebView ProseMirror composer:
+  // upstream transformPastedHTML drops HTML > 100 KB into a single space (" "),
+  // and giant rich-HTML DOM trees can stall Android WebView. When pasting large
+  // text or bloated HTML without files, insert the full plain text cleanly in chunks.
+  let bypassingLargePaste=false;
+  const selectableInputTypes=new Set(["text","search","url","tel","password"]);
+  function dispatchPlainPasteFallback(editor,value){
+    if(!value)return true;
+    bypassingLargePaste=true;
+    try{
+      const dt=new DataTransfer();
+      dt.setData("text/plain",value);
+      const ev=new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:dt});
+      editor.dispatchEvent(ev);
+      return true;
+    }catch{
+      return false;
+    }finally{
+      bypassingLargePaste=false;
+    }
+  }
+  function insertRemainderViaSelectionRange(editor,value){
+    if(!value)return true;
+    try{
+      const sel=window.getSelection?.();
+      if(sel && sel.rangeCount>0){
+        const range=sel.getRangeAt(0);
+        if(editor.contains(range.commonAncestorContainer)){
+          range.deleteContents();
+          const node=document.createTextNode(value);
+          range.insertNode(node);
+          range.setStartAfter(node);
+          range.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          editor.dispatchEvent(new InputEvent("input",{bubbles:true,inputType:"insertFromPaste",data:value}));
+          return true;
+        }
+      }
+      editor.append(document.createTextNode(value));
+      editor.dispatchEvent(new InputEvent("input",{bubbles:true,inputType:"insertFromPaste",data:value}));
+      return true;
+    }catch{
+      return false;
+    }
+  }
+  document.addEventListener("paste",event=>{
+    if(bypassingLargePaste)return;
+    const target=event.target;
+    const editor=target?.closest?.(editorSelector+",textarea,input");
+    if(!editor)return;
+    if(editor instanceof HTMLInputElement){
+      const t=(editor.type||"text").toLowerCase();
+      if(!selectableInputTypes.has(t) || typeof editor.setRangeText!=="function")return;
+    }
+    const cd=event.clipboardData;
+    if(!cd || (cd.files && cd.files.length>0))return;
+    const plain=cd.getData("text/plain")||"";
+    const html=cd.getData("text/html")||"";
+    if(html.length<=50000 && plain.length<=4000)return;
+    let text=plain;
+    if(!text && html){
+      try{
+        const doc=new DOMParser().parseFromString(html,"text/html");
+        text=(doc.body?.innerText||doc.body?.textContent||"").trim();
+      }catch{}
+    }
+    if(!text)return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if(editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement){
+      const start=editor.selectionStart??editor.value.length;
+      const end=editor.selectionEnd??editor.value.length;
+      let insertText=text;
+      if(typeof editor.maxLength==="number" && editor.maxLength>=0){
+        const kept=editor.value.length-(end-start);
+        const room=Math.max(0,editor.maxLength-kept);
+        insertText=insertText.slice(0,room);
+      }
+      editor.setRangeText(insertText,start,end,"end");
+      editor.dispatchEvent(new Event("input",{bubbles:true}));
+      return;
+    }
+    const chunkSize=24000;
+    let committed=0;
+    for(let i=0;i<text.length;i+=chunkSize){
+      const slice=text.slice(i,i+chunkSize);
+      if(document.execCommand?.("insertText",false,slice)){
+        committed+=slice.length;
+      }else{
+        break;
+      }
+    }
+    if(committed<text.length){
+      const remainder=text.slice(committed);
+      const beforeLen=(editor.textContent||"").length;
+      const ok=dispatchPlainPasteFallback(editor,remainder);
+      const afterLen=(editor.textContent||"").length;
+      const insertedNow=Math.max(0,afterLen-beforeLen);
+      const stillMissing=ok ? remainder.slice(insertedNow) : remainder;
+      if(stillMissing.length>0){
+        const beforeRangeLen=(editor.textContent||"").length;
+        const rangeOk=insertRemainderViaSelectionRange(editor,stillMissing);
+        const afterRangeLen=(editor.textContent||"").length;
+        if(!rangeOk || afterRangeLen-beforeRangeLen<stillMissing.length){
+          const lost=stillMissing.slice(Math.max(0,afterRangeLen-beforeRangeLen));
+          window.__solLastUncommittedPaste=lost;
+          console.error("[codex-phone] large paste incomplete; preserved uncommitted suffix length:",lost.length);
+        }
+      }
+    }
+  },true);
   window.codexPhoneBack=()=>{
     if(closeContextActions())return true;
     if(active && !overlay()){choose(false);return true}
     return false;
   };
   const attachmentNodes="[data-composer-attachments],[data-composer-attachment-pill],[data-inline-selection-pill]";
-  const controls=[composerSelector,editorSelector,"[data-composer-leading-controls]","[data-composer-trailing-controls]",contextSection,titlebar,"#app-shell-sidebar","[data-app-action-sidebar-scroll]","[data-sidebar-destination]","[data-phone-shortcuts]","[data-solnext-home-guide]",'[data-testid="home-icon"]',"[data-phone-model-offer]",homeFeedComposer,"[data-phone-home-community]",profileMenu,menuKey].join(",");
+  const controls=[composerSelector,editorSelector,"[data-composer-leading-controls]","[data-composer-trailing-controls]",contextSection,titlebar,"#app-shell-sidebar","[data-app-action-sidebar-scroll]","[data-sidebar-destination]","[data-phone-shortcuts]","[data-solnext-home-guide]",'[data-testid="home-icon"]',"[data-phone-model-offer]",homeFeedComposer,"[data-phone-home-community]","[data-phone-wireless-note]",profileMenu,menuKey].join(",");
   const watched=[controls,blockers].join(",");
   const streamedText="[data-markdown-animated],[data-markdown-copy-content],pre,code";
   const transcript='[data-thread-user-message-navigation-content],[data-markdown-text-style="assistant-message"]';
@@ -909,7 +1416,7 @@
       return false;
     }))checkpoint();
     if(queued&&controlsDirty)return;
-    const needsLayers=active||preview||restore||draftResult;
+    const needsLayers=active||preview||restore||quotes.length;
     const selector=needsLayers?watched:controls;
     // A dialog inside a turn can suspend preview or pending draft insertion.
     // In ordinary chat the transcript contains no phone controls.
@@ -947,14 +1454,14 @@
   let lastComposerFocusAt=0;
   let lastComposerTypingAt=0;
   function notifyComposerFocus(){
-    if(!port)return;
+    if(!port || chatVoice)return;
     const t=now();
     if(t-lastComposerFocusAt<120)return;
     lastComposerFocusAt=t;
     post({type:"composer-focus"});
   }
   function notifyComposerTyping(){
-    if(!port)return;
+    if(!port || chatVoice)return;
     const t=now();
     if(t-lastComposerTypingAt<1200)return;
     lastComposerTypingAt=t;

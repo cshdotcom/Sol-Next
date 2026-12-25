@@ -1014,7 +1014,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 apiKey = "",
                 chatModel = SolFreeCloudVoiceClient.DEFAULT_ASR_MODEL,
                 preferredModel = SolFreeCloudVoiceClient.DEFAULT_ASR_MODEL,
-                label = "免费云端语音",
+                label = "云端语音",
                 provider = SolAsrProvider.SOL_FREE_CLOUD,
                 language = rtVoice.asrLanguage,
             )

@@ -55,6 +55,33 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
+/** A failed query or an old navigation must not retire the current preview. */
+internal fun navigationCleared(
+    home: Boolean, current: Boolean, state: SolVirtualDisplay.DisplayContentState, top: String?,
+): Boolean = current && top?.isBlank() == true && when (state) {
+    SolVirtualDisplay.DisplayContentState.ACTIVE, SolVirtualDisplay.DisplayContentState.FRAME_UNAVAILABLE -> true
+    SolVirtualDisplay.DisplayContentState.AWAITING_FIRST_FRAME,
+    SolVirtualDisplay.DisplayContentState.SECURE_CONTENT -> home
+    else -> false
+}
+
+/** A failed IPC can suspend input, but only an explicit removal can retire a display. */
+internal enum class DisplayPresence {
+    LIVE, UNKNOWN, LOST;
+
+    companion object {
+        inline fun probe(platformValid: () -> Boolean, shellAlive: () -> Boolean?): DisplayPresence {
+            val valid = runCatching(platformValid).getOrNull() ?: return UNKNOWN
+            if (!valid) return LOST
+            return when (runCatching(shellAlive).getOrNull()) {
+                true -> LIVE
+                false -> LOST
+                null -> UNKNOWN
+            }
+        }
+    }
+}
+
 /**
  * Live Android 14–16 Background Virtual Display backed by [ISolBgShell] and an in-process [ImageReader].
  *
@@ -115,6 +142,8 @@ class SolVirtualDisplay(
     private var lastAliveCheckMs: Long = 0L
     @Volatile
     private var lastAliveResult: Boolean = true
+    @Volatile
+    private var shellDied = false
     @Volatile
     private var lastReflexPreviewPublishMs: Long = 0L
 
@@ -661,7 +690,8 @@ class SolVirtualDisplay(
     }
 
     private fun handleShellError(t: Throwable) {
-        if (t is android.os.DeadObjectException || t is android.os.RemoteException) {
+        if (t is android.os.RemoteException) {
+            if (t is android.os.DeadObjectException || !shell.asBinder().isBinderAlive) shellDied = true
             lastAliveResult = false
             lastAliveCheckMs = 0L
         }
@@ -825,7 +855,7 @@ class SolVirtualDisplay(
     /** Cached reads only. Also used under the pool lock during memory pressure. */
     internal fun hostsExternalApp(fallbackPackage: String = ""): Boolean =
         BuildConfig.SOL_CODEX_MOBILE && !measurementOnly && MobileDisplayLoad.hostsApp(
-            aliveCached, _displayState.value, lastKnownTopPkg.ifBlank { fallbackPackage }, BuildConfig.APPLICATION_ID,
+            !confirmedLost, _displayState.value, lastKnownTopPkg.ifBlank { fallbackPackage }, BuildConfig.APPLICATION_ID,
         )
 
     private fun updateWakeLease(required: Boolean) {
@@ -851,12 +881,14 @@ class SolVirtualDisplay(
                 idleWatch = canIdle(now)
                 // A static hosted app still needs its own display to stay on after the
                 // user switches apps. Keep the slow idle cadence and no extra frame reads.
-                if (idleWatch && ownPowerGroup == null && hostsExternalApp()) queryShellDisplayHealth()
+                val checkingConnection = !aliveCached && !confirmedLost
+                if (checkingConnection) isAlive()
+                else if (idleWatch && ownPowerGroup == null && hostsExternalApp()) queryShellDisplayHealth()
                 if (idleWatch && !canIdle(SystemClock.uptimeMillis())) idleWatch = false
                 updateWakeLease(MobileDisplayLoad.needsWakeLease(
                     idleWatch, idleWatch && hostsExternalApp(), ownPowerGroup == true,
                 ))
-                if (!idleWatch) evaluateFrameLivenessOnHandler()
+                if (!idleWatch && !checkingConnection) evaluateFrameLivenessOnHandler()
             } catch (t: Throwable) {
                 Log.w(TAG, "Liveness watchdog tick error on d=$displayId: ${t.message}")
             } finally {
@@ -916,22 +948,20 @@ class SolVirtualDisplay(
             lastStaticProbe = now
         }
 
-        val health = queryShellDisplayHealth()
-        val dmValid = displayManager?.let { dm ->
-            runCatching { dm.getDisplay(displayId)?.isValid == true }.getOrDefault(true)
-        } ?: true
-        val displayAlive = !removedBySystem.get() && dmValid && (health?.alive ?: true)
+        // No wake, rebind or replacement while the per-display probe is inconclusive.
+        val health = probeDisplay(now) ?: return
+        val displayAlive = aliveCached
         val coldLaunchRefMs = maxOf(lastAppLaunchAtMs, pendingLaunchSinceMs)
         val inColdLaunchShaderWindow = coldLaunchRefMs > 0L &&
             (now - coldLaunchRefMs) <= COLD_LAUNCH_STAGE3_STALL_MS &&
             (!hasNonBlackFrame || awaitingFirstFrame) &&
-            health?.surfaceValid == true
+            health.surfaceValid
 
-        if (health != null && health.isPowerOffSharedGroup) {
+        if (health.isPowerOffSharedGroup) {
             _firstInteractionSinceFreshFrameMs.set(0L)
             _displayState.value = DisplayContentState.DISPLAY_POWER_OFF
             return
-        } else if (state == DisplayContentState.DISPLAY_POWER_OFF && health?.displayState == Display.STATE_ON) {
+        } else if (state == DisplayContentState.DISPLAY_POWER_OFF && health.displayState == Display.STATE_ON) {
             Log.i(TAG, "VirtualDisplay #$displayId resumed STATE_ON after screen-off -> kicking surface")
             _firstInteractionSinceFreshFrameMs.set(0L)
             livenessEscalator.onFreshFrameArrived()
@@ -948,14 +978,14 @@ class SolVirtualDisplay(
             isWatchedOrGame = isWatchedGameOrBlack,
             displayAlive = displayAlive,
             isSecureOrEmpty = isSecureOrEmpty,
-            isSharedGroupScreenOff = health?.isPowerOffSharedGroup == true,
+            isSharedGroupScreenOff = health.isPowerOffSharedGroup,
             inColdLaunchShaderWindow = inColdLaunchShaderWindow,
             firstInteractionSinceFreshFrameMsOverride = _firstInteractionSinceFreshFrameMs.get(),
             launchAwaitingFirstFrameSinceMs = pendingLaunchSinceMs,
         )
 
         val isHealthyStaticNonGame = displayAlive &&
-            health?.surfaceValid != false &&
+            health.surfaceValid &&
             hasNonBlackFrame &&
             !hostingActiveGame &&
             !awaitingFirstFrame
@@ -1007,6 +1037,7 @@ class SolVirtualDisplay(
     }
 
     private fun triggerStage3Respawn(reason: String) {
+        if (!aliveCached && !confirmedLost) return
         if (destroyed || !stage3Notified.compareAndSet(false, true)) return
         Log.e(TAG, "Anti-Freeze Stage 3 triggered on VirtualDisplay #$displayId (reason=$reason) -> invoking recovery callback")
         _displayState.value = DisplayContentState.RECOVERING_SURFACE
@@ -1089,7 +1120,7 @@ class SolVirtualDisplay(
                 if (!pulseDisplay(SolBgShellService.INTERNAL_DISPLAY_NUDGE_CMD_PREFIX, second)) requestImmediateFrame()
                 if (second.await(frameSequence, ready = ::stopWaiting)) return recovered()
             }
-            if (stopWaiting()) return recovered()
+            if (stopWaiting() || !aliveCached) return recovered()
             return replace(if (swapped) "recover_stage3_stall" else "recover_stage2_rebind_failed")
         } finally {
             explicitRecovery.set(false)
@@ -1274,7 +1305,7 @@ class SolVirtualDisplay(
         }
         if (body.startsWith("ALIVE:")) {
             val parts = body.split(':', limit = 6)
-            val state = parts.getOrNull(4)?.toIntOrNull() ?: Display.STATE_ON
+            val state = parts.getOrNull(4)?.toIntOrNull() ?: return null
             val pkg = parts.getOrNull(5).orEmpty()
             return DisplayHealthSnapshot(
                 alive = true,
@@ -1285,8 +1316,8 @@ class SolVirtualDisplay(
                 topPkg = pkg,
             )
         }
-        if (!body.contains("alive=")) return null
-        var alive = false
+        if (!body.startsWith("alive=")) return null
+        var alive: Boolean? = null
         var state = Display.STATE_OFF
         var group = 0
         var paused = false
@@ -1298,7 +1329,11 @@ class SolVirtualDisplay(
             val k = part.substring(0, eq)
             val v = part.substring(eq + 1)
             when (k) {
-                "alive" -> alive = v == "1"
+                "alive" -> alive = when (v) {
+                    "1" -> true
+                    "0" -> false
+                    else -> return null
+                }
                 "state" -> state = v.toIntOrNull() ?: state
                 "group" -> group = v.toIntOrNull() ?: group
                 "paused" -> paused = v == "1"
@@ -1306,7 +1341,7 @@ class SolVirtualDisplay(
                 "pkg" -> pkg = v
             }
         }
-        return DisplayHealthSnapshot(alive, state, group, paused, surf, pkg)
+        return DisplayHealthSnapshot(alive ?: return null, state, group, paused, surf, pkg)
     }
 
     fun queryShellDisplayHealth(): DisplayHealthSnapshot? {
@@ -1331,12 +1366,16 @@ class SolVirtualDisplay(
         return parsed
     }
 
+    /** Ownership survives a transient failure, even while input is suspended. */
+    internal val confirmedLost: Boolean
+        get() = destroyed || removedBySystem.get() || shellDied
+
     /** Zero-IPC non-blocking cached liveness check (safe on Main thread and inside synchronized blocks). */
     val aliveCached: Boolean
-        get() = !destroyed && !removedBySystem.get() && lastAliveResult
+        get() = !confirmedLost && lastAliveResult
 
     fun isAlive(bypassCache: Boolean = false): Boolean {
-        if (destroyed || removedBySystem.get()) return false
+        if (confirmedLost) return false
         val now = SystemClock.uptimeMillis()
         // Zero Main-Thread Binder IPC: return cached liveness immediately on Main and refresh async on handler.
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -1353,42 +1392,29 @@ class SolVirtualDisplay(
                     }
                 }
             }
-            return lastAliveResult && !removedBySystem.get()
+            return aliveCached
         }
         if (!bypassCache && lastAliveCheckMs > 0L && now - lastAliveCheckMs < ALIVE_CACHE_TTL_MS) {
-            return lastAliveResult
+            return aliveCached
         }
-        val dm = displayManager
-        if (dm != null) {
-            val disp = runCatching { dm.getDisplay(displayId) }.getOrNull()
-            if (disp == null || !disp.isValid) {
-                removedBySystem.set(true)
-                lastAliveResult = false
-                lastAliveCheckMs = now
-                clearStaleFrame(DisplayContentState.TASK_MOVED_OR_EMPTY)
-                triggerStage3Respawn("dm_display_invalid")
-                return false
-            }
-        }
-        val health = queryShellDisplayHealth()
-        val alive = if (health != null) {
-            health.alive
-        } else {
-            runCatching { shell.ping() }.onFailure(::handleShellError).getOrDefault(false)
-        }
-        if (!alive) {
-            lastAliveResult = false
-            lastAliveCheckMs = now
-            if (health != null && !health.alive) {
-                removedBySystem.set(true)
-                clearStaleFrame(DisplayContentState.TASK_MOVED_OR_EMPTY)
-                triggerStage3Respawn("shell_display_missing")
-            }
-            return false
-        }
-        lastAliveResult = true
+        return probeDisplay(now) != null
+    }
+
+    private fun probeDisplay(now: Long): DisplayHealthSnapshot? {
+        if (confirmedLost) return null
+        var health: DisplayHealthSnapshot? = null
+        val presence = DisplayPresence.probe(
+            platformValid = { displayManager == null || displayManager.getDisplay(displayId)?.isValid == true },
+            // A successful process ping alone cannot establish ownership of this display.
+            shellAlive = { queryShellDisplayHealth().also { health = it }?.alive },
+        )
+        lastAliveResult = presence == DisplayPresence.LIVE
         lastAliveCheckMs = now
-        return true
+        if (presence == DisplayPresence.LOST && !destroyed && removedBySystem.compareAndSet(false, true)) {
+            clearStaleFrame(DisplayContentState.TASK_MOVED_OR_EMPTY)
+            triggerStage3Respawn(if (health == null) "dm_display_invalid" else "shell_display_missing")
+        }
+        return health?.takeIf { it.alive && aliveCached }
     }
 
     private fun updateAdaptiveFrameInterval() {
@@ -2738,6 +2764,7 @@ class SolVirtualDisplay(
 
     /** Publish a visual hint at the actual dispatch boundary. Rendering never controls the input result. */
     private inline fun dispatchPointer(visual: () -> Unit, inject: () -> Boolean): Boolean {
+        if (!aliveCached) return false
         val sequence = pointerVisualSequence.incrementAndGet()
         runCatching {
             if (SolPointerEvents.visible && !destroyed && !removedBySystem.get() && !isSecureProtected) visual()
@@ -2927,7 +2954,7 @@ class SolVirtualDisplay(
 
     /** Atomically clears focused input text (`Ctrl+A` + `DEL`) on this VirtualDisplay. */
     fun clearFocusedText(): Boolean {
-        if (destroyed) return false
+        if (!aliveCached) return false
         notifyActivityInteraction()
         return runCatching { shell.clearFocusedText(displayId) }
             .onFailure(::handleShellError)
@@ -3590,8 +3617,9 @@ class SolVirtualDisplay(
 
     /** Zero-Accessibility direct node action via `UiAutomationConnection` inside shell helper. */
     fun performNodeAction(query: String?, actionType: Int, textArg: String? = null): Int {
-        if (destroyed) return -1
-        return runCatching { shell.performNodeAction(displayId, query, actionType, textArg) }.getOrDefault(-1)
+        if (destroyed || (!aliveCached && actionType != SolShellUiTree.ACTION_INPUT_END)) return -1
+        return runCatching { shell.performNodeAction(displayId, query, actionType, textArg) }
+            .onFailure(::handleShellError).getOrDefault(-1)
     }
 
     /** Reads focused text only from a non-password editor on this display. */
@@ -3601,9 +3629,11 @@ class SolVirtualDisplay(
     }
 
     /** Match this display's own Binder, including same-version helper replacements. */
+    internal fun belongsTo(connected: ISolBgShell?): Boolean =
+        connected != null && connected.asBinder() === shell.asBinder()
+
     internal fun supportsCliInput(connected: ISolBgShell?, feature: Int): Boolean {
-        if (destroyed || removedBySystem.get() || displayId <= 0 || connected == null ||
-            connected.asBinder() !== shell.asBinder()) return false
+        if (!aliveCached || displayId <= 0 || !belongsTo(connected)) return false
         val identity = runCatching { shell.identity() }.getOrNull()
         if (feature == CliSingleInput.TAP_ONCE)
             return CliSingleInput.supportsTap(identity, BuildConfig.VERSION_CODE) { timedInputAvailable }
@@ -3632,27 +3662,49 @@ class SolVirtualDisplay(
         return performNodeAction(pkg, SolShellUiTree.ACTION_EDIT_SHORTCUT, key) == 1
     }
 
+    // The helper can cache the pre-Back foreground package for three seconds.
+    // A finished task need not post another frame to trigger the black-frame audit.
+    private val navigationEpoch = AtomicLong()
+    private fun auditNavigation(home: Boolean, epoch: Long, launch: Long, interaction: Long, retry: Boolean) {
+        fun sameNavigation() = !confirmedLost && navigationEpoch.get() == epoch &&
+            lastAppLaunchAtMs == launch && _lastInteractionMs.get() == interaction
+        if (!sameNavigation()) return
+        val top = runCatching { shell.topPackageOnDisplay(displayId) }.getOrNull()
+        if (navigationCleared(home, sameNavigation(), _displayState.value, top)) {
+            synchronized(frameLock) {
+                if (!navigationCleared(home, sameNavigation(), _displayState.value, top)) return
+                lastKnownTopPkg = ""
+                clearStaleFrame(if (home) DisplayContentState.STANDBY_EMPTY else DisplayContentState.TASK_MOVED_OR_EMPTY)
+            }
+        } else if (retry && sameNavigation() &&
+            (top == null || consecutiveBlackFrames > 0 || _displayState.value == DisplayContentState.FRAME_UNAVAILABLE)) {
+            handler.postDelayed({ auditNavigation(home, epoch, launch, interaction, false) }, 3_100L)
+        }
+    }
+
     fun injectKey(keyCode: Int): Boolean {
-        if (destroyed) return false
+        if (!aliveCached) return false
         notifyActivityInteraction()
+        val navigation = keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_HOME
+        val epoch = if (navigation) navigationEpoch.incrementAndGet() else 0L
+        val launch = lastAppLaunchAtMs
+        val interaction = _lastInteractionMs.get()
         val ok = runCatching { shell.injectKey(displayId, keyCode) }
             .onFailure(::handleShellError)
             .getOrDefault(false)
-        if (ok && (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_HOME)) {
+        if (ok && navigation) {
             invalidateRotationAndNudgeFrame()
-            if (keyCode == KeyEvent.KEYCODE_HOME) {
-                handler.postDelayed({
-                    if (!destroyed && runCatching { shell.topPackageOnDisplay(displayId).orEmpty() }.getOrDefault("").isBlank()) {
-                        clearStaleFrame(DisplayContentState.STANDBY_EMPTY)
-                    }
-                }, 240L)
+            val home = keyCode == KeyEvent.KEYCODE_HOME
+            if (home || BuildConfig.SOL_CODEX_MOBILE) {
+                handler.postDelayed({ auditNavigation(home, epoch, launch, interaction, true) },
+                    if (home) 240L else 650L)
             }
         }
         return ok
     }
 
     fun injectText(text: String): Boolean {
-        if (destroyed || text.isEmpty()) return false
+        if (!aliveCached || text.isEmpty()) return false
         notifyActivityInteraction()
         return runCatching { shell.injectText(displayId, text) }
             .onFailure(::handleShellError)
@@ -3664,7 +3716,7 @@ class SolVirtualDisplay(
     }.getOrDefault(false)
 
     internal fun startWechatClone(): Boolean {
-        if (destroyed) return false
+        if (!aliveCached) return false
         notifyActivityInteraction()
         cadenceClassifier.reset()
         val launch = beforeLaunch(VirtualWechat.PKG)
@@ -3680,7 +3732,7 @@ class SolVirtualDisplay(
     }
 
     fun startApp(packageName: String): Boolean {
-        if (destroyed) return false
+        if (!aliveCached) return false
         notifyActivityInteraction()
         cadenceClassifier.reset()
         val launch = beforeLaunch(packageName.trim())
@@ -3702,7 +3754,7 @@ class SolVirtualDisplay(
     }
 
     fun startComponent(component: String): Boolean {
-        if (destroyed) return false
+        if (!aliveCached) return false
         notifyActivityInteraction()
         cadenceClassifier.reset()
         val launch = beforeLaunch(component.substringBefore('/').trim())
@@ -3721,7 +3773,7 @@ class SolVirtualDisplay(
     }
 
     fun startUri(action: String?, uri: String?): Boolean {
-        if (destroyed) return false
+        if (!aliveCached) return false
         notifyActivityInteraction()
         cadenceClassifier.reset()
         val launch = beforeLaunch()
@@ -3739,7 +3791,7 @@ class SolVirtualDisplay(
     }
 
     fun startIntent(action: String?, uri: String? = null, extras: android.os.Bundle? = null): Boolean {
-        if (destroyed) return false
+        if (!aliveCached) return false
         notifyActivityInteraction()
         cadenceClassifier.reset()
         val launch = beforeLaunch()
@@ -3776,7 +3828,7 @@ class SolVirtualDisplay(
         if (destroyed) return ""
         val pkg = runCatching { shell.topPackageOnDisplay(displayId).orEmpty() }
             .onFailure(::handleShellError)
-            .getOrDefault("")
+            .getOrElse { return "" }
         lastKnownTopPkg = pkg.trim()
         return pkg
     }

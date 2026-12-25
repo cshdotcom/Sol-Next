@@ -41,6 +41,9 @@ internal class MobileVoicePreRoll {
 internal class MobileVoiceGate(
     private val silenceMs: Int = SILENCE_MS,
     initialNoiseDb: Double = -60.0,
+    private val minDb: Double = MIN_DB,
+    private val marginDb: Double = MARGIN_DB,
+    private val maxVariationRatio: Double = MAX_VARIATION_RATIO,
 ) {
     private companion object {
         const val FRAME_BYTES = 640
@@ -58,6 +61,7 @@ internal class MobileVoiceGate(
         const val PEAK_DROP_DB = 10.0
         const val MIN_DB = -45.0
         const val MARGIN_DB = 12.0
+        const val MAX_VARIATION_RATIO = 0.10
         const val FULL_SCALE = 32768.0 * 32768.0 * (FRAME_BYTES / 2)
     }
 
@@ -131,11 +135,11 @@ internal class MobileVoiceGate(
         val db = if (energy == 0L) -120.0 else 10.0 * log10(energy / FULL_SCALE)
         // A confirmed interruption has already passed the route-specific energy check.
         // Reapplying the full 12 dB onset margin would reject a soft headset speaker.
-        val voiced = db > maxOf(MIN_DB, noiseDb + if (interruptCandidate) 4.0 else MARGIN_DB)
+        val voiced = db > maxOf(minDb, noiseDb + if (interruptCandidate) 4.0 else marginDb)
         // Extra Android guard: the upstream energy detector alone can open on
         // a fan already running at start. Require two non-DC, smooth voiced
         // frames before exposing any PCM. A leading sibilant stays buffered.
-        if (!speechDetected && voiced && variation > energy * 0.00075 && variation < energy * 0.10) {
+        if (!speechDetected && voiced && variation > energy * 0.00075 && variation < energy * maxVariationRatio) {
             coherent++
         }
         if (frames == 0) {

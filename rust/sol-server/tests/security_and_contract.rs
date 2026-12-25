@@ -3032,3 +3032,368 @@ async fn test_global_country_metrics_and_admin_global_stats_zero_pii() {
     assert!(!stats_str.contains("email_"));
     assert!(!stats_str.contains("PrivacyUser"));
 }
+
+#[tokio::test]
+async fn test_username_passcode_and_email_password_reset_methods() {
+    use axum::routing::post as axum_post;
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    // Mock Resend server to capture 6-digit email OTP codes for password reset test.
+    let captured: Arc<StdMutex<Vec<Value>>> = Arc::new(StdMutex::new(Vec::new()));
+    let cap_clone = captured.clone();
+    let mock_resend = axum::Router::new().route(
+        "/emails",
+        axum_post(move |axum::Json(payload): axum::Json<Value>| {
+            let c = cap_clone.clone();
+            async move {
+                c.lock().unwrap().push(payload);
+                (StatusCode::OK, axum::Json(json!({ "id": "re_reset_ok" })))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_task = tokio::spawn(async move {
+        axum::serve(listener, mock_resend).await.unwrap();
+    });
+
+    let env = TempEnv::new("expanded_auth");
+    let mut cfg = env.config();
+    cfg.resend_api_key = "re_test_live_reset".to_string();
+    cfg.resend_api_url = format!("http://{mock_addr}/emails");
+    cfg.allow_loopback_outbound_urls = true;
+    let state = AppState::from_config(cfg).unwrap();
+    let app = build_router(state);
+
+    // 1. /v1/auth/providers advertises expanded live methods
+    let (st, prov, _) = send_json(&app, Method::GET, "/v1/auth/providers", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(prov["username_password"], true);
+    assert_eq!(prov["quick_passcode"], true);
+    assert_eq!(prov["email_password_reset"], true);
+
+    // 2. Username + password registration, duplicate rejection, and login
+    let (st, reg_user, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/register",
+        None,
+        Some(json!({ "identifier": "Dev_Alice01", "password": "StrongPwd#2026" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "username register failed: {reg_user}");
+    assert_eq!(reg_user["provider"], "username");
+    assert_eq!(reg_user["identifier"], "user:dev_alice01");
+    assert_eq!(reg_user["display_name"], "dev_alice01");
+    let user_tok = reg_user["token"].as_str().unwrap().to_string();
+    assert!(!user_tok.is_empty());
+
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/register",
+        None,
+        Some(json!({ "identifier": "dev_alice01", "password": "AnotherPwd#2026" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    let (st, login_user, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/login",
+        None,
+        Some(json!({ "identifier": "DEV_ALICE01", "password": "StrongPwd#2026" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "username login failed: {login_user}");
+    assert_eq!(login_user["uid"], reg_user["uid"]);
+
+    // 3. Quick-start passcode registration + recovery login + wrong-passcode rejection
+    let (st, qs, _) = send_json(&app, Method::POST, "/v1/auth/quick-start", None, Some(json!({}))).await;
+    assert_eq!(st, StatusCode::OK, "quick-start failed: {qs}");
+    assert_eq!(qs["provider"], "passcode");
+    let passcode = qs["passcode"].as_str().unwrap().to_string();
+    assert!(passcode.starts_with("SOL-") && passcode.len() == 23, "unexpected passcode: {passcode}");
+
+    let (st, pl, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/passcode/login",
+        None,
+        Some(json!({ "passcode": passcode.to_lowercase().replace('-', " ") })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "passcode login failed: {pl}");
+    assert_eq!(pl["uid"], qs["uid"]);
+
+    let bad_passcode = format!("{}2", &passcode[..passcode.len() - 1]).replace("22", "33");
+    let (st, bad_res, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/passcode/login",
+        None,
+        Some(json!({ "passcode": if bad_passcode == passcode { "SOL-2345-6789-ABCD-EFGH" } else { bad_passcode.as_str() } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "wrong passcode must fail: {bad_res}");
+
+    // 4. Email OTP password reset revokes old sessions and allows login with new password
+    let (st, em_reg, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/register",
+        None,
+        Some(json!({ "identifier": "reset.me@example.com", "password": "OldPassword#1" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let old_token = em_reg["token"].as_str().unwrap().to_string();
+
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/email/send-code",
+        None,
+        Some(json!({ "email": "reset.me@example.com", "lang": "zh-CN" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let mail = captured.lock().unwrap().last().cloned().unwrap();
+    let otp = extract_6digit_otp_from_html(mail["html"].as_str().unwrap()).unwrap();
+
+    let (st, reset_res, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/password/reset",
+        None,
+        Some(json!({ "email": "reset.me@example.com", "code": otp, "new_password": "NewPassword#2" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "password reset failed: {reset_res}");
+    let new_token = reset_res["token"].as_str().unwrap().to_string();
+    assert_ne!(old_token, new_token);
+
+    // Old token must now be revoked!
+    let (st, _, _) = send_json(&app, Method::GET, "/v1/auth/me", Some(&old_token), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, _) = send_json(&app, Method::GET, "/v1/auth/me", Some(&new_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    // New password works, old password fails
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/login",
+        None,
+        Some(json!({ "identifier": "reset.me@example.com", "password": "OldPassword#1" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/login",
+        None,
+        Some(json!({ "identifier": "reset.me@example.com", "password": "NewPassword#2" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    mock_task.abort();
+}
+
+#[tokio::test]
+async fn test_cloud_search_and_fetch_proxy_security_and_contract() {
+    use axum::routing::post as axum_post;
+
+    let env = TempEnv::new("cloud_search_fetch_proxy");
+
+    // 1. Fail-closed when unconfigured (401 unauthenticated, 503 authenticated)
+    let uncfg_app = build_router(AppState::from_config(env.config()).unwrap());
+    let (st, _, _) = send_json(
+        &uncfg_app,
+        Method::POST,
+        "/v1/tools/search",
+        None,
+        Some(json!({ "query": "rust axum" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    let (st, _, _) = send_json(
+        &uncfg_app,
+        Method::POST,
+        "/v1/tools/fetch",
+        None,
+        Some(json!({ "url": "https://example.com" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    let (st, reg, _) = send_json(
+        &uncfg_app,
+        Method::POST,
+        "/v1/auth/quick-start",
+        None,
+        Some(json!({ "display_name": "SearchTester" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let tok_uncfg = reg["token"].as_str().unwrap().to_string();
+    let (st, res, _) = send_json(
+        &uncfg_app,
+        Method::POST,
+        "/v1/tools/search",
+        Some(&tok_uncfg),
+        Some(json!({ "query": "rust axum" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "unconfigured search must fail closed: {res}");
+    assert_eq!(res["error"], "search_unconfigured");
+
+    // 2. Mock local DeepSeek Search/Fetch upstream
+    let mock_router = axum::Router::new()
+        .route(
+            "/v1/tools/search",
+            axum_post(|headers: axum::http::HeaderMap, Json(body): Json<Value>| async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                assert_eq!(auth, "Bearer test-ds-search-secret");
+                let q = body["query"].as_str().unwrap_or("");
+                if q == "trigger_upstream_err" {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "secret_leak": "test-ds-search-secret" })),
+                    );
+                }
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "type": "search",
+                        "results": [
+                            {
+                                "title": "Rust Official",
+                                "url": "https://www.rust-lang.org/",
+                                "snippet": "A language empowering everyone.",
+                                "summary": "# Rust\nSafe, concurrent, fast.",
+                                "rerank_score": 2.42
+                            },
+                            {
+                                "title": "Bad Scheme",
+                                "url": "javascript:alert(1)",
+                                "snippet": "bad",
+                                "summary": "bad",
+                                "rerank_score": 9.0
+                            }
+                        ]
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/v1/tools/fetch",
+            axum_post(|headers: axum::http::HeaderMap, Json(body): Json<Value>| async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                assert_eq!(auth, "Bearer test-ds-search-secret");
+                let url = body["url"].as_str().unwrap_or("");
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "title": "Example Title",
+                        "content": format!("# Clean Markdown for {url}\nHello world.")
+                    })),
+                )
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_task = tokio::spawn(async move {
+        axum::serve(listener, mock_router).await.unwrap();
+    });
+
+    let env2 = TempEnv::new("cloud_search_fetch_proxy_live");
+    let mut cfg = env2.config();
+    cfg.deepseek_search_api_key = "test-ds-search-secret".to_string();
+    cfg.deepseek_search_api_base = format!("http://{mock_addr}");
+    let app = build_router(AppState::from_config(cfg).unwrap());
+
+    let (st, reg2, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/quick-start",
+        None,
+        Some(json!({ "display_name": "LiveSearchUser" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let token = reg2["token"].as_str().unwrap().to_string();
+
+    // 3. Valid search strips non-http(s) URLs and returns clean DeepSeek summary
+    let (st, sres, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/tools/search",
+        Some(&token),
+        Some(json!({ "query": "rust language", "count": 5 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "search failed: {sres}");
+    assert_eq!(sres["ok"], true);
+    assert_eq!(sres["provider"], "deepseek");
+    let items = sres["results"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "javascript: URL must be filtered out: {sres}");
+    assert_eq!(items[0]["url"], "https://www.rust-lang.org/");
+    assert!(items[0]["summary"].as_str().unwrap().contains("Safe, concurrent, fast."));
+
+    // 4. Upstream error never leaks secret or raw upstream JSON
+    let (st, err_res, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/tools/search",
+        Some(&token),
+        Some(json!({ "query": "trigger_upstream_err" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    assert!(!err_res.to_string().contains("test-ds-search-secret"));
+
+    // 5. SSRF targets on /v1/tools/fetch MUST be blocked with 400 BEFORE hitting upstream
+    for bad_url in [
+        "http://127.0.0.1:8080/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/secret",
+        "file:///etc/passwd",
+    ] {
+        let (st, fres, _) = send_json(
+            &app,
+            Method::POST,
+            "/v1/tools/fetch",
+            Some(&token),
+            Some(json!({ "url": bad_url })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "SSRF URL must be blocked ({bad_url}): {fres}");
+    }
+
+    // 6. Valid public fetch returns clean Markdown
+    let (st, fres, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/tools/fetch",
+        Some(&token),
+        Some(json!({ "url": "https://example.com/docs" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "fetch failed: {fres}");
+    assert_eq!(fres["ok"], true);
+    assert_eq!(fres["title"], "Example Title");
+    assert!(fres["content"].as_str().unwrap().contains("# Clean Markdown for https://example.com/docs"));
+
+    mock_task.abort();
+}

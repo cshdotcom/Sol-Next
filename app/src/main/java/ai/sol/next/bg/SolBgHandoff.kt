@@ -104,11 +104,11 @@ object SolBgHandoff {
             |  exit 1
             |fi
             |NONCE=${shellQuote(nonce)}
-            |trap '' HUP PIPE
+            |trap '' HUP PIPE TERM
             |if command -v setsid >/dev/null 2>&1; then
-            |  (setsid /system/bin/sh -c "trap '' HUP PIPE; (printf '%s\n' \"\$1\" | CLASSPATH=${shellQuote(apkPath)} nohup app_process /system/bin --nice-name=$procName $HELPER_MAIN_CLASS ${shellQuote(packageName)} $appUid ${shellQuote(certPin)} >/dev/null 2>&1 &)" _ "${'$'}NONCE" </dev/null >/dev/null 2>&1 &)
+            |  (setsid /system/bin/sh -c "trap '' HUP PIPE TERM; (printf '%s\n' \"\$1\" | CLASSPATH=${shellQuote(apkPath)} nohup app_process /system/bin --nice-name=$procName $HELPER_MAIN_CLASS ${shellQuote(packageName)} $appUid ${shellQuote(certPin)} >/dev/null 2>&1 &)" _ "${'$'}NONCE" </dev/null >/dev/null 2>&1 &)
             |else
-            |  (/system/bin/sh -c "trap '' HUP PIPE; (printf '%s\n' \"\$1\" | CLASSPATH=${shellQuote(apkPath)} nohup app_process /system/bin --nice-name=$procName $HELPER_MAIN_CLASS ${shellQuote(packageName)} $appUid ${shellQuote(certPin)} >/dev/null 2>&1 &)" _ "${'$'}NONCE" </dev/null >/dev/null 2>&1 &)
+            |  (/system/bin/sh -c "trap '' HUP PIPE TERM; (printf '%s\n' \"\$1\" | CLASSPATH=${shellQuote(apkPath)} nohup app_process /system/bin --nice-name=$procName $HELPER_MAIN_CLASS ${shellQuote(packageName)} $appUid ${shellQuote(certPin)} >/dev/null 2>&1 &)" _ "${'$'}NONCE" </dev/null >/dev/null 2>&1 &)
             |fi
             |sleep 2
             |if pidof $procName >/dev/null 2>&1; then

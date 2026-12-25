@@ -15,12 +15,12 @@
 
 # codex go
 
-### **不用 ChatGPT 官方登录，全模型直享 Skydive 级实时语音与手机后台虚拟屏（连 DeepSeek 都能秒跑）**
+### 在 Android 上用语音与 Codex 对话，在虚拟屏里处理跨应用任务
 
-*AI 在独立后台悬浮虚拟屏替你跨 App 干活，主屏照常聊天打字零干扰 —— 集成原生 Codex CLI、实时语音一键转交 Codex 对话、Dot 云电脑主动助理，开箱自带免费体验额度。*
+*在手机上运行 Codex CLI，切换到桌面布局查看项目，或通过 Skydive 共享屏幕。*
 
 <p>
-  <a href="https://dl.solnext.app/fast/?lang=zh"><img src="https://img.shields.io/badge/⚡_高速下载_Android_版-Build_1094_(ARM64)-111827?style=for-the-badge" alt="高速下载 Android 版 Build 1094"></a>
+  <a href="https://dl.solnext.app/fast/?lang=zh"><img src="https://img.shields.io/badge/⚡_高速下载_Android_版-Build_1101_(ARM64)-111827?style=for-the-badge" alt="高速下载 Android 版 Build 1101"></a>
   <a href="https://github.com/chongyangzhang92-hub/codex-go/stargazers"><img src="https://img.shields.io/badge/★_点个_Star_支持开源-GitHub-f59e0b?style=for-the-badge" alt="点个 Star 支持开源"></a>
   <a href="https://solnext.app/demo.html"><img src="https://img.shields.io/badge/▶_5.7秒真机一镜到底-DeepSeek实拍-2563eb?style=for-the-badge" alt="5.7秒真机一镜到底"></a>
   <a href="https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l"><img src="https://img.shields.io/badge/💬_加入官方_X_交流群-@sqr5u4-0f172a?style=for-the-badge" alt="加入官方 X 交流群"></a>
@@ -28,19 +28,19 @@
 
 <p>
   <a href="https://github.com/chongyangzhang92-hub/codex-go/stargazers"><img src="https://img.shields.io/github/stars/chongyangzhang92-hub/codex-go?style=flat-square&color=f59e0b" alt="GitHub Stars"></a>
-  <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/latest"><img src="https://img.shields.io/badge/最新版本-v0.3.8_Build_1094-16a34a?style=flat-square" alt="最新版本"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/100%25_源码同步开源-Apache--2.0-2563eb?style=flat-square" alt="100% 源码同步开源"></a>
+  <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/latest"><img src="https://img.shields.io/badge/最新版本-v0.3.8_Build_1101-16a34a?style=flat-square" alt="最新版本"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/许可证-Apache--2.0-2563eb?style=flat-square" alt="Apache-2.0"></a>
   <img src="https://img.shields.io/badge/Android_10--17-免Root_·_无电脑-0d9488?style=flat-square" alt="Android 10-17 免Root">
   <a href="#platforms"><img src="https://img.shields.io/badge/iOS_(.ipa)_与_鸿蒙版-同步提供-64748b?style=flat-square" alt="iOS 与鸿蒙版"></a>
 </p>
 
-<sub>普惠大众 · Build 1094 完整源码已随版本 100% 同步公开 · QQ 交流群 <b>1121142613</b> · <a href="#platforms">iOS / 鸿蒙安装指南</a>（注：iOS 和鸿蒙版本暂不支持虚拟屏任务） · <a href="https://solnext.app/media/codex-go-press.pdf">八语媒体资料</a></sub>
+<sub>普惠大众 · Android 版 Build 1101 源码已公开 · QQ 交流群 <b>1121142613</b> · <a href="#platforms">iOS / 鸿蒙安装指南</a>（注：iOS 和鸿蒙版本暂不支持虚拟屏任务） · <a href="https://solnext.app/media/codex-go-press.pdf">八语媒体资料</a></sub>
 
 </div>
 
 ---
 
-### 最新 5.7 秒真机无剪辑实录：为了普惠大众，不用 ChatGPT 官方登录也能体验和 Skydive 一样的实时操控与实时语音（DeepSeek V4.1 Flash 1214）
+### 往期安卓真机演示 · 5.7 秒语音打开抖音
 
 <table>
   <tr>
@@ -49,33 +49,21 @@
       <a href="https://dl.solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4"><strong>▶ 国内直连高清 MP4 (0:06)</strong></a> · <a href="https://solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4">官网</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1086/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4">GitHub</a>
     </td>
     <td>
-      <strong>为了普惠大众，我们实现了不用 ChatGPT 官方登录，也能在手机上拥有和 Skydive 一样的实时操控与实时语音体验！</strong><br><br>
-      • <strong>视频实拍模型</strong>：<strong>DeepSeek V4.1 Flash（1214）</strong>，全程真实安卓手机本地运行，无电脑、无云手机、免 Root、无需 ChatGPT 官方账号。<br>
-      • <strong>5.7 秒一镜到底</strong>：实时语音监听中开口说一句「打开抖音」，右侧后台悬浮虚拟屏瞬间拉起抖音并直接播放画面，主屏键盘与对话界面全程零打扰。<br>
-      • <strong>全模型自由可用</strong>：开箱自带<strong>内置免费体验额度</strong>（不设并发限制），也可自由接入 DeepSeek、Claude、Gemini、Qwen、OpenAI API 或本地模型（已登录 ChatGPT 官方账号同样原生支持）。<br><br>
-      <a href="https://dl.solnext.app/fast/?lang=zh"><strong>高速下载 Build 1094（Android ARM64）</strong></a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1094">版本说明</a> · <a href="https://solnext.app/demo.html">更多真机实录</a>
+      这段往期录像展示了使用 DeepSeek V4.1 Flash（1214）语音打开抖音的过程。抖音在悬浮虚拟屏中打开，主屏仍显示对话和键盘。<br><br>
+      <a href="https://dl.solnext.app/fast/?lang=zh"><strong>高速下载 Build 1101（Android ARM64）</strong></a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1101">版本说明</a> · <a href="https://solnext.app/demo.html">更多真机实录</a>
     </td>
   </tr>
 </table>
 
-### Build 1094 重磅升级：同步官方 Codex CLI 0.180.0 与桌面版 26.1218、全新 17 分页手机设置中心
+### Android 版 Build 1101
 
-> **底层双引擎一步同步官方最新 + 免 ChatGPT 官方登录，全模型直享 Skydive 级实时语音与后台虚拟屏**（内置免费体验额度，以及 **DeepSeek、Claude、Gemini、Qwen、OpenAI API 或本地模型** 均开箱即用，已登录 ChatGPT 官方账号同样原生支持）：
-> - **同步官方 Codex CLI `0.180.0`（连跨 3 个版本）**：新增多 Agent 会话指挥中心（`codex agents`）、任务运行中实时排队追加指令（`codex queue`）、一键配置与运行环境诊断（`codex doctor`）以及更稳健的长会话历史管理。
-> - **同步官方 Codex Desktop `26.1218` 工作台**：升级新版流式聊天渲染器与侧边栏，完整落地 **17 个原生设置分页**（钩子 Hooks、导入、设备存储、插件、电脑操控、浏览器、Worktrees / 环境 / Git、迷你界面与智能伙伴）与全局设置搜索。
-> - **手机端设置界面深度打磨**：全新顶部单行导航 + 横向分类条 + 下拉全部设置展开 + 手机端专属快捷入口，17 个设置分页窄屏零遮挡、零溢出，退出设置一步干净回对话。
-> - **包体直减近 30 MiB（`560.2 MiB`）+ 完整保留 1093 全部实时优势**：延续声画操作精准同步、复杂场景高成功率、实时语音一键转交 Codex 对话与低发热省电体验。
-
-#### 为什么 `codex go` 远超“仅靠 ChatGPT 官方登录”的手机端 Skydive 竞品？
-
-目前市面上不少宣称“手机端最强 Skydive”的竞品，本质上主要依赖 **ChatGPT 官方登录与官方实时协议**——只要绑定官方账号，谁都能接上，并没有真正打破门槛，反而把绝大多数没有或不想绑死 ChatGPT 官方账号的普通用户挡在门外。**为了真正普惠大众**，`codex go` 彻底拿掉了 ChatGPT 官方登录限制——**哪怕用轻量级模型 DeepSeek V4.1 Flash（1214），在真机上也能跑出和 Skydive 一致的实时语音与后台虚拟屏体验**（上方 5.7 秒无剪辑原片就是实证）：
-
-| 对比维度 | 仅靠 ChatGPT 官方登录的竞品 | **codex go（Build 1094）** |
-| --- | --- | --- |
-| **是否强绑 ChatGPT 官方登录** | ❌ **强依赖官方账号与官方实时协议**，门槛高、锁死单一生态 | ✅ **无需 ChatGPT 官方登录（普惠大众）**，同时如果你有官方账号也照样原生支持 |
-| **轻量模型 / 多模型能力** | ❌ 锁死 ChatGPT 官方模型，普通用户用不起或用不了 | ✅ **连轻量模型 DeepSeek V4.1 Flash (1214) 都能跑出同级实时体验**，同时自由支持 Claude / Gemini / Qwen / OpenAI API / 本地模型 + **内置免费体验额度**（不设并发限制） |
-| **后台隔离与主屏体验** | ⚠️ 容易抢占或打断手机正常使用 | ✅ **1–4 块独立后台悬浮虚拟屏 + 专属虚拟手机桌面**，主屏聊天、打字、刷手机全程零打扰 |
-| **整机完整生态** | ❌ 单一功能套壳 | ✅ 原生本机 **Codex CLI** + **Dot 云电脑助理** + **内置可自编译源码** + 支付密码安全护栏 + 彻底根治 UI 卡顿 |
+- 在普通对话中，点输入框旁的「Codex 实时语音」即可开口说话。首次使用时，按安卓系统提示允许使用麦克风即可继续。再点一次即可结束语音对话。需要共享屏幕时，点「Skydive 实时看屏」。
+- 「系统工具」升级为真机实操级「Root 助手」：支持硬件/Bootloader/GKI KMI 探测、应用内直装 Magisk/KernelSU/APatch、免电脑解析 `payload.bin`/Pixel/三星 `.tar.md5` (`.lz4`) 提取启动镜像、USB-OTG 手机直刷 Fastboot、导出含校验的电脑一键刷机与救砖脚本及 Root 授权验证。
+- 「命令面板」升级为内置 Codex CLI 终端命令行：打开即进入交互式终端，支持直接多轮对话、`!命令` 以及 `/sh` 完整 Bash PTY。
+- 从侧栏切换到**桌面布局**，浏览文件树、打开终端、运行 Git 命令和审查改动。[查看 Android 功能与限制](docs/guides/desktop-on-android.zh-CN.md)。
+- **扩展工具包**取消人工入口，登录进入应用后自动在后台按校验值静默下载与增量更新，支持断点续传。
+- [全球社区](https://dl.solnext.app/community/?lang=zh)支持浏览项目、Star、Fork、议题、合并请求和聊天室。使用独立社区账号发布。聊天室新消息提醒默认关闭，可在聊天室内开启。接收提醒时请保持社区页面打开。
+- 手机工作区支持分块传输，每批最多 20 个文件，合计不超过 2 GiB。模型输入和社区附件有各自的大小限制。
 
 <a name="live-demos"></a>
 
@@ -139,22 +127,17 @@
 
 
 
-### 内置免费体验额度 · 实测 ~709ms 首字延迟 / 268.6 tok/s 极速输出 · 不设并发限制
+### 一个模型，六项用途
 
-<table>
-  <tr>
-    <td width="220" align="center">
-      <a href="docs/media/v038/codex-go-latency-tps-benchmark.jpg"><img src="docs/media/v038/codex-go-latency-tps-benchmark.jpg" width="210" alt="codex go 优化后实测延迟与吞吐：首字低至 709ms，输出速度高达 268.6 tok/s，不设并发限制"></a><br>
-      <sub>优化后实测 · 首字低至 709ms · 最高 268.6 tok/s · 不设并发限制</sub>
-    </td>
-    <td>
-      <strong>安装登录即可上手，无需四处找 Key 也能立刻体验极速响应</strong>：<br><br>
-      • <strong>内置免费体验额度</strong>：开箱自带免费体验额度，登录即可直接开始体验（同时随时支持通过 CC Switch 接入你自己的任意模型与端点）。<br>
-      • <strong>全链路延迟与速度深度优化</strong>：优化后实测首字延迟稳定在 <strong>709ms – 777ms</strong>，流式输出速度高达 <strong>268.6 tok/s</strong>（连续多笔实测 216–268.6 tok/s）。<br>
-      • <strong>不设并发限制</strong>：无论是多轮并发工具调用、并行编码还是多任务并发执行，均不设人为并发上限。<br>
-    </td>
-  </tr>
-</table>
+打开模型配置中的“按用途”。只配置一个有效模型时，对话、智能体、视觉、语音、生图和视频会自动共用它。可以单独指定任意用途。添加第二个模型后，未手动指定的专项保持空白，删回一个时恢复自动共用。模型和服务商决定实际可用能力。语音对话仍可沿用当前文字模型。
+
+### 全球社区与手机网关
+
+[浏览仓库](https://dl.solnext.app/community/?lang=zh) · [进入全球聊天室](https://dl.solnext.app/community/?lang=zh#chat)
+
+可以直接查看文件和 README。使用独立社区账号登录后，可以上传目录、标星、Fork、开议题、审阅差异和合并新版本。仓库按发布版本保存快照。聊天室新消息提醒默认关闭，可在聊天室单独开启。提醒需要浏览器授权并保持社区页面运行。
+
+可使用账号服务或通过 CC Switch 配置自己的模型。额度和速率限制以服务商及账号为准。手机网关会限制同时处理的请求数，为交互保留资源。 工作区支持分块传输，单批最多 20 个文件、合计 2 GiB。[历史测速截图](docs/media/v038/codex-go-latency-tps-benchmark.jpg)记录了特定网络和模型下的结果。
 
 <a name="platforms"></a>
 
@@ -164,13 +147,13 @@
 
 | 你的手机系统 | 是否支持虚拟屏任务 | 该下载哪个文件 | 怎么安装（一步到位） |
 | --- | --- | --- | --- |
-| **Android 10–17（64 位安卓手机）** | ✅ 完整支持（1–4 块后台虚拟屏） | [`Sol-Next-v0.3.8-build.1094-arm64.apk`](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1094-arm64.apk)（[高速下载](https://dl.solnext.app/fast/) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1094/Sol-Next-v0.3.8-build.1094-arm64.apk)） | 下载 APK 后直接点击安装/覆盖升级（已装 1064+ 可直接在 App 内 `37.3 MiB` 增量更新）。 |
-| **iOS（iPhone / iPad · iOS 17+）** | ❌ **暂不支持虚拟屏任务** | 预编译直装包 [`CodexGo-v0.3.8-build.1085-iOS.ipa`](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa)（[GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1094/CodexGo-v0.3.8-build.1085-iOS.ipa)）· 源码目录 [`ios/`](ios/) | 用 **AltStore / SideStore / Sideloadly / 爱思助手 / TrollStore** 导入 `.ipa` 签名安装，或用 Xcode 16+ 打开 [`ios/`](ios/) 真机编译安装。详见下方与 [`ios/README.md`](ios/README.md)。 |
-| **鸿蒙 2.x / 3.x / 4.x（HarmonyOS 2/3/4）** | ❌ **暂不支持虚拟屏任务** | 直接下载 ARM64 安卓包 [`Sol-Next-v0.3.8-build.1094-arm64.apk`](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1094-arm64.apk)（[高速下载](https://dl.solnext.app/fast/)） | 下载后直接点击 APK 安装即可（若纯净模式拦截，在「设置 → 系统和更新 → 纯净模式」中允许外部来源安装）。 |
+| **Android 10–17（64 位安卓手机）** | ✅ 完整支持（1–4 块后台虚拟屏） | [`Sol-Next-v0.3.8-build.1101-arm64.apk`](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk)（[高速下载](https://dl.solnext.app/fast/) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/Sol-Next-v0.3.8-build.1101-arm64.apk)） | 点击 APK 可安装或覆盖升级。Build 1098 经应用内增量更新约需 `159.2 MiB`，其他版本可能需要更大补丁或完整安装包。 |
+| **iOS（iPhone / iPad · iOS 17+）** | ❌ **暂不支持虚拟屏任务** | 预编译直装包 [`CodexGo-v0.3.8-build.1085-iOS.ipa`](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa)（[GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/CodexGo-v0.3.8-build.1085-iOS.ipa)）· 源码目录 [`ios/`](ios/) | 用 **AltStore / SideStore / Sideloadly / 爱思助手 / TrollStore** 导入 `.ipa` 签名安装，或用 Xcode 16+ 打开 [`ios/`](ios/) 真机编译安装。详见下方与 [`ios/README.md`](ios/README.md)。 |
+| **鸿蒙 2.x / 3.x / 4.x（HarmonyOS 2/3/4）** | ❌ **暂不支持虚拟屏任务** | 直接下载 ARM64 安卓包 [`Sol-Next-v0.3.8-build.1101-arm64.apk`](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk)（[高速下载](https://dl.solnext.app/fast/)） | 下载后直接点击 APK 安装即可（若纯净模式拦截，在「设置 → 系统和更新 → 纯净模式」中允许外部来源安装）。 |
 | **纯血鸿蒙 / 鸿蒙 NEXT（5.0+ · API 12+）** | ❌ **暂不支持虚拟屏任务** | 原生 ArkTS 工程 [`harmonyos/`](harmonyos/)（或下载 ARM64 `.apk` 配合华为 **「卓易通」**） | **开发者**：用华为 **DevEco Studio 5.0+** 打开 [`harmonyos/`](harmonyos/) → 点自动签名 → Run/Build `.hap` 直接装机；**普通用户**：应用市场装华为官方「卓易通」后直接打开 ARM64 `.apk` 安装。详见下方与 [`harmonyos/README.md`](harmonyos/README.md)。 |
 
 #### ① iOS 版下载与安装步骤（iOS 17+ · 原生 SwiftUI · HTTP/3 QUIC 0-RTT & MPTCP）
-- **下载哪个**：直接下载官方预编译好的 ARM64 `.ipa` 安装包：**[官网直连 `CodexGo-v0.3.8-build.1085-iOS.ipa`](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa)** 或 **[GitHub Release `.ipa`](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1094/CodexGo-v0.3.8-build.1085-iOS.ipa)**（`338,699` 字节，SHA-256 `15e8ee81ef056d008135285f2622a1f8742f277cb75866ab43d300c02f190d38`）。
+- **下载哪个**：直接下载官方预编译好的 ARM64 `.ipa` 安装包：**[官网直连 `CodexGo-v0.3.8-build.1085-iOS.ipa`](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa)** 或 **[GitHub Release `.ipa`](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/CodexGo-v0.3.8-build.1085-iOS.ipa)**（`338,699` 字节，SHA-256 `15e8ee81ef056d008135285f2622a1f8742f277cb75866ab43d300c02f190d38`）。
 - **怎么安装（二选一）**：
   1. **侧载直装（免 Mac，推荐）**：使用 **AltStore / SideStore / Sideloadly / 爱思助手**（支持永久签名的设备推荐 **TrollStore**）导入 `CodexGo-v0.3.8-build.1085-iOS.ipa` 签名安装；首次打开前前往手机「**设置 → 通用 → VPN 与设备管理**」信任证书（免费 Apple ID 证书 7 天续签，SideStore 支持手机本地自动续签；个人/企业开发者证书 1 年有效）。
   2. **Xcode 源码编译安装（开发者）**：克隆本仓库 → 用 **Xcode 16+** 打开 [`ios/`](ios/) 目录 → 在 Signing & Capabilities 中选择自己的 Apple ID Team → 连接 iPhone 点击 **Run** 即可。
@@ -179,11 +162,11 @@
 
 #### ② 鸿蒙版下载与安装步骤（先看手机系统是鸿蒙 2/3/4 还是纯血鸿蒙 NEXT 5.0+）
 - **情况 A：你的手机是 鸿蒙 2.x / 3.x / 4.x（HarmonyOS 2/3/4）**
-  - **下载哪个**：直接下载 **`Sol-Next-v0.3.8-build.1094-arm64.apk`**（[高速下载](https://dl.solnext.app/fast/) · [官网直连](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1094-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1094/Sol-Next-v0.3.8-build.1094-arm64.apk)）。
+  - **下载哪个**：直接下载 **`Sol-Next-v0.3.8-build.1101-arm64.apk`**（[高速下载](https://dl.solnext.app/fast/) · [官网直连](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/Sol-Next-v0.3.8-build.1101-arm64.apk)）。
   - **怎么安装**：下载完成后直接点击 APK 按系统提示安装；如提示纯净模式拦截，前往「**设置 → 系统和更新 → 纯净模式**」关闭增强防护或选择“继续安装”。
 - **情况 B：你的手机是 纯血鸿蒙 / 鸿蒙 NEXT（HarmonyOS NEXT 5.0+）**
   - **方式 1（原生 `.hap` 源码一键编译安装，推荐开发者）**：下载本仓库 [`harmonyos/`](harmonyos/) 目录（纯原生 ArkTS Stage Model API 12+ 工程）→ 用华为官方 **DevEco Studio 5.0+** 打开 `harmonyos/` → 用数据线连接鸿蒙手机，点击顶部 **Automatic Signing（自动签名）** → 点击 **Run** 或 **Build → Build Hap(s)** 即可直接安装到真机（纯血鸿蒙要求华为开发者签名证书才能安装 `.hap`，仓库开放完整源码方便本地一键构建）。
-  - **方式 2（普通用户免电脑安装）**：先在华为应用市场下载官方 **「卓易通」** → 下载 **`Sol-Next-v0.3.8-build.1094-arm64.apk`** → 在系统文件管理中选择用「卓易通」打开安装即可。原生鸿蒙版 App 内也内置了 APK/HAP 安装器，支持校验本地安装包并一键唤起系统安装器或「卓易通」。
+  - **方式 2（普通用户免电脑安装）**：先在华为应用市场下载官方 **「卓易通」** → 下载 **`Sol-Next-v0.3.8-build.1101-arm64.apk`** → 在系统文件管理中选择用「卓易通」打开安装即可。原生鸿蒙版 App 内也内置了 APK/HAP 安装器，支持校验本地安装包并一键唤起系统安装器或「卓易通」。
 - **功能边界**：**`iOS 和鸿蒙版本暂不支持虚拟屏任务`**，完整说明见 [`harmonyos/README.md`](harmonyos/README.md)。
 
 <a name="真机上眼见为实"></a>
@@ -243,13 +226,13 @@ Codex CLI 直接在 Android 手机上运行。说出需求，codex go 会判断�
 
 [QQ 群 1121142613](#qq-group) · [**💬 X 用户交流群 / X User Group**](https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l) · [小红书用户群](https://api.solnext.app/go/community)
 
-**Build 1094**　注册或登录后即可使用 codex go。新老账号均可按需开通托管模型服务。国内人民币充值每 ¥1 兑换 US$0.14 站内额度，人工核账后到账，不自动续费。你也可以在 CC Switch 中自行配置模型。[直接覆盖更新](#release)即可保留原有数据。
+**Build 1101**　注册或登录后即可使用 codex go。新老账号均可按需开通托管模型服务。国内人民币充值每 ¥1 兑换 US$0.14 站内额度，人工核账后到账，不自动续费。你也可以在 CC Switch 中自行配置模型。[直接覆盖更新](#release)即可保留原有数据。
 
 **DeepSeek V4.1 Flash**　全天同价。每百万 Token 普通输入（缓存未命中）**¥0.75**，缓存命中输入 **¥0.015**，输出 **¥3**。对照 2026 年 12 月 16 日的 [DeepSeek 官方人民币价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)，同款模型三项单价均为 **0.75× 官方空闲价（省 25%）** 或 **0.375× 官方高峰价（省 62.5%）**。单独计费的工具费用未计入。[按你的用量算一算](https://solnext.app/model-pricing.html?lang=zh)。
 
 codex go 由codex go独立发行，与 OpenAI 无隶属关系。
 
-**[ARM64 高速下载](https://dl.solnext.app/fast/)** · **[官网直下 ARM64](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1094-arm64.apk)** · **[GitHub ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1094/Sol-Next-v0.3.8-build.1094-arm64.apk)** · **[iOS ARM64 `.ipa`](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa)** · **[鸿蒙 NEXT (`harmonyos/`)](harmonyos/README.md)** · **[旧版通用包 1059 手动下载](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk)** · **[v0.3.8 · Build 1094](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1094)** · **[Obtainium · ARM64](https://solnext.app/obtainium/codex-go.json)** · **[交互官网](https://solnext.app/?lang=zh)** · **[创作者主页](https://solnext.app/creator.html)** · **[全球媒体资料包](https://solnext.app/press.html)**
+**[ARM64 高速下载](https://dl.solnext.app/fast/)** · **[官网直下 ARM64](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk)** · **[GitHub ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/Sol-Next-v0.3.8-build.1101-arm64.apk)** · **[iOS ARM64 `.ipa`](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa)** · **[鸿蒙 NEXT (`harmonyos/`)](harmonyos/README.md)** · **[旧版通用包 1059 手动下载](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk)** · **[v0.3.8 · Build 1101](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1101)** · **[Obtainium · ARM64](https://solnext.app/obtainium/codex-go.json)** · **[交互官网](https://solnext.app/?lang=zh)** · **[创作者主页](https://solnext.app/creator.html)** · **[全球媒体资料包](https://solnext.app/press.html)**
 
 <p align="center">
   <a href="docs/media/codex-go-1066-zh.png"><img src="docs/media/codex-go-1066-zh.png" width="28%" alt="1066 · 登录"></a>
@@ -454,12 +437,12 @@ Join the global **codex go** user & developer group chat directly on X for live 
 
 | 平台与版本 | 包大小 / 形态 | 适用设备 | 下载与安装说明 |
 | --- | --- | --- | --- |
-| **Android ARM64 · 1085** *（完整含虚拟屏）* | 560.2 MiB（`.apk`） | 多数 64 位安卓手机 & 鸿蒙 2/3/4 | [高速下载](https://dl.solnext.app/fast/) · [官网直连](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1094-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1094/Sol-Next-v0.3.8-build.1094-arm64.apk) |
-| **iOS ARM64 · 1085** *（暂不支持虚拟屏）* | 331 KiB（`.ipa` + SwiftUI 源码） | iPhone / iPad（iOS 17+） | [官网直连 `.ipa`](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa) · [GitHub `.ipa`](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1094/CodexGo-v0.3.8-build.1085-iOS.ipa) · [安装教程 (`ios/`)](ios/README.md) |
+| **Android ARM64 · 1101** *（完整含虚拟屏）* | `.apk` | 多数 64 位安卓手机 & 鸿蒙 2/3/4 | [高速下载](https://dl.solnext.app/fast/) · [官网直连](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/Sol-Next-v0.3.8-build.1101-arm64.apk) |
+| **iOS ARM64 · 1085** *（暂不支持虚拟屏）* | 331 KiB（`.ipa` + SwiftUI 源码） | iPhone / iPad（iOS 17+） | [官网直连 `.ipa`](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa) · [GitHub `.ipa`](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/CodexGo-v0.3.8-build.1085-iOS.ipa) · [安装教程 (`ios/`)](ios/README.md) |
 | **鸿蒙 NEXT · 1085** *（暂不支持虚拟屏）* | ArkTS Stage Model 源码（API 12+） | 纯血鸿蒙 NEXT 5.0+（鸿蒙 2/3/4 直接装上方 ARM64 `.apk`） | [鸿蒙下载与安装教程 (`harmonyos/`)](harmonyos/README.md) |
 | **Android 通用包 · 旧版 1059** | 779.7 MiB（`.apk`） | ARM64 和 x86_64 基础支持 | [官网手动下载](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) |
 
-**v0.3.8 · ARM64 Build 1094**　Android 端支持自然语言多屏虚拟屏任务、悬浮窗边共享边提问与 AI 接打电话；**iOS 和鸿蒙版本暂不支持虚拟屏任务**，聚焦全协议满血低延迟推理与内置安装包助手，完整安装步骤见上方 [多端下载与安装指南](#platforms)。
+**v0.3.8 · ARM64 Build 1101**　Android 端支持自然语言多屏虚拟屏任务、悬浮窗边共享边提问与 AI 接打电话；**iOS 和鸿蒙版本暂不支持虚拟屏任务**，聚焦全协议满血低延迟推理与内置安装包助手，完整安装步骤见上方 [多端下载与安装指南](#platforms)。
 
 ARM64 高速下载支持多线程、断点续传和 SHA-256 校验，也可以从官网或 GitHub 直接下载。
 
@@ -467,9 +450,9 @@ ARM64 高速下载支持多线程、断点续传和 SHA-256 校验，也可以�
 
 **后续更新**　ARM64 版优先下载补丁，改动较大时下载量可能接近完整包，必要时回退到完整包。手机仍需留出合成和安装的空间。自动下载默认支持 Wi-Fi 和移动数据，可能产生流量费。可在设置中关闭自动下载。Android 12 及以上可选择空闲时尝试安装，系统仍可能要求确认。Android 10 和 11 需手动确认。通用包仅支持手动更新。
 
-GitHub 仓库保留已公开至 Build 1043 的 Android 源码，并同步开放原生 [`ios/`](ios/)（SwiftUI）与 [`harmonyos/`](harmonyos/)（ArkTS）客户端源码。v0.3.8-build.1094 标签未包含 Build 1094 的全部 Android 源码，新界面与组件按各自许可发布。
+Build 1101 标签收录了 Android 应用源码，以及原生 [iOS](ios/) 和 [鸿蒙](harmonyos/) 客户端源码。部分运行时资源单独分发。第三方组件许可见 [NOTICE](NOTICE)。
 
-**平台范围说明**：完整后台虚拟屏任务仅支持 **Android 10–17**；**iOS（iOS 17+）** 与 **鸿蒙（HarmonyOS 2/3/4 & NEXT 5.0+）** 版本已上线，**但 iOS 和鸿蒙版本暂不支持虚拟屏任务**。下载后可对照 [SHA256SUMS.txt](SHA256SUMS.txt) 校验，也可以读 [更新日志](CHANGELOG.md) 或前往 [发布页](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1094)。
+**平台范围说明**：完整后台虚拟屏任务仅支持 **Android 10–17**；**iOS（iOS 17+）** 与 **鸿蒙（HarmonyOS 2/3/4 & NEXT 5.0+）** 版本已上线，**但 iOS 和鸿蒙版本暂不支持虚拟屏任务**。下载后可对照 [SHA256SUMS.txt](SHA256SUMS.txt) 校验，也可以读 [更新日志](CHANGELOG.md) 或前往 [发布页](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1101)。
 
 <details>
 <summary>v0.3.0 版本横幅</summary>

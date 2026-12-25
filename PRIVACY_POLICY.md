@@ -1,10 +1,58 @@
 # codex go privacy notice
 
-[Read the current privacy notice for codex go on Android](https://solnext.app/privacy.html) · [查看当前版本的中文隐私说明](https://solnext.app/privacy.html?lang=zh)
+[Read the full privacy notice for codex go on Android](https://solnext.app/privacy.html?lang=en) · [查看当前版本的完整中文隐私说明](https://solnext.app/privacy.html?lang=zh)
 
-Build 1066 requires sign-in. Choose which device permissions to grant and which model service to use. See the current notice above for details on account data, model requests and manual top-ups.
+## Android v0.3.8 · Build 1101 · December 24, 2026
 
-1066 版需要先登录。你可以按需授予设备权限，并选择自己的模型或应用内模型服务。账号、模型请求及人工核账的数据处理方式见上方当前版本说明。
+The public Android app requires a codex go account even if you use your own model. This login is separate from your ChatGPT or other model provider account. You can choose a model in CC Switch or opt in to the hosted chat service. Device permissions and voice settings are separate choices.
+
+### Speech and chat
+
+**Starting voice chat.** Tap “Talk with Codex” in a regular chat to start listening. If Android asks for microphone access, allowing it starts the session. With the default settings and no separate voice model, the app uses DeepSeek speech when available, even with your own text model.
+
+**Audio and reply text.** The codex go voice service verifies your app session. It forwards microphone clips to DeepSeek for transcription and the text to be read aloud for speech synthesis. To enforce limits, the service records requests per minute and daily totals for audio duration and text units under a pseudonymous account identifier.
+
+**The current chat.** The app automatically sends recognized messages to the current chat. Your chosen model receives the transcript and generates the reply under its usual terms. A remote model may also receive a screenshot when you ask about a shared screen.
+
+**Other voice services.** If you choose a separate voice model, its provider may receive audio for transcription or text for readout. Speech processing depends on your settings, device support and service availability. Even when the phone handles speech processing, a remote chat model can receive the transcript.
+
+**Floating window.** With an empty message box, voice can send questions during screen sharing or instructions during control. Otherwise, dictation fills in the message box for review. A speech service, including DeepSeek via codex go, may receive audio for transcription before you confirm sending the text.
+
+**Your controls.** Tap the voice button again to stop. You can type instead or revoke microphone access in Android Settings.
+
+### Community
+
+**Community sign-in.** The community opens in your browser. Anyone can browse published projects and read global chat. To publish or send messages, sign in with a separate community account. The community stores your username and a salted password hash, and uses a browser cookie for your session.
+
+**Files and posts.** Selecting files for upload sends their contents and relative paths to the community before publication. Saved drafts are stored on the server. Published projects, files, comments and global chat messages are public and can be copied by others. Check for personal information and credentials before uploading.
+
+Deleting your app account does not automatically delete your community account or posts. For requests about community data, [contact us](https://solnext.app/privacy.html?lang=en#contact) and specify your community username. Never send your password.
+
+## 安卓 v0.3.8 · Build 1101 · 2026 年 12 月 24 日
+
+安卓公开版需要登录 codex go 账号，使用自配模型也要登录。应用账号与 ChatGPT 或其他模型服务账号相互独立。你可以通过 CC Switch 自行配置模型，也可以自愿开通托管对话服务。设备权限和语音设置可分别选择。
+
+### 语音与对话
+
+**开始语音对话。** 在普通对话中点「Codex 实时语音」即可开始收音。首次使用时，如果安卓系统提示授权，允许使用麦克风后即开始。默认情况下，只要没有单独指定语音模型，应用就会优先使用可用的 DeepSeek 语音服务。自配文字模型也适用。
+
+**录音与朗读文字。** codex go 语音服务会核验应用登录状态，将麦克风录音片段转发给 DeepSeek 进行转写，并将待朗读的文字转发给 DeepSeek 合成语音。为执行用量限制，语音服务使用由账号生成的化名标识，记录每分钟请求次数、每日录音时长和朗读文本用量。
+
+**当前对话。** 识别出的消息会自动发送到当前对话。你选择的聊天模型会收到转写文字，按原有服务条款生成回复。对共享画面提问时，远程模型还可能收到屏幕截图。
+
+**其他语音服务。** 如果单独选择语音模型，相应服务商可能会收到用于转写的录音或待朗读的文字。实际处理方式取决于设置、设备支持和服务可用性。即使手机在本机完成语音处理，转写文字仍可能发给远程聊天模型。
+
+**悬浮窗语音。** 输入框为空时，语音可在共享屏幕期间发送问题，或在接管期间发送补充指令。其他情况下，听写结果先填入输入框供你核对。即使尚未确认发送文字，听写录音也可能已经发给语音服务进行转写，包括由 codex go 转发给 DeepSeek。
+
+**如何控制。** 再点一次语音按钮即可结束。你可以改用文字输入，或在安卓系统设置中撤销麦克风权限。
+
+### 社区
+
+**社区登录。** 社区在浏览器中打开。任何人都可以浏览已发布的项目、阅读全球聊天室消息。发布作品或发送消息需要单独登录社区账号。社区保存用户名和加盐后的密码哈希，并使用浏览器 Cookie 维持登录。
+
+**文件与发言。** 选取文件上传时，文件内容和相对路径会在发布前发到社区。保存的草稿存放在社区服务器上。已发布的项目、文件、评论和全球聊天室消息对外公开，其他人可以复制。上传前请检查有无个人信息或密钥。
+
+注销应用账号不会自动删除社区账号或已发布的内容。如需处理社区数据，请[联系我们](https://solnext.app/privacy.html?lang=zh#contact)并注明社区用户名，切勿提供密码。
 
 ---
 

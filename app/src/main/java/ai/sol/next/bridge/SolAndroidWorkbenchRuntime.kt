@@ -182,22 +182,43 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
     }
 
     internal suspend fun webSearchDirect(query: String, maxResults: Int = 5): String {
-        val hits = app.deepResearch.quickWebSearch(query, maxResults = maxResults.coerceIn(1, 8))
+        val limit = maxResults.coerceIn(1, 8)
+        val activeSearch = runCatching { app.searchEngine.activeProvider() }.getOrNull()
+        val useConfiguredProvider = app.searchEngine.isCloudSearchAvailable() || (
+            activeSearch != null && activeSearch.kind != "builtin" &&
+                (activeSearch.apiKey.isNotBlank() || (activeSearch.kind == "searxng" && activeSearch.endpointUrl.isNotBlank()))
+            )
+        if (useConfiguredProvider) {
+            val resp = runCatching { app.searchEngine.search(query, maxResults = limit) }.getOrNull()
+            if (resp != null && resp.ok && resp.hits.isNotEmpty()) {
+                return buildString {
+                    appendLine("【${resp.providerName} · ${resp.hits.size} 条结果 (${resp.elapsedMs}ms)】")
+                    resp.hits.forEachIndexed { idx, h ->
+                        appendLine("${idx + 1}. ${h.title}")
+                        if (h.snippet.isNotBlank()) appendLine("   ${h.snippet.take(700)}")
+                        if (h.url.isNotBlank()) appendLine("   ${h.url}")
+                    }
+                }.trim()
+            }
+            return "未检索到「$query」的相关网页结果。"
+        }
+        val hits = app.deepResearch.quickWebSearch(query, maxResults = limit)
         return ai.sol.next.core.frontier.SolDeepResearchEngine.formatQuickSearchContext(hits)
             .ifBlank { "未检索到「$query」的相关网页结果。" }
     }
 
     internal suspend fun webFetchDirect(url: String): String {
         val clean = url.trim()
-        val lower = clean.lowercase(Locale.ROOT)
-        if (!(lower.startsWith("http://") || lower.startsWith("https://")) ||
-            lower.contains("127.0.0.1") || lower.contains("localhost") ||
-            lower.contains("169.254.") || lower.contains("10.") || lower.contains("192.168.")
+        val parsed = runCatching { java.net.URI(clean) }.getOrNull()
+        val scheme = parsed?.scheme?.lowercase(Locale.ROOT).orEmpty()
+        val host = parsed?.host?.lowercase(Locale.ROOT).orEmpty()
+        if ((scheme != "http" && scheme != "https") ||
+            !ai.sol.next.core.frontier.SolDeepResearchEngine.isAllowedPublicHostName(host)
         ) {
             return "安全拦截：仅允许抓取公开的 http/https 网页链接。"
         }
         val text = app.deepResearch.fetchPageExcerpt(clean)
-        return if (text.isNotBlank()) "【$clean】\n${text.take(5_000)}" else "读取网页失败或该地址不支持直接抓取：$clean"
+        return if (text.isNotBlank()) "【$clean】\n${text.take(8_000)}" else "读取网页失败或该地址不支持直接抓取：$clean"
     }
 
     internal suspend fun generateMediaDirect(

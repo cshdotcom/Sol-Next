@@ -38,10 +38,55 @@ export function mobileHomeChildren(jsx, logo, heading, title, locale) {
   return [logo, guide];
 }
 
+export function mobileChatHomeHeadline(jsx, headline, hidden, leading, cls, jsxs) {
+  const copy = "自然语言对话，Codex 自主判断调用 CLI 或虚拟屏执行任务";
+  const text = Array.isArray(headline) && headline.every(x => typeof x === "string") ? headline.join("") : headline;
+  if (text === copy || text === "我们要做什么？") {
+    const split = copy.indexOf("，") + 1;
+    const props = hidden
+      ? {"aria-hidden": true, inert: true, "data-solnext-home-guide": "", className: "invisible"}
+      : {"data-solnext-home-guide": ""};
+    const guide = jsx("h1", {
+      ...props,
+      children: [
+        jsx("span", {children: copy.slice(0, split)}, "intro"),
+        jsx("span", {children: copy.slice(split)}, "detail"),
+      ],
+    }, hidden ? "home-guide-spacer" : "home-guide");
+    if (hidden) return guide;
+    return jsx("div", {
+      className: "text-default browser:min-h-10.5",
+      children: jsxs("div", {
+        className: cls("relative inline-block max-w-full", leading != null && "browser:inline-flex browser:min-h-10.5 browser:items-baseline"),
+        children: [leading, guide],
+      }),
+    });
+  }
+  if (hidden) {
+    return jsx("h1", {
+      "aria-hidden": true,
+      inert: true,
+      className: "heading-xl invisible font-normal whitespace-pre-wrap browser:min-h-10.5",
+      children: headline,
+    });
+  }
+  return jsx("div", {
+    className: "heading-xl font-normal whitespace-pre-wrap text-default browser:min-h-10.5",
+    children: jsxs("div", {
+      className: cls("relative inline-block max-w-full", leading != null && "browser:inline-flex browser:min-h-10.5 browser:items-baseline"),
+      children: [leading, jsx("h1", {className: "inline", children: headline})],
+    }),
+  });
+}
+
 const desktopHero = "variants:tY,children:[d,p]},P)";
 // Pass u (the rendered title), not t (which can refer to a different project
 // while switching). Replace only an older injected function on APK rebuilds.
 const phoneHero = `variants:tY,children:(${mobileHomeChildren.toString()})(l.jsx,d,p,u,k.locale)},P)`;
+const desktopChatSpacer = 'n=(0,o.jsx)("h1",{"aria-hidden":!0,inert:!0,className:"heading-xl invisible font-normal whitespace-pre-wrap browser:min-h-10.5",children:m})';
+const phoneChatSpacer = `n=(${mobileChatHomeHeadline.toString()})(o.jsx,m,!0)`;
+const desktopChatVisible = 'children:(0,o.jsx)("div",{className:"heading-xl font-normal whitespace-pre-wrap text-default browser:min-h-10.5",children:(0,o.jsxs)("div",{className:a.A("relative inline-block max-w-full",null!=h&&"browser:inline-flex browser:min-h-10.5 browser:items-baseline"),children:[h,(0,o.jsx)("h1",{className:"inline",children:m})]})})';
+const phoneChatVisible = `children:(${mobileChatHomeHeadline.toString()})(o.jsx,m,!1,h,a.A,o.jsxs)`;
 export function upgradeHomeHero(source) {
   if (source.includes(desktopHero) || source.includes(phoneHero)) return source;
   const start = source.indexOf("variants:tY,children:(function mobileHomeChildren(");
@@ -64,6 +109,8 @@ const chatMobile = chatOriginal.replace(",h=null==n",
 const fadeOriginal = 'adaptiveStreaming:p,readerActivation:n,readerStreamId:null==n?void 0:r,reducedMotionStreamId:d&&t.textStyle?.kind==="assistant-message"?r:void 0,receivedCodeCloser:"`"===t.children[e.length]&&/[ \\t\\r\\n]/.test(t.children.charAt(e.length+1)),animate:!d&&t.animate,fadeSegmentDelayMs';
 const fadeMobile = fadeOriginal.replace("!d&&t.animate",
   '!p&&t.isStreaming&&t.textStyle?.kind==="assistant-message"?!1:!d&&t.animate');
+const pasteHtmlOriginal = 'transformPastedHTML(e){if(tS.transformPastedHTML(e),e.length>1e5)return" ";';
+const pasteHtmlMobile = 'transformPastedHTML(e){if(tS.transformPastedHTML(e),e.length>1e5){try{return new DOMParser().parseFromString(e,"text/html").body?.innerText||" "}catch{return e.replace(/<[^>]*>/g," ")}}';
 
 // Retained helper for settled-text prefix compaction tests.
 export const compactTextSource = String.raw`function compactSettledText(entry, timeline) {
@@ -94,11 +141,18 @@ export function patchReplyAnimation(source) {
   // must never be interpreted as the pinned conversation renderer.
   if (source.includes(fadeMobile) && !source.includes(chatMobile))
     throw Error("Unexpected chat renderer " + chatAsset);
-  const original = source.replace(chatMobile, chatOriginal).replace(fadeMobile, fadeOriginal);
+  const original = source
+    .replace(chatMobile, chatOriginal)
+    .replace(fadeMobile, fadeOriginal)
+    .replace(pasteHtmlMobile, pasteHtmlOriginal);
   if (original.split(chatOriginal).length !== 2 || original.split(fadeOriginal).length !== 2 ||
+      original.split(pasteHtmlOriginal).length !== 2 ||
       createHash("sha256").update(original).digest("hex") !== chatDigest)
     throw Error("Unexpected chat renderer " + chatAsset);
-  return original.replace(chatOriginal, chatMobile).replace(fadeOriginal, fadeMobile);
+  return original
+    .replace(chatOriginal, chatMobile)
+    .replace(fadeOriginal, fadeMobile)
+    .replace(pasteHtmlOriginal, pasteHtmlMobile);
 }
 
 // Skip the one mount-only batch in AppPrefetchImpl. Keep the same hook
@@ -143,21 +197,21 @@ const patches = new Map([
   ["628488.d0167acc00.js", [
     homePrompt,
     [desktopHero, phoneHero],
+    [desktopChatSpacer, phoneChatSpacer],
+    [desktopChatVisible, phoneChatVisible],
     ['id:"home.hero.whatShouldWeBuildInSelectedProject",defaultMessage:"What should we build in <projectSelect>{projectName}?</projectSelect>"',
      'id:/*mobile-project*/"home.hero.whatShouldWeWorkOnInProject",defaultMessage:"What should we work on in <projectSelect>{projectName}?</projectSelect>"'],
   ]],
-  // Remove the Dot notification row from the actual settings tree and search
-  // index in every locale. Leave other notification controls and hooks intact.
+  // Restore official Dot/Pet notification settings so official AI Companion works end-to-end
+  // even when rebuilding from an earlier APK whose web.pack had them stripped.
   ["84995.f01c63576b.js", [
-    ["ed.formatMessage(q.c.dot.title)", '/*mobile-dot-title*/""'],
-    ["(0,i.jsx)(A.G,{entry:q.c.dot,control:(0,i.jsx)(h.l,{checked:eP,disabled:eh,onChange:en,ariaLabel:ei})})", "/*mobile-dot-row*/null"],
-    ["children:[W,$,J,et,es,ea]", "children:[W,$,J,et,ea]"],
-    [',dot:{section:"notifications",id:"notifications-dot-notifications",title:c.dot,description:c.dotDescription}',
-     '/*mobile-notification-dot*/'],
+    ['/*mobile-dot-title*/""', "ed.formatMessage(q.c.dot.title)"],
+    ["/*mobile-dot-row*/null", "(0,i.jsx)(A.G,{entry:q.c.dot,control:(0,i.jsx)(h.l,{checked:eP,disabled:eh,onChange:en,ariaLabel:ei})})"],
+    ["children:[W,$,J,et,ea]", "children:[W,$,J,et,es,ea]"],
+    ['/*mobile-notification-dot*/', ',dot:{section:"notifications",id:"notifications-dot-notifications",title:c.dot,description:c.dotDescription}'],
   ]],
   ["210604.3d30f3a878.js", [
-    [',dot:{section:"notifications",id:"notifications-dot-notifications",title:l.dot,description:l.dotDescription}',
-     '/*mobile-notification-index*/'],
+    ['/*mobile-notification-index*/', ',dot:{section:"notifications",id:"notifications-dot-notifications",title:l.dot,description:l.dotDescription}'],
   ]],
   ["133961.20573d6ada.js", [
     ['id:"settings-search",className:"min-w-0 flex-1",inputRef:y,autoFocus:b',

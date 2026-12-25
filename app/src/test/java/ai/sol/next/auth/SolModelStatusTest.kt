@@ -43,6 +43,21 @@ class SolModelStatusTest {
         }
     }
 
+    @Test fun handoffWaitsForValidationWithoutWastingRecoveryOnStaleWifi() {
+        val networks = ModelNetworkRecovery("wifi", true)
+        assertFalse(networks.changed("wifi", true))
+        networks.available("cellular")
+        assertFalse(networks.changed("cellular", false))
+        networks.lost("wifi")
+        assertFalse(networks.changed("wifi", true))
+        assertTrue(networks.changed("cellular", true))
+        assertFalse(networks.changed("cellular", true))
+        assertFalse(networks.changed("cellular", false))
+        assertTrue(networks.changed("cellular", true))
+        networks.lost("cellular")
+        assertFalse(networks.changed("cellular", true))
+    }
+
     @Test fun firstVisibleCheckAndRecoveriesAreBoundedPerFailure() {
         val recovery = ModelStatusRecovery()
         assertTrue(recovery.onResume())

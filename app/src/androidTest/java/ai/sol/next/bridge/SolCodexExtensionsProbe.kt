@@ -14,7 +14,7 @@ object SolCodexExtensionsProbe {
         val skill="sol-probe-$suffix"
         val mcp="sol_probe_$suffix"
         val version=client.command(SolCodexExtensions.Op.VERSION)
-        check(version.exitCode==0 && "0.180.0" in version.output)
+        check(version.exitCode==0 && "0.181.0-alpha.15" in version.output)
         result.putString("codexVersion",version.output.lineSequence().firstOrNull {"codex-cli" in it}.orEmpty())
         val markdown="---\nname: $skill\ndescription: Synthetic local skill used only by the Sol acceptance probe.\n---\nReturn SYNTHETIC_SKILL_OK.\n"
         try {

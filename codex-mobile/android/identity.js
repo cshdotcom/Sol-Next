@@ -22,6 +22,7 @@
     ["连接", "连接虚拟屏后继续"],
     ["启动中", "正在启动虚拟屏…"],
   ]);
+  const hintsEn=new Map([["运行","Ask Codex to use the virtual screen"],["补充","Add task instructions"],["输入","Enter text for the virtual screen"],["连接","Connect the virtual screen to continue"],["启动中","Starting virtual screen…"]]);
   const originals = new WeakMap();
   const editors = new Set();
 
@@ -30,8 +31,9 @@
     const live = editor.getAttribute("aria-label");
     if (live !== editor.dataset.codexHint) originals.set(editor, live);
     const original = originals.get(editor);
+    const labels=/^zh/i.test(root.lang||"zh")?hints:hintsEn;
     const hint = root.hasAttribute("data-codex-task")
-      ? hints.get(root.dataset.codexAction) || hints.get("运行")
+      ? labels.get(root.dataset.codexAction) || labels.get("运行")
       : original && brand(original);
     // Keep the original ProseMirror decoration and all text in the draft.
     if (hint && hint !== original) {
@@ -314,7 +316,9 @@
     attributeFilter: ["aria-label", "aria-labelledby", "placeholder"],
   });
   new MutationObserver(() => {
+    const all=activeRail?.querySelector("[data-settings-all]");
+    if(all)all.setAttribute("aria-label", root.lang.startsWith("zh") ? "全部设置" : "All settings");
     for (const editor of editors) queue(editor);
-  }).observe(root, { attributes: true, attributeFilter: ["data-codex-task", "data-codex-action"] });
+  }).observe(root, { attributes: true, attributeFilter: ["data-codex-task", "data-codex-action","lang"] });
   inserted(root);
 })();

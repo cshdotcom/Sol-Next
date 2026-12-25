@@ -38,6 +38,7 @@ const outer = entries(apk);
 if (mode !== "web-only") {
   input.set(cli, "rt/arm64-v8a/libsol_agent_rt.so");
   for (const model of ["det", "rec"]) input.set("assets/ppocr6/"+model+".onnx", "ocr/"+model+".onnx");
+  input.set("assets/ppocr6/ppocr_keys_v1.txt", "ocr/ppocr_keys_v1.txt");
   const stdlib = "assets/termux/python312_stdlib.tar";
   input.set(stdlib, "termux/"+stdlib);
   for (const name of outer) {

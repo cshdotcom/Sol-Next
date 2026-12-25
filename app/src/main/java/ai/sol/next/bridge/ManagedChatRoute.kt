@@ -29,8 +29,12 @@ internal object ManagedChatRoute {
             "账号或价格已变化，请重新确认模型服务"
         }
     }
-    fun payload(request: JsonObject, effort: String): JsonObject {
-        val chat = SolEmbeddedAgentRuntime.translateResponsesRequestToChat(request, Service.CLI_MODEL, effort, managed = true)
-        return JsonObject(chat + mapOf("model" to JsonPrimitive(Service.MODEL), "stream" to JsonPrimitive(true)))
-    }
+    // Count bytes with the actual model alias and streaming flag used by the account service.
+    fun bindService(chat: JsonObject) =
+        JsonObject(chat + mapOf("model" to JsonPrimitive(Service.MODEL), "stream" to JsonPrimitive(true)))
+
+    fun payload(request: JsonObject, effort: String): JsonObject =
+        SolEmbeddedAgentRuntime.translateResponsesRequestToChat(
+            ManagedContextBudget.prioritizeScreens(request), Service.CLI_MODEL, effort, managed = true,
+        )
 }

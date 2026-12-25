@@ -49,6 +49,11 @@ test("legacy pack upgrades losslessly, preserves URL aliases and reuses a compac
       expect((codec===2?brotliDecompressSync(buf):codec===1?gunzipSync(buf):buf).equals(raw)).toBe(true);
     }
     const script=join(dir,"src/server/mobile-transport.ts");
+    const view=join(dir,"scratch/asar/webview");
+    mkdirSync(view,{recursive:true});
+    writeFileSync(join(view,"index.html"),'<script src="/phone.js"></script><link href="/phone.css"><script src="/app.js"></script>');
+    writeFileSync(join(view,"phone.js"),"updated voice");
+    writeFileSync(join(view,"phone.css"),"body {}");
     mkdirSync(join(dir,"src/server"),{recursive:true});
     copyFileSync(join(import.meta.dir,"../codex-web/src/server/mobile-transport.ts"),script);
     process.env.CODEX_WEB_WORKSPACE=join(dir,"workspace");
@@ -66,6 +71,12 @@ test("legacy pack upgrades losslessly, preserves URL aliases and reuses a compac
           }).on("error",reject);
       });
     }
+    const shell=(await request("/thread/qa")).body.toString();
+    const versioned=shell.match(/src="(\/phone\.js\?v=[0-9a-f]{20})"/)?.[1];
+    expect(versioned).toBeDefined();
+    expect((await request(versioned!)).body.toString()).toBe("updated voice");
+    expect(shell).toMatch(/href="\/phone\.css\?v=[0-9a-f]{20}"/);
+    expect(shell).toContain('src="/app.js"');
     for(const accept of [undefined,"identity","*","x-br","br;q=0, gzip","BR; q=0.000"]){
       const result=await request("/app.js",accept);
       expect(result.code).toBe(200);

@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import Security
 import CodexGoCore
 
@@ -14,7 +15,7 @@ public final class AppStore: ObservableObject {
     @Published public var networkStatus: CodexNetworkTurbo.TransportStatus = .detecting
     @Published public var errorBanner: String? = nil
 
-    public let network = CodexNetworkTurbo()
+    public let network: CodexNetworkTurbo
     public lazy var client = UnifiedModelClient(network: network)
     public let workspace: WorkspaceTools
 
@@ -22,10 +23,18 @@ public final class AppStore: ObservableObject {
     private let activeIDDefaultsKey = "codexgo.ios.activeProfileID.v1"
     private var activeTask: Task<Void, Never>? = nil
 
-    public init() {
+    private var activeRequest: UUID?
+    private var activeTurn: UUID?
+
+    init(network: CodexNetworkTurbo, workspaceRoot: URL) {
+        self.network = network
+        self.workspace = WorkspaceTools(rootURL: workspaceRoot, network: network)
+    }
+
+    public convenience init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        self.workspace = WorkspaceTools(rootURL: docs.appendingPathComponent("CodexGoWorkspace"), network: CodexNetworkTurbo())
+        self.init(network: CodexNetworkTurbo(), workspaceRoot: docs.appendingPathComponent("CodexGoWorkspace"))
         loadProfiles()
         startNetworkTurbo()
     }
@@ -81,18 +90,19 @@ public final class AppStore: ObservableObject {
         streamingText = ""
         streamingReasoning = ""
 
+        let request = UUID()
+        activeRequest = request
         activeTask = Task { [weak self] in
             guard let self else { return }
-            await self.runAgentLoop(profile: profile)
+            await self.runAgentLoop(profile: profile, request: request)
         }
     }
 
     public func stopStreaming() {
+        activeRequest = nil
+        activeTurn = nil
         activeTask?.cancel()
         activeTask = nil
-        if !streamingText.isEmpty {
-            messages.append(ChatMessage(role: .assistant, content: streamingText, reasoning: streamingReasoning.isEmpty ? nil : streamingReasoning))
-        }
         streamingText = ""
         streamingReasoning = ""
         isStreaming = false
@@ -106,11 +116,17 @@ public final class AppStore: ObservableObject {
         errorBanner = nil
     }
 
-    private func runAgentLoop(profile: ProviderProfile) async {
+    private func runAgentLoop(profile: ProviderProfile, request: UUID) async {
+        guard activeRequest == request, !Task.isCancelled else { return }
         defer {
-            isStreaming = false
-            streamingText = ""
-            streamingReasoning = ""
+            if activeRequest == request {
+                activeTask = nil
+                activeRequest = nil
+                activeTurn = nil
+                isStreaming = false
+                streamingText = ""
+                streamingReasoning = ""
+            }
         }
 
         let systemMsg = ChatMessage(
@@ -131,6 +147,8 @@ public final class AppStore: ObservableObject {
             streamingText = ""
             streamingReasoning = ""
             let turnMessages = [systemMsg] + messages
+            let turn = UUID()
+            activeTurn = turn
 
             do {
                 let result = try await client.streamTurn(
@@ -139,29 +157,45 @@ public final class AppStore: ObservableObject {
                     tools: WorkspaceTools.definitions,
                     promptCacheKey: threadCacheKey,
                     onToken: { [weak self] delta in
-                        Task { @MainActor in self?.streamingText += delta }
+                        Task { @MainActor in
+                            guard let self, self.activeTurn == turn else { return }
+                            self.streamingText += delta
+                        }
                     },
                     onReasoning: { [weak self] delta in
-                        Task { @MainActor in self?.streamingReasoning += delta }
+                        Task { @MainActor in
+                            guard let self, self.activeTurn == turn else { return }
+                            self.streamingReasoning += delta
+                        }
                     }
                 )
 
+                guard activeRequest == request, !Task.isCancelled else { return }
+                activeTurn = nil
                 lastMetricsText = "\(result.resolvedProtocol.displayName) · 首字 \(result.ttftMs)ms · 总计 \(result.totalMs)ms" +
                     (result.usage.cachedTokens > 0 ? " · 缓存命中 \(result.usage.cachedTokens)" : "")
 
-                messages.append(ChatMessage(
+                let assistant = ChatMessage(
                     role: .assistant,
                     content: result.text,
                     reasoning: result.reasoning.isEmpty ? nil : result.reasoning,
                     toolCalls: result.toolCalls
-                ))
+                )
 
-                guard !result.toolCalls.isEmpty else { break }
+                guard !result.toolCalls.isEmpty else {
+                    messages.append(assistant)
+                    return
+                }
+                guard step < maxSteps else {
+                    errorBanner = "已达到本轮工具调用上限，请确认进度后继续。"
+                    return
+                }
 
                 // Execute parallel tool calls concurrently
                 let toolResults: [(ToolCallRecord, String)] = await withTaskGroup(of: (Int, ToolCallRecord, String).self) { group in
                     for (idx, tc) in result.toolCalls.enumerated() {
                         group.addTask { [workspace] in
+                            guard !Task.isCancelled else { return (idx, tc, "") }
                             let output = await workspace.execute(toolName: tc.name, argumentsJSON: tc.argumentsJSON)
                             return (idx, tc, output)
                         }
@@ -171,12 +205,16 @@ public final class AppStore: ObservableObject {
                     return collected.sorted(by: { $0.0 < $1.0 }).map { ($0.1, $0.2) }
                 }
 
+                guard activeRequest == request, !Task.isCancelled else { return }
+                // Publish a complete tool exchange atomically, so cancelling cannot orphan a call.
+                messages.append(assistant)
                 for (tc, output) in toolResults {
                     messages.append(ChatMessage(role: .tool, content: output, toolCallID: tc.id, toolName: tc.name))
                 }
             } catch is CancellationError {
                 break
             } catch {
+                guard activeRequest == request, !Task.isCancelled else { return }
                 errorBanner = error.localizedDescription
                 break
             }

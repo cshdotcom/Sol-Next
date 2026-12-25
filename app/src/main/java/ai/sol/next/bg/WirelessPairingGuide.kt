@@ -60,10 +60,42 @@ internal object WirelessPairingGuide {
             "已配對，正在連線至虛擬螢幕助手…",
             "Paired. Connecting to the virtual screen helper…",
         ),
+        LOCAL_ONLINE(
+            "Wi-Fi 已断开，本机助手继续保持在线，虚拟屏不受影响。",
+            "Wi-Fi 已中斷，本機助手繼續保持在線，虛擬螢幕不受影響。",
+            "Wi-Fi is off, and the local helper stays online. Virtual screens remain active.",
+        ),
+        OFF_WIFI_NOTE(
+            "注意：无线调试配对后关闭 Wi-Fi 也可使用，无线调试一直保持连接状态。",
+            "注意：無線偵錯配對後關閉 Wi-Fi 也可使用，無線偵錯一直保持連線狀態。",
+            "Note: After pairing Wireless debugging, it stays connected even if you turn off Wi-Fi.",
+        ),
+        OPEN_WIFI("连接 Wi-Fi", "連上 Wi-Fi", "Wi-Fi settings"),
+        OPEN_WIRELESS("开启无线调试", "開啟無線偵錯", "Wireless settings"),
+        PAIR_NEEDS_WIFI(
+            "请先连接可信 Wi-Fi，再开启「无线调试」并获取新的配对码。",
+            "請先連上可信任的 Wi-Fi，再開啟「無線偵錯」並取得新的配對碼。",
+            "Connect to trusted Wi-Fi, then turn on Wireless debugging and get a new pairing code.",
+        ),
+        PAIR_NEEDS_WIRELESS(
+            "请先开启「无线调试」，再选择「使用配对码配对设备」获取新码。",
+            "請先開啟「無線偵錯」，再選擇「使用配對碼配對裝置」取得新碼。",
+            "Turn on Wireless debugging, then choose Pair device with pairing code to get a new code.",
+        ),
+        WAIT_WIFI(
+            "已保留配对。连接可信 Wi-Fi 并打开无线调试后，会自动尝试恢复本机助手。",
+            "已保留配對。連上可信任的 Wi-Fi 並開啟無線偵錯後，會自動嘗試恢復本機助手。",
+            "Pairing saved. Reconnect to trusted Wi-Fi and enable Wireless debugging to resume the helper automatically.",
+        ),
+        WAIT_WIRELESS(
+            "已保留配对。请打开系统「无线调试」，应用会自动尝试恢复连接。",
+            "已保留配對。請開啟系統「無線偵錯」，應用程式會自動嘗試恢復連線。",
+            "Pairing saved. Turn on Wireless debugging in Settings to reconnect automatically.",
+        ),
         PAIRED_OFFLINE(
-            "已配对，虚拟屏助手暂未就绪。请确认 Wi-Fi 和无线调试已开启，再点「恢复连接」。",
-            "已配對，虛擬螢幕助手尚未就緒。請確認已開啟 Wi-Fi 和無線偵錯，再點「恢復連線」。",
-            "Paired. The virtual screen helper is offline. Check Wi-Fi and Wireless debugging, then tap Reconnect.",
+            "配对已保留。无线调试服务就绪后会自动重连。若一直未连接，请在系统设置中确认当前 Wi-Fi 已获准调试，再点「恢复连接」。",
+            "已保留配對。無線偵錯服務就緒後會自動重連。若仍未連線，請在系統設定中確認目前的 Wi-Fi 已獲准偵錯，再點「恢復連線」。",
+            "Pairing saved. Reconnection is automatic when Wireless debugging is ready. If the helper stays offline, check that this Wi-Fi network is approved in Settings, then tap Reconnect.",
         ),
         REVOKED(
             "无线调试授权已失效。请返回 codex go，点「配对」重新授权。",
@@ -128,9 +160,9 @@ internal object WirelessPairingGuide {
             "Tap Pair device with pairing code and keep the dialog open! Tap Enter code below to send the 6 digits without leaving.",
         ),
         FOUND(
-            "✓ 已找到本机配对端口！保持弹窗别关，点下方「输入配对码」填 6 位数字发送，配好立刻自动配齐全部权限。",
-            "✓ 已找到本機配對連接埠！保持視窗勿關，點下方「輸入配對碼」填 6 位數字傳送，配好立刻自動配齊全部權限。",
-            "Pairing port found! Keep the dialog open, tap Enter code below, and send the 6 digits — all permissions auto-configure next.",
+            "已找到本机配对端口。保持弹窗打开，点下方「输入配对码」发送 6 位数字。",
+            "已找到本機配對連接埠。保持視窗開啟，點下方「輸入配對碼」傳送 6 位數字。",
+            "Pairing port found. Keep the dialog open, tap Enter code below and send the six digits.",
         ),
         RETRY(
             "配对未完成：请确认 6 位配对码弹窗未关闭且数字无误，若已关闭请重新点「使用配对码配对设备」。",
@@ -138,14 +170,14 @@ internal object WirelessPairingGuide {
             "Pairing incomplete. Make sure the 6-digit code dialog stayed open; reopen Pair device with pairing code to try again.",
         ),
         WORKING(
-            "正在配对并启动后台引擎，请稍候 2 秒…",
-            "正在配對並啟動背景引擎，請稍候 2 秒…",
-            "Pairing and launching background engine, please wait 2 seconds…",
+            "正在配对并启动本机助手…",
+            "正在配對並啟動本機助手…",
+            "Pairing and starting the local helper…",
         ),
         DONE(
-            "✓ 无线调试已连接，正在自动配齐全部权限！点此返回 codex go。",
-            "✓ 無線偵錯已連線，正在自動配齊全部權限！點此返回 codex go。",
-            "Wireless debugging connected! All permissions are auto-configuring — tap to return to codex go.",
+            "本机虚拟屏助手已连接。点此返回 codex go。",
+            "本機虛擬螢幕助手已連線。點此返回 codex go。",
+            "Virtual screen helper connected. Tap to return to codex go.",
         ),
         EXPIRED(
             "本次等待已结束。关闭旧弹窗，返回 codex go 重新配对并使用新码。",

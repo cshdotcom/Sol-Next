@@ -126,8 +126,19 @@ async function manifests(path) {
     return result;
   }
   const value=await readJson(path);
-  if(record(value) && Array.isArray(value.plugins))return value.plugins.map((manifest,index)=>({manifest,file:`${path}#plugins[${index}]`}));
-  return [{manifest:value,file:path}];
+  if(record(value) && Array.isArray(value.plugins))return value.plugins.map((manifest,index)=>({manifest,file:`${path}#plugins[${index}]`,source:path}));
+  return [{manifest:value,file:path,source:path}];
+}
+// A directory argument expands to real source files. Reject collisions before
+// writing either artifact, including aliases on case-insensitive filesystems.
+async function checkDestination(file,entries) {
+  let target;
+  try { target=await stat(file,{bigint:true}); }
+  catch(error) { if(error.code==='ENOENT')return;throw error; }
+  for(const path of new Set(entries.map(e=>e.source))) {
+    const source=await stat(path,{bigint:true});
+    if(source.dev===target.dev && source.ino===target.ino)throw new Error('Choose an output separate from source manifests');
+  }
 }
 async function writeAtomic(file,value) {
   await mkdir(dirname(file),{recursive:true});
@@ -175,14 +186,16 @@ export async function main(argv) {
   if(command==='build') {
     if(entries.length!==1)throw new Error('build accepts one manifest');
     const output=join(resolve(options.out),'sol-plugin.json');
-    if(output===resolve(paths[0]))throw new Error('Choose a separate output directory');
+    const checksum=join(dirname(output),'SHA256SUMS.txt');
+    await checkDestination(output,entries);
+    await checkDestination(checksum,entries);
     const artifact=await writeAtomic(output,{...entries[0].manifest,verified:false,downloads:0,stars:0});
-    await writeFile(join(dirname(output),'SHA256SUMS.txt'),`${artifact.sha256}  sol-plugin.json\n`);
+    await writeFile(checksum,`${artifact.sha256}  sol-plugin.json\n`);
     console.log(JSON.stringify(artifact));return;
   }
   const ids=new Set();for(const {manifest:m} of entries){if(ids.has(m.id))throw new Error(`Duplicate plugin ID: ${m.id}`);ids.add(m.id);}
   if(entries.length>100)throw new Error('Registry has more than 100 entries; split it into separate catalogs');
-  const output=resolve(options.out);if(paths.some(p=>resolve(p)===output))throw new Error('Choose an output separate from source registries');
+  const output=resolve(options.out);await checkDestination(output,entries);
   const plugins=entries.map(e=>e.manifest).sort((a,b)=>a.id.localeCompare(b.id));
   console.log(JSON.stringify(await writeAtomic(output,{schemaVersion:1,plugins})));
 }

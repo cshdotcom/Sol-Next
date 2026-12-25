@@ -5,7 +5,7 @@ set -eu
 
 PACKAGE_ID="ai.sol.next"
 MAIN_ACTIVITY="ai.sol.next/ai.sol.next.canvas.SolCanvasActivity"
-ARM64_SHA="8b8d8cc119dcec5f0bc904d4bcc177a0091e8bd79317753437ac03c1a85225cf"
+ARM64_SHA="c3722044a9b13486083ddf813d9bb8be24310748f2598fa7cf04b8ea4c6f8543"
 UNIV_SHA="7509a4567662a25f058bf5f80a72295fbb98cb792aa29a550bf79e202ffbd773"
 
 SERIAL=""

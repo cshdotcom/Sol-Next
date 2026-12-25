@@ -20,7 +20,7 @@ for(const name of ["PREFIX","SOL_TERMUX_PREFIX","SOL_NATIVE_LIB_DIR","GIT_EXEC_P
   if(process.env[name]) env[name]=process.env[name];
 }
 const cli = process.env.CODEX_CLI_PATH || "codex";
-const expectedVersion = process.env.CODEX_EXPECTED_VERSION || "codex-cli 0.180.0";
+const expectedVersion = process.env.CODEX_EXPECTED_VERSION || "codex-cli 0.181.0-alpha.15";
 const excluded = ["SOL_RT_PROXY_TOKEN", "SOL_WEB_*", "CODEX_WEB_*"];
 const git = args => execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore","pipe","pipe"] });
 let child;

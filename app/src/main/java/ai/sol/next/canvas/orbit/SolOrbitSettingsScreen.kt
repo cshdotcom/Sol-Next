@@ -955,12 +955,12 @@ fun SolOrbitSettingsScreen(
                 }
                 val cloudAsrSummary = when {
                     rtVoiceCfg.hasCloudAsrConfigured -> "${solTr("云端", "Cloud")} ${solTr(rtVoiceCfg.asrProvider.labelZh, rtVoiceCfg.asrProvider.labelZh)}"
-                    rtVoiceCfg.useBuiltInFreeCloudVoice -> solTr("内置免费云端识别", "Free Cloud ASR")
+                    rtVoiceCfg.useBuiltInFreeCloudVoice -> solTr("内置云端识别", "Built-in Cloud ASR")
                     else -> solTr("系统识别自动兜底", "System ASR fallback")
                 }
                 val ttsSummary = when {
                     rtVoiceCfg.cloudTtsEnabled -> solTr("云端 BYOK TTS", "Cloud BYOK TTS")
-                    rtVoiceCfg.useBuiltInFreeCloudVoice -> solTr("免费云端自然音色", "Free Cloud Natural TTS")
+                    rtVoiceCfg.useBuiltInFreeCloudVoice -> solTr("内置自然音色", "Built-in Natural TTS")
                     else -> solTr("手机内置自然 TTS", "Built-in Natural TTS")
                 }
                 SettingsRowAnchorHighlight("row_realtime_voice", highlightedRowId, palette, { y -> recordRowScrollY("row_realtime_voice", y) }) {
@@ -971,7 +971,7 @@ fun SolOrbitSettingsScreen(
                     subtitle = "$cloudAsrSummary · $ttsSummary · $svSummary",
                     badgeText = when {
                         rtVoiceCfg.hasCloudAsrConfigured -> "云端已配"
-                        rtVoiceCfg.useBuiltInFreeCloudVoice -> "免费云端 ✓"
+                        rtVoiceCfg.useBuiltInFreeCloudVoice -> "云端语音 ✓"
                         senseVoiceStatus is SenseVoiceModelStatus.READY -> "端侧就绪"
                         senseVoiceStatus is SenseVoiceModelStatus.DOWNLOADING -> "下载中"
                         else -> "本地语音"
@@ -4183,8 +4183,8 @@ private fun OrbitSettingsAppearanceSheet(
 }
 
 private fun asrProviderShortLabel(provider: SolAsrProvider): String = when (provider) {
-    SolAsrProvider.SOL_FREE_CLOUD -> "内置免费云端"
-    SolAsrProvider.SILICONFLOW_FREE -> "硅基流动免费"
+    SolAsrProvider.SOL_FREE_CLOUD -> "内置云端语音"
+    SolAsrProvider.SILICONFLOW_FREE -> "硅基流动语音"
     SolAsrProvider.GROQ_WHISPER_TURBO -> "Groq Whisper v3 Turbo"
     SolAsrProvider.OPENAI_GPT4O_TRANSCRIBE -> "OpenAI gpt-4o-transcribe"
     SolAsrProvider.ALIYUN_FUNASR -> "阿里云 Fun-ASR"
@@ -4901,7 +4901,7 @@ private fun OrbitSettingsRealtimeVoiceSheet(
                                 color = palette.ink,
                             )
                             Text(
-                                text = ai.sol.next.i18n.SolLabels.show("默认内置免费云端语音，也支持自备 BYOK 密钥"),
+                                text = ai.sol.next.i18n.SolLabels.show("默认内置云端语音，也支持自备 BYOK 密钥"),
                                 style = SolType.Micro.copy(fontSize = 12.sp),
                                 color = palette.ink3,
                             )
@@ -4909,7 +4909,7 @@ private fun OrbitSettingsRealtimeVoiceSheet(
                         Text(
                             text = when {
                                 cfg.hasCloudAsrConfigured -> "已配置 ✓"
-                                cfg.useBuiltInFreeCloudVoice -> "免费云端 ✓"
+                                cfg.useBuiltInFreeCloudVoice -> "内置云端 ✓"
                                 else -> "本地兜底"
                             },
                             style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
@@ -4925,16 +4925,16 @@ private fun OrbitSettingsRealtimeVoiceSheet(
 
                     OrbitSwitchRow(
                         palette = palette,
-                        title = "内置免费云端语音（推荐 · 免 API Key）",
-                        subtitle = "开箱即用，免下载模型与密钥，提供低延迟云端识别和自然多音色播报；断网自动回退本地语音",
+                        title = "内置云端语音（推荐）",
+                        subtitle = "开箱即用，提供低延迟云端识别和自然多音色播报；断网自动回退本地语音",
                         checked = cfg.freeCloudVoiceEnabled,
                         onCheckedChange = { enabled ->
                             app.realtimeVoicePrefs.setFreeCloudVoiceEnabled(enabled)
                             statusTipIsError = false
                             statusTip = if (enabled) {
-                                "✓ 已开启内置免费云端语音（识别 + 自然播报，免 API Key）"
+                                "✓ 已开启内置云端语音（识别 + 自然播报）"
                             } else {
-                                "已关闭内置免费云端语音，将使用已配密钥或手机本地语音"
+                                "已关闭内置云端语音，将使用已配密钥或手机本地语音"
                             }
                         },
                     )
@@ -5007,7 +5007,7 @@ private fun OrbitSettingsRealtimeVoiceSheet(
                                     )
                                     asrKeyDraft = ""
                                     statusTipIsError = false
-                                    statusTip = "✓ 已切换至内置免费云端语音（免 API Key）"
+                                    statusTip = "✓ 已切换至内置云端语音"
                                 },
                                 containerColor = palette.blueContainer,
                                 contentColor = palette.onBlueContainer,
@@ -5016,11 +5016,11 @@ private fun OrbitSettingsRealtimeVoiceSheet(
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(ai.sol.next.i18n.SolLabels.show("使用内置免费云端语音（免 Key）"), style = SolType.BodyStrong.copy(fontSize = 13.5.sp))
+                                Text(ai.sol.next.i18n.SolLabels.show("使用内置云端语音"), style = SolType.BodyStrong.copy(fontSize = 13.5.sp))
                             }
                         } else {
                             Text(
-                                text = ai.sol.next.i18n.SolLabels.show("✓ 当前已启用内置免费云端语音，无需下载模型或填写 API Key"),
+                                text = ai.sol.next.i18n.SolLabels.show("✓ 当前已启用内置云端语音，开箱即用"),
                                 style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                                 color = palette.green,
                             )
@@ -5174,7 +5174,7 @@ private fun OrbitSettingsRealtimeVoiceSheet(
                                 text = ai.sol.next.i18n.SolLabels.show(
                                     when {
                                         cfg.hasCloudTtsConfigured -> "当前：自定义云端 TTS（断网自动回退手机内置）"
-                                        cfg.useBuiltInFreeCloudVoice -> "默认：内置免费云端自然语音（免 Key · 断网自动回退本地）"
+                                        cfg.useBuiltInFreeCloudVoice -> "默认：内置云端自然语音（断网自动回退本地）"
                                         else -> "当前：手机内置系统自然 TTS（0 体积 · 零延迟）"
                                     },
                                 ),

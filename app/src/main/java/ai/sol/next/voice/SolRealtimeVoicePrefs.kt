@@ -29,7 +29,7 @@ import java.util.Locale
  * - [CUSTOM_REALTIME_API]: Connects directly to user's custom Realtime WebSocket API (OpenAI Realtime, Qwen-Omni-Realtime, Volcengine Duplex, or any compatible relay).
  */
 enum class SolVoiceEngineMode(val id: String, val labelZh: String, val subtitleZh: String) {
-    AUTO("auto", "智能极速优选", "优先使用已配语音 API，未配置时默认使用内置免费云端语音，断网自动回退本地"),
+    AUTO("auto", "智能极速优选", "优先使用已配语音 API，未配置时默认使用内置云端语音，断网自动回退本地"),
     LOCAL_ONLY("local_only", "免配系统语音", "仅使用手机本地与系统内置语音，不走云端语音服务"),
     CUSTOM_REALTIME_API("custom_realtime", "自定义实时语音 API", "直连 OpenAI Realtime / 通义千问 Omni / 豆包全双工或任意中转"),
     ;

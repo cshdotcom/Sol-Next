@@ -23,4 +23,20 @@ class MobileOverlayAccessTest {
         assertEquals(OverlayReturn.DENIED, overlayReturn("a@1", "a@1", true, true) { false })
         assertEquals(OverlayReturn.ENABLE, overlayReturn("a@1", "a@1", true, true) { true })
     }
+
+    @Test fun aRealRoundTripAlsoWorksWithoutAnActivityResult() {
+        assertEquals(OverlayReturn.WAIT, overlayReturn("a@1", "a@1", false, false, leftForSettings = true) {
+            error("Still in Settings")
+        })
+        for (granted in listOf(false, true)) {
+            assertEquals(if (granted) OverlayReturn.ENABLE else OverlayReturn.DENIED,
+                overlayReturn("a@1", "a@1", false, true, leftForSettings = true) { granted })
+        }
+        assertEquals(OverlayReturn.DISCARD, overlayReturn("a@1", "a@2", false, true, leftForSettings = true) {
+            error("Login changed while in Settings")
+        })
+        assertEquals(OverlayReturn.DISCARD, overlayReturn(null, "a@1", true, true, leftForSettings = true) {
+            error("A late result cannot repeat the action")
+        })
+    }
 }

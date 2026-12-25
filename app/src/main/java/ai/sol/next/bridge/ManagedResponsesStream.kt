@@ -17,6 +17,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import okio.BufferedSource
+import okio.ByteString.Companion.encodeUtf8
 
 /**
  * Chat SSE -> Responses SSE. Transport ownership stays with the caller.
@@ -24,8 +25,14 @@ import okio.BufferedSource
  * and its terminal [DONE] marker. Managed requests also require authoritative usage.
  */
 internal object ManagedResponsesStream {
-    private const val MAX_BYTES = 8L * 1024 * 1024
+    // A token may come with several hundred bytes of routing / SSE envelope. A
+    // long reasoning turn can exceed 8 MiB on the wire with little actual text.
+    private const val MAX_WIRE_BYTES = 64L * 1024 * 1024
+    private const val MAX_CONTENT_CHARS = 8 * 1024 * 1024
+    private const val PROGRESS_NANOS = 15_000_000_000L
     private const val MAX_EVENT = 2L * 1024 * 1024
+    private val lineEndings = "\r\n".encodeUtf8()
+    private val heartbeats = setOf("ping", "keepalive", "keep-alive", "heartbeat")
     private const val MAX_CALLS = 128
     private const val FAILURE = "模型响应未完成，请先核对任务状态。"
     private val identifier = Regex("[A-Za-z0-9_-]{1,128}")
@@ -41,7 +48,8 @@ internal object ManagedResponsesStream {
     // OkHttp's callback and the cancelling CLI thread can outlive one another.
     // Reserve the wire before the first byte, never while waiting for a valid
     // frame. A cancellation revokes further writes without blocking on socket IO.
-    internal class Delivery(private val current: () -> Boolean = { true }) {
+    internal class Delivery(val nowNanos: () -> Long, private val current: () -> Boolean) {
+        constructor(current: () -> Boolean = { true }) : this(System::nanoTime, current)
         private enum class State { WAITING, STREAMING, CLOSED }
         private val state = AtomicReference(State.WAITING)
 
@@ -254,8 +262,35 @@ internal object ManagedResponsesStream {
         private var upstreamId: String? = null
         private var upstreamModel: String? = null
         private var finish: String? = null
+        private var failureCode = "stream_interrupted"
+        private var failureMessage = FAILURE
+        private fun interrupted(code: String, hint: String): Nothing {
+            failureCode = code
+            failureMessage = hint
+            throw StreamFormatException(FAILURE)
+        }
         private var tokens: JsonObject? = null
         private var reasoning: StringBuilder? = null
+        private var reasoningTooLong = false
+        private var remainingChars = MAX_CONTENT_CHARS
+        private var lastFlush = delivery.nowNanos()
+
+        private fun reserve(chars: Int) {
+            check(chars <= remainingChars)
+            remainingChars -= chars
+        }
+
+        private fun rememberReasoning(part: String?) {
+            if (replay == null || reasoningTooLong || part == null) return
+            // Match the replay cache's limit. An oversized continuation must
+            // never turn into a truncated thought or a retained partial value.
+            if ((reasoning?.length ?: 0) + part.length > MAX_EVENT) {
+                reasoningTooLong = true
+                reasoning = null
+            } else {
+                reasoning = (reasoning ?: StringBuilder()).append(part)
+            }
+        }
 
         private val fields = SseJsonDeltaFastPath.Cursor(chatTextPlan)
         private val deltaPrefix = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"" +
@@ -282,16 +317,12 @@ internal object ManagedResponsesStream {
             if (managed) {
                 if (modelValue != null && (modelValue != Service.MODEL ||
                         (upstreamModel != null && upstreamModel != modelValue))) return false
-                if (idValue != null && (idValue.length !in 1..160 ||
+                if (idValue != null && (idValue.isBlank() || idValue.length > 160 ||
                         (upstreamId != null && upstreamId != idValue))) return false
             } else if (!idValue.isNullOrBlank() && idValue.length > 256) return false
             if (!modelValue.isNullOrBlank()) upstreamModel = modelValue
             if (!idValue.isNullOrBlank()) upstreamId = idValue
-            if (replay != null) {
-                (fields[14].string ?: fields[15].string)?.let { part ->
-                    reasoning = (reasoning ?: StringBuilder()).append(part)
-                }
-            }
+            rememberReasoning(fields[14].string ?: fields[15].string)
             val fragment = fields[10].string
             // Match the AST branch: a private reasoning frame must not commit the HTTP response.
             if (fragment.isNullOrEmpty() && role.string.isNullOrEmpty()) return true
@@ -321,6 +352,7 @@ internal object ManagedResponsesStream {
 
         fun nativeToolArguments(index: Int, fragment: String) {
             check(index in calls.indices)
+            reserve(fragment.length)
             calls[index].arguments.append(fragment)
             check(calls[index].arguments.length <= MAX_EVENT)
         }
@@ -357,6 +389,29 @@ internal object ManagedResponsesStream {
         private fun flush() {
             delivery.checkWriting()
             out.flush()
+            lastFlush = delivery.nowNanos()
+        }
+
+        // Run on the reader only. No timer can write past cancellation, compete
+        // with a tool batch or manufacture progress on a dead upstream socket.
+        private fun progressIfIdle() {
+            if (delivery.nowNanos() - lastFlush < PROGRESS_NANOS) return
+            if (!committed) {
+                begin()
+                return
+            }
+            if (pendingText.isNotEmpty()) {
+                flushPendingText(true)
+                return
+            }
+            emit("response.in_progress") {
+                put("response", buildJsonObject {
+                    put("id", responseId)
+                    put("model", model)
+                    put("status", "in_progress")
+                })
+            }
+            flush()
         }
 
         private fun begin() {
@@ -379,13 +434,14 @@ internal object ManagedResponsesStream {
             if (terminal) return
             terminal = true
             try {
+                flushPendingText(false)
                 emit("response.failed") {
                     put("response", buildJsonObject {
                         put("id", responseId)
                         put("status", "failed")
                         put("error", buildJsonObject {
-                            put("code", "stream_interrupted")
-                            put("message", FAILURE)
+                            put("code", failureCode)
+                            put("message", failureMessage)
                         })
                     })
                 }
@@ -395,54 +451,105 @@ internal object ManagedResponsesStream {
             }
         }
 
+        /** Scan the bytes that are already buffered before asking Okio for more.
+         * A CR terminates the line immediately. Consume an optional LF on the next
+         * iteration, so a CR-only sender never blocks on lookahead for a new frame. */
+        private fun lineLength(source: BufferedSource, limit: Long): Long {
+            var start = 0L
+            while (true) {
+                val size = source.buffer.size
+                if (size > start) {
+                    val end = source.buffer.indexOfElement(lineEndings, start)
+                    if (end >= 0) {
+                        check(end < limit)
+                        return end
+                    }
+                    check(size < limit)
+                    start = size
+                }
+                if (!source.request(start + 1)) return -1L
+            }
+        }
+
+        private fun acceptFrame(data: SseEventData, event: String) {
+            if (data.isEmpty()) {
+                check(event != "done")
+                return
+            }
+            val from = data.offset
+            val raw = data.take()
+            if (event in heartbeats) {
+                // A ping must not swallow a provider error, a call, or accounting.
+                val payload = raw.substring(from).trim()
+                if (payload.isEmpty() || payload in heartbeats) return
+                val body = Json.parseToJsonElement(payload) as JsonObject
+                check(body.keys.all { it == "type" || it == "timestamp" || it == "time" })
+                body.string("type")?.let { check(it in heartbeats) }
+                return
+            }
+            if (event != "done" && acceptChatTextFast(raw, from)) return
+            val payload = raw.substring(from).trim()
+            when {
+                payload == "[DONE]" -> complete()
+                event == "done" -> error("terminal")
+                payload.isEmpty() -> Unit
+                else -> accept(Json.parseToJsonElement(payload) as JsonObject)
+            }
+        }
+
         fun read(source: BufferedSource) {
-            var remaining = MAX_BYTES
+            var remaining = MAX_WIRE_BYTES
             var first = true
+            var afterCr = false
             var eventSize = 0L
+            var event = ""
             val data = SseEventData()
             while (remaining > 0) {
-                val size = source.indexOf(10.toByte(), 0L, minOf(remaining, MAX_EVENT + 1))
-                if (size < 0) {
-                    // Some non-compliant BYOK Chat relays close cleanly after finish_reason
-                    // without sending a trailing `data: [DONE]`. Never relax for managed routes or tool calls.
-                    if (!managed && calls.isEmpty() && finish != null && text.isNotEmpty() &&
-                        data.isEmpty() && source.exhausted()) {
-                        complete()
-                        return
-                    }
-                    error("eof")
+                if (afterCr && source.request(1) && source.buffer[0] == 10.toByte()) {
+                    source.skip(1)
+                    remaining--
                 }
+                val size = lineLength(source, minOf(remaining, MAX_EVENT - eventSize))
+                if (size < 0) {
+                    // Only a clean EOF can delimit a final text-only event. Tool
+                    // batches still need a blank-line-terminated [DONE], and a
+                    // managed reply must always carry both [DONE] and final usage.
+                    check(calls.isEmpty())
+                    if (source.buffer.size > 0) {
+                        val line = source.buffer.readByteArray().decodeToString(throwOnInvalidSequence = true)
+                        check(line.startsWith("data:"))
+                        data.append(line)
+                    }
+                    if (!data.isEmpty() || event.isNotEmpty()) acceptFrame(data, event)
+                    if (!terminal) {
+                        check(!managed && calls.isEmpty() && finish != null && text.isNotEmpty())
+                        complete()
+                    }
+                    return
+                }
+                afterCr = source.buffer[size] == 13.toByte()
                 eventSize += size + 1
-                check(eventSize <= MAX_EVENT)
                 remaining -= size + 1
                 val decoded = data.readLine(source, size)
                 val line = if (first) decoded.removePrefix("\uFEFF") else decoded
                 first = false
                 when {
                     line.isEmpty() -> {
+                        acceptFrame(data, event)
+                        if (terminal) return
                         eventSize = 0L
-                        if (data.isEmpty()) continue
-                        val from = data.offset
-                        val raw = data.take()
-                        if (!acceptChatTextFast(raw, from)) {
-                            val payload = raw.substring(from)
-                            if (payload.trim() == "[DONE]") {
-                                complete()
-                                return
-                            }
-                            accept(Json.parseToJsonElement(payload) as JsonObject)
-                        }
-                        // A fast upstream commonly places several complete events in the
-                        // Okio buffer. Keep their deltas in one frame and one flush while
-                        // retaining the first-token flush in writeText.
-                        if (!hasCompleteBufferedEvent(source)) flushPendingText(true)
+                        event = ""
+                        if (pendingText.isNotEmpty() && !hasCompleteBufferedEvent(source)) flushPendingText(true)
+                        progressIfIdle()
                     }
                     line.startsWith("data:") -> data.append(line)
+                    line == "data" -> data.append("data:")
                     line.startsWith("event:") -> {
-                        val ev = line.substring(6).trim()
-                        val allowed = if (managed) setOf("message", "chat.completion.chunk")
-                            else setOf("message", "chat.completion.chunk", "ping", "keepalive", "delta", "done", "")
-                        check(ev in allowed)
+                        val name = line.substring(6).trim()
+                        check(event.isEmpty() || event == name)
+                        check(name.isEmpty() || name == "message" || name == "chat.completion.chunk" ||
+                            name in heartbeats || name == "done" || (!managed && name == "delta"))
+                        event = name
                     }
                     line.startsWith(':') || line.startsWith("id:") || line.startsWith("retry:") -> Unit
                     else -> error("frame")
@@ -452,7 +559,14 @@ internal object ManagedResponsesStream {
         }
 
         private fun accept(event: JsonObject) {
-            check(tokens == null && (event["error"] ?: JsonNull) == JsonNull)
+            if (managed && event["error"] is JsonObject) {
+                // Use only known static categories. Never forward provider details.
+                when ((event["error"] as JsonObject).string("code")) {
+                    "completion_timeout" -> interrupted("completion_timeout", "等待模型超时。请先核对进度，再从上次完成处继续。")
+                    "completion_truncated" -> interrupted("completion_truncated", "回复传输中断。请核对文件或屏幕进度，再继续任务。")
+                }
+            }
+            check((event["error"] ?: JsonNull) == JsonNull)
             event.string("object")?.let {
                 check(it == "chat.completion.chunk" || (!managed && (it.isEmpty() || it == "chat.completion")))
             }
@@ -468,20 +582,21 @@ internal object ManagedResponsesStream {
             }
             event.string("id")?.let { value ->
                 if (managed) {
-                    check(value.length in 1..160 && (upstreamId == null || upstreamId == value))
+                    check(value.isNotBlank() && value.length <= 160 && (upstreamId == null || upstreamId == value))
                     upstreamId = value
                 } else if (value.isNotBlank()) {
                     check(value.length <= 256)
                     upstreamId = value
                 }
             }
+            val counts = event.optionalObject("usage")?.takeUnless { !managed && it.isEmpty() }
             val choicesElem = event["choices"]
             val choices = when {
                 choicesElem is JsonArray -> choicesElem
-                !managed && (choicesElem == null || choicesElem is JsonNull) -> JsonArray(emptyList())
+                !managed && (choicesElem == null || choicesElem is JsonNull) &&
+                    (counts != null || event.string("type").orEmpty() in heartbeats) -> JsonArray(emptyList())
                 else -> error("choices")
             }
-            val counts = event.optionalObject("usage")?.takeUnless { !managed && it.isEmpty() }
             if (choices.isEmpty()) {
                 // Azure / OneAPI / NewAPI / OpenRouter frequently emit leading empty-choices metadata frames.
                 if (!managed && finish == null && counts == null) return
@@ -489,21 +604,23 @@ internal object ManagedResponsesStream {
                 // Some Chat endpoints still send the empty usage trailer even
                 // when token accounting was not requested or is unavailable.
                 if (!managed && counts == null) return
-                tokens = usage(checkNotNull(counts), managed)
+                acceptUsage(checkNotNull(counts))
                 return
             }
             if (finish != null) {
                 if (!managed && counts != null && choices.size == 1) {
-                    val trailChoice = choices.single() as? JsonObject
-                    val trailDelta = trailChoice?.optionalObject("delta")
-                    val emptyTrail = trailDelta == null || (
-                        trailDelta.string("content").isNullOrEmpty() &&
-                            (trailDelta["tool_calls"] == null || trailDelta["tool_calls"] is JsonNull)
-                        )
-                    if (emptyTrail) {
-                        tokens = usage(counts, managed)
-                        return
+                    val trailer = choices.single() as JsonObject
+                    check((trailer.count("index") ?: 0) == 0 && (trailer["error"] ?: JsonNull) == JsonNull)
+                    check(trailer.string("finish_reason").let { it.isNullOrEmpty() || it == finish })
+                    check((trailer["message"] ?: JsonNull) == JsonNull)
+                    trailer.optionalObject("delta")?.let { delta ->
+                        check(delta.all { (key, value) ->
+                            value == JsonNull || key in setOf("content", "role", "reasoning_content", "reasoning") &&
+                                value == JsonPrimitive("") || key == "tool_calls" && value is JsonArray && value.isEmpty()
+                        })
                     }
+                    acceptUsage(counts)
+                    return
                 }
                 error("after_finish")
             }
@@ -520,11 +637,7 @@ internal object ManagedResponsesStream {
             val role = delta.string("role")?.takeIf { managed || it.isNotEmpty() }
             check(role == null || role == "assistant")
             val fragment = delta.string("content")
-            if (replay != null) {
-                (delta.string("reasoning_content") ?: delta.string("reasoning"))?.let { part ->
-                    reasoning = (reasoning ?: StringBuilder()).append(part)
-                }
-            }
+            if (replay != null) rememberReasoning(delta.string("reasoning_content") ?: delta.string("reasoning"))
             val parts = when (val value = delta["tool_calls"]) {
                 null, JsonNull -> null
                 else -> value as JsonArray
@@ -534,18 +647,22 @@ internal object ManagedResponsesStream {
                 for (part in parts) appendCall(part as JsonObject)
             }
             finish = choice.string("finish_reason")?.takeIf { managed || it.isNotEmpty() }
+            when (finish) {
+                "length" -> interrupted("output_limit", "已达到本次输出上限。请核对已写入的内容，再分段继续。")
+                "content_filter" -> interrupted("content_filtered", "模型服务已停止输出。请调整请求后继续。")
+            }
             val validFinish = when {
                 finish == null -> true
                 calls.isNotEmpty() -> finish == "tool_calls"
                 managed -> finish == "stop"
-                else -> finish in setOf("stop", "length", "content_filter", "end_turn", "stop_sequence")
+                else -> finish in setOf("stop", "end_turn", "stop_sequence")
             }
             check(validFinish)
             // Several Chat gateways attach running estimates to each token. Only
             // final usage is attributable to this turn.
             if (counts != null && (managed || finish != null)) {
                 check(finish != null)
-                tokens = usage(counts, managed)
+                acceptUsage(counts)
             }
             // Sanitized hidden reasoning may produce empty deltas. Wait for a useful
             // first frame, never expose provider reasoning or unknown fields.
@@ -555,17 +672,29 @@ internal object ManagedResponsesStream {
             if (!fragment.isNullOrEmpty()) writeText(fragment)
         }
 
+        private fun acceptUsage(counts: JsonObject) {
+            // Some providers send the same final counts both on the stop
+            // chunk and in an empty choices trailer. Never sum or overwrite.
+            val finalUsage = usage(counts, managed)
+            check(tokens == null || tokens == finalUsage)
+            tokens = finalUsage
+        }
+
         private fun appendCall(part: JsonObject) {
             flushPendingText(true)
+            val callId = part.string("id")?.takeIf { managed || it.isNotEmpty() }
             val index = part.count("index") ?: if (!managed) {
-                val hasNewId = !part.string("id").isNullOrEmpty()
-                if (calls.isEmpty() || hasNewId) calls.size else (calls.size - 1).coerceAtLeast(0)
+                // An unindexed argument must have exactly one possible owner.
+                // IDs on continuations refer to the same call, never a new one.
+                if (callId == null) {
+                    check(calls.size == 1)
+                    0
+                } else calls.indexOfFirst { it.callId == callId }.takeIf { it >= 0 } ?: calls.size
             } else {
                 error("index")
             }
             check(index < MAX_CALLS && index <= calls.size)
             part.string("type")?.takeIf { managed || it.isNotEmpty() }?.let { check(it == "function") }
-            val callId = part.string("id")?.takeIf { managed || it.isNotEmpty() }
             if (index == calls.size) {
                 val idRegex = if (managed) identifier else byokCallIdPattern
                 check(callId != null && idRegex.matches(callId) && calls.none { it.callId == callId })
@@ -577,7 +706,10 @@ internal object ManagedResponsesStream {
             val call = calls[index]
             val fn = if (managed) part["function"] as JsonObject else part.optionalObject("function") ?: return
             fn.string("name")?.let { call.name.append(it) }
-            fn.string("arguments")?.let { call.arguments.append(it) }
+            fn.string("arguments")?.let {
+                reserve(it.length)
+                call.arguments.append(it)
+            }
             check(call.name.length <= 64 && call.arguments.length <= MAX_EVENT)
         }
 
@@ -592,6 +724,7 @@ internal object ManagedResponsesStream {
         }
 
         private fun writeText(fragment: String) {
+            reserve(fragment.length)
             val first = text.isEmpty()
             if (first) {
                 emit("response.output_item.added") {
@@ -640,9 +773,22 @@ internal object ManagedResponsesStream {
             val tools = calls.map { call ->
                 val name = call.name.toString()
                 val rawArguments = call.arguments.toString()
-                val arguments = if (!managed && rawArguments.isBlank()) "{}" else rawArguments
-                check(identifier.matches(name) && Json.parseToJsonElement(arguments) is JsonObject)
+                check(identifier.matches(name))
                 val tool = catalog?.let { checkNotNull(SolEmbeddedAgentRuntime.resolveWireTool(it, name)) }
+                val parameters = tool?.schema?.optionalObject("parameters")
+                val arguments = if (!managed && rawArguments.isBlank()) {
+                    // Only infer {} for explicitly parameterless tools. A lost
+                    // fragment for a parameterized tool must not invoke defaults.
+                    check(parameters == null || parameters.keys.all { it in setOf("type", "properties", "required", "additionalProperties") } &&
+                        parameters.optionalObject("properties").isNullOrEmpty())
+                    "{}"
+                } else rawArguments
+                val parsed = Json.parseToJsonElement(arguments) as JsonObject
+                parameters?.get("required")?.let { required ->
+                    for (key in required as JsonArray) {
+                        check(key is JsonPrimitive && key.isString && key.content in parsed)
+                    }
+                }
                 buildJsonObject {
                     put("type", "function_call")
                     put("id", call.itemId)

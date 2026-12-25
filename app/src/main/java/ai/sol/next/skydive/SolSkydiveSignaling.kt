@@ -61,7 +61,7 @@ class SolSkydiveSignaling(
                 if (detail == null) return if (code == 400) "empty" else ""
                 return try {
                     detail.use { stream ->
-                        val body = String(stream.readNBytes(8192), StandardCharsets.UTF_8)
+                        val body = stream.readSkydiveUtf8(8192)
                         if (hasUsageLimit(body)) return "usage_limit"
                         if (code == 429) return ""
                         val message = body.lowercase(Locale.ROOT)

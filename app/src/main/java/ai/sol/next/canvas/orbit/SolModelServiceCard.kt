@@ -458,20 +458,18 @@ private fun modelNetworkRecoveries(context: Context) = callbackFlow<Unit> {
     }
     fun usable(caps: NetworkCapabilities?) =
         caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
             !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
-    var online = runCatching {
-        manager.activeNetwork?.takeIf { usable(manager.getNetworkCapabilities(it)) }
-    }.getOrNull()
+    val initial = runCatching { manager.activeNetwork }.getOrNull()
+    val networks = ModelNetworkRecovery(initial, usable(initial?.let {
+        runCatching { manager.getNetworkCapabilities(it) }.getOrNull()
+    }))
     val callback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = networks.available(network)
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            if (usable(caps)) {
-                if (online != network) trySend(Unit)
-                online = network
-            } else if (network == online) online = null
+            if (networks.changed(network, usable(caps))) trySend(Unit)
         }
-        override fun onLost(network: Network) {
-            if (network == online) online = null
-        }
+        override fun onLost(network: Network) = networks.lost(network)
     }
     if (runCatching { manager.registerDefaultNetworkCallback(callback) }.isFailure) {
         close()

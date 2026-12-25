@@ -4,6 +4,7 @@
 import connection from '@ohos.net.connection';
 import http from '@ohos.net.http';
 import util from '@ohos.util';
+import { StreamLines } from '../core/streamLines';
 import { normalizeBaseUrl } from '../core/protocolGateway';
 
 export interface NetworkStatus {
@@ -17,7 +18,7 @@ export interface NetworkStatus {
 /**
  * Extreme low-latency HarmonyOS NEXT network engine:
  * - `@ohos.net.connection` default network observer for instant Wi-Fi <-> 5G <-> VPN detection
- * - Persistent HTTP/2 & HTTP/3 multiplexing with zero-buffering `requestInStream` SSE delivery
+ * - HTTP/2 streaming with incremental `requestInStream` SSE delivery
  * - Debounced credential-free `HEAD {baseUrl}/models` TLS 1.3 pre-warming on startup & handoff
  */
 export class HarmonyNetworkTurbo {
@@ -52,7 +53,7 @@ export class HarmonyNetworkTurbo {
       });
     } catch {
       onStatus({
-        summary: '高速网络 (HTTP/2 · TLS 1.3)',
+        summary: '网络状态未知',
         isOnline: true,
         isWifi: false,
         isCellular: false,
@@ -69,9 +70,8 @@ export class HarmonyNetworkTurbo {
       const isWifi = bearers.includes(connection.NetBearType.BEARER_WIFI);
       const isCellular = bearers.includes(connection.NetBearType.BEARER_CELLULAR);
       const isVpn = bearers.includes(connection.NetBearType.BEARER_VPN);
-      let summary = '高速网络 (HTTP/3 · TLS 1.3)';
-      if (isWifi) summary = isVpn ? 'Wi-Fi + VPN (HTTP/3 · HTTP/2)' : 'Wi-Fi (HTTP/3 低延迟)';
-      else if (isCellular) summary = isVpn ? '5G + VPN (HTTP/3 连接迁移)' : '5G/4G (HTTP/3 低延迟)';
+      let summary = isWifi ? 'Wi-Fi' : isCellular ? '移动网络' : '网络已连接';
+      if (isVpn) summary += ' + VPN';
 
       this.statusListener?.({ summary, isOnline: true, isWifi, isCellular, isVpn });
       if (triggerPrewarm) {
@@ -136,21 +136,9 @@ export class HarmonyNetworkTurbo {
     onLine: (line: string) => void,
   ): Promise<{ status: number; bodyText: string }> {
     const client = http.createHttp();
-    let carry = '';
-    let collected = '';
+    const lines = new StreamLines(new util.TextDecoder('utf-8'), onLine);
     try {
-      client.on('dataReceive', (chunk: ArrayBuffer) => {
-        const text = new util.TextDecoder('utf-8').decodeToString(new Uint8Array(chunk), { stream: true });
-        if (collected.length < 16384) collected += text;
-        carry += text;
-        let idx = carry.indexOf('\n');
-        while (idx >= 0) {
-          const line = carry.slice(0, idx).replace(/\r$/, '');
-          carry = carry.slice(idx + 1);
-          onLine(line);
-          idx = carry.indexOf('\n');
-        }
-      });
+      client.on('dataReceive', (chunk: ArrayBuffer) => lines.push(new Uint8Array(chunk)));
       const status = await client.requestInStream(url, {
         method: http.RequestMethod.POST,
         header: headers,
@@ -160,8 +148,8 @@ export class HarmonyNetworkTurbo {
         usingProtocol: http.HttpProtocol.HTTP2,
         usingCache: false,
       });
-      if (carry.length > 0) onLine(carry.replace(/\r$/, ''));
-      return { status, bodyText: collected };
+      lines.push(new Uint8Array(0), true);
+      return { status, bodyText: lines.bodyText };
     } finally {
       client.off('dataReceive');
       client.destroy();

@@ -8,16 +8,31 @@ import kotlin.math.abs
 
 /** Only a final human utterance reaches the task bus. Never parse assistant text or OCR as a turn. */
 internal enum class MobileUtterance { END, STOP, PAUSE, RESUME, PROGRESS, LOOK, STEER, REJECT }
+internal enum class DockVoiceExit { SHARE, CONTROL }
 
 internal object MobileVoiceRules {
     private val trim = Regex("""^[\s\p{P}]+|[\s\p{P}]+$""")
     private val whitespace = Regex("""\s+""")
     private val screen = Regex("""(?i)(?:所有屏|全部屏|另一个屏|另外一屏|其他屏|所有虚拟屏|切屏|主屏|切换屏幕|(?:第\s*)?[0-9零一二两三四五六七八九十]+\s*号?\s*(?:虚拟)?屏|(?:screen|display)\s*\d+|all screens)""")
     private val protected = Regex("""(?i)(?:转账|付款|支付|发红包|下单|确认购买|删除|清空|发给|发送|打电话|验证码|密码|授权|同意|确认提交|\b(?:buy|pay|send|approve|delete|transfer|password|purchase|call|confirm)\b)""")
+    // Only complete commands count. A question about stopping a share is still a question.
+    private val endShare = Regex("""(?:请|麻烦)?(?:停止|关闭|结束|取消|退出|关掉)(?:当前)?(?:屏幕|画面)?共享|(?:请)?(?:停止|关闭|结束|取消)共享(?:屏幕|画面)|(?:please)?(?:stop|end)(?:screen)?sharing(?:myscreen)?""")
+    private val endControl = Regex("""(?:请|麻烦)?(?:(?:停止|结束|取消|退出)(?:主屏|应用|AI)?接管|(?:立即)?接回(?:主屏|控制权?|手机|应用)?|(?:停止|结束)控制)|(?:please)?(?:stopcontrolling|stopcontrol|releasecontrol|takebackcontrol)""", RegexOption.IGNORE_CASE)
+
+    fun dockExit(raw: String): DockVoiceExit? {
+        if (raw.length > 80) return null
+        val command = simple(raw)
+        return when {
+            endShare.matches(command) -> DockVoiceExit.SHARE
+            endControl.matches(command) -> DockVoiceExit.CONTROL
+            else -> null
+        }
+    }
+
     fun parse(raw: String): MobileUtterance {
         val text = raw.trim().replace(trim, "").lowercase(Locale.ROOT).replace(whitespace," ")
         return when (text) {
-            "结束语音","退出语音","关闭语音","关掉麦克风","停止听写","闭麦","stop listening","end voice","mute mic" -> MobileUtterance.END
+            "结束语音","停止语音","停止语音对话","结束语音对话","退出语音","关闭语音","关掉麦克风","关闭麦克风","停止听写","闭麦","stop listening","end voice","mute mic" -> MobileUtterance.END
             "停","停止","停下","停止执行","结束任务","停止任务","取消","取消任务","停下来","别动","立即停止","接回主屏","stop","stop now","cancel","stop task","cancel task" -> MobileUtterance.STOP
             "暂停","暂停任务","先暂停","等一下","等一等","我来","我来操作","我来接管","pause","hold on","wait","let me take over" -> MobileUtterance.PAUSE
             "继续","交回","继续执行","继续任务","交还控制","恢复任务","resume","continue","carry on" -> MobileUtterance.RESUME
@@ -25,7 +40,7 @@ internal object MobileVoiceRules {
             "看看屏幕","读屏","描述屏幕","现在是什么画面","屏幕上有什么","现在屏幕上有什么","what do you see","describe the screen","read screen" -> MobileUtterance.LOOK
             "","好","好的","可以","是","是的","确认","允许","确定","好的继续","嗯","啊","哦","谢谢","ok","yes","yep","no" -> MobileUtterance.REJECT
             else -> when {
-                screen.containsMatchIn(text) || protected.containsMatchIn(text) ||
+                dockExit(text) != null || screen.containsMatchIn(text) || protected.containsMatchIn(text) ||
                     text.length !in 2..300 || text.startsWith("停一下再") ||
                     text.any { it.isISOControl() } -> MobileUtterance.REJECT
                 else -> MobileUtterance.STEER

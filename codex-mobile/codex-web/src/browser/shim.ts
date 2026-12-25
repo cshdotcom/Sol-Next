@@ -11,6 +11,7 @@ import {
 } from "./files";
 import type { WorkspaceDirectoryEntries } from "./workspace-root-dialog";
 import { closeMobileConfirm, mobileConfirm } from "./mobile-confirm";
+import { adaptMobileClipboard, closeMobileMenu, showMobileMenu } from "./mobile-desktop";
 
 // The directory picker has its own React runtime. Load it only when requested,
 // so normal chat startup does not parse a second UI runtime before opening IPC.
@@ -139,6 +140,7 @@ type ElectronShimState = {
 
 declare global {
   interface Window {
+    codexDesktopSignal?: (signal: "display" | "notice", active: boolean, id?: string) => void;
     solnextBrowser?: {
       external: (url: string) => void;
       handle: (message: Record<string, unknown>, emit: (state: object) => void) => boolean;
@@ -178,6 +180,39 @@ const pendingDirectoryEntries = new Map<
 const rendererListeners = new Map<string, Set<IpcListener>>();
 const messagePorts = new Map<string, MessagePort>();
 
+// Register exactly one live endpoint per ID. Late events from a replaced
+// endpoint, a server-initiated close or a disconnected socket must be ignored.
+function bindMessagePort(portId: string, port: MessagePort, peer?: MessagePort) {
+  messagePorts.get(portId)?.close();
+  messagePorts.set(portId, port);
+  const release = () => {
+    if (messagePorts.get(portId) !== port) return;
+    messagePorts.delete(portId);
+    port.close();
+    enqueueMessage({ type: "message-port-close", portId });
+  };
+  // Some Android WebViews do not dispatch the peer's "close" event. Put a
+  // private marker after pending messages so closing cannot drop a final reply.
+  const end = peer ? "__codex_end_" + crypto.getRandomValues(new Uint32Array(4)).join("_") : null;
+  if (peer) {
+    const close = peer.close.bind(peer);
+    let closed = false;
+    peer.close = () => {
+      if (closed) return;
+      closed = true;
+      try { peer.postMessage(end); } finally { close(); }
+    };
+  }
+  port.addEventListener("message", event => {
+    if (messagePorts.get(portId) !== port) return;
+    if (end !== null && event.data === end) return release();
+    enqueueMessage({ type: "message-port-message", portId, data: event.data });
+  });
+  port.addEventListener("messageerror", release);
+  port.addEventListener("close", release);
+  port.start();
+}
+
 function unimplemented(method: string): never {
   debugger;
   throw new Error(`[electron-stub] ${method} is not implemented`);
@@ -199,9 +234,159 @@ export function emitRendererEvent(
   }
 }
 
+const isAvatarOverlayFrame = window.location.pathname === "/avatar-overlay";
+if (isAvatarOverlayFrame) {
+  document.documentElement.dataset.avatarOverlay = "1";
+}
+let avatarOverlayFrame: HTMLIFrameElement | null = null;
+let avatarOverlayOpen = false;
+let avatarOverlayIgnorePointer = false;
+let avatarOverlayForwardPointer = false;
+let avatarOverlayLastBounds: { x?: number; y?: number; width?: number; height?: number } | null = null;
+
+function applyAvatarOverlayPointerMode(): void {
+  const frame = avatarOverlayFrame;
+  if (!frame) return;
+  frame.style.pointerEvents = avatarOverlayIgnorePointer ? "none" : "auto";
+}
+
+// On touch screens, when Electron calls setIgnoreMouseEvents(true, { forward: true }),
+// pointer-events: none lets all transparent-region taps pass cleanly to chat while
+// tapping the central avatar hitbox restores iframe interaction cleanly.
+document.addEventListener("pointerdown", (ev) => {
+  if (isAvatarOverlayFrame || !avatarOverlayOpen || !avatarOverlayFrame) return;
+  if (!avatarOverlayIgnorePointer || !avatarOverlayForwardPointer) return;
+  const rect = avatarOverlayFrame.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const rx = Math.min(rect.width * 0.32, 52);
+  const ry = Math.min(rect.height * 0.32, 52);
+  if (Math.abs(ev.clientX - cx) <= rx && Math.abs(ev.clientY - cy) <= ry) {
+    avatarOverlayIgnorePointer = false;
+    applyAvatarOverlayPointerMode();
+  }
+}, true);
+
+function layoutAvatarOverlayFrame(): void {
+  const frame = avatarOverlayFrame;
+  if (!frame) return;
+  const vw = Math.max(240, window.innerWidth || 390);
+  const vh = Math.max(320, window.innerHeight || 780);
+  const b = avatarOverlayLastBounds;
+  const rawW = typeof b?.width === "number" && b.width > 40 ? b.width : 220;
+  const rawH = typeof b?.height === "number" && b.height > 40 ? b.height : 240;
+  const width = Math.min(Math.max(rawW, 140), Math.max(160, vw - 16));
+  const height = Math.min(Math.max(rawH, 140), Math.max(180, vh - 96));
+  // Anchor inside the visible mobile viewport cleanly without clipping off-screen.
+  const marginX = 8;
+  const topSafe = 54;
+  const bottomSafe = 96;
+  let left = vw - width - marginX;
+  let top = Math.max(topSafe, vh - height - bottomSafe);
+  if (typeof b?.x === "number" && typeof b?.y === "number" && b.x >= 0 && b.y >= 0 && b.x < vw && b.y < vh) {
+    left = Math.min(Math.max(marginX, b.x), Math.max(marginX, vw - width - marginX));
+    top = Math.min(Math.max(topSafe, b.y), Math.max(topSafe, vh - height - 24));
+  }
+  frame.style.width = `${Math.round(width)}px`;
+  frame.style.height = `${Math.round(height)}px`;
+  frame.style.left = `${Math.round(left)}px`;
+  frame.style.top = `${Math.round(top)}px`;
+}
+
+function handleAvatarOverlayControl(payload: unknown): void {
+  if (isAvatarOverlayFrame || !isRecord(payload)) return;
+  const action = typeof payload.action === "string" ? payload.action : "";
+  if (isRecord(payload.bounds)) {
+    avatarOverlayLastBounds = payload.bounds as { x?: number; y?: number; width?: number; height?: number };
+  }
+  if (typeof payload.ignore === "boolean") {
+    avatarOverlayIgnorePointer = payload.ignore;
+    if (typeof payload.forward === "boolean") {
+      avatarOverlayForwardPointer = payload.forward;
+    }
+    applyAvatarOverlayPointerMode();
+  }
+  if (action === "pointer") {
+    return;
+  }
+  if (action === "close") {
+    avatarOverlayOpen = false;
+    avatarOverlayIgnorePointer = false;
+    avatarOverlayForwardPointer = false;
+    avatarOverlayFrame?.remove();
+    avatarOverlayFrame = null;
+    return;
+  }
+  if (action === "hide") {
+    avatarOverlayOpen = false;
+    if (avatarOverlayFrame) {
+      avatarOverlayFrame.style.display = "none";
+    }
+    return;
+  }
+  if (action === "mount" || action === "show" || action === "bounds") {
+    if (!avatarOverlayFrame) {
+      const frame = document.createElement("iframe");
+      frame.id = "solnext-avatar-overlay-frame";
+      frame.title = "Codex Companion";
+      frame.src = "/avatar-overlay";
+      frame.setAttribute("allow", "microphone; autoplay; clipboard-read; clipboard-write");
+      frame.setAttribute("allowtransparency", "true");
+      Object.assign(frame.style, {
+        position: "fixed",
+        border: "0",
+        background: "transparent",
+        zIndex: "9998",
+        display: action === "show" ? "block" : "none",
+        colorScheme: "normal",
+        overflow: "hidden",
+      });
+      document.body.append(frame);
+      avatarOverlayFrame = frame;
+      applyAvatarOverlayPointerMode();
+    }
+    if (action === "show") {
+      avatarOverlayOpen = true;
+      avatarOverlayFrame.style.display = "block";
+    }
+    layoutAvatarOverlayFrame();
+  }
+}
+
+window.addEventListener("resize", () => {
+  if (avatarOverlayOpen) layoutAvatarOverlayFrame();
+});
+
 function handleIncomingMessage(message: MainToRendererMessage): void {
   if (message.type === "ipc-main-event") {
     const event = message.args[0];
+    if (message.channel === "solnext:avatar-overlay" && sessionStorage.getItem("codex.mobile")) {
+      handleAvatarOverlayControl(event);
+      return;
+    }
+    if (message.channel === "solnext:display" && typeof event === "boolean" && sessionStorage.getItem("codex.mobile")) {
+      window.codexDesktopSignal?.("display", event);
+      return;
+    }
+    if (message.channel === "solnext:notice" && typeof event === "string" && typeof message.args[1] === "boolean" &&
+        sessionStorage.getItem("codex.mobile")) {
+      window.codexDesktopSignal?.("notice", message.args[1], event);
+      return;
+    }
+    if (message.channel === "solnext:menu" && typeof event === "string" &&
+        sessionStorage.getItem("codex.mobile")) {
+      const owner = socket;
+      void showMobileMenu(event, message.args[1]).catch(() => null).then(index => {
+        if (owner && socket === owner && owner.readyState === WebSocket.OPEN)
+          ipcRenderer.send("solnext:menu-result", event, index);
+      });
+      return;
+    }
+    if (message.channel === "solnext:menu-close" && typeof event === "string") {
+      closeMobileMenu(event);
+      return;
+    }
     if (message.channel === "solnext:confirm" && typeof event === "string" &&
         sessionStorage.getItem("codex.mobile")) {
       const owner = socket;
@@ -218,6 +403,29 @@ function handleIncomingMessage(message: MainToRendererMessage): void {
     if (message.channel === "solnext:external-link" && typeof event === "string" &&
         sessionStorage.getItem("codex.mobile")) {
       window.solnextBrowser?.external(event);
+      return;
+    }
+    if (message.channel === "solnext:show-folder" && typeof event === "string" &&
+        sessionStorage.getItem("codex.mobile")) {
+      const owner = socket;
+      const selected = message.args[1];
+      void openSelectWorkspaceRootDialog({
+        mode: "browse",
+        initialDirectory: event,
+        revealedPath: typeof selected === "string" ? selected : null,
+        listDirectory: path => requestWorkspaceDirectoryEntries(path, false),
+      }).then(async file => {
+        if (file == null || !owner || owner !== socket || owner.readyState !== WebSocket.OPEN) return;
+        const url = "/__backend/download?path=" + encodeURIComponent(file);
+        const response = await fetch(url, { method: "HEAD" });
+        if (!response.ok) throw Error("Cannot export the selected file");
+        if (owner === socket && owner.readyState === WebSocket.OPEN && !document.hidden)
+          window.location.href = url;
+      }).catch(() => window.dispatchEvent(new CustomEvent("solnext-file-transfer-error", {
+        detail: /^zh(?:[-_]|$)/i.test(document.documentElement.lang || "zh")
+          ? "文件不可用，请检查文件或存储权限"
+          : "File unavailable. Check the file or storage permissions.",
+      })));
       return;
     }
     if (message.channel === "solnext:pick-directory" && typeof event === "string" &&
@@ -239,26 +447,19 @@ function handleIncomingMessage(message: MainToRendererMessage): void {
   }
 
   if (message.type === "ipc-main-post-message") {
+    if (!rendererListeners.get(message.channel)?.size) {
+      for (const portId of new Set(message.portIds)) {
+        const old = messagePorts.get(portId);
+        messagePorts.delete(portId);
+        old?.close();
+        enqueueMessage({ type: "message-port-close", portId });
+      }
+      return;
+    }
     const deliveredPorts = message.portIds.map((portId) => {
       const channel = new MessageChannel();
-      const bridgePort = channel.port1;
-      const deliveredPort = channel.port2;
-      const existing = messagePorts.get(portId);
-      if (existing) existing.close();
-      messagePorts.set(portId, bridgePort);
-      bridgePort.addEventListener("message", (event) => {
-        enqueueMessage({
-          type: "message-port-message",
-          portId,
-          data: event.data,
-        });
-      });
-      bridgePort.addEventListener("messageerror", () => {
-        messagePorts.delete(portId);
-        enqueueMessage({ type: "message-port-close", portId });
-      });
-      bridgePort.start();
-      return deliveredPort;
+      bindMessagePort(portId, channel.port1, channel.port2);
+      return channel.port2;
     });
     emitRendererEvent(message.channel, [message.message], deliveredPorts);
     return;
@@ -339,8 +540,9 @@ function ensureSocket(): void {
     early.socket.readyState === WebSocket.OPEN ||
     early.socket.readyState === WebSocket.CONNECTING
   );
+  const ipcPath = isAvatarOverlayFrame ? "/__backend/ipc?role=avatar-overlay" : "/__backend/ipc";
   socket = reusable ? early.socket : new WebSocket(
-    `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/__backend/ipc`,
+    `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${ipcPath}`,
     sessionStorage.getItem("codex.mobile") ? ["sol-ipc", sessionStorage.getItem("codex.mobile")!] : [],
   );
   const opened = () => {
@@ -372,6 +574,8 @@ function ensureSocket(): void {
   });
   socket.addEventListener("close", () => {
     closeMobileConfirm();
+    closeMobileMenu();
+    window.codexDesktopSignal?.("display", false);
     // Failed initial handshakes have not sent queued invocations. Preserve
     // those until the first successful connection instead of failing startup.
     if (!hasConnected) {
@@ -473,6 +677,7 @@ function isOpenInBrowserMessage(value: unknown): value is {
 
 function requestWorkspaceDirectoryEntries(
   directoryPath: string | null,
+  directoriesOnly = true,
 ): Promise<WorkspaceDirectoryEntries> {
   const requestId = nextRequestId();
   return new Promise((resolve, reject) => {
@@ -481,7 +686,7 @@ function requestWorkspaceDirectoryEntries(
       type: "workspace-directory-entries-request",
       requestId,
       directoryPath,
-      directoriesOnly: true,
+      directoriesOnly,
     });
   });
 }
@@ -645,27 +850,12 @@ export const ipcRenderer = {
     transfer?: Transferable[],
   ): void {
     if (transfer && transfer.length > 0) {
-      const portIds = transfer.map((transferable) => {
-        if (!(transferable instanceof MessagePort)) {
-          throw new TypeError(
-            "Only MessagePort transfers are supported by the browser IPC bridge.",
-          );
-        }
-
+      if (transfer.some(item => !(item instanceof MessagePort)) || new Set(transfer).size !== transfer.length) {
+        throw new TypeError("Only distinct MessagePort transfers are supported by the browser IPC bridge.");
+      }
+      const portIds = (transfer as MessagePort[]).map(transferable => {
         const portId = `message_port_${nextRequestId()}`;
-        messagePorts.set(portId, transferable);
-        transferable.addEventListener("message", (event) => {
-          enqueueMessage({
-            type: "message-port-message",
-            portId,
-            data: event.data,
-          });
-        });
-        transferable.addEventListener("messageerror", () => {
-          messagePorts.delete(portId);
-          enqueueMessage({ type: "message-port-close", portId });
-        });
-        transferable.start();
+        bindMessagePort(portId, transferable);
         return portId;
       });
 
@@ -771,6 +961,12 @@ export const ipcRenderer = {
   },
 };
 
+window.addEventListener("codex-notice-result", event => {
+  const detail = (event as CustomEvent).detail;
+  if (socket?.readyState === WebSocket.OPEN && typeof detail?.id === "string" &&
+      typeof detail?.shown === "boolean" && sessionStorage.getItem("codex.mobile"))
+    ipcRenderer.send("solnext:notice-result", detail.id, detail.shown);
+});
 ensureSocket();
 window.addEventListener("online", () => {
   if (reconnectTimeoutId !== null) clearTimeout(reconnectTimeoutId);
@@ -791,7 +987,8 @@ export const webUtils = {
   },
 };
 
-Reflect.set(window, "__OPENBLUE_NATIVE_COMPAT__", adaptNativeFileServices);
+Reflect.set(window, "__OPENBLUE_NATIVE_COMPAT__", (services: object) =>
+  adaptMobileClipboard(adaptNativeFileServices(services)));
 installNativeFileTransfer();
 
 // Preserve Codex's link policy (including changes made under Browser settings).
@@ -803,7 +1000,9 @@ window.addEventListener("codex-follow-link", (event) => {
   void ipcRenderer.invoke("codex_desktop:message-from-view", {
     type: "open-in-browser", url, initiator: "open_in_browser_bridge", source: "manual",
   }).catch(() => window.dispatchEvent(new CustomEvent("solnext-file-transfer-error", {
-    detail: "无法打开网页，请检查连接后重试",
+    detail: /^zh(?:[-_]|$)/i.test(document.documentElement.lang || "zh")
+      ? "无法打开网页，请检查连接后重试"
+      : "Unable to open the page. Check your connection and try again.",
   })));
 });
 

@@ -65,9 +65,7 @@ class SolBgHelperHub(context: Context) {
             return null
         } catch (t: Throwable) {
             Log.w(TAG, "runShellCommand failed: ${t.message}")
-            if (!runCatching { sh.ping() }.getOrDefault(false)) {
-                clearShellIfSame(sh)
-            }
+            if (!sh.asBinder().isBinderAlive) clearShellIfSame(sh)
             return null
         } ?: return null
         return when {
@@ -85,10 +83,17 @@ class SolBgHelperHub(context: Context) {
 
     fun ping(): Boolean {
         val sh = _shell.value ?: return false
-        val alive = runCatching { sh.ping() }.getOrDefault(false)
-        if (!alive) {
+        // Only death of this specific Binder invalidates the verified handoff. A failed IPC
+        // still fails this operation, but it must not tear down all running displays.
+        val alive = try {
+            sh.ping()
+        } catch (_: android.os.DeadObjectException) {
             clearShellIfSame(sh)
+            return false
+        } catch (_: Exception) {
+            false
         }
+        if (!alive && !sh.asBinder().isBinderAlive) clearShellIfSame(sh)
         return alive && _shell.value === sh && _connected.value
     }
 
@@ -231,6 +236,18 @@ class SolBgHelperHub(context: Context) {
                 }
                 runCatching {
                     (app as? ai.sol.next.SolNextApp)?.permissionGuardian?.checkAndHealOnce(force = true)
+                }
+                // Second verification pass after 2.5s so Settings/AppOps/Accessibility settle reliably on MIUI/ColorOS/OneUI.
+                kotlinx.coroutines.delay(2_500L)
+                if (_shell.value === remote) {
+                    runCatching {
+                        ai.sol.next.os.SolRomAdapter.applyCodexMobileAutoAllShellSetup(app, force = true) { cmd ->
+                            runShellCommand(cmd)
+                        }
+                    }
+                    runCatching {
+                        (app as? ai.sol.next.SolNextApp)?.permissionGuardian?.checkAndHealOnce(force = true)
+                    }
                 }
             }
         }

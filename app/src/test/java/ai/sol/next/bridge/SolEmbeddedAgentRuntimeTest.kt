@@ -382,4 +382,43 @@ class SolEmbeddedAgentRuntimeTest {
         assertTrue("Array content parts must be extracted into SSE output", sse.contains("最终行程报告："))
         assertTrue("Second text part must also be preserved", sse.contains("G888"))
     }
+
+    @Test
+    fun antiBotFetchDetectorIgnoresLegitimateArticlesAndFlagsChallengePages() {
+        // Legitimate articles discussing robots, Cloudflare, or CAPTCHA must NOT false-positive!
+        val legitCloudflare = "Cloudflare Workers architecture guide explains edge caching, DNS routing, CAPTCHA design history, and modern robot navigation benchmarks in detail. "
+        assertFalse(
+            SolEmbeddedAgentRuntime.looksLikeAntiBotBlockedWebFetch(
+                "https://blog.example.com/cloudflare-robots-captcha-history",
+                legitCloudflare,
+            ),
+        )
+        val longLegit = "Just a moment of reflection on web security: " + "Detailed technical analysis. ".repeat(60)
+        assertFalse(
+            SolEmbeddedAgentRuntime.looksLikeAntiBotBlockedWebFetch(
+                "https://docs.example.com/security",
+                longLegit,
+            ),
+        )
+
+        // Real anti-bot challenges, fetch failures, and empty OTA shells MUST be detected!
+        assertTrue(
+            SolEmbeddedAgentRuntime.looksLikeAntiBotBlockedWebFetch(
+                "https://www.ctrip.com/flights",
+                "Just a moment... Checking your browser before accessing ctrip.com",
+            ),
+        )
+        assertTrue(
+            SolEmbeddedAgentRuntime.looksLikeAntiBotBlockedWebFetch(
+                "https://example.com/page",
+                "读取网页失败或该地址不支持直接抓取：https://example.com/page",
+            ),
+        )
+        assertTrue(
+            SolEmbeddedAgentRuntime.looksLikeAntiBotBlockedWebFetch(
+                "https://flights.ctrip.com/online/list/oneway-hmi-ckg",
+                "<html><body>Loading...</body></html>",
+            ),
+        )
+    }
 }

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { brotliDecompress, gunzip } from "node:zlib";
 import { promisify } from "node:util";
@@ -17,13 +17,16 @@ export async function safeWorkspacePath(name:string) {
 }
 
 /** Resolves any readable file on the phone for authenticated local downloads / previews. */
-export async function safeDeviceFilePath(name:string) {
+async function deviceFile(name:string) {
   if (!name || name.includes("\0") || !path.isAbsolute(name)) throw Error("Invalid path");
   const actual = await fs.promises.realpath(path.resolve(name));
-  const stat = await fs.promises.stat(actual);
+  const stat = await fs.promises.stat(actual, {bigint: true});
   if (!stat.isFile()) throw Error("Not a file");
   await fs.promises.access(actual, fs.constants.R_OK);
-  return actual;
+  return {actual, stat};
+}
+export async function safeDeviceFilePath(name:string) {
+  return (await deviceFile(name)).actual;
 }
 const error = (status=404)=>new Response(null,{status});
 const contentTypes: Record<string,string> = {
@@ -58,6 +61,233 @@ function uploadName(label: string): string {
   return prefix + (chars.slice(start).join("") || "upload");
 }
 
+const chunkLimit = 2 * 1024 * 1024;
+const batchLimit = 2 * 1024 * 1024 * 1024;
+const uploadLifetime = 15 * 60 * 1000;
+
+type UploadPart = {
+  label: string;
+  name: string;
+  size: number;
+  offset: number;
+  writing: boolean;
+};
+type UploadBatch = {
+  stage: string;
+  dest: string;
+  parts: UploadPart[];
+  updated: number;
+  finishing: boolean;
+  committed: boolean;
+  cancelled: boolean;
+};
+
+function uploadFailure(cause: unknown) {
+  const code = (cause as NodeJS.ErrnoException)?.code;
+  return error(code === "ENOSPC" || code === "EDQUOT" ? 507 : 500);
+}
+
+// One batch is published by a single directory rename. A lost reply can be
+// recovered by asking for the same ID, even after publication.
+function mobileUploads(directory: string) {
+  const batches = new Map<string, UploadBatch>();
+  const opening = new Set<string>();
+  let writers = 0;
+  const busy = () => new Response(null, { status: 429, headers: { "Retry-After": "1" } });
+  const active = (batch: UploadBatch) => batch.finishing || batch.parts.some(part => part.writing);
+  const describe = (batch: UploadBatch) => Response.json({
+    offsets: batch.parts.map(part => part.offset),
+    files: batch.committed ? batch.parts.map(part => {
+      const dest = path.join(batch.dest, part.name);
+      return {label: part.label, path: dest, fsPath: dest};
+    }) : undefined,
+  }, { headers: { "Cache-Control": "no-store" } });
+  async function discard(id: string, batch: UploadBatch) {
+    if (active(batch) || batches.get(id) !== batch) return;
+    if (!batch.committed) {
+      try { await fs.promises.rm(batch.stage, {recursive: true, force: true}); }
+      catch { return; } // reattempt cleanup during the next sweep
+    }
+    if (batches.get(id) === batch) batches.delete(id);
+  }
+
+  async function sweep(stopping = false) {
+    const cutoff = Date.now() - uploadLifetime;
+    for (const [id, batch] of batches) {
+      if (stopping || batch.cancelled || (batch.updated < cutoff && !active(batch))) {
+        batch.cancelled = true;
+        await discard(id, batch);
+      }
+    }
+  }
+  // A killed process cannot run its shutdown handler. Reap only our stale
+  // staging directories, never a published batch or another live transfer.
+  async function reap() {
+    const root = await safeWorkspacePath(directory);
+    const entries = await fs.promises.readdir(root, {withFileTypes: true});
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !/^\.incoming-[0-9a-f-]{36}$/.test(entry.name)) continue;
+      const stage = path.join(root, entry.name);
+      const stat = await fs.promises.lstat(stage);
+      if (stat.mtimeMs < Date.now() - 24 * 60 * 60 * 1000) {
+        await fs.promises.rm(stage, {recursive: true, force: true});
+      }
+    }
+  }
+
+  async function start(id: string, req: Request) {
+    const length = Number(req.headers.get("content-length") || 0);
+    if (!Number.isSafeInteger(length) || length < 1 || length > 65536) return error(413);
+    const manifest = await req.json().catch(() => null);
+    if (!Array.isArray(manifest) || manifest.length < 1 || manifest.length > 20) return error(400);
+    let total = 0;
+    for (const entry of manifest) {
+      if (!entry || typeof entry.label !== "string" || entry.label.length > 4096 ||
+          !Number.isSafeInteger(entry.size) || entry.size < 0) return error(400);
+      total += entry.size;
+      if (total > batchLimit) return error(413);
+    }
+    const existing = batches.get(id);
+    if (existing) {
+      if (existing.cancelled || existing.parts.length !== manifest.length ||
+          existing.parts.some((part, i) => manifest[i].size !== part.size ||
+            path.basename(manifest[i].label || "upload") !== part.label)) return error(409);
+      existing.updated = Date.now();
+      return describe(existing);
+    }
+    // Keep recent commit receipts for lost acknowledgements, but never let a
+    // stream of tiny files retain unbounded metadata on a phone.
+    if (batches.size >= 256) {
+      for (const [key, batch] of batches) {
+        if (batch.committed) { batches.delete(key); break; }
+      }
+    }
+    if (opening.has(id) || opening.size + [...batches.values()].filter(b => !b.committed).length >= 16) return busy();
+    opening.add(id);
+    try {
+      const root = await safeWorkspacePath(directory);
+      const stage = path.join(root, ".incoming-" + randomUUID());
+      const dest = path.join(root, randomUUID());
+      const parts = manifest.map(entry => {
+        const label = path.basename(entry.label || "upload");
+        return {label, name: uploadName(label), size: entry.size, offset: 0, writing: false};
+      });
+      await fs.promises.mkdir(stage, {mode: 0o700});
+      const batch = {stage, dest, parts, updated: Date.now(), finishing: false, committed: false, cancelled: false};
+      batches.set(id, batch);
+      return describe(batch);
+    } finally {
+      opening.delete(id);
+    }
+  }
+
+  async function handle(req: Request, url: URL, id: string) {
+    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) return error(400);
+    const finish = url.searchParams.get("finish") === "1";
+    if (req.method === "POST" && !finish) return start(id, req);
+    const batch = batches.get(id);
+    if (!batch || batch.cancelled) return error(404);
+    batch.updated = Date.now();
+    if (req.method === "GET") return describe(batch);
+    if (req.method === "DELETE") {
+      if (batch.finishing || batch.committed) return error(409);
+      batch.cancelled = true;
+      await discard(id, batch);
+      return new Response(null, {status: 204});
+    }
+    if (req.method === "POST" && finish) {
+      if (batch.committed) return describe(batch);
+      if (active(batch)) return busy();
+      if (batch.parts.some(part => part.offset !== part.size)) return error(409);
+      batch.finishing = true;
+      try {
+        for (const part of batch.parts) {
+          const file = path.join(batch.stage, part.name);
+          if (!part.size) await fs.promises.writeFile(file, "", {flag: "a", mode: 0o600});
+          const stat = await fs.promises.lstat(file);
+          if (!stat.isFile() || stat.size !== part.size) return error(409);
+        }
+        await fs.promises.rename(batch.stage, batch.dest);
+        batch.committed = true;
+        return describe(batch);
+      } finally {
+        batch.finishing = false;
+      }
+    }
+    if (req.method !== "PUT") return error(405);
+    const index = url.searchParams.get("file");
+    const offset = url.searchParams.get("offset");
+    if (!index || !/^\d+$/.test(index) || !offset || !/^\d+$/.test(offset)) return error(400);
+    const part = batch.parts[Number(index)];
+    if (!part) return error(400);
+    const length = Number(req.headers.get("content-length") || 0);
+    if (!Number.isSafeInteger(length) || length < 1 || length > chunkLimit) return error(413);
+    if (part.writing || batch.finishing || writers >= 4) return busy();
+    // Never append a retransmitted chunk twice, including late completions
+    // from a connection that timed out on the client.
+    if (batch.committed || Number(offset) !== part.offset || length > part.size - part.offset)
+      return Response.json({offset: part.offset}, {status: 409});
+    writers++;
+    part.writing = true;
+    try {
+      const data = new Uint8Array(await req.arrayBuffer());
+      if (data.length !== length || batch.cancelled) return error(400);
+      const target = path.join(batch.stage, part.name);
+      const output = await fs.promises.open(target,
+        fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW, 0o600);
+      try {
+        let cursor = 0;
+        while (cursor < length) {
+          const { bytesWritten } = await output.write(data, cursor, length - cursor, part.offset + cursor);
+          if (!bytesWritten) throw Error("Short upload write");
+          cursor += bytesWritten;
+        }
+      } finally {
+        await output.close();
+      }
+      part.offset += length;
+      batch.updated = Date.now();
+      return Response.json({offset: part.offset});
+    } finally {
+      writers--;
+      part.writing = false;
+      if (batch.cancelled) await discard(id, batch);
+    }
+  }
+
+  return {handle, sweep, reap};
+}
+
+function downloadFile(req: Request, target: string, file: Blob, stat: fs.BigIntStats) {
+  const size = Number(stat.size);
+  const etag = '"' + [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join("-") + '"';
+  const headers = new Headers({
+    "Content-Type": mime(target), "Content-Disposition": "attachment", "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff", "Accept-Ranges": "bytes", ETag: etag, "Content-Length": String(size),
+  });
+  if (req.method === "HEAD") return new Response(null, {headers});
+  const range = req.headers.get("range");
+  const validator = req.headers.get("if-range");
+  if (!range) return new Response(file, {headers});
+  // Bun auto-applies Range to a returned file even when If-Range did not
+  // match. Use a bounded pass-through to avoid its file/sendfile path here.
+  if (validator && validator !== etag) {
+    const stream = file.stream().pipeThrough(new TransformStream());
+    return new Response(stream, {status: 200, headers});
+  }
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(range.trim());
+  const start = match?.[1] ? Number(match[1]) : Math.max(0, size - Number(match?.[2]));
+  const end = match?.[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
+  if (!match || !Number.isSafeInteger(start) || start > end || start >= size) {
+    headers.set("Content-Range", "bytes */" + size);
+    headers.set("Content-Length", "0");
+    return new Response(null, {status: 416, headers});
+  }
+  headers.set("Content-Range", "bytes " + start + "-" + end + "/" + size);
+  headers.set("Content-Length", String(end - start + 1));
+  return new Response(file.slice(start, end + 1), {status: 206, headers});
+}
+
 export function openMobileTransport() {
   const bun = (globalThis as any).Bun;
   const secret = process.env.SOL_WEB_SESSION;
@@ -74,7 +304,9 @@ export function openMobileTransport() {
       : 0;
   const base=path.resolve(__dirname,"../..");
   const web=path.join(base,"scratch/asar/webview");
-  const index=JSON.parse(fs.readFileSync(path.join(base,"web.index.json"),"utf8"));
+  const indexRaw = fs.readFileSync(path.join(base, "web.index.json"), "utf8");
+  const packTag = createHash("sha256").update(indexRaw).digest("hex").slice(0, 16);
+  const index = JSON.parse(indexRaw);
   const events=new EventEmitter();
   const websocketServer = events as unknown as WebSocketServer;
   const uploadDir=path.join(process.env.CODEX_WEB_WORKSPACE!,".uploads");
@@ -102,13 +334,39 @@ export function openMobileTransport() {
     "/personal.js", "/native-browser.js", "/identity.js", "/identity.css",
     "/phone.js", "/phone.css", "/assets/preload.js", "/manifest.json",
   ]) preloadLocal(rel, false);
+  // The loopback origin survives in-place upgrades. An unversioned URL can
+  // otherwise reuse an earlier APK's JS for five minutes on a fresh launch.
+  const shell = localCache.get("/index.html");
+  let overlayShellBytes: Buffer | null = null;
+  if (shell) {
+    const html = shell.bytes.toString("utf8").replace(/(src|href)="(\/[^"?#]+\.(?:js|css))"/g,
+      (tag, attr, name) => {
+        const asset = localCache.get(name);
+        if (!asset) return tag;
+        const version = createHash("sha256").update(asset.bytes).digest("hex").slice(0, 20);
+        return attr+'="'+name+'?v='+version+'"';
+      });
+    shell.bytes = Buffer.from(html, "utf8");
+    // Official /avatar-overlay companion frame: omit phone-chat chrome overlays and keep transparent canvas.
+    const overlayHtml = html
+      .replace(/<link[^>]+href="\/(?:mobile|phone)\.css(?:\?[^"]*)?"[^>]*>/g, "")
+      .replace(/<script[^>]+src="\/(?:mobile|phone|native-browser)\.js(?:\?[^"]*)?"[^>]*><\/script>/g, "")
+      .replace("</head>", "<style>html,body,#root{background:transparent!important;overflow:hidden!important;margin:0;width:100%;height:100%;color-scheme:normal;}</style></head>");
+    overlayShellBytes = Buffer.from(overlayHtml, "utf8");
+  }
   const shellHeaders={
     "Content-Type":"text/html; charset=utf-8",
-    "Content-Security-Policy":"default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:* blob: data:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'none'",
+    "Content-Security-Policy":"default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:* blob: data:; frame-src 'self' blob: data:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'none'",
     "Referrer-Policy":"no-referrer", "Cache-Control":"no-store",
     "X-Content-Type-Options":"nosniff"
   };
+  const overlayShellHeaders={
+    ...shellHeaders,
+    "Content-Security-Policy":"default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:* blob: data:; frame-src 'self' blob: data:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'none'",
+  };
   const listen = async () => {
+    const uploads = mobileUploads(uploadDir);
+    let legacyUploads = 0;
     const pack = await fs.promises.open(path.join(base,"web.pack"),"r");
     let server;
     try {
@@ -125,44 +383,56 @@ export function openMobileTransport() {
           const name=decodeURIComponent(url.pathname);
           if(name==="/__backend/ipc") {
             if(!origin || req.headers.get("sec-websocket-protocol")?.replaceAll(" ","")!=="sol-ipc,"+secret) return error(403);
-            if(server.upgrade(req,{headers:{"sec-websocket-protocol":"sol-ipc"}}))return;
+            const role = url.searchParams.get("role") === "avatar-overlay" ? "avatar-overlay" : "primary";
+            if(server.upgrade(req,{data:{role},headers:{"sec-websocket-protocol":"sol-ipc"}}))return;
             return error(400);
           }
           if(name.startsWith("/__backend/") || name.startsWith("/@fs/")){
             if(req.headers.get("x-sol-session")!==secret)return error(403);
+            if (name.startsWith("/__backend/uploads/"))
+              return uploads.handle(req, url, name.slice("/__backend/uploads/".length)).catch(uploadFailure);
             if(name==="/__backend/upload" && req.method==="POST"){
-              const data=await req.formData();
-              const selected=data.getAll("files");
-              if(selected.length>20||selected.length<1)return error(400);
-              if (selected.some(part=>typeof part==="string")) return error(400);
-              const root=await safeWorkspacePath(uploadDir);
-              const files=[];
-              const created:string[]=[];
+              // Legacy clients send a single, potentially 100 MiB multipart
+              // body. Keep these off the parallel chunk path.
+              if (legacyUploads) return error(429);
+              legacyUploads++;
               try {
-                for(const part of selected as File[]) {
-                  const label=path.basename(part.name||"upload");
-                  const dest=path.join(root,uploadName(label));
-                  const output=await fs.promises.open(dest,"wx",0o600);
-                  created.push(dest);
-                  try { await output.writeFile(new Uint8Array(await part.arrayBuffer())); }
-                  finally { await output.close(); }
-                  files.push({label,path:dest,fsPath:dest});
+                const data=await req.formData();
+                const selected=data.getAll("files");
+                if(selected.length>20||selected.length<1)return error(400);
+                if (selected.some(part=>typeof part==="string")) return error(400);
+                const root=await safeWorkspacePath(uploadDir);
+                const files=[];
+                const created:string[]=[];
+                try {
+                  for(const part of selected as File[]) {
+                    const label=path.basename(part.name||"upload");
+                    const dest=path.join(root,uploadName(label));
+                    const output=await fs.promises.open(dest,"wx",0o600);
+                    created.push(dest);
+                    try { await output.writeFile(new Uint8Array(await part.arrayBuffer())); }
+                    finally { await output.close(); }
+                    files.push({label,path:dest,fsPath:dest});
+                  }
+                  return Response.json({files});
+                } catch (e) {
+                  await Promise.allSettled(created.map(file=>fs.promises.unlink(file)));
+                  return uploadFailure(e);
                 }
-                return Response.json({files});
-              } catch (e) {
-                await Promise.allSettled(created.map(file=>fs.promises.unlink(file)));
-                return error((e as NodeJS.ErrnoException)?.code==="ENOSPC"?507:500);
-              }
+              } finally { legacyUploads--; }
             }
             if(req.method!=="GET" && req.method!=="HEAD")return error(405);
             if(name==="/__backend/download"||name.startsWith("/@fs/")){
               const requested = name.startsWith("/@fs/") ? name.slice(4) : url.searchParams.get("path") || "";
-              const target = await safeDeviceFilePath(requested);
-              return new Response(bun.file(target),{headers:{"Content-Type":mime(target),"Content-Disposition":"attachment","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
+              const {actual, stat} = await deviceFile(requested);
+              return downloadFile(req, actual, bun.file(actual), stat);
             }
             return error();
           }
           if(req.method!=="GET"&&req.method!=="HEAD") return error(405);
+          if(name==="/avatar-overlay"){
+            return new Response(overlayShellBytes ?? localCache.get("/index.html")?.bytes ?? bun.file(path.join(web,"index.html")),{headers:overlayShellHeaders});
+          }
           if(name==="/"||name==="/index.html"||name.startsWith("/thread/")||name==="/share/receive"){
             const cachedIndex = localCache.get("/index.html");
             return new Response(cachedIndex ? cachedIndex.bytes : bun.file(path.join(web,"index.html")),{headers:shellHeaders});
@@ -173,6 +443,15 @@ export function openMobileTransport() {
             const [offset,size,compressed]=index[name];
             if(!Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || offset<0 ||
               size<=0 || size>packSize-offset || ![0,1,2].includes(compressed))return error(500);
+            // Patched renderer chunks share upstream URLs across app upgrades on the fixed
+            // loopback origin; use ETag revalidation (~0.2ms on 127.0.0.1) so upgrades never
+            // serve stale cached Build 1099 JS.
+            const etag = `"${packTag}-${offset}-${size}"`;
+            headers["Cache-Control"] = "private, no-cache";
+            headers["ETag"] = etag;
+            if (req.headers.get("if-none-match") === etag) {
+              return new Response(null, { status: 304, headers });
+            }
             // Never share an implicit file cursor across concurrent chunk requests.
             // Serve only fully read ranges; a Bun file slice can emit partial content.
             const bytes=Buffer.allocUnsafe(size);
@@ -219,9 +498,10 @@ export function openMobileTransport() {
       websocket:{
         idleTimeout:0, maxPayloadLength:100*1024*1024, backpressureLimit:32*1024*1024,
         open(ws:any) {
+          const role = ws.data?.role === "avatar-overlay" ? "avatar-overlay" : "primary";
           const client = new EventEmitter();
           Object.defineProperty(client,"readyState",{get:()=>ws.readyState});
-          Object.assign(client,{send:(s:string)=>ws.send(s),close:(code:number,message:string)=>ws.close(code,message)});
+          Object.assign(client,{role,send:(s:string)=>ws.send(s),close:(code:number,message:string)=>ws.close(code,message)});
           ws.data=client;
           events.emit("connection",client);
         },
@@ -242,12 +522,16 @@ export function openMobileTransport() {
       await pack.close();
       throw cause;
     }
+    void uploads.reap().catch(() => {});
+    const cleanup = setInterval(() => { void uploads.sweep(); }, 60_000);
+    cleanup.unref();
     console.log("SOL_LISTEN "+server.port);
     return {
       port: server.port,
       async stop(force?: boolean) {
         localCache.clear();
-        try { await server.stop(force); } finally { await pack.close(); }
+        clearInterval(cleanup);
+        try { await server.stop(force); } finally { await uploads.sweep(true); await pack.close(); }
       },
     };
   };

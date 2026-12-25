@@ -6,6 +6,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MobileVoiceRulesTest {
+    @Test fun stopSharingAndTakingBackControlNeverBecomeModelPrompts() {
+        for (s in listOf("停止共享", "请结束屏幕共享。", "关闭共享屏幕！", "Stop screen sharing", "stop sharing my screen")) {
+            assertEquals(s, DockVoiceExit.SHARE, MobileVoiceRules.dockExit(s))
+            assertEquals(MobileUtterance.REJECT, MobileVoiceRules.parse(s))
+        }
+        for (s in listOf("停止接管", "立即接回", "接回控制", "接回控制权", "结束主屏接管", "take back control")) {
+            assertEquals(s, DockVoiceExit.CONTROL, MobileVoiceRules.dockExit(s))
+            assertNotEquals(MobileUtterance.STEER, MobileVoiceRules.parse(s))
+        }
+        for (s in listOf("怎么停止共享？", "不要停止接管", "结束语音", "暂停", "How do I stop sharing?")) {
+            assertEquals(s, null, MobileVoiceRules.dockExit(s))
+        }
+        assertEquals(MobileUtterance.END, MobileVoiceRules.parse("停止语音。"))
+    }
+
     private val screen=SlotView("a",1,"A","read","field",15,"shell_vd","running",false,"",
         previewEpoch=3,controlEpoch=5,taskActive=true)
     @Test fun userMayEndVoiceWithoutStoppingTheTask() {

@@ -1,22 +1,21 @@
 > **Enjoying `codex go`?** Built independently — free, BYOK, no root. Tap **[☆ Star on GitHub](https://github.com/chongyangzhang92-hub/codex-go)** to support the author, and **[💬 join the official X User Group](https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l)** ([@sqr5u4](https://x.com/sqr5u4))!
 
 <h1 align="center">codex go</h1>
-<p align="center"><sub>Android · ARM64 · 0.3.8 · Build 1094</sub></p>
+<p align="center"><sub>Android · ARM64 · 0.3.8 · Build 1101</sub></p>
 
 <p align="center"><strong>เรียกใช้ Codex CLI บนโทรศัพท์ Android ได้โดยตรง</strong></p>
 
 
 <p align="center">💬 <a href="https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l"><strong>Join Official X User Group · 加入官方 X 用户交流群</strong></a> · <a href="https://x.com/sqr5u4">@sqr5u4</a></p>
 
-> **Multi-Platform & Built-In Free Trial Speed (Build 1094)**
-> - **Built-in free trial credit**: ready out of the box — live optimized telemetry reaches **~709ms TTFT**, **up to 268.6 tok/s** streaming speed, and **no concurrency limits** ([live benchmark](../media/v038/codex-go-latency-tps-benchmark.jpg) · BYOK via CC Switch also supported).
+> **Android Build 1101** adds voice conversations in the current chat, a desktop layout with a terminal and Git tools, and illustrated tips. Voice options depend on the device and provider.
 > - **Platform Scope (Important)**: Full background virtual-screen automation is **Android 10–17 only**. Native **iOS (SwiftUI, iOS 17+)** and **HarmonyOS (2/3/4 & NEXT 5.0+)** editions are now available — **note: iOS and HarmonyOS versions do not support virtual-screen tasks yet (`iOS 和鸿蒙版本暂不支持虚拟屏任务`)**.
 > - **Which File to Download & How to Install**:
->   - **Android 10–17 & HarmonyOS 2/3/4**: Download [`Sol-Next-v0.3.8-build.1094-arm64.apk`](https://dl.solnext.app/fast/) and tap to install directly.
+>   - **Android 10–17 & HarmonyOS 2/3/4**: Download [`Sol-Next-v0.3.8-build.1101-arm64.apk`](https://dl.solnext.app/fast/) and tap to install directly.
 >   - **iOS 17+**: Download prebuilt [`CodexGo-v0.3.8-build.1085-iOS.ipa`](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa) and sideload via AltStore / SideStore / Sideloadly / TrollStore, or build [`ios/`](../../ios/README.md) in Xcode 16+.
 >   - **HarmonyOS NEXT 5.0+**: Open [`harmonyos/`](../../harmonyos/README.md) in Huawei DevEco Studio 5.0+ with Automatic Signing to build/install `.hap`, or open the ARM64 `.apk` via Huawei EasyAbroad (卓易通).
 
-### Watch Live (5.7s Uncut Real Phone): Skydive-Grade Real-Time Voice & Virtual Screen — NO ChatGPT Login Needed (DeepSeek V4.1 Flash 1214)
+### Earlier Android demo · Open Douyin by voice in 5.7 seconds
 
 <table>
   <tr>
@@ -25,11 +24,8 @@
       <a href="https://solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4"><strong>▶ Watch HD MP4 (0:06)</strong></a> · <a href="https://dl.solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4">Fast</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1086/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4">GitHub</a>
     </td>
     <td>
-      <strong>Built for everyone — full Skydive-grade real-time voice &amp; virtual-screen control on Android WITHOUT requiring an official ChatGPT sign-in.</strong><br><br>
-      • <strong>Model shown in this uncut clip</strong>: <strong>DeepSeek V4.1 Flash (1214)</strong> running live on a physical Android phone — no PC, no cloud phone, no root, no ChatGPT account required.<br>
-      • <strong>What happens in 5.7 seconds</strong>: Live voice is listening on <code>deepseek-flash</code>; say <em>"Open Douyin"</em> and the isolated floating virtual screen instantly launches Douyin and starts playing while the keyboard and chat composer stay 100% undisturbed on the main screen.<br>
-      • <strong>Works with ANY model</strong>: Start immediately with <strong>built-in free trial credit</strong> (no concurrency limits), or bring DeepSeek, Claude, Gemini, Qwen, OpenAI API, or local models — official ChatGPT login is also natively supported.<br><br>
-      <a href="https://dl.solnext.app/fast/?lang=en"><strong>Download Build 1094 (Android ARM64)</strong></a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1094">Release Notes</a> · <a href="https://solnext.app/demo.html">All Real-Phone Demos</a>
+      This earlier recording shows DeepSeek V4.1 Flash (1214) opening Douyin on a floating virtual screen. The main chat and keyboard stay visible.<br><br>
+      <a href="https://dl.solnext.app/fast/?lang=en"><strong>Download Build 1101 (Android ARM64)</strong></a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1101">Release Notes</a> · <a href="https://solnext.app/demo.html">All Real-Phone Demos</a>
     </td>
   </tr>
 </table>
@@ -148,15 +144,15 @@
 
 <p>ถามคำถาม มอบหมายงาน และปรับคำสั่งระหว่างที่งานกำลังดำเนินอยู่ได้ในแชตเดียว พิมพ์ /assist เพื่อเปิดเครื่องมือ 17 รายการ หรือพิมพ์ /circle เพื่อเลือกและตรวจสอบส่วนของภาพก่อนค้นหา เมื่อแอปแนะนำให้แบ่งงาน คุณเลือกได้ว่าจะใช้หน้าจอเดียวหรือหลายหน้าจอเสมือน</p>
 
-## ดาวน์โหลด · v0.3.8 · ARM64 Build 1094
+## ดาวน์โหลด · v0.3.8 · ARM64 Build 1101
 
-[ARM64 · 560.2 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1094/Sol-Next-v0.3.8-build.1094-arm64.apk) · [Universal · ARM64 + x86_64 · รุ่นเก่า 1059 · 779.7 MiB · อัปเดตด้วยตนเองเท่านั้น](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 1099](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/Sol-Next-v0.3.8-build.1101-arm64.apk) · [Universal · ARM64 + x86_64 · รุ่นเก่า 1059 · 779.7 MiB · อัปเดตด้วยตนเองเท่านั้น](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
 <p>ติดตั้งเวอร์ชันใหม่ทับเวอร์ชันเดิมโดยไม่ต้องถอนการติดตั้ง บางฟีเจอร์ต้องได้รับสิทธิ์หรือตั้งค่าโมเดล AI ก่อนใช้งาน</p>
 
-Android 10+ · ARM64 APK 1082 · [Apache-2.0 · Build 1043](../../LICENSE) · [codex go](https://solnext.app/)
+Android 10+ · ARM64 APK 1099 · [Apache-2.0](../../LICENSE) · [codex go](https://solnext.app/)
 
-[สิ่งที่เปลี่ยนแปลงในเวอร์ชันนี้](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1094) · [ผลการทดสอบและข้อจำกัด](../guides/v036-verification.md) · [ชุมชน](https://github.com/chongyangzhang92-hub/codex-go/discussions/19) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[สิ่งที่เปลี่ยนแปลงในเวอร์ชันนี้](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1101) · [ผลการทดสอบและข้อจำกัด](../guides/v036-verification.md) · [ชุมชน](https://github.com/chongyangzhang92-hub/codex-go/discussions/19) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>คลังวิดีโอสาธิตเวอร์ชันก่อนหน้า</summary>

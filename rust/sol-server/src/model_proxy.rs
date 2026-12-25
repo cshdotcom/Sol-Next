@@ -25,6 +25,14 @@ use uuid::Uuid;
 
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
+// Limit wire overhead separately from the retained model content and individual events.
+const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
+const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
+// The ingress waits 200 seconds for the first response. The live stream
+// sends heartbeats once open, with a separate upper bound on its lifetime.
+const READ_TIMEOUT: Duration = Duration::from_secs(180);
+const BUFFERED_TIMEOUT: Duration = Duration::from_secs(170);
+const STREAM_TIMEOUT: Duration = Duration::from_secs(25 * 60);
 const MAX_CALLS: usize = 128;
 const MAX_IMAGES: usize = 6;
 
@@ -50,7 +58,25 @@ const FAILED: ProxyError = ProxyError {
     code: "completion_failed",
     status: StatusCode::BAD_GATEWAY,
 };
+const TIMED_OUT: ProxyError = ProxyError {
+    code: "completion_timeout",
+    status: StatusCode::GATEWAY_TIMEOUT,
+};
+const TRUNCATED: ProxyError = ProxyError {
+    code: "completion_truncated",
+    status: StatusCode::BAD_GATEWAY,
+};
 type Result<T> = std::result::Result<T, ProxyError>;
+
+fn transport_error(error: reqwest::Error) -> ProxyError {
+    if error.is_timeout() {
+        TIMED_OUT
+    } else if error.is_body() || error.is_decode() {
+        TRUNCATED
+    } else {
+        FAILED
+    }
+}
 
 // Deliberately no Debug or Serialize for request and completion payloads.
 pub struct Prepared {
@@ -661,6 +687,7 @@ struct Decoder<'a> {
     has_text: bool,
     usage: Option<Usage>,
     produced: usize,
+    retained: usize,
     payload: Vec<u8>,
 }
 
@@ -753,6 +780,9 @@ impl Decoder<'_> {
             for (key, dst) in [("name", &mut call.name), ("arguments", &mut call.args)] {
                 if !f[key].is_null() {
                     let text = f[key].as_str().ok_or(FAILED)?;
+                    // Count only bytes actually retained, independent of tool framing.
+                    self.retained += text.len();
+                    valid(self.retained <= MAX_REPLY_BYTES)?;
                     dst.push_str(text);
                     let value = if key == "arguments" {
                         call.pending.accept(
@@ -830,7 +860,13 @@ impl Decoder<'_> {
                 finish,
                 "stop" | "tool_calls" | "length" | "content_filter"
             ))?;
-            if self.calls.is_empty() {
+            if finish == "length" {
+                // Reasoning can consume the whole output allowance. Preserve
+                // the terminal reason and verify usage, even without text.
+                // Never finalize a partial tool or flush its held-back suffix.
+                out[key].as_object_mut().ok_or(FAILED)?.remove("tool_calls");
+                out["finish_reason"] = json!("length");
+            } else if self.calls.is_empty() {
                 valid(finish != "tool_calls" && !self.request.require_tool && self.has_text)?;
                 out["finish_reason"] = Value::String(finish.to_owned());
             } else {
@@ -884,7 +920,12 @@ impl Decoder<'_> {
         }
         let bytes = serde_json::to_vec(&event).map_err(|_| FAILED)?;
         self.produced += bytes.len() + if self.request.stream { 8 } else { 0 };
-        valid(self.produced + 16 <= MAX_REPLY_BYTES)?;
+        let wire_limit = if self.request.stream {
+            MAX_STREAM_BYTES
+        } else {
+            MAX_REPLY_BYTES
+        };
+        valid(self.produced + 16 <= wire_limit)?;
         if self.request.stream {
             self.payload.extend_from_slice(b"data: ");
         }
@@ -915,6 +956,7 @@ fn decoder(request: &Prepared) -> Decoder<'_> {
         has_text: false,
         usage: None,
         produced: 0,
+        retained: 0,
         payload: Vec::new(),
     }
 }
@@ -967,7 +1009,7 @@ impl Framing {
     }
 
     fn push(&mut self, bytes: &[u8], decoder: &mut Decoder<'_>) -> Result<()> {
-        valid(bytes.len() <= MAX_REPLY_BYTES - self.received)?;
+        valid(bytes.len() <= MAX_STREAM_BYTES - self.received)?;
         self.received += bytes.len();
         for &b in bytes {
             if self.cr && b == b'\n' {
@@ -978,6 +1020,7 @@ impl Framing {
             if self.cr || b == b'\n' {
                 self.boundary(decoder)?;
             } else {
+                valid(self.line.len() + self.data.len() < MAX_FRAME_BYTES)?;
                 self.line.push(b);
             }
         }
@@ -989,7 +1032,7 @@ impl Framing {
             self.boundary(decoder)?;
         }
         self.boundary(decoder)?;
-        valid(self.done)
+        if self.done { Ok(()) } else { Err(TRUNCATED) }
     }
 }
 
@@ -1032,6 +1075,11 @@ pub fn simulated(request: Prepared, response: &[u8]) -> Result<Completion> {
 // The only cleartext destination is the local, isolated Sub2API gateway.
 // This string is compared before any URL decoding or normalization.
 pub(super) const SUB2_LOOPBACK: &str = "http://127.0.0.1:19465/v1/chat/completions";
+
+// Unit tests may only send requests to their own bound loopback fixture.
+// A developer workstation can already have a tunnel on the production port.
+#[cfg(test)]
+pub(super) static SUB2_FIXTURE_PORT: OnceLock<u16> = OnceLock::new();
 
 fn redactions(value: &str) -> Result<Vec<url::Url>> {
     if value.is_empty() || value.len() > 2048 {
@@ -1124,8 +1172,8 @@ fn pooled_client(endpoint: &str) -> Result<reqwest::Client> {
                     .pool_max_idle_per_host(64)
                     .pool_idle_timeout(Duration::from_secs(120))
                     .connect_timeout(Duration::from_secs(2))
-                    .read_timeout(Duration::from_secs(90))
-                    .timeout(Duration::from_secs(170))
+                    .read_timeout(READ_TIMEOUT)
+                    .timeout(BUFFERED_TIMEOUT)
                     .build()
                     .map_err(|_| FAILED)
             })
@@ -1144,12 +1192,44 @@ fn pooled_client(endpoint: &str) -> Result<reqwest::Client> {
                 .pool_max_idle_per_host(16)
                 .pool_idle_timeout(Duration::from_secs(60))
                 .connect_timeout(Duration::from_secs(10))
-                .read_timeout(Duration::from_secs(90))
-                .timeout(Duration::from_secs(170))
+                .read_timeout(READ_TIMEOUT)
+                .timeout(BUFFERED_TIMEOUT)
                 .build()
                 .map_err(|_| FAILED)
         })
         .clone()
+}
+
+// The managed and user-facing aliases share Sub2 billing. Only expose known
+// categories. In particular, an upstream auth error is not a phone login error.
+fn check_sub2_response(status: StatusCode) -> Result<()> {
+    match status {
+        StatusCode::OK => Ok(()),
+        StatusCode::PAYMENT_REQUIRED => Err(ProxyError {
+            code: "insufficient_quota",
+            status,
+        }),
+        StatusCode::TOO_MANY_REQUESTS => Err(ProxyError {
+            code: "rate_limited",
+            status,
+        }),
+        StatusCode::PAYLOAD_TOO_LARGE => Err(TOO_LARGE),
+        StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => Err(TIMED_OUT),
+        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => Err(INVALID),
+        _ => Err(FAILED),
+    }
+}
+
+fn upstream_body(request: &mut Prepared, model: &str) -> Result<Vec<u8>> {
+    request.body["model"] = Value::String(model.to_owned());
+    // prepare adds stream_options and a token cap. Enforce the same limit
+    // on the exact bytes to be sent, including the private model name.
+    let body = serde_json::to_vec(&request.body).map_err(|_| INVALID)?;
+    request.body = Value::Null;
+    if body.len() > MAX_BODY_BYTES {
+        return Err(TOO_LARGE);
+    }
+    Ok(body)
 }
 
 /// All three transport settings must be supplied by the server. The endpoint
@@ -1176,46 +1256,50 @@ async fn open(
         upstream_model,
         &request.alias,
     )?);
+    #[cfg(test)]
+    let url = if endpoint == SUB2_LOOPBACK {
+        let mut fixture = url;
+        let port = *SUB2_FIXTURE_PORT.get().ok_or(DISABLED)?;
+        fixture.set_port(Some(port)).map_err(|_| DISABLED)?;
+        fixture
+    } else {
+        url
+    };
     let client = pooled_client(endpoint)?;
     let expected = if request.stream {
         "text/event-stream"
     } else {
         "application/json"
     };
-    request.body["model"] = Value::String(upstream_model.to_owned());
+    let body = upstream_body(request, upstream_model)?;
     let response = client
         .post(url)
+        .timeout(if request.stream {
+            STREAM_TIMEOUT
+        } else {
+            BUFFERED_TIMEOUT
+        })
         .bearer_auth(api_key)
         .header(header::ACCEPT, expected)
         .header(header::ACCEPT_ENCODING, "identity")
-        .json(&request.body)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(body)
         .send()
         .await
-        .map_err(|_| FAILED)?;
-    if endpoint == SUB2_LOOPBACK && request.alias == "deepseek-v4.1-flash" {
-        let status = response.status();
-        match status {
-            StatusCode::PAYMENT_REQUIRED => {
-                return Err(ProxyError {
-                    code: "insufficient_quota",
-                    status,
-                });
-            }
-            StatusCode::TOO_MANY_REQUESTS => {
-                return Err(ProxyError {
-                    code: "rate_limited",
-                    status,
-                });
-            }
-            StatusCode::BAD_REQUEST => return Err(INVALID),
-            _ => {}
-        }
+        .map_err(transport_error)?;
+    if endpoint == SUB2_LOOPBACK {
+        check_sub2_response(response.status())?;
     }
+    let max_wire = if request.stream {
+        MAX_STREAM_BYTES
+    } else {
+        MAX_REPLY_BYTES
+    };
     valid(
         response.status() == StatusCode::OK
             && response
                 .content_length()
-                .is_none_or(|n| n <= MAX_REPLY_BYTES as u64)
+                .is_none_or(|n| n <= max_wire as u64)
             && response
                 .headers()
                 .get(header::CONTENT_TYPE)
@@ -1223,8 +1307,6 @@ async fn open(
                 .and_then(|s| s.split(';').next())
                 .is_some_and(|s| s.trim().eq_ignore_ascii_case(expected)),
     )?;
-    // Don't retain the prompt or provider identifier for the lifetime of an SSE stream.
-    request.body = Value::Null;
     Ok(response)
 }
 
@@ -1236,7 +1318,7 @@ pub async fn complete(
 ) -> Result<Completion> {
     let mut response = open(&mut request, endpoint, upstream_model, api_key).await?;
     let mut raw = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| FAILED)? {
+    while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
         valid(chunk.len() <= MAX_REPLY_BYTES - raw.len())?;
         raw.extend_from_slice(&chunk);
     }
@@ -1252,7 +1334,7 @@ enum Upstream {
 impl Upstream {
     async fn next(&mut self) -> Result<Option<Bytes>> {
         match self {
-            Self::Http(response) => response.chunk().await.map_err(|_| FAILED),
+            Self::Http(response) => response.chunk().await.map_err(transport_error),
             #[cfg(test)]
             Self::Fixture(chunks) => Ok(chunks.recv().await),
         }
@@ -1263,13 +1345,18 @@ const QUEUE_BYTES: usize = 64 * 1024;
 const SSE_FAILURE: &[u8] =
     b"data: {\"error\":{\"code\":\"completion_failed\",\"message\":\"completion_failed\"}}\n\n";
 
+const SSE_TIMEOUT: &[u8] =
+    b"data: {\"error\":{\"code\":\"completion_timeout\",\"message\":\"completion_timeout\"}}\n\n";
+const SSE_TRUNCATED: &[u8] =
+    b"data: {\"error\":{\"code\":\"completion_truncated\",\"message\":\"completion_truncated\"}}\n\n";
+
 /// Backpressure is bounded in bytes and time. Once the client has gone away
 /// or stopped consuming, discard only downstream output and still read usage.
 async fn deliver(writer: &mut Option<DuplexStream>, bytes: &[u8]) {
     if let Some(pipe) = writer {
         if !bytes.is_empty()
             && !matches!(
-                timeout(Duration::from_secs(2), pipe.write_all(bytes)).await,
+                timeout(Duration::from_secs(15), pipe.write_all(bytes)).await,
                 Ok(Ok(()))
             )
         {
@@ -1301,14 +1388,23 @@ async fn pump(
                 }
             }
         };
-        match next {
-            Some(chunk) => frames.push(&chunk, &mut decoder)?,
-            None => frames.close(&mut decoder)?,
-        }
-        if !decoder.payload.is_empty() {
+        // HTTP chunks are arbitrary. Bound each batch of re-encoded events
+        // independently of the stream's cumulative wire budget.
+        if let Some(chunk) = next {
+            for part in chunk.chunks(16 * 1024) {
+                frames.push(part, &mut decoder)?;
+                if !decoder.payload.is_empty() {
+                    deliver(writer, &decoder.payload).await;
+                    decoder.payload.clear();
+                    heartbeat = tokio::time::Instant::now() + idle;
+                }
+                if frames.done {
+                    break;
+                }
+            }
+        } else {
+            frames.close(&mut decoder)?;
             deliver(writer, &decoder.payload).await;
-            decoder.payload.clear();
-            heartbeat = tokio::time::Instant::now() + idle;
         }
         if frames.done {
             return decoder.checked_usage();
@@ -1320,6 +1416,14 @@ fn live(request: Prepared, upstream: Upstream) -> Result<Live> {
     live_with_idle(request, upstream, Duration::from_secs(15))
 }
 fn live_with_idle(request: Prepared, upstream: Upstream, idle: Duration) -> Result<Live> {
+    live_with_deadline(request, upstream, idle, STREAM_TIMEOUT)
+}
+fn live_with_deadline(
+    request: Prepared,
+    upstream: Upstream,
+    idle: Duration,
+    deadline: Duration,
+) -> Result<Live> {
     require(request.stream)?;
     let (reader, writer) = tokio::io::duplex(QUEUE_BYTES);
     let (finish, settlement) = oneshot::channel();
@@ -1331,16 +1435,18 @@ fn live_with_idle(request: Prepared, upstream: Upstream, idle: Duration) -> Resu
         .map_err(|_| FAILED)?;
     tokio::spawn(async move {
         let mut downstream = Some(writer);
-        let result = timeout(
-            Duration::from_secs(170),
-            pump(request, upstream, &mut downstream, idle),
-        )
-        .await
-        .unwrap_or(Err(FAILED));
+        let result = timeout(deadline, pump(request, upstream, &mut downstream, idle))
+            .await
+            .unwrap_or(Err(TIMED_OUT));
         let _ = finish.send(result);
-        if result.is_err() {
+        if let Err(error) = result {
             // HTTP headers may already be committed. Do not imply success with [DONE].
-            deliver(&mut downstream, SSE_FAILURE).await;
+            let frame = match error {
+                TIMED_OUT => SSE_TIMEOUT,
+                TRUNCATED => SSE_TRUNCATED,
+                _ => SSE_FAILURE,
+            };
+            deliver(&mut downstream, frame).await;
         }
     });
     Ok(Live { reply, settlement })
@@ -1679,6 +1785,10 @@ mod tests {
             })
             .collect();
         assert_eq!(args, r#"{"label":"保存"}"#);
+        assert_eq!(
+            simulated(ready(true), wire.replace("data: [DONE]", "").as_bytes()).err(),
+            Some(TRUNCATED)
+        );
         for bad in [
             wire.replace("inspect", "other"),
             wire.replace("[DONE]", ""),
@@ -1928,6 +2038,154 @@ mod tests {
         assert_eq!(usage.cached_tokens, 3);
     }
 
+    #[test]
+    fn sub2_errors_retain_actionable_categories_only() {
+        for code in [400, 402, 413, 429] {
+            let status = StatusCode::from_u16(code).unwrap();
+            assert_eq!(check_sub2_response(status).unwrap_err().status, status);
+        }
+        for status in [StatusCode::REQUEST_TIMEOUT, StatusCode::GATEWAY_TIMEOUT] {
+            assert_eq!(check_sub2_response(status), Err(TIMED_OUT));
+        }
+        assert_eq!(check_sub2_response(StatusCode::UNAUTHORIZED), Err(FAILED));
+        assert_eq!(check_sub2_response(StatusCode::OK), Ok(()));
+    }
+
+    #[test]
+    fn long_live_stream_counts_framing_separately_and_bounds_unterminated_events() {
+        let req = ready(true);
+        let mut dec = decoder(&req);
+        let mut frames = Framing::default();
+        let comment = format!(": {}\n\n", "a".repeat(512 * 1024));
+        for _ in 0..17 {
+            frames.push(comment.as_bytes(), &mut dec).unwrap();
+        }
+        assert!(frames.received > MAX_REPLY_BYTES);
+        let event = json!({"choices":[{"delta":{"content":"continued"}}]});
+        let end = format!("data: {event}\n\n{STOP}{FINAL_USAGE}");
+        frames.push(end.as_bytes(), &mut dec).unwrap();
+        frames.close(&mut dec).unwrap();
+        assert_eq!(dec.checked_usage().unwrap().cached_tokens, 3);
+        assert!(String::from_utf8_lossy(&dec.payload).contains("continued"));
+        let mut over = Framing::default();
+        assert_eq!(
+            over.push(&vec![b'a'; MAX_FRAME_BYTES + 1], &mut dec),
+            Err(FAILED)
+        );
+    }
+
+    #[test]
+    fn wire_request_includes_added_stream_and_model_fields_in_the_budget() {
+        let mut input = request(true);
+        input["messages"][0]["content"] = json!("");
+        let room = MAX_BODY_BYTES - input.to_string().len();
+        input["messages"][0]["content"] = json!("a".repeat(room));
+        let mut prepared = prepare(input, PUBLIC, 100).unwrap();
+        assert_eq!(
+            upstream_body(&mut prepared, "private-model"),
+            Err(TOO_LARGE)
+        );
+        let mut prepared = ready(true);
+        let wire = upstream_body(&mut prepared, "private-model").unwrap();
+        let body: Value = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(body["model"], "private-model");
+        assert_eq!(body["stream_options"]["include_usage"], true);
+        assert!(prepared.body.is_null());
+    }
+
+    #[tokio::test]
+    async fn length_preserves_metering_but_never_finalizes_partial_tools() {
+        let mut input = request(false);
+        input["tool_choice"] = json!("required");
+        for message in [
+            json!({"reasoning_content":"private-raw"}),
+            json!({"tool_calls":[{"function":{"name":"inspect","arguments":"{"}}]}),
+        ] {
+            let mut raw = reply();
+            raw["choices"][0] = json!({"message":message,"finish_reason":"length"});
+            let prepared = prepare(input.clone(), PUBLIC, 120).unwrap();
+            let output = simulated(prepared, raw.to_string().as_bytes()).unwrap();
+            let clean: Value = serde_json::from_str(&body(output).await).unwrap();
+            let choice = &clean["choices"][0];
+            assert_eq!(choice["finish_reason"], "length");
+            assert!(choice["message"]["tool_calls"].is_null());
+            assert_eq!(clean["usage"]["completion_tokens"], 5);
+        }
+        let partial = json!({"choices":[{"delta":{"tool_calls":[{"index":0,
+            "function":{"name":"inspect","arguments":"{"}}]}}]});
+        let end = STOP.replace("stop", "length");
+        let wire = format!("data: {partial}\n\n{end}{FINAL_USAGE}");
+        let Live { reply, settlement } = simulated_stream(ready(true), wire.as_bytes()).unwrap();
+        let bytes = to_bytes(reply.into_body(), 4096).await.unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(text.contains(r#""finish_reason":"length""#));
+        assert!(!text.contains(r#""finish_reason":"tool_calls""#));
+        assert!(text.ends_with("data: [DONE]\n\n"));
+        assert_eq!(settlement.await.unwrap().unwrap().output_tokens, 5);
+        let unmetered = format!("data: {partial}\n\n{end}data: [DONE]\n\n");
+        assert_eq!(
+            simulated(ready(true), unmetered.as_bytes()).err(),
+            Some(FAILED)
+        );
+    }
+
+    #[tokio::test]
+    async fn live_timeout_and_eof_are_distinct_unsettled_errors() {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let Live { reply, settlement } = live_with_deadline(
+            ready(true),
+            Upstream::Fixture(rx),
+            Duration::from_secs(15),
+            Duration::from_millis(10),
+        )
+        .unwrap();
+        assert_eq!(settlement.await.unwrap(), Err(TIMED_OUT));
+        let data = to_bytes(reply.into_body(), 1024).await.unwrap();
+        assert_eq!(&data[..], SSE_TIMEOUT);
+        drop(tx);
+        let text = json!({"choices":[{"delta":{"content":"text"}}]});
+        let wire = format!("data: {text}\n\n{STOP}{FINAL_USAGE}").replace("data: [DONE]", "");
+        let Live { reply, settlement } = simulated_stream(ready(true), wire.as_bytes()).unwrap();
+        assert_eq!(settlement.await.unwrap(), Err(TRUNCATED));
+        let data = to_bytes(reply.into_body(), 4096).await.unwrap();
+        assert!(data.ends_with(SSE_TRUNCATED));
+        let text = std::str::from_utf8(&data).unwrap();
+        assert!(!text.contains("[DONE]") && !text.contains("private-raw"));
+    }
+
+    #[tokio::test]
+    async fn live_reencoded_output_exceeds_old_limit_and_settles_once() {
+        use axum::body::HttpBody;
+        use std::{future::poll_fn, pin::Pin};
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        let Live { reply, settlement } = live(ready(true), Upstream::Fixture(rx)).unwrap();
+        let producer = tokio::spawn(async move {
+            let event = json!({"choices":[{"delta":{"content":"x".repeat(4096)}}]});
+            let batch = Bytes::from(format!("data: {event}\n\n").repeat(12));
+            for _ in 0..172 {
+                tx.send(batch.clone()).await.unwrap();
+            }
+            tx.send(Bytes::from(format!("{STOP}{FINAL_USAGE}")))
+                .await
+                .unwrap();
+        });
+        let mut stream = reply.into_body();
+        let mut size = 0;
+        let mut tail = Vec::new();
+        while let Some(frame) = poll_fn(|cx| Pin::new(&mut stream).poll_frame(cx)).await {
+            let buf = frame.unwrap().into_data().unwrap();
+            size += buf.len();
+            tail.extend_from_slice(&buf);
+            if tail.len() > 1024 {
+                tail.drain(..tail.len() - 1024);
+            }
+        }
+        producer.await.unwrap();
+        assert!(size > MAX_REPLY_BYTES);
+        assert!(tail.ends_with(b"data: [DONE]\n\n"));
+        assert_eq!(settlement.await.unwrap().unwrap().cached_tokens, 3);
+    }
+
     #[tokio::test]
     async fn stalled_reader_cannot_hold_settlement_forever() {
         let first = json!({"choices":[{"delta":{"content":"x".repeat(QUEUE_BYTES*2)}}]});
@@ -1935,7 +2193,7 @@ mod tests {
         let Live { reply, settlement } = simulated_stream(ready(true), wire.as_bytes()).unwrap();
         // Keep the reader alive and deliberately never poll it.
         assert_eq!(
-            timeout(Duration::from_secs(5), settlement)
+            timeout(Duration::from_secs(20), settlement)
                 .await
                 .unwrap()
                 .unwrap()

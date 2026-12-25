@@ -91,6 +91,8 @@ class SolNextAppServicesTest {
             nonce = nonce,
             scriptPath = scriptPath,
         )
+        assertTrue(script.contains("trap '' HUP PIPE TERM"))
+        assertTrue(script.contains("setsid"))
         assertTrue(script.contains("app_process /system/bin"))
         assertTrue(script.contains("--nice-name='ai.sol.next:helper'"))
         assertTrue(script.contains("ai.sol.next.bg.SolBgHelperMain"))
@@ -99,6 +101,39 @@ class SolNextAppServicesTest {
         val connectedStub = SolBgHandoff.buildConnectedStubScript("ai.sol.next", scriptPath)
         assertFalse(connectedStub.contains(nonce))
         assertTrue(connectedStub.contains("already running"))
+
+        // Off-Wi-Fi survival & zero-resurrection UID importance policy
+        assertEquals(
+            android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE,
+            ai.sol.next.bg.SolBgHelperMain.uidImportanceCutpoint(mobileMode = true),
+        )
+        assertEquals(
+            android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED,
+            ai.sol.next.bg.SolBgHelperMain.uidImportanceCutpoint(mobileMode = false),
+        )
+        assertTrue(
+            ai.sol.next.bg.SolBgHelperMain.shouldReconnectImmediatelyAfterDeath(
+                mobileMode = true,
+                latestImportance = android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND,
+                alreadyRetrying = false,
+            ),
+        )
+        assertFalse(
+            ai.sol.next.bg.SolBgHelperMain.shouldReconnectImmediatelyAfterDeath(
+                mobileMode = true,
+                latestImportance = android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED,
+                alreadyRetrying = false,
+            ),
+        )
+        assertTrue(ai.sol.next.bg.SolBgHelperMain.shouldStayAliveOnAppDeath(mobileMode = true, packageStillInstalled = true, uidWatcherRegistered = true))
+        assertFalse(ai.sol.next.bg.SolBgHelperMain.shouldStayAliveOnAppDeath(mobileMode = true, packageStillInstalled = true, uidWatcherRegistered = false))
+        assertFalse(ai.sol.next.bg.SolBgHelperMain.shouldStayAliveOnAppDeath(mobileMode = true, packageStillInstalled = false, uidWatcherRegistered = true))
+        assertTrue(ai.sol.next.bg.SolBgHelperMain.shouldRedeliverForUidImportance(android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND, mobileMode = true))
+        assertTrue(ai.sol.next.bg.SolBgHelperMain.shouldRedeliverForUidImportance(android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE, mobileMode = true))
+        assertTrue(ai.sol.next.bg.SolBgHelperMain.shouldRedeliverForUidImportance(android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE, mobileMode = true))
+        assertFalse(ai.sol.next.bg.SolBgHelperMain.shouldRedeliverForUidImportance(android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE, mobileMode = true))
+        assertFalse(ai.sol.next.bg.SolBgHelperMain.shouldRedeliverForUidImportance(android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED, mobileMode = true))
+        assertFalse(ai.sol.next.bg.SolBgHelperMain.shouldRedeliverForUidImportance(android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_GONE, mobileMode = true))
     }
 
     @Test

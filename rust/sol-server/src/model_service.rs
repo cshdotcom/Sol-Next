@@ -727,8 +727,15 @@ async fn ticket(State(s): State<AppState>, h: HeaderMap) -> ApiResult<Json<Value
 async fn chat(
     State(s): State<AppState>,
     h: HeaderMap,
-    Json(body): Json<Value>,
+    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body.map_err(|e| {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            error(e.status(), "request_too_large")
+        } else {
+            error(e.status(), "invalid_request")
+        }
+    })?;
     let cfg = enabled(&s)?;
     let token = auth::extract_bearer_token(&h)
         .filter(|s| s.len() == 70 && s.starts_with("go_mt_"))

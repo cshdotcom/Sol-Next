@@ -65,4 +65,58 @@ class SolDeepResearchBraveTest {
         assertFalse(SolDeepResearchEngine.shouldAutoWebSearch("你好"))
         assertFalse(SolDeepResearchEngine.shouldAutoWebSearch("帮我写一段 Kotlin 排序函数"))
     }
+
+    @Test
+    fun primaryCloudSearchAndFetchRespectSsrfGuard() = runBlocking {
+        var fetchCalls = 0
+        val engine = SolDeepResearchEngine(
+            mesh = SolMeshClient(routerBaseUrl = "", deepseekApiKey = ""),
+            primarySearchProvider = { query, maxResults ->
+                listOf(
+                    SolDeepResearchEngine.WebSource(
+                        index = 1,
+                        title = "DeepSeek Cloud Result ($maxResults)",
+                        url = "https://example.com/q",
+                        snippet = "Structured markdown for $query",
+                    ),
+                )
+            },
+            primaryFetchProvider = { targetUrl ->
+                fetchCalls++
+                "# Fetched $targetUrl"
+            },
+        )
+        val hits = engine.quickWebSearch("global test", maxResults = 4)
+        assertEquals(1, hits.size)
+        assertEquals("DeepSeek Cloud Result (4)", hits[0].title)
+
+        // Private / loopback / metadata targets MUST be blocked BEFORE invoking primaryFetchProvider
+        assertEquals("", engine.fetchPageExcerpt("http://127.0.0.1:8080/secret"))
+        assertEquals("", engine.fetchPageExcerpt("http://169.254.169.254/latest/meta-data/"))
+        assertEquals("", engine.fetchPageExcerpt("http://user:pass@example.com/private"))
+        assertEquals(0, fetchCalls)
+
+        // Valid public URL delegates cleanly to primaryFetchProvider
+        val md = engine.fetchPageExcerpt("https://example.com/docs")
+        assertEquals("# Fetched https://example.com/docs", md)
+        assertEquals(1, fetchCalls)
+    }
+
+    @Test
+    fun primaryFetchProviderRespectsCoroutineCancellationPromptly() = runBlocking {
+        val engine = SolDeepResearchEngine(
+            mesh = SolMeshClient(routerBaseUrl = "", deepseekApiKey = ""),
+            primaryFetchProvider = { _ ->
+                kotlinx.coroutines.delay(30_000L)
+                "# Too Late"
+            },
+        )
+        val t0 = System.nanoTime()
+        val result = kotlinx.coroutines.withTimeoutOrNull(250L) {
+            engine.fetchPageExcerpt("https://example.com/slow")
+        }
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        assertEquals(null, result)
+        assertTrue("Cancellation should return promptly, took ${elapsedMs}ms", elapsedMs < 1_500L)
+    }
 }

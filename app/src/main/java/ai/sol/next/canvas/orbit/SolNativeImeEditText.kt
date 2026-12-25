@@ -52,6 +52,29 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.util.WeakHashMap
 
+/** One input target owns keyboard recovery. A later tap, including on the same
+ * view after cancellation, must never re-enable an earlier asynchronous retry. */
+internal class PendingImeRequest<T : Any> {
+    private var owner: java.lang.ref.WeakReference<T>? = null
+    private var tappedAt = 0L
+    private var requestedAt = 0L
+
+    fun begin(view: T, now: Long, force: Boolean): (() -> Boolean)? {
+        tappedAt = now
+        if (force && owner?.get() === view && now - requestedAt < 120L) return null
+        requestedAt = now
+        val request = java.lang.ref.WeakReference(view)
+        owner = request
+        return { owner === request }
+    }
+
+    fun cancel(view: T) {
+        if (owner?.get() === view) owner = null
+    }
+
+    fun recover(now: Long): T? = owner?.get()?.takeIf { now - tappedAt in 0L..2_500L }
+}
+
 /**
  * Universal Display-0 IME Focus & Third-Party Chinese IME Compatibility Helper.
  *
@@ -67,12 +90,17 @@ import java.util.WeakHashMap
  */
 internal object SolImeFocusHelper {
     private val lastFocusSnapMs = java.util.concurrent.atomic.AtomicLong(0L)
-    private val lastUserInputTapMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val lock = Any()
-    private val lastEnsureMsByView = WeakHashMap<View, Long>()
+    private val pendingIme = PendingImeRequest<View>() // Main looper, including shell completion callbacks.
     private val pendingFallbacksByView = WeakHashMap<View, List<Runnable>>()
     private val detachListenerAttached = WeakHashMap<View, Boolean>()
-    @Volatile private var lastComposerViewRef: java.lang.ref.WeakReference<View>? = null
+
+    fun cancelPendingIme(view: View) {
+        pendingIme.cancel(view)
+        synchronized(lock) {
+            pendingFallbacksByView.remove(view)?.forEach { view.removeCallbacks(it) }
+        }
+    }
 
     /**
      * Immediately snaps WindowManager's `mTopFocusedDisplayId` back to Display 0 asynchronously
@@ -103,9 +131,7 @@ internal object SolImeFocusHelper {
 
     /** Called by `SolCanvasActivity.onWindowFocusChanged(true)` to recover WebView IME after a VD focus bounce. */
     fun recoverPendingWebImeOnWindowFocus(app: SolNextApp?) {
-        val elapsed = SystemClock.uptimeMillis() - lastUserInputTapMs.get()
-        if (elapsed !in 0L..2_500L) return
-        val view = lastComposerViewRef?.get()?.takeIf { it.isAttachedToWindow } ?: return
+        val view = pendingIme.recover(SystemClock.uptimeMillis())?.takeIf { it.isAttachedToWindow } ?: return
         val imeVisible = isImeVisible(view)
         if (imeVisible) return
         val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
@@ -158,16 +184,7 @@ internal object SolImeFocusHelper {
     ) {
         if (!targetView.isAttachedToWindow) return
 
-        val nowMs = SystemClock.uptimeMillis()
-        lastUserInputTapMs.set(nowMs)
-        lastComposerViewRef = java.lang.ref.WeakReference(targetView)
-        synchronized(lock) {
-            val prevTrigger = lastEnsureMsByView[targetView] ?: 0L
-            if (forceShowIme && nowMs - prevTrigger < 120L) {
-                return
-            }
-            lastEnsureMsByView[targetView] = nowMs
-        }
+        val current = pendingIme.begin(targetView, SystemClock.uptimeMillis(), forceShowIme) ?: return
 
         // 1. Yield Sol's own mic listener when the user taps a text field so Doubao / iFlytek voice typing never conflicts.
         runCatching {
@@ -186,7 +203,7 @@ internal object SolImeFocusHelper {
             throttleMs = 50L,
             onCompleteOnMain = if (forceShowIme && imm != null) {
                 {
-                    if (targetView.isAttachedToWindow && !isImeVisible(targetView)) {
+                    if (current() && targetView.isAttachedToWindow && !isImeVisible(targetView)) {
                         if (!targetView.hasFocus()) targetView.requestFocus()
                         requestImeShowCompat(targetView, imm, restartFirst = false)
                     }
@@ -211,14 +228,14 @@ internal object SolImeFocusHelper {
         //    and this never triggers (zero Doubao / Gboard flicker).
         val retryDelays = if (isWebView) longArrayOf(160L, 380L) else longArrayOf(160L, 340L)
         fun makeFallback(isLast: Boolean): Runnable = Runnable {
-            if (!targetView.isAttachedToWindow) return@Runnable
+            if (!current() || !targetView.isAttachedToWindow) return@Runnable
             if (isImeVisible(targetView)) return@Runnable
             if (!targetView.hasFocus()) {
                 targetView.requestFocus()
             }
             if (!targetView.hasFocus()) return@Runnable
             snapDisplay0TopFocusAsync(app, throttleMs = 40L) {
-                if (targetView.isAttachedToWindow && !isImeVisible(targetView)) {
+                if (current() && targetView.isAttachedToWindow && !isImeVisible(targetView)) {
                     requestImeShowCompat(targetView, imm, restartFirst = true)
                 }
             }
@@ -236,11 +253,7 @@ internal object SolImeFocusHelper {
                 detachListenerAttached[targetView] = true
                 targetView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                     override fun onViewAttachedToWindow(v: View) = Unit
-                    override fun onViewDetachedFromWindow(v: View) {
-                        synchronized(lock) {
-                            pendingFallbacksByView.remove(targetView)?.forEach { targetView.removeCallbacks(it) }
-                        }
-                    }
+                    override fun onViewDetachedFromWindow(v: View) = cancelPendingIme(v)
                 })
             }
         }

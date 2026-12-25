@@ -116,7 +116,32 @@ class SolAccountAuthManagerTest {
         assertNotNull(parsedEmail)
         assertEquals("dev.user@example.com", parsedEmail!!.canonical)
         assertTrue(parsedEmail.isEmail)
+        assertFalse(parsedEmail.isUsername)
         assertNull(SolAccountAuthManager.parseIdentifier("bad-email@", "+86"))
+
+        val parsedUsername = SolAccountAuthManager.parseIdentifier("  Alex_Dev01 ", "+86")
+        assertNotNull(parsedUsername)
+        assertEquals("user:alex_dev01", parsedUsername!!.canonical)
+        assertTrue(parsedUsername.isUsername)
+        assertFalse(parsedUsername.isEmail)
+        assertEquals("alex_dev01", parsedUsername.username)
+        assertNull(SolAccountAuthManager.parseIdentifier("ab", "+86"))
+        assertNull(SolAccountAuthManager.parseIdentifier("bad..user", "+86"))
+
+        assertEquals(
+            "SOL-ABCD-EFGH-JKLM-NPQR",
+            SolAccountAuthManager.normalizePasscode("sol abcdefghjklmnpqr"),
+        )
+        assertEquals(
+            "SOL-2345-6789-ABCD-EFGH",
+            SolAccountAuthManager.normalizePasscode("2345-6789-abcd-efgh"),
+        )
+        assertNull(SolAccountAuthManager.normalizePasscode("SOL-0000-1111-OOOO-IIII"))
+        assertNull(SolAccountAuthManager.normalizePasscode("short"))
+
+        val caps = SolAccountAuthManager.AuthCapabilities(emailOtpReady = true, usernamePasswordReady = true)
+        assertTrue(caps.acceptsCodeFor("dev@example.com", "+86"))
+        assertFalse(caps.acceptsCodeFor("alex_dev01", "+86"))
 
         assertEquals("138****8000", SolAccountAuthManager.maskPhone("13800138000"))
         assertEquals("41***71", SolAccountAuthManager.maskPhone("4155571"))

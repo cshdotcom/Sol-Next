@@ -192,7 +192,14 @@ class SkydiveLiveFrameAndCodexTest {
         assertNotNull(parsed)
         assertEquals("codex_handoff", parsed!!.action.type)
         assertEquals("整理淘宝查到的三款耳机比价表", parsed.action.text)
-        assertTrue(SkydiveVoiceActionSync.shouldSpeakBeforeAction("codex_handoff"))
+        assertFalse(SkydiveVoiceActionSync.shouldSpeakBeforeAction("codex_handoff"))
+        for ((input, body) in listOf(
+            "交给 Codex：检查 FooBar.kt" to "检查 FooBar.kt",
+            "同步到对话框：EchoID" to "EchoID",
+            "交给 CODEX：Hello!" to "Hello!",
+        )) {
+            assertEquals(body, SolUniversalSkydiveEngine.matchInstantReflex(input)?.action?.text)
+        }
 
         val reflex = SolUniversalSkydiveEngine.matchInstantReflex("交给codex把刚才价格做成表格")
         assertNotNull(reflex)

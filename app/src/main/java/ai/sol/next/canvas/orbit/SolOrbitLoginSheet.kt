@@ -146,7 +146,7 @@ internal fun OrbitOnboardingStepHeader(
     val language = ai.sol.next.i18n.LocalSolLanguage.current
     val copy = remember(language) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(language) }
     val steps = if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE)
-        listOf(copy.stepLogin, copy.stepPermissions, solTr("配置模型", "Models"))
+        listOf(copy.stepLogin, copy.stepPermissions, if (language == ai.sol.next.i18n.SolLanguage.JA) "モデル設定" else solTr("配置模型", "Models"))
     else listOf(copy.stepLogin, copy.stepPermissions)
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (steps.size == 3) 8.dp else 14.dp)) {
         steps.forEachIndexed { index, label ->
@@ -285,7 +285,7 @@ fun SolOrbitLoginGateScreen(
                     else OrbitArrivalArt(palette, Modifier.fillMaxWidth().height(heroHeight))
                     if (mobile) {
                         val app = LocalContext.current.applicationContext as? ai.sol.next.SolNextApp
-                        if (app?.otaManager?.mobileChannelAvailable == true) {
+                        if (app?.otaManager?.updateUiEnabled == true) {
                             Column(Modifier.align(Alignment.TopStart).fillMaxWidth(.56f)
                                 .padding(start = 10.dp, top = 8.dp)) {
                                 MobileUpdateEntry(app, palette, compact = true)
@@ -330,7 +330,7 @@ fun SolOrbitLoginGateScreen(
                             Text("codex go", color = palette.ink,
                                 style = SolType.Title.copy(fontSize = 28.sp, lineHeight = 34.sp,
                                     fontWeight = FontWeight.SemiBold, letterSpacing = (-.65).sp))
-                            Text(solTr("在手机上运行 Codex CLI，用虚拟屏执行任务",
+                            Text(if (activeLang == ai.sol.next.i18n.SolLanguage.JA) "スマートフォンで Codex CLI を実行し、仮想画面でアプリを操作できます。" else solTr("在手机上运行 Codex CLI，用虚拟屏执行任务",
                                 "Run Codex CLI on your phone and work across apps on virtual screens."),
                                 color = palette.ink2, textAlign = TextAlign.Center,
                                 style = SolType.Body.copy(fontSize = 14.sp, lineHeight = 20.sp))
@@ -353,9 +353,9 @@ fun SolOrbitLoginGateScreen(
                             googleFallbackNotice = null
                             onRequestGooglePicker {
                                 googleFallbackNotice = if (activeLang == ai.sol.next.i18n.SolLanguage.ZH_CN || activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW) {
-                                    "当前设备未登录系统 Google 账号，请使用上方手机号或邮箱注册/登录"
+                                    "暂时无法打开 Google 登录，请使用上方其他登录方式"
                                 } else {
-                                    "No system Google account found on this device. Please sign in with your email or phone above."
+                                    "Google sign-in is unavailable. Please choose another sign-in method above."
                                 }
                             }
                         },
@@ -365,7 +365,7 @@ fun SolOrbitLoginGateScreen(
                 }
                 if (ai.sol.next.os.SolRuntimeInstall.enabled) RuntimeNotice(null, palette.ink)
                 if (mobile) {
-                    Text(solTr("开源独立发行", "Independently published open-source project"),
+                    Text(if (activeLang == ai.sol.next.i18n.SolLanguage.JA) "独立開発のオープンソースプロジェクト" else solTr("开源独立发行", "Independently published open-source project"),
                         color = palette.ink2, textAlign = TextAlign.Center, style = SolType.Micro,
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                     if (!ai.sol.next.BuildConfig.SOL_PUBLIC_EDITION) {
@@ -667,8 +667,8 @@ internal fun OrbitLoginBottomSheet(
                 DeepseekEntitlementBanner(palette = palette)
 
                 val googleFallbackText = solTr(
-                    "当前设备未登录系统 Google 账号，请使用上方手机号或邮箱注册/登录",
-                    "No system Google account found on this device. Please sign in with phone or email above.",
+                    "暂时无法打开 Google 登录，请使用上方其他登录方式",
+                    "Google sign-in is unavailable. Please choose another sign-in method above.",
                 )
                 Box(Modifier.fillMaxWidth()) {
                     Column(
@@ -792,8 +792,12 @@ private fun LoginIdentifierField(
     countryCode: String,
     busy: Boolean,
     onEdit: () -> Unit,
+    otp: SolAccountAuthManager.AuthCapabilities?,
     onDialCode: (String) -> Unit,
 ) {
+    val emailOnly = otp?.emailOtpReady == true && !otp.phoneOtpReady
+    val phoneOnly = otp?.phoneOtpReady == true && !otp.emailOtpReady
+    val japanese = ai.sol.next.i18n.LocalSolLanguage.current == ai.sol.next.i18n.SolLanguage.JA
     val focusManager = LocalFocusManager.current
     var ccMenuOpen by remember { mutableStateOf(false) }
     Row(
@@ -801,7 +805,7 @@ private fun LoginIdentifierField(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (showLoginDialCode(input.value)) {
+        if (!emailOnly && (phoneOnly || showLoginDialCode(input.value))) {
             Box {
                 Surface(
                     onClick = { if (!busy) ccMenuOpen = true },
@@ -847,12 +851,20 @@ private fun LoginIdentifierField(
                 input.value = raw.take(120)
                 onEdit()
             },
-            label = { Text(globalCopy.identifierLabel) },
-            placeholder = { Text(globalCopy.identifierPlaceholder) },
+            label = { Text(when {
+                emailOnly -> if (japanese) "メールアドレス" else solTr("邮箱地址", "Email address")
+                phoneOnly -> if (japanese) "電話番号" else solTr("手机号", "Phone number")
+                else -> globalCopy.identifierLabel
+            }) },
+            placeholder = { Text(when {
+                emailOnly -> "name@example.com"
+                phoneOnly -> if (japanese) "電話番号を入力" else solTr("输入手机号", "Enter phone number")
+                else -> globalCopy.identifierPlaceholder
+            }) },
             singleLine = true,
             enabled = !busy,
             keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Email,
+                keyboardType = if (phoneOnly) KeyboardType.Phone else KeyboardType.Email,
                 imeAction = ImeAction.Next,
             ),
             keyboardActions = KeyboardActions(
@@ -933,7 +945,7 @@ private fun LoginCodeField(
             onEdit()
         },
         label = { Text(otpHintLabel) },
-        placeholder = { Text(if (isZhTw) "輸入或貼上 6 位數字" else if (isZh) "输入或粘贴 6 位数字" else "Enter or paste 6 digits") },
+        placeholder = { Text(if (ai.sol.next.i18n.LocalSolLanguage.current == ai.sol.next.i18n.SolLanguage.JA) "6 桁の数字を入力" else if (isZhTw) "輸入或貼上 6 位數字" else if (isZh) "输入或粘贴 6 位数字" else "Enter or paste 6 digits") },
         singleLine = true,
         enabled = !busy,
         keyboardOptions = KeyboardOptions(
@@ -1012,8 +1024,23 @@ private fun OrbitPasswordAuthForm(
 
     val isRegisterMode = activeTab == AuthFormTab.REGISTER
     val isOtpMode = activeTab == AuthFormTab.OTP
+    val japanese = activeLang == ai.sol.next.i18n.SolLanguage.JA
+    var authCaps by remember(authManager) { mutableStateOf(SolAccountAuthManager.AuthCapabilities()) }
+    val codeIdentifierHint = when {
+        authCaps.emailOtpReady && !authCaps.phoneOtpReady ->
+            if (japanese) "有効なメールアドレスを入力してください。" else solTr("验证码仅支持邮箱，请输入有效的邮箱地址。", "Enter a valid email address to receive a code.")
+        authCaps.phoneOtpReady && !authCaps.emailOtpReady ->
+            if (japanese) "有効な電話番号を入力してください。" else solTr("验证码仅支持短信，请输入有效的手机号。", "Enter a valid phone number to receive a text code.")
+        else -> if (japanese) "メールアドレスまたは電話番号を確認してください。" else solTr("请检查手机号或邮箱。", "Check your phone number or email address.")
+    }
+    fun checkCodeChannel(): Boolean {
+        if (authCaps.acceptsCodeFor(identifier, countryCode)) return true
+        isError = true
+        statusMessage = codeIdentifierHint
+        return false
+    }
     fun triggerRequestCode() {
-        if (busy || sendingCode || otpCooldownSec > 0) return
+        if (busy || sendingCode || otpCooldownSec > 0 || !checkCodeChannel()) return
         keyboard?.hide()
         onClearExternalNotice()
         if (!agreedLegal) {
@@ -1035,7 +1062,7 @@ private fun OrbitPasswordAuthForm(
     }
 
     fun submitAuth() {
-        if (busy) return
+        if (busy || sendingCode || (isOtpMode && !checkCodeChannel())) return
         keyboard?.hide()
         onClearExternalNotice()
         if (!agreedLegal) {
@@ -1100,7 +1127,6 @@ private fun OrbitPasswordAuthForm(
     }
 
     // Live server-verified capabilities: ONLY render genuinely working channels (zero dead buttons!)
-    var authCaps by remember { mutableStateOf(SolAccountAuthManager.AuthCapabilities()) }
     var userTouchedTab by remember { mutableStateOf(false) }
     LaunchedEffect(authManager) {
         val fetched = runCatching { authManager.fetchAuthCapabilities() }.getOrNull()
@@ -1126,6 +1152,29 @@ private fun OrbitPasswordAuthForm(
     var githubBusy by remember { mutableStateOf(false) }
     var githubErr by remember { mutableStateOf<String?>(null) }
 
+    var resetDialogOpen by remember { mutableStateOf(false) }
+    var resetEmailDraft by remember { mutableStateOf("") }
+    var resetCodeDraft by remember { mutableStateOf("") }
+    var resetNewPwdDraft by remember { mutableStateOf("") }
+    var resetPwdVisible by remember { mutableStateOf(false) }
+    var resetSendingCode by remember { mutableStateOf(false) }
+    var resetCooldownSec by remember { mutableIntStateOf(0) }
+    var resetBusy by remember { mutableStateOf(false) }
+    var resetFeedback by remember { mutableStateOf<String?>(null) }
+    var resetIsError by remember { mutableStateOf(false) }
+    LaunchedEffect(resetCooldownSec) {
+        if (resetCooldownSec > 0) {
+            delay(1_000L)
+            resetCooldownSec = (resetCooldownSec - 1).coerceAtLeast(0)
+        }
+    }
+
+    var passcodeDialogOpen by remember { mutableStateOf(false) }
+    var passcodeDraft by remember { mutableStateOf("") }
+    var passcodeBusy by remember { mutableStateOf(false) }
+    var passcodeErr by remember { mutableStateOf<String?>(null) }
+    var quickStartBusy by remember { mutableStateOf(false) }
+
     // 1. Mature Adaptive Auth Mode Selector (shows OTP tab ONLY when server SMS/Email OTP is live!)
     val visibleTabs = remember(otpChannelAvailable, globalCopy) {
         buildList {
@@ -1144,7 +1193,7 @@ private fun OrbitPasswordAuthForm(
             val selected = activeTab == tab
             Surface(
                 onClick = {
-                    if (!busy) {
+                    if (!busy && !sendingCode) {
                         userTouchedTab = true
                         activeTab = tab
                         statusMessage = null
@@ -1172,7 +1221,11 @@ private fun OrbitPasswordAuthForm(
         statusMessage = null
         onClearExternalNotice()
     }
-    LoginIdentifierField(palette, globalCopy, identifierInput, countryCode, busy, clearFeedback) { code ->
+    LoginIdentifierField(palette, globalCopy, identifierInput, countryCode, busy || sendingCode, {
+        otpCodeInput.value = ""
+        clearFeedback()
+    }, authCaps.takeIf { isOtpMode }) { code ->
+        otpCodeInput.value = ""
         countryCode = code
         userPickedDialCode = true
     }
@@ -1180,6 +1233,9 @@ private fun OrbitPasswordAuthForm(
     // 3a. Self-Written 6-Digit OTP Verification Section (auto-activates when SMS/Email OTP gateway is live!)
     if (isOtpMode) {
         val otpHintLabel = when {
+            japanese && authCaps.phoneOtpReady && authCaps.emailOtpReady -> "6 桁の認証コード"
+            japanese && authCaps.emailOtpReady -> "メール認証コード（6 桁）"
+            japanese -> "SMS 認証コード（6 桁）"
             isZh && authCaps.phoneOtpReady && authCaps.emailOtpReady -> if (isZhTw) "6 位簡訊 / 電子郵件驗證碼" else "6 位短信 / 邮箱验证码"
             isZh && authCaps.emailOtpReady -> if (isZhTw) "6 位電子郵件驗證碼" else "6 位邮箱验证码"
             isZh -> if (isZhTw) "6 位簡訊驗證碼" else "6 位短信验证码"
@@ -1199,6 +1255,7 @@ private fun OrbitPasswordAuthForm(
 
             Surface(
                 onClick = ::triggerRequestCode,
+                enabled = !busy && !sendingCode && otpCooldownSec == 0,
                 shape = RoundedCornerShape(12.dp),
                 color = if (otpCooldownSec > 0 || sendingCode) palette.surface else palette.blueContainer,
                 border = BorderStroke(
@@ -1215,8 +1272,10 @@ private fun OrbitPasswordAuthForm(
                 ) {
                     Text(
                         text = when {
+                            japanese && sendingCode -> "送信中…"
                             sendingCode -> if (isZhTw) "傳送中…" else if (isZh) "发送中…" else "Sending…"
                             otpCooldownSec > 0 -> "${otpCooldownSec}s"
+                            japanese -> "コード送信"
                             else -> if (isZhTw) "取得驗證碼" else if (isZh) "获取验证码" else "Get Code"
                         },
                         style = SolType.Micro.copy(
@@ -1233,6 +1292,7 @@ private fun OrbitPasswordAuthForm(
         }
         Text(
             text = when {
+                japanese -> "初回認証でアカウントを作成します。ログイン後にモデルを選択できます。"
                 ai.sol.next.BuildConfig.SOL_CODEX_MOBILE -> solTr(
                     "首次验证后自动注册。登录后可选择模型服务，或使用自己的模型。",
                     "Verification creates your account. You can then choose our model service or use your own model."
@@ -1249,6 +1309,43 @@ private fun OrbitPasswordAuthForm(
         LoginPasswordField(
             palette, globalCopy, passwordInput, passwordVisibility, isRegisterMode, busy, clearFeedback, ::submitAuth,
         )
+        if (!isRegisterMode && authCaps.emailPasswordResetReady) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Text(
+                    text = if (isZhTw) "忘記密碼？用電子郵件驗證碼重設" else if (isZh) "忘记密码？用邮箱验证码重置" else "Forgot password? Reset via email",
+                    style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                    color = palette.blue,
+                    modifier = Modifier
+                        .clickable(enabled = !busy) {
+                            resetEmailDraft = identifier.trim().takeIf { it.contains('@') }.orEmpty()
+                            resetCodeDraft = ""
+                            resetNewPwdDraft = ""
+                            resetFeedback = null
+                            resetIsError = false
+                            resetDialogOpen = true
+                        }
+                        .padding(vertical = 2.dp, horizontal = 2.dp)
+                        .testTag("orbit-login-forgot-password"),
+                )
+            }
+        }
+        if (isRegisterMode && authCaps.usernamePasswordReady) {
+            Text(
+                text = if (isZhTw) {
+                    "支援手機號碼、電子郵件或自訂英文字母使用者名稱（3–24 位），免收簡訊即可註冊。"
+                } else if (isZh) {
+                    "支持手机号、邮箱或自定义英文字母用户名（3–24 位），免收短信即可注册。"
+                } else {
+                    "Register with phone, email, or a custom username (3–24 chars starting with a letter)."
+                },
+                style = SolType.Micro.copy(fontSize = 12.sp),
+                color = palette.ink2,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 
     // 4. Registration Extras: Real-Time Password Strength Bar + Confirm Password + Optional Nickname
@@ -1428,7 +1525,7 @@ private fun OrbitPasswordAuthForm(
 
     Surface(
         onClick = ::submitAuth,
-        enabled = !busy,
+        enabled = !busy && !sendingCode,
         color = if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) palette.ink.copy(alpha = if (busy) .72f else 1f)
             else if (busy) palette.blue.copy(alpha = .72f) else palette.blue,
         contentColor = if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) palette.bg else palette.onBlue,
@@ -1460,17 +1557,17 @@ private fun OrbitPasswordAuthForm(
         }
     }
 
-    // 7. Live-Only Multi-Channel Login Dock (ONLY renders channels that are genuinely working right now!)
+    // 7. Live-Only Multi-Channel Login & Quick Registration Dock (ONLY renders genuinely live channels!)
     val liveProviders = remember(authCaps) {
         buildList {
-            if (authCaps.googleReady) add(SolAccountAuthManager.AuthProvider.GOOGLE)
-            add(SolAccountAuthManager.AuthProvider.GITHUB)
+            if (authCaps.googleWebReady) add(SolAccountAuthManager.AuthProvider.GOOGLE)
+            if (authCaps.githubReady) add(SolAccountAuthManager.AuthProvider.GITHUB)
             if (authCaps.wechatReady) add(SolAccountAuthManager.AuthProvider.WECHAT)
             if (authCaps.qqReady) add(SolAccountAuthManager.AuthProvider.QQ)
             if (authCaps.feishuReady) add(SolAccountAuthManager.AuthProvider.FEISHU)
         }
     }
-    if (liveProviders.isNotEmpty()) {
+    if (liveProviders.isNotEmpty() || authCaps.quickPasscodeReady) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1478,14 +1575,109 @@ private fun OrbitPasswordAuthForm(
         ) {
             HorizontalDivider(Modifier.weight(1f), thickness = 0.5.dp, color = palette.hairline)
             Text(
-                text = if (isZhTw) "其他登入方式" else if (isZh) "其他登录方式" else if (activeLang == ai.sol.next.i18n.SolLanguage.RU) "Другие способы входа" else "Quick Sign-In",
+                text = if (japanese) "その他の登録・ログイン方法" else if (isZhTw) "其他註冊與登入方式" else if (isZh) "其他注册与登录方式" else if (activeLang == ai.sol.next.i18n.SolLanguage.RU) "Другие способы входа" else "More Sign-In & Sign-Up Options",
                 style = SolType.Micro.copy(fontSize = 13.sp),
                 color = palette.ink2,
             )
             HorizontalDivider(Modifier.weight(1f), thickness = 0.5.dp, color = palette.hairline)
         }
 
-        FlowRow(
+        if (authCaps.quickPasscodeReady) {
+            Row(
+                modifier = Modifier.fillMaxWidth().testTag("orbit-passcode-auth-row"),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    onClick = {
+                        if (busy || quickStartBusy) return@Surface
+                        keyboard?.hide()
+                        onClearExternalNotice()
+                        if (!agreedLegal) {
+                            isError = true
+                            statusMessage = mustAgreeLegalMsg
+                            return@Surface
+                        }
+                        scope.launch {
+                            quickStartBusy = true
+                            statusMessage = null
+                            val res = authManager.quickStartPasscodeAccount(displayName)
+                            quickStartBusy = false
+                            isError = !res.ok
+                            statusMessage = res.message
+                            if (res.ok) onSignedIn(res.message)
+                        }
+                    },
+                    enabled = !busy && !quickStartBusy,
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.blueContainer,
+                    border = BorderStroke(.8.dp, palette.blue.copy(alpha = 0.3f)),
+                    modifier = Modifier.weight(1f).testTag("orbit-login-quick-start"),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (quickStartBusy) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp), color = palette.onBlueContainer)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = if (quickStartBusy) {
+                                solTr("生成账号中…", "Creating…")
+                            } else if (isZhTw) {
+                                "⚡ 免信箱一鍵註冊"
+                            } else if (isZh) {
+                                "⚡ 免邮箱一键注册"
+                            } else {
+                                "⚡ Instant Passcode"
+                            },
+                            style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                            color = palette.onBlueContainer,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = {
+                        if (busy || quickStartBusy) return@Surface
+                        keyboard?.hide()
+                        onClearExternalNotice()
+                        if (!agreedLegal) {
+                            isError = true
+                            statusMessage = mustAgreeLegalMsg
+                            return@Surface
+                        }
+                        passcodeDraft = ""
+                        passcodeErr = null
+                        passcodeDialogOpen = true
+                    },
+                    enabled = !busy && !quickStartBusy,
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.surface,
+                    border = BorderStroke(.8.dp, palette.border),
+                    modifier = Modifier.weight(1f).testTag("orbit-login-passcode-btn"),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (isZhTw) "🔑 通行碼登入" else if (isZh) "🔑 通行码登录" else "🔑 Passcode Sign-In",
+                            style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                            color = palette.ink,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (liveProviders.isNotEmpty()) FlowRow(
             modifier = Modifier.fillMaxWidth().testTag("orbit-social-oauth-row"),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1555,12 +1747,31 @@ private fun OrbitPasswordAuthForm(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = solTr(
-                            "粘贴你的 GitHub Personal Access Token（本地硬件级加密存储），一次登录同时打通 ${ai.sol.next.clientDisplayName} 账号与 GitHub 仓库协作。",
-                            "Paste your GitHub Personal Access Token (hardware-encrypted on device) to sign in and connect GitHub repositories.",
+                            "登录时，令牌将发送给 GitHub 和 ${ai.sol.next.clientDisplayName} 的账号服务进行验证。登录成功后还会在此设备上连接 GitHub 仓库。",
+                            "Your token will be sent to GitHub and the account service for verification. Signing in also connects GitHub repositories on this device.",
                         ),
                         style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
                         color = palette.ink2,
                     )
+                    TextButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW,
+                                        android.net.Uri.parse("https://github.com/settings/tokens/new?scopes=read:user,user:email&description=codex-go"),
+                                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            solTr("去 GitHub 一键生成 Token（自动预填权限）↗", "Create GitHub Token in browser ↗"),
+                            style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                            color = palette.blue,
+                        )
+                    }
                     OutlinedTextField(
                         value = githubTokenDraft,
                         onValueChange = { githubTokenDraft = it.trim(); githubErr = null },
@@ -1599,6 +1810,187 @@ private fun OrbitPasswordAuthForm(
             },
             dismissButton = {
                 TextButton(enabled = !githubBusy, onClick = { githubDialogOpen = false }) { Text(solTr("取消", "Cancel")) }
+            },
+        )
+    }
+
+    if (resetDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { if (!resetBusy && !resetSendingCode) resetDialogOpen = false },
+            containerColor = palette.sheetBg,
+            title = {
+                Text(
+                    if (isZhTw) "電子郵件驗證碼重設密碼" else if (isZh) "邮箱验证码重置密码" else "Reset Password via Email",
+                    style = SolType.Title.copy(fontSize = 17.sp),
+                    color = palette.ink,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = resetEmailDraft,
+                        onValueChange = { resetEmailDraft = it.trim().take(120); resetFeedback = null },
+                        label = { Text(solTr("绑定邮箱地址", "Account email")) },
+                        placeholder = { Text("name@example.com") },
+                        singleLine = true,
+                        enabled = !resetBusy,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        colors = orbitLoginFieldColors(palette),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = resetCodeDraft,
+                            onValueChange = { resetCodeDraft = it.filter(Char::isDigit).take(6); resetFeedback = null },
+                            label = { Text(solTr("6 位验证码", "6-digit code")) },
+                            singleLine = true,
+                            enabled = !resetBusy,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = orbitLoginFieldColors(palette),
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            enabled = !resetBusy && !resetSendingCode && resetCooldownSec == 0,
+                            onClick = {
+                                scope.launch {
+                                    resetSendingCode = true
+                                    resetFeedback = null
+                                    val res = authManager.requestEmailOtp(resetEmailDraft)
+                                    resetSendingCode = false
+                                    resetIsError = !res.ok
+                                    resetFeedback = res.message
+                                    if (res.cooldownSeconds > 0 && (res.ok || res.statusCode == 429)) {
+                                        resetCooldownSec = res.cooldownSeconds
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(
+                                when {
+                                    resetSendingCode -> solTr("发送中…", "Sending…")
+                                    resetCooldownSec > 0 -> "${resetCooldownSec}s"
+                                    else -> solTr("获取验证码", "Send Code")
+                                },
+                                color = palette.blue,
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = resetNewPwdDraft,
+                        onValueChange = { resetNewPwdDraft = it.take(128); resetFeedback = null },
+                        label = { Text(solTr("新密码（至少 6 位）", "New password (6+ chars)")) },
+                        singleLine = true,
+                        enabled = !resetBusy,
+                        visualTransformation = if (resetPwdVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            PasswordEyeButton(
+                                visible = resetPwdVisible,
+                                tint = palette.ink2,
+                                onToggle = { resetPwdVisible = !resetPwdVisible },
+                            )
+                        },
+                        colors = orbitLoginFieldColors(palette),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (!resetFeedback.isNullOrBlank()) {
+                        Text(
+                            resetFeedback!!,
+                            style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                            color = if (resetIsError) palette.red else palette.green,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !resetBusy && resetCodeDraft.length == 6 && resetNewPwdDraft.length >= SolAccountAuthManager.MIN_PASSWORD_LENGTH,
+                    onClick = {
+                        scope.launch {
+                            resetBusy = true
+                            resetFeedback = null
+                            val res = authManager.resetPasswordWithCode(
+                                identifier = resetEmailDraft,
+                                verificationCode = resetCodeDraft,
+                                newPassword = resetNewPwdDraft,
+                            )
+                            resetBusy = false
+                            resetIsError = !res.ok
+                            resetFeedback = res.message
+                            if (res.ok) {
+                                resetDialogOpen = false
+                                onSignedIn(res.message)
+                            }
+                        }
+                    },
+                ) { Text(if (resetBusy) solTr("重置中…", "Resetting…") else solTr("确认重置并登录", "Reset & Sign In")) }
+            },
+            dismissButton = {
+                TextButton(enabled = !resetBusy, onClick = { resetDialogOpen = false }) { Text(solTr("取消", "Cancel")) }
+            },
+        )
+    }
+
+    if (passcodeDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { if (!passcodeBusy) passcodeDialogOpen = false },
+            containerColor = palette.sheetBg,
+            title = {
+                Text(
+                    if (isZhTw) "通行碼快速登入" else if (isZh) "通行码快速登录" else "Sign In with Passcode",
+                    style = SolType.Title.copy(fontSize = 17.sp),
+                    color = palette.ink,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = solTr(
+                            "粘贴此前「免邮箱一键注册」生成的 16 位通行码（格式如 SOL-XXXX-XXXX-XXXX-XXXX），即可跨设备恢复云端账号。",
+                            "Paste the 16-character recovery passcode (SOL-XXXX-XXXX-XXXX-XXXX) created via Instant Passcode to sign back in.",
+                        ),
+                        style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                        color = palette.ink2,
+                    )
+                    OutlinedTextField(
+                        value = passcodeDraft,
+                        onValueChange = { passcodeDraft = it.trim().take(32); passcodeErr = null },
+                        label = { Text(solTr("16 位通行码", "Recovery passcode")) },
+                        placeholder = { Text("SOL-XXXX-XXXX-XXXX-XXXX") },
+                        singleLine = true,
+                        enabled = !passcodeBusy,
+                        colors = orbitLoginFieldColors(palette),
+                        modifier = Modifier.fillMaxWidth().testTag("orbit-passcode-input"),
+                    )
+                    if (!passcodeErr.isNullOrBlank()) {
+                        Text(passcodeErr!!, style = SolType.Micro.copy(fontSize = 12.sp), color = palette.red)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !passcodeBusy && passcodeDraft.length >= 16,
+                    onClick = {
+                        scope.launch {
+                            passcodeBusy = true
+                            passcodeErr = null
+                            val res = authManager.loginWithPasscode(passcodeDraft)
+                            passcodeBusy = false
+                            if (res.ok) {
+                                passcodeDialogOpen = false
+                                onSignedIn(res.message)
+                            } else {
+                                passcodeErr = res.message
+                            }
+                        }
+                    },
+                ) { Text(if (passcodeBusy) solTr("验证中…", "Verifying…") else solTr("登录", "Sign In")) }
+            },
+            dismissButton = {
+                TextButton(enabled = !passcodeBusy, onClick = { passcodeDialogOpen = false }) { Text(solTr("取消", "Cancel")) }
             },
         )
     }
@@ -2056,11 +2448,96 @@ private fun orbitLoginFieldColors(palette: OrbitPalette) = OutlinedTextFieldDefa
 private fun providerAccent(provider: SolAccountAuthManager.AuthProvider): Color = when (provider) {
     SolAccountAuthManager.AuthProvider.PHONE -> Color(0xFF1A73E8)
     SolAccountAuthManager.AuthProvider.EMAIL -> Color(0xFF5F6368)
+    SolAccountAuthManager.AuthProvider.USERNAME -> Color(0xFF1F6FEB)
+    SolAccountAuthManager.AuthProvider.PASSCODE -> Color(0xFF238636)
     SolAccountAuthManager.AuthProvider.WECHAT -> Color(0xFF07C160)
     SolAccountAuthManager.AuthProvider.QQ -> Color(0xFF12B7F5)
     SolAccountAuthManager.AuthProvider.FEISHU -> Color(0xFF00B8A9)
     SolAccountAuthManager.AuthProvider.GOOGLE -> Color(0xFF4285F4)
     SolAccountAuthManager.AuthProvider.GITHUB -> Color(0xFF373E47)
+}
+
+@Composable
+internal fun SolPasscodeBackupDialog(
+    app: ai.sol.next.SolNextApp,
+    codeToSave: String,
+    isDark: Boolean,
+) {
+    var copied by remember(codeToSave) { mutableStateOf(false) }
+    val palette = rememberOrbitPalette(isDark)
+    AlertDialog(
+        onDismissRequest = {},
+        containerColor = palette.sheetBg,
+        title = {
+            Text(
+                solTr("请保存你的专属通行码", "Save your recovery passcode"),
+                style = SolType.Title.copy(fontSize = 17.sp),
+                color = palette.ink,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    solTr(
+                        "已为你一键创建真实云端账号！下方通行码仅展示这一次，请复制或截图保存，换机或重装后可凭通行码直接恢复登录：",
+                        "Your cloud account is ready! This recovery passcode is shown only once — copy or save it so you can sign back in on any device:",
+                    ),
+                    style = SolType.Caption.copy(lineHeight = 18.sp),
+                    color = palette.ink2,
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.surfaceHigh,
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = codeToSave,
+                        style = SolType.BodyStrong.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 15.sp,
+                            letterSpacing = 0.6.sp,
+                        ),
+                        color = palette.ink,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 10.dp),
+                    )
+                }
+                if (copied) {
+                    Text(
+                        solTr("✓ 已复制到剪贴板（系统已自动标记为敏感内容）", "✓ Copied to clipboard (marked sensitive)"),
+                        style = SolType.Caption,
+                        color = palette.green,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { app.auth.clearPendingPasscodeBackup() }) {
+                Text(solTr("我已保存，继续", "Saved, continue"), color = palette.blue)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    runCatching {
+                        val cm = app.getSystemService(android.content.ClipboardManager::class.java)
+                        val clip = android.content.ClipData.newPlainText("codex-go-passcode", codeToSave).apply {
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                description.extras = android.os.PersistableBundle().apply {
+                                    putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                }
+                            }
+                        }
+                        cm?.setPrimaryClip(clip)
+                        copied = true
+                    }
+                },
+            ) {
+                Text(solTr("复制通行码", "Copy passcode"), color = palette.ink)
+            }
+        },
+    )
 }
 
 @Composable

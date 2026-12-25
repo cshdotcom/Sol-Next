@@ -413,15 +413,21 @@ sealed interface SolAsrResult {
 }
 
 /** One retry per transcription, without multiplying attempts across fallback models. */
-internal inline fun retryVoiceAsr(request: () -> SolAsrResult): SolAsrResult {
+internal inline fun retryVoiceAsr(
+    isCancelled: () -> Boolean = { false },
+    request: () -> SolAsrResult,
+): SolAsrResult {
     repeat(2) { attempt ->
+        if (isCancelled() || Thread.currentThread().isInterrupted) {
+            return SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, "cancelled")
+        }
         val result = try {
             request()
         } catch (error: IOException) {
             SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, error.javaClass.simpleName)
         }
         if (attempt == 1 || result !is SolAsrResult.Failure || result.kind != SolAsrResult.Kind.NETWORK ||
-            Thread.currentThread().isInterrupted) return result
+            isCancelled() || Thread.currentThread().isInterrupted) return result
     }
     error("No ASR response")
 }
@@ -444,9 +450,18 @@ internal fun executeAsrRequest(
     req: Request,
     via: String,
     streaming: ((Sequence<String>) -> String?)? = null,
+    onCall: ((okhttp3.Call) -> Unit)? = null,
+    isCancelled: () -> Boolean = { false },
     parse: (String) -> String?,
-): SolAsrResult = retryVoiceAsr {
-    http.newCall(req.singleVoiceUpload()).execute().use { response ->
+): SolAsrResult = retryVoiceAsr(isCancelled = isCancelled) {
+    if (isCancelled()) return@retryVoiceAsr SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, "cancelled")
+    val call = http.newCall(req.singleVoiceUpload())
+    onCall?.invoke(call)
+    if (isCancelled()) {
+        call.cancel()
+        return@retryVoiceAsr SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, "cancelled")
+    }
+    call.execute().use { response ->
         val code = response.code
         when {
             code == 401 || code == 403 -> SolAsrResult.Failure(SolAsrResult.Kind.AUTH, "http_$code")

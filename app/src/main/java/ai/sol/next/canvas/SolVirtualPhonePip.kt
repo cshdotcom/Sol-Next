@@ -7,6 +7,7 @@ package ai.sol.next.canvas
 
 import ai.sol.next.SolNextApp
 import ai.sol.next.bg.SolDualDisplayDriver
+import ai.sol.next.bg.SolMultiVirtualScreenPool.PipPreview
 import ai.sol.next.bg.matchesTarget
 import ai.sol.next.bg.SolVirtualDisplay
 import ai.sol.next.core.brain.SolDualMindTelemetry
@@ -19,7 +20,6 @@ import ai.sol.next.ui.theme.SolShapes
 import ai.sol.next.ui.theme.SolTheme
 import ai.sol.next.ui.theme.SolType
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
 import android.os.Handler
@@ -51,7 +51,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -69,10 +68,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -131,7 +131,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
@@ -391,7 +390,7 @@ internal fun VirtualPhoneOverlayContent(
     val c = pipColors()
     val context = LocalContext.current
     val overlayScope = rememberCoroutineScope()
-    val slot = chat?.slot
+    val slot = if (chat?.slot == null) null else chat.slot.value ?: return
     val pool = app.vscreenPool
     val active = slot != null || app.session.virtualDisplayActive.collectAsState().value
     val topApp = slot?.appPkg ?: app.session.virtualDisplayTopApp.collectAsState().value
@@ -431,9 +430,6 @@ internal fun VirtualPhoneOverlayContent(
     fun currentSlot() = slot?.let { expected ->
         pool.snapshot.value.slots.firstOrNull { it.matchesTarget(expected) }
     }
-    val vdContentState = key(previewSource) {
-        previewSource?.content?.collectAsState()?.value ?: SolVirtualDisplay.DisplayContentState.STANDBY_EMPTY
-    }
     val virtualAudioMuted = slot?.muted ?: app.dualDriver.virtualAudioMuted.collectAsState().value
     val audioNotice = slot?.audioNotice ?: app.dualDriver.virtualAudioNotice.collectAsState().value
     val isPausedForTakeover by app.session.paused.collectAsState()
@@ -449,16 +445,7 @@ internal fun VirtualPhoneOverlayContent(
     }
     val canMoveToMain = slot?.appPkg?.isNotBlank() ?: remember(previewSource, active, topApp, localScreenState.mode) { app.dualDriver.canMoveVirtualPhoneToMain() }
     val isReadOnlyMirror = !isTouchInteractive && localScreenState.isReadOnlyMirror
-    val isSecureProtected = slot?.isSecureProtected == true || vdContentState == SolVirtualDisplay.DisplayContentState.SECURE_CONTENT
-    val frameStatus = if (chat == null || previewSource == null) null
-        else SolPipSizing.chatFrameStatus(if (isSecureProtected) SolVirtualDisplay.DisplayContentState.SECURE_CONTENT else vdContentState)
-    val statusBanner = when (vdContentState) {
-        SolVirtualDisplay.DisplayContentState.SECURE_CONTENT -> "受安全保护（如验证码/支付页），请移至主屏操作"
-        SolVirtualDisplay.DisplayContentState.TASK_MOVED_OR_EMPTY -> "当前应用已移至主屏 · 虚拟屏待命"
-        else -> null
-    }
-    // Wire real human-attention signal (confirmation prompts, FLAG_SECURE OTP/payment, login/verification hints)
-    val needsAttention = isSecureProtected || (slot == null && (pendingConfirmation != null || turnFlags.second))
+    val attentionPending = slot == null && (pendingConfirmation != null || turnFlags.second)
 
     val emitToast: (String) -> Unit = remember(onToast, context) {
         onToast ?: { msg ->
@@ -513,12 +500,17 @@ internal fun VirtualPhoneOverlayContent(
 
         // A chat PiP is an observer of an existing display. It must never claim the full wall,
         // start a new display, or leave an interactive capture running when another panel opens.
-        if (slot != null) {
-            DisposableEffect(pool, previewSource) {
-                onDispose { pool.setPipPreview(slot, expanded = false, visible = false) }
+        val pip = if (slot != null && previewSource != null) {
+            remember(pool, slot.id, previewSource.frames) {
+                PipPreview(slot.id, previewSource.displayId, previewSource.frames)
             }
-            LaunchedEffect(previewSource, expanded, hidden) {
-                pool.setPipPreview(slot, expanded, !hidden)
+        } else null
+        if (pip != null) {
+            DisposableEffect(pool, pip) {
+                onDispose { pool.setPipPreview(pip, expanded = false, visible = false) }
+            }
+            LaunchedEffect(pip, expanded, hidden) {
+                pool.setPipPreview(pip, expanded, !hidden)
             }
         } else if (chat != null) {
             MobileMainPreviewRequest(previewSource, expanded, hidden)
@@ -573,7 +565,8 @@ internal fun VirtualPhoneOverlayContent(
             val bottomDp = with(density) { collapsedBottom.toDp() }
             HiddenPipPill(
                 colors = c,
-                needsAttention = needsAttention,
+                needsAttention = attentionPending || slot?.isSecureProtected == true ||
+                    previewSource?.content?.collectAsState()?.value == SolVirtualDisplay.DisplayContentState.SECURE_CONTENT,
                 reduceMotion = reduceMotion,
                 modifier = Modifier.padding(end = with(density) { safeRight.toDp() } + 12.dp, bottom = bottomDp + 6.dp),
                 onReopen = { hide(false) },
@@ -604,9 +597,47 @@ internal fun VirtualPhoneOverlayContent(
             enter = fadeIn(fade),
             exit = fadeOut(fade),
         ) {
-            // Forget the old TextureView, its painted frame and held pointers together on source changes.
             val source = previewSource
-            key(source, if (source == null) localScreenState.displayId else null) {
+            // Collect at the drawing site. The outer measured slot can remain unchanged
+            // while a launch replaces the standby card with its first image or the app exits.
+            var refreshId by remember(source?.frames) { mutableLongStateOf(0L) }
+            val vdContentState = key(source?.content, refreshId) {
+                source?.content?.collectAsState()?.value ?: SolVirtualDisplay.DisplayContentState.STANDBY_EMPTY
+            }
+            val isSecureProtected = slot?.isSecureProtected == true ||
+                vdContentState == SolVirtualDisplay.DisplayContentState.SECURE_CONTENT
+            val frameStatus = if (chat == null || source == null) null
+                else SolPipSizing.chatFrameStatus(if (isSecureProtected)
+                    SolVirtualDisplay.DisplayContentState.SECURE_CONTENT else vdContentState)
+            val statusBanner = when (vdContentState) {
+                SolVirtualDisplay.DisplayContentState.SECURE_CONTENT -> "受安全保护（如验证码/支付页），请移至主屏操作"
+                SolVirtualDisplay.DisplayContentState.TASK_MOVED_OR_EMPTY -> "当前应用已移至主屏 · 虚拟屏待命"
+                else -> null
+            }
+            val needsAttention = isSecureProtected || attentionPending
+            val frames = rememberMobilePreviewFrames(source?.frames ?: app.localVirtualScreen.liveFrames)
+            val refresh: () -> Unit = {
+                if (pip != null) pool.refreshPipPreview(pip)
+                else if (app.dualDriver.virtualPreviewSource.value === source) app.session.refreshVirtualPhoneFrame()
+            }
+            // Observe size only. A static app may not draw another frame after the launch read.
+            // Keep one bounded retry budget across status/geometry changes on this display.
+            val stalled = if (chat != null && !hidden && active && source != null && !isSecureProtected &&
+                missingChatPreview(vdContentState, frames.dimensions.width > 0)
+            ) {
+                var timedOut by remember(source.frames, refreshId) { mutableStateOf(false) }
+                val refreshCurrent by rememberUpdatedState(refresh)
+                LaunchedEffect(source.frames, refreshId) {
+                    timedOut = retryMissingChatPreview(
+                        waiting = { !source.directActive.value &&
+                            missingChatPreview(source.content.value, source.frames.value?.isRecycled == false) },
+                        refresh = { refreshCurrent() },
+                    )
+                }
+                timedOut
+            } else false
+            // Forget the old TextureView, its painted frame and held pointers together on source changes.
+            key(source?.frames, if (source == null) localScreenState.displayId else null) {
                 FloatingVirtualPhonePip(
                     colors = c,
                     previewSource = source,
@@ -621,10 +652,10 @@ internal fun VirtualPhoneOverlayContent(
                         localScreenState.isTrueOffscreen -> localScreenState.displayId
                         else -> null
                     },
-                    frameFlow = source?.frames ?: app.localVirtualScreen.liveFrames,
+                    frames = frames,
                     displayContentState = vdContentState,
                     chatMode = chat != null,
-                    frameStatus = frameStatus,
+                    frameStatus = if (stalled) "暂无画面" else frameStatus,
                     active = active,
                     topApp = topApp,
                     specProvider = { if (slot == null) app.dualDriver.activeVirtualDisplaySpec()
@@ -696,14 +727,16 @@ internal fun VirtualPhoneOverlayContent(
                             emitToast("✋ 已接管虚拟屏，Sol 已暂停")
                         }
                     },
-                    onRefreshFrame = {
-                        if (slot == null) app.session.refreshVirtualPhoneFrame()
-                        else if (currentSlot() != null) pool.setPipPreview(slot, expanded, true)
-                    },
+                    onRefreshFrame = { refreshId++; refresh() },
                     onTestLaunch = {
-                        if (slot == null) app.session.testVirtualDisplay { msg -> emitToast(msg) }
-                        else if (currentSlot() != null && !slot.taskActive) overlayScope.launch {
-                            emitToast(withContext(Dispatchers.IO) { pool.launchAppOnSlot(slot.id, "系统设置").second })
+                        if (slot == null) app.session.testVirtualDisplay(source) { msg ->
+                            refreshId++
+                            emitToast(msg)
+                        } else if (currentSlot() != null && !slot.taskActive) overlayScope.launch {
+                            val result = withContext(Dispatchers.IO) { pool.launchAppOnSlot(slot.id, "系统设置", slot) }
+                            // Kick only the original display's subscription, never relaunch the app.
+                            if (result.first) refreshId++
+                            emitToast(result.second)
                         }
                     },
                     onBringToFront = {
@@ -870,7 +903,7 @@ private fun FloatingVirtualPhonePip(
     colors: PipColors,
     previewSource: SolDualDisplayDriver.PreviewSource?,
     pointerDisplayId: Int?,
-    frameFlow: StateFlow<Bitmap?>,
+    frames: MobilePreviewFrames,
     displayContentState: SolVirtualDisplay.DisplayContentState,
     chatMode: Boolean,
     frameStatus: String?,
@@ -938,7 +971,6 @@ private fun FloatingVirtualPhonePip(
     // changes independently of bitmap publication, including rotations of square displays.
     val viewport = previewSource?.viewport?.collectAsState()?.value
     val directActive = previewSource?.directActive?.collectAsState()?.value == true && expanded
-    val frames = rememberMobilePreviewFrames(frameFlow)
     val frameGeom = frames.dimensions
     val preview = SolPipSizing.previewGeometry(
         frameGeom.width, frameGeom.height, viewport, directActive, mustClearFrame,
@@ -1434,9 +1466,7 @@ private fun FloatingVirtualPhonePip(
                         )
                         Column(Modifier.weight(1f)) {
                             Text(
-                                text = if (frameLabel != null) slotNumber?.let { "虚拟屏 $it" } ?: "虚拟屏"
-                                    else if (slotNumber == null) ai.sol.next.i18n.SolLabels.show("虚拟屏实时画面")
-                                    else "虚拟屏 $slotNumber · 实时画面",
+                                text = slotNumber?.let { "虚拟屏 $it" } ?: "虚拟屏",
                                 style = SolType.Caption.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                                 color = colors.ink,
                                 maxLines = 1,
@@ -1455,12 +1485,13 @@ private fun FloatingVirtualPhonePip(
                                 isSecureProtected -> "安全保护"
                                 frameLabel != null -> frameLabel
                                 isReadOnlyMirror -> "只读镜像"
+                                isHumanTakeover -> if (isTaskRunning) "已暂停" else "手动"
                                 isTaskRunning -> "执行中"
                                 else -> "实时"
                             },
                             style = SolType.Micro.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                             color = when {
-                                isSecureProtected || isReadOnlyMirror || frameLabel != null -> colors.warn
+                                isSecureProtected || isReadOnlyMirror || isHumanTakeover || frameLabel != null -> colors.warn
                                 isTaskRunning -> colors.accent
                                 else -> colors.live
                             },
@@ -1469,7 +1500,7 @@ private fun FloatingVirtualPhonePip(
                                 .clip(SolShapes.Pill)
                                 .background(
                                     when {
-                                        isSecureProtected || isReadOnlyMirror || frameLabel != null -> colors.warnSolid.copy(alpha = 0.16f)
+                                        isSecureProtected || isReadOnlyMirror || isHumanTakeover || frameLabel != null -> colors.warnSolid.copy(alpha = 0.16f)
                                         isTaskRunning -> colors.accentSoft
                                         else -> colors.liveSoft
                                     },
@@ -1615,41 +1646,17 @@ private fun FloatingVirtualPhonePip(
                         Box(Modifier.fillMaxSize().background(colors.glass.copy(alpha = 1f))
                             .then(if (expanded) Modifier.pointerInput(Unit) { detectTapGestures {} } else Modifier),
                             contentAlignment = Alignment.Center) {
-                            Text(frameLabel.orEmpty(), style = SolType.Micro, color = colors.ink,
-                                textAlign = TextAlign.Center, maxLines = 2)
+                            Column(horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(frameLabel.orEmpty(), style = SolType.Micro, color = colors.ink,
+                                    textAlign = TextAlign.Center, maxLines = 2)
+                                if (expanded && frameStatus == "暂无画面") {
+                                    SolButton(text = "重试预览", onClick = onRefreshFrame,
+                                        kind = SolButtonKind.Secondary, size = SolButtonSize.Small)
+                                }
+                            }
                         }
                     }
-                    if (expanded && isHumanTakeover && frameLabel == null) {
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 8.dp, start = 8.dp, end = 8.dp)
-                                .clip(SolShapes.Pill)
-                                .background(Color(0xEE111827))
-                                .border(1.dp, Color(0xFFF59E0B), SolShapes.Pill)
-                                .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = ai.sol.next.i18n.SolLabels.show("✋ 人工接管中 · Sol 已暂停"),
-                                style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
-                                color = Color(0xFFFDE68A),
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = ai.sol.next.i18n.SolLabels.show("▶ 交回 AI"),
-                                style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
-                                color = Color(0xFF111827),
-                                modifier = Modifier
-                                    .clip(SolShapes.Pill)
-                                    .background(Color(0xFFF59E0B))
-                                    .clickable(role = Role.Button, onClick = onToggleHumanTakeover)
-                                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-
                     // Transient scale feedback pill during + / − / pinch resize
                     if (expanded && scaleBadgeText != null) {
                         Text(
@@ -1714,128 +1721,114 @@ private fun FloatingVirtualPhonePip(
                     }
                 }
 
-                // 3. Dedicated Bottom Dock when Expanded: left scrollable actions + right ALWAYS-VISIBLE pinned − / + / ↺ zoom cluster!
+                // Controls stay outside the live surface, including during human takeover.
                 if (expanded) {
+                    val handoff = isTaskRunning || isHumanTakeover
+                    val controls = SolPipSizing.controls(w.value, handoff, density.fontScale)
+                    var menu by remember(previewSource, slotNumber, handoff) { mutableStateOf(false) }
+                    val muteLabel = when {
+                        virtualAudioMuted -> "解除静音"
+                        audioNotice == "failed" -> "重试静音"
+                        audioNotice == "shared" -> "共享声音"
+                        audioNotice == "protected" -> "手机优先"
+                        else -> "静音"
+                    }
+                    val smaller: () -> Unit = {
+                        val maxNow = effectiveMaxScale
+                        val next = SolPipSizing.scale((expandedScale.coerceAtMost(maxNow)) / 1.18f)
+                        expandedScale = next
+                        scaleBadgeText = if (next <= SolPipSizing.MIN_SCALE + 0.01f) {
+                            "已达最小 ${(next * 100f).roundToInt()}%"
+                        } else {
+                            "${(next * 100f).roundToInt()}%"
+                        }
+                    }
+                    val larger: () -> Unit = {
+                        val maxNow = effectiveMaxScale
+                        if (expandedScale >= maxNow - 0.015f) {
+                            expandedScale = maxNow
+                            scaleBadgeText = "已达最大 ${(maxNow * 100f).roundToInt()}%"
+                        } else {
+                            val next = SolPipSizing.scale(expandedScale * 1.18f).coerceAtMost(maxNow)
+                            expandedScale = next
+                            scaleBadgeText = if (next >= maxNow - 0.015f) {
+                                "已达最大 ${(next * 100f).roundToInt()}%"
+                            } else {
+                                "${(next * 100f).roundToInt()}%"
+                            }
+                        }
+                    }
+                    val resetSize: () -> Unit = {
+                        val resetScale = 1f.coerceAtMost(effectiveMaxScale)
+                        expandedScale = resetScale
+                        val prevManual = expandedManualPosState.value
+                        if (prevManual != null) {
+                            scope.launch {
+                                val (mx, my) = currentBounds.clamp(prevManual.x, prevManual.y)
+                                posX.snapTo(mx)
+                                posY.snapTo(my)
+                                expandedManualPosState.value = null
+                                val (cx, cy) = currentBounds.centeredPosition()
+                                if (motionOff) {
+                                    posX.snapTo(cx)
+                                    posY.snapTo(cy)
+                                } else {
+                                    val spec = tween<Float>(PipMorphDurationMs, easing = PipMorphEase)
+                                    launch { posX.animateTo(cx, spec) }
+                                    launch { posY.animateTo(cy, spec) }
+                                }
+                            }
+                        }
+                        scaleBadgeText = "${(resetScale * 100f).roundToInt()}%"
+                    }
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(dockHeightDp)
+                        Modifier.fillMaxWidth().height(dockHeightDp)
                             .padding(start = 1.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .horizontalScroll(rememberScrollState()),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.5.dp),
-                        ) {
-                            if (onNextScreen != null) {
+                        if (isTouchInteractive) PipIconButton(colors, SolIcons.Back, "返回", "sol-pip-back", onBack)
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            if (handoff) {
+                                PipActionChip(
+                                    colors, if (isHumanTakeover) SolIcons.Spark else SolIcons.Phone,
+                                    if (isHumanTakeover) "交回 AI" else "接管", "sol-pip-takeover",
+                                    onToggleHumanTakeover, highlighted = isHumanTakeover,
+                                )
+                            } else if (onNextScreen != null) {
                                 PipActionChip(colors, SolIcons.Phone, "切屏", "sol-pip-switch", onNextScreen)
                             }
-                            if (isTaskRunning || isHumanTakeover) {
-                                PipActionChip(
-                                    colors = colors,
-                                    icon = if (isHumanTakeover) SolIcons.Spark else SolIcons.Phone,
-                                    label = if (isHumanTakeover) "交回 AI" else "接管",
-                                    tag = "sol-pip-takeover",
-                                    onClick = onToggleHumanTakeover,
-                                    highlighted = isHumanTakeover,
-                                )
-                            }
-                            // Hide inapplicable Display-0-breaking buttons cleanly in no-ADB read-only mode
-                            if (isTouchInteractive) {
-                                PipActionChip(colors, SolIcons.Back, "返回", "sol-pip-back", onBack)
-                            }
-                            if (hasShellVd) {
-                                PipActionChip(
-                                    colors = colors,
-                                    icon = if (virtualAudioMuted) SolIcons.Mute else SolIcons.Sound,
-                                    label = when {
-                                        virtualAudioMuted -> "解除静音"
-                                        audioNotice == "failed" -> "重试静音"
-                                        audioNotice == "shared" -> "共享声音"
-                                        audioNotice == "protected" -> "手机优先"
-                                        else -> "静音"
-                                    },
-                                    tag = "sol-pip-mute",
-                                    onClick = onToggleMute,
-                                    highlighted = virtualAudioMuted,
-                                )
-                            }
-                            PipActionChip(colors, SolIcons.Refresh, "刷新", "sol-pip-refresh", onRefreshFrame)
-                            if (canMoveToMain) {
-                                PipActionChip(colors, SolIcons.PopOut, "切主屏", "sol-pip-popout", onBringToFront)
-                            }
-                            PipActionChip(colors, SolIcons.EyeOff, "隐藏", "sol-pip-hide", onHide)
-                            // The mobile host keeps a per-job stop visible even when the preview is hidden.
-                            if (slotNumber == null || !isTaskRunning) PipActionChip(
-                                colors = colors,
-                                icon = SolIcons.Trash,
-                                label = if (isTaskRunning) "停止" else "关闭",
-                                tag = "sol-pip-close-display",
-                                onClick = onCloseDisplay,
-                                destructive = true,
-                            )
                         }
-                        Box(
-                            Modifier
-                                .width(1.dp)
-                                .height(18.dp)
-                                .background(colors.chipEdge),
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            PipResizeButton(colors, "−", "缩小", "sol-pip-smaller", sizeDp = 28.dp) {
-                                val maxNow = effectiveMaxScale
-                                val next = SolPipSizing.scale((expandedScale.coerceAtMost(maxNow)) / 1.18f)
-                                expandedScale = next
-                                scaleBadgeText = if (next <= SolPipSizing.MIN_SCALE + 0.01f) {
-                                    "已达最小 ${(next * 100f).roundToInt()}%"
-                                } else {
-                                    "${(next * 100f).roundToInt()}%"
+                        if (controls.showRefresh) PipIconButton(colors, SolIcons.Refresh, "刷新", "sol-pip-refresh", onRefreshFrame)
+                        if (controls.showZoom) {
+                            PipResizeButton(colors, "−", "缩小", "sol-pip-smaller", onClick = smaller)
+                            PipResizeButton(colors, "+", "放大", "sol-pip-larger", onClick = larger)
+                            PipResizeButton(colors, "↺", "重置大小", "sol-pip-reset", onClick = resetSize)
+                        }
+                        Box {
+                            PipIconButton(colors, SolIcons.Menu, "更多操作", "sol-pip-menu", { menu = true })
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = colors.glass) {
+                                @Composable
+                                fun item(label: String, tag: String, run: () -> Unit, destructive: Boolean = false) {
+                                    DropdownMenuItem(
+                                        text = { Text(label, color = if (destructive) colors.bad else colors.ink) },
+                                        modifier = Modifier.testTag(tag),
+                                        onClick = { menu = false; run() },
+                                    )
                                 }
-                            }
-                            PipResizeButton(colors, "+", "放大", "sol-pip-larger", sizeDp = 28.dp) {
-                                val maxNow = effectiveMaxScale
-                                if (expandedScale >= maxNow - 0.015f) {
-                                    expandedScale = maxNow
-                                    scaleBadgeText = "已达最大 ${(maxNow * 100f).roundToInt()}%"
-                                } else {
-                                    val next = SolPipSizing.scale(expandedScale * 1.18f).coerceAtMost(maxNow)
-                                    expandedScale = next
-                                    scaleBadgeText = if (next >= maxNow - 0.015f) {
-                                        "已达最大 ${(next * 100f).roundToInt()}%"
-                                    } else {
-                                        "${(next * 100f).roundToInt()}%"
-                                    }
+                                if (handoff && onNextScreen != null) item("切换虚拟屏", "sol-pip-switch", onNextScreen)
+                                if (!controls.showRefresh) item("刷新画面", "sol-pip-refresh", onRefreshFrame)
+                                if (!controls.showZoom) {
+                                    item("缩小", "sol-pip-smaller", smaller)
+                                    item("放大", "sol-pip-larger", larger)
+                                    item("重置大小", "sol-pip-reset", resetSize)
                                 }
-                            }
-                            PipResizeButton(colors, "↺", "重置大小", "sol-pip-reset", sizeDp = 28.dp) {
-                                val resetScale = 1f.coerceAtMost(effectiveMaxScale)
-                                expandedScale = resetScale
-                                val prevManual = expandedManualPosState.value
-                                if (prevManual != null) {
-                                    scope.launch {
-                                        val (mx, my) = currentBounds.clamp(prevManual.x, prevManual.y)
-                                        posX.snapTo(mx)
-                                        posY.snapTo(my)
-                                        expandedManualPosState.value = null
-                                        val (cx, cy) = currentBounds.centeredPosition()
-                                        if (motionOff) {
-                                            posX.snapTo(cx)
-                                            posY.snapTo(cy)
-                                        } else {
-                                            val spec = tween<Float>(PipMorphDurationMs, easing = PipMorphEase)
-                                            launch { posX.animateTo(cx, spec) }
-                                            launch { posY.animateTo(cy, spec) }
-                                        }
-                                    }
+                                if (hasShellVd) item(muteLabel, "sol-pip-mute", onToggleMute)
+                                if (canMoveToMain) item("切到主屏", "sol-pip-popout", onBringToFront)
+                                item("隐藏预览", "sol-pip-hide", onHide)
+                                if (slotNumber == null || !isTaskRunning) {
+                                    item(if (isTaskRunning) "停止任务" else "关闭虚拟屏", "sol-pip-close-display", onCloseDisplay, true)
                                 }
-                                scaleBadgeText = "${(resetScale * 100f).roundToInt()}%"
                             }
                         }
                     }
