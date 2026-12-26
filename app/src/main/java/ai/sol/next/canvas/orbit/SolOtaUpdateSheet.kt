@@ -194,6 +194,7 @@ internal fun SolOtaUpdateSheet(
     onAllowMetered: (() -> Unit)? = null,
     autoDownload: Boolean = false,
     isSourceBuild: Boolean = false,
+    currentVersionCode: Int = BuildConfig.VERSION_CODE,
 ) {
     val info = otaState.info ?: return
     val i18n = ai.sol.next.i18n.LocalSolStrings.current
@@ -317,12 +318,12 @@ internal fun SolOtaUpdateSheet(
                                 "Source build → Official Build ${info.latestVersionCode}",
                             )
                         } else if (mobile) {
-                            "Build ${BuildConfig.VERSION_CODE} → ${info.latestVersionCode}"
+                            "Build $currentVersionCode → ${info.latestVersionCode}"
                         } else if (
                             BuildConfig.VERSION_NAME == info.latestVersion &&
-                            info.latestVersionCode > BuildConfig.VERSION_CODE
+                            info.latestVersionCode > currentVersionCode
                         ) {
-                            "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) → v${info.latestVersion} (${info.latestVersionCode})"
+                            "v${BuildConfig.VERSION_NAME} ($currentVersionCode) → v${info.latestVersion} (${info.latestVersionCode})"
                         } else {
                             "v${BuildConfig.VERSION_NAME} → v${info.latestVersion}"
                         }

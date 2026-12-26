@@ -204,7 +204,11 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
     }
     private fun valid()=dockOwnsLogin(owner, app.auth.account.value?.let{it.uid to it.loggedInAtMs})
     fun ownsSession() = ::work.isInitialized && work.isActive && valid()
-    private fun message(text:String){ Toast.makeText(app,text,Toast.LENGTH_SHORT).show() }
+    private fun activeLang() = ai.sol.next.i18n.SolI18n.resolveForContext(app, app.settings.appLanguage.value)
+    private fun message(text:String){
+        val localized = ai.sol.next.i18n.SolLabels.show(text)
+        if (localized.isNotBlank()) Toast.makeText(app, localized, Toast.LENGTH_SHORT).show()
+    }
 
     suspend fun watch():Unit=supervisorScope {
         work=this
@@ -244,6 +248,11 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
                         if(fg && !visibility.showInApp && !state.sharing && !state.control)fold()
                         draw()
                     }
+            }
+            launch {
+                app.settings.appLanguage.drop(1).collect {
+                    if (attached && ownsSession()) draw()
+                }
             }
             launch {
                 MobileScreenShare.active.collect { live ->
@@ -460,7 +469,7 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
                     local!=voice.localOnly -> MobileDockVoice.SETTINGS_CHANGED
                     else -> MobileDockVoice.DOWNLOAD_TTS
                 }
-                set(state.copy(speaking=false,status=status))
+                set(state.copy(speaking=false,status=status,rawStatus=false,statusKind=if(ok)DockStatusKind.NONE else DockStatusKind.ERROR))
                 if(!ok && (state.control || state.confirm))message(status)
             }
         })
@@ -488,8 +497,11 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
         }
         val live=MobileLiveTalk(app,app.ccSwitch.explicitModuleProfile("voice"),phoneApproved,::available,
             onInfo={ if (available()) {
-                set(state.copy(status=it))
+                set(state.copy(status=it,rawStatus=false,statusKind=if(it==MobileDockVoice.DOWNLOAD_TTS)DockStatusKind.ERROR else DockStatusKind.NONE))
                 if (controlling && it==MobileDockVoice.DOWNLOAD_TTS) message(it)
+            } },
+            onPartial={ partial -> if (available()) {
+                set(state.copy(status=partial.take(100),rawStatus=true,statusKind=DockStatusKind.NONE))
             } },
             onText=turn@{ text ->
                 if (!available()) return@turn
@@ -505,7 +517,12 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
                     }
                     null -> Unit
                 }
-                val intent=MobileVoiceRules.parse(text)
+                val intent=MobileVoiceRules.parse(text, activeLang())
+                if (intent==MobileUtterance.END) {
+                    silence()
+                    set(state.copy(status=if(controlling)"" else "已结束语音，仍在共享",rawStatus=false,statusKind=DockStatusKind.PAUSED))
+                    return@turn
+                }
                 if (controlling) {
                     when(intent) {
                         MobileUtterance.STOP,MobileUtterance.PAUSE -> releaseControl()
@@ -516,7 +533,7 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
                 }
                 clearAnswer()
                 if (intent==MobileUtterance.STOP || intent==MobileUtterance.PAUSE) {
-                    silence();set(state.copy(status="已结束语音，仍在共享"));return@turn
+                    silence();set(state.copy(status="已结束语音，仍在共享",rawStatus=false,statusKind=DockStatusKind.PAUSED));return@turn
                 }
                 // Only an already-authorized projection can answer. No primary-screen
                 // action is ever authorized by a transcript or by an assistant answer.
@@ -525,7 +542,7 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
                     conversation?.close()
                     conversation=null
                     restoreQuestion(text,revision)
-                    set(state.copy(open=true,listening=false,status="提问未完成，可编辑后重试",answer=reason,marked=null))
+                    set(state.copy(open=true,listening=false,status="提问未完成，可编辑后重试",rawStatus=false,statusKind=DockStatusKind.ERROR,answer=reason,marked=null))
                 }
                 val turn=work.launch(start=CoroutineStart.LAZY) {
                     try {
@@ -562,12 +579,12 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
                 clearAnswer()
                 conversation=null
                 if (attached && valid()) {
-                    set(state.copy(listening=false,status=reason))
+                    set(state.copy(listening=false,status=reason,rawStatus=false,statusKind=DockStatusKind.NONE))
                     if (controlling && reason.isNotBlank()) message(reason)
                 }
             },sponsored=relay)
         conversation=live
-        set(state.copy(listening=true,speaking=false,status=if(controlling)
+        set(state.copy(listening=true,speaking=false,rawStatus=false,statusKind=DockStatusKind.NONE,status=if(controlling)
             "正在听补充指令，说「停止」接回" else "说完即发送问题与当前画面，点波形结束"))
         if (available()) live.start() else silence()
     }
@@ -653,19 +670,19 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
         // Dictation only edits the draft. It cannot submit or steer, even after permission UI.
         val initial=ui.input.text.toString()
         val revision=inputRevision
-        set(state.copy(listening=true,speaking=false,status="正在听写 · 确认后发送"))
+        set(state.copy(listening=true,speaking=false,rawStatus=false,statusKind=DockStatusKind.NONE,status="正在听写 · 确认后发送"))
         if(!attached || !state.listening)return
         speechTimer?.cancel()
         speechTimer=work.launch {
             delay(43_000)
             if(state.listening){
-                silence();set(state.copy(open=true,status="已结束录音。可以再次点麦克风。"))
+                silence();set(state.copy(open=true,status="已结束录音。可以再次点麦克风。",rawStatus=false,statusKind=DockStatusKind.PAUSED))
             }
         }
         val epoch=generation
         voice.start(voice.recognitionRoute(),phoneApproved,relay,onPartial={partial->
             if(valid() && epoch==generation && state.listening && !state.confirm && revision==inputRevision)
-                set(state.copy(status=partial.take(100)))
+                set(state.copy(status=partial.take(100),rawStatus=true,statusKind=DockStatusKind.NONE))
         },onResult={text,code->
             if(valid() && epoch==generation && state.listening){
                 speechTimer?.cancel()
@@ -680,7 +697,7 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
                     android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "系统未允许录音，请检查麦克风权限。"
                     else -> "没有获得语音，请再说一次或打字。"
                 }
-                set(state.copy(listening=false,open=true,status=if(accepted)"" else error))
+                set(state.copy(listening=false,open=true,status=if(accepted)"" else error,rawStatus=false,statusKind=if(accepted)DockStatusKind.NONE else DockStatusKind.ERROR))
                 if(!accepted && (state.control || state.confirm))message(error)
                 if(accepted && attached && valid() && epoch==generation && !lock){
                     ui.input.setText(initial+text.orEmpty().trim())
@@ -694,7 +711,7 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
         if(control.active.value)control.stop()
         else if(state.control){
             generation++;job?.cancel();job=null
-            set(state.copy(open=true,working=false,control=false,freefall=false,answer="已停止接管",status=""))
+            set(state.copy(open=true,working=false,control=false,freefall=false,answer=ai.sol.next.i18n.SolLabels.show("已停止接管"),status="",rawStatus=false,statusKind=DockStatusKind.PAUSED))
         }
     }
     private fun action(a:DockAction){
@@ -835,7 +852,9 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
                     if(ok && restore)restoreQuestion(text,revision)
                     if (operate) silence()
                     set(state.copy(open=true,control=false,freefall=false,working=false,
-                        status=if(ok && restore && !operate)"提问未完成，可编辑后重试" else "",answer=if(ok)answer else "",
+                        status=if(ok && restore && !operate)"提问未完成，可编辑后重试" else "",rawStatus=false,
+                        statusKind=if(ok && restore)DockStatusKind.ERROR else DockStatusKind.NONE,
+                        answer=if(ok)answer else "",
                         marked=if(!operate&&ok&&!restore)chat.annotated else null))
                 }
             }

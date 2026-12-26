@@ -84,7 +84,7 @@
     ["请查看对话中的代码","See the code in chat"],["Codex 实时语音","Talk with Codex"],["结束语音对话","End voice chat"],
     ["Skydive 实时看屏","Skydive live screen"],["停止 Skydive","Stop Skydive"],
     ["返回对话","Back to chat"],["启动中虚拟屏任务","Starting virtual screen"],["连接虚拟屏任务","Connect virtual screen"],
-    ["输入虚拟屏任务","Type on virtual screen"],["补充虚拟屏任务","Add instructions"],
+    ["输入虚拟屏任务","Type on virtual screen"],["补充虚拟屏任务","Add instructions"],["暂不能补充虚拟屏任务","Cannot add instructions right now"],
     ["扩展与工具包","Extension packs"],["按需热下载","On-demand packs"],
     ["语音模型","Voice models"],["AI 接打电话","AI phone calls"],["手机权限","Device permissions"],
     ["模型配置","Model profiles"],["悬浮窗与共享","Overlay & sharing"],["内置浏览器","Browser"],
@@ -105,8 +105,31 @@
     ["请返回普通对话再开启语音","Switch back to regular chat to start voice."],
     ["请先结束 Skydive 看屏语音","End Skydive before starting voice chat."],
     ["请先处理待插入的内容","Review pending content before starting voice."],
+    ["已保留当前会话中的草稿","Kept the current chat draft."],
+    ["请先确认输入法候选词","Finish IME input first."],
+    ["请先处理附件或等待任务提交完成","Finish attachments or wait for the task to start."],
+    ["请先停止当前回复或等待完成","Stop the current reply or wait for it to finish."],
+    ["请等输入框加载完成再重新连接","Wait for the input box to load before reconnecting."],
+    ["草稿过长，请先保存","Draft is too long. Save it first."],
+    ["连接已断开，已保留草稿","Disconnected. Your draft has been kept."],
+    ["虚拟屏接收文字指令，附件请在对话中发送","Virtual screen accepts text only. Send attachments in chat."],
+    ["指令过长，请分段发送","Instruction is too long. Send it in shorter parts."],
+    ["连接已恢复，请先核对当前任务进度","Reconnected. Please check your current task progress."],
+    ["指令未确认，请先核对屏幕。草稿已保留","Instruction not confirmed. Check the screen; your draft is kept."],
+    ["DeepSeek V4.1 Flash · 查看额度与优惠","DeepSeek V4.1 Flash · Credit & offers"],
+    ["不再显示模型服务推荐","Dismiss model offers"],
+    ["注意：无线调试配对后关闭 Wi-Fi 也可使用，无线调试一直保持连接状态。","Note: After pairing Wireless debugging, it stays connected even if you turn off Wi-Fi."],
   ]);
-  const localLabel=label=>/^zh(?:[-_]|$)/i.test(root.lang||"zh")?label:(mobileStrings.get(label)||label);
+  const i18n=()=>window.__codexMobileI18n;
+  const activeLocaleTag=()=>i18n()?.locale?.(root.lang) || (root.lang || "zh-CN");
+  const localLabel=(label,langOverride)=>{
+    const tr=i18n()?.t;
+    if(typeof tr==="function")return tr(label,langOverride ?? root.lang);
+    const raw=langOverride ?? (root.lang||"zh");
+    if(/^zh[-_](?:Hant|TW|HK|MO)(?:[-_]|$)/i.test(raw) && label==="注意：无线调试配对后关闭 Wi-Fi 也可使用，无线调试一直保持连接状态。")
+      return "注意：無線偵錯配對後關閉 Wi-Fi 也可使用，無線偵錯一直保持連線狀態。";
+    return /^zh(?:[-_]|$)/i.test(raw)?label:(mobileStrings.get(label)||label);
+  };
   const settingsActions=new Map([
     ["general-settings",[["models","模型设置"],["permissions","权限与设备","含悬浮窗"]]],
     ["appearance",[["replyAnimation","逐字显示回复"]]],
@@ -154,10 +177,12 @@
     row.dataset.phoneSettings=slug;row.lang=root.lang;
     row.setAttribute("role","group");
     row.setAttribute("aria-label",localLabel("Android 手机设置"));
+    const useFullwidthParens=/^(?:zh|ja)(?:[-_]|$)/i.test(activeLocaleTag());
     for(const [page,textLabel,help] of actions){
       const label=localLabel(textLabel),hint=help && localLabel(help);
       const icon=page==="replyAnimation"?"models":page;
-      const entry=button(icon,hint?label+"（"+hint+"）":label,()=>{
+      const ariaLabel=hint?(useFullwidthParens?label+"（"+hint+"）":label+" ("+hint+")"):label;
+      const entry=button(icon,ariaLabel,()=>{
         if(!row.isConnected || row!==settingsRow ||
            host.querySelector(selectedPanel)?.dataset.settingsPanelSlug!==slug)return;
         if(page==="replyAnimation") {
@@ -196,7 +221,7 @@
     const before=browserSurfaces.size;
     if(action==="layout" && visible)browserSurfaces.add(id);
     else browserSurfaces.delete(id);
-    if(!!before!==!!browserSurfaces.size)modelOffer?schedule():measureSoon();
+    if(!!before!==!!browserSurfaces.size)schedule();
   }
   function toast(label) {
     let el=document.getElementById("codex-phone-notice");
@@ -218,16 +243,18 @@
   const editor=()=>current?.querySelector(editorSelector);
   function choose(value) {
     if(busy)return;
-    if(!port){toast("正在连接手机服务");return}
+    if(!port){toast(localLabel("正在连接手机服务"));return}
     active=value;
     reflect();
     post({type:"mode",task:active});
     sync();
   }
-  const toggle=button("phone","虚拟屏任务",()=>choose(!active));
+  const toggle=button("phone",localLabel("虚拟屏任务"),()=>choose(!active));
   toggle.id="codex-phone-toggle";
-  toggle.insertAdjacentHTML("beforeend","<span>"+localLabel("虚拟屏")+"</span><i></i>");
-  const send=button("arrow","运行虚拟屏任务",()=>submit());
+  const toggleText=document.createElement("span");
+  toggleText.textContent=localLabel("虚拟屏");
+  toggle.append(toggleText,document.createElement("i"));
+  const send=button("arrow",localLabel("运行虚拟屏任务"),()=>submit());
   send.id="codex-phone-send";
   const voiceBtn=document.createElement("button");
   voiceBtn.type="button";
@@ -238,7 +265,7 @@
   voiceBtn.addEventListener("click",e=>{
     e.preventDefault();e.stopPropagation();
     if(!e.isTrusted)return;
-    if(!port){toast("正在连接手机服务");return}
+    if(!port){toast(localLabel("正在连接手机服务"));return}
     post({type:"voice-toggle"});
   });
   const chatBtn=button("speak",localLabel("Codex 实时语音"),()=>{
@@ -283,14 +310,19 @@
     return row;
   }
   const taskItem=contextAction("phone","codex-phone-mode","虚拟屏任务",()=>choose(!active));
+  function refreshContextActionLabel(){
+    const label=localLabel(active?"返回对话":"虚拟屏任务");
+    if(taskItem.getAttribute("aria-label")!==label)taskItem.setAttribute("aria-label",label);
+    if(taskItem.firstChild?.lastChild && taskItem.firstChild.lastChild.textContent!==label)
+      taskItem.firstChild.lastChild.textContent=label;
+  }
   function mountContextActions(){
     const list=document.querySelector(contextSection);
-    if(!list || !current || list.contains(taskItem))return;
+    if(!list || !current)return;
+    refreshContextActionLabel();
+    if(list.contains(taskItem))return;
     const source=list.querySelector('button[data-list-navigation-item]');
     if(!source)return;
-    const label=localLabel(active?"返回对话":"虚拟屏任务");
-    taskItem.setAttribute("aria-label",label);
-    taskItem.firstChild.lastChild.textContent=label;
     {
       const row=taskItem;
       row.className=source.className.split(" ").filter(c=>c!=="bg-primary-ghost-hover").join(" ");
@@ -303,13 +335,17 @@
     root.toggleAttribute("data-codex-task", active);
     if(root.dataset.codexAction!==action)root.dataset.codexAction=action;
     toggle.setAttribute("aria-pressed",String(active));
+    toggle.setAttribute("aria-label",localLabel("虚拟屏任务"));
+    toggle.title=localLabel("虚拟屏任务");
+    if(toggleText.textContent!==localLabel("虚拟屏"))toggleText.textContent=localLabel("虚拟屏");
     toggle.toggleAttribute("data-running",taskRunning);
     root.toggleAttribute("data-phone-running",taskRunning);
     toggle.disabled=busy;
-    send.disabled=busy||action==="启动中";
+    send.disabled=busy||action==="启动中"||action==="暂不能补充";
     send.setAttribute("aria-label",localLabel(action+"虚拟屏任务"));
     send.title=localLabel(action+"虚拟屏任务");
     send.toggleAttribute("data-pending",busy||action==="启动中");
+    refreshContextActionLabel();
     voiceBtn.setAttribute("aria-pressed",String(voiceActive));
     voiceBtn.toggleAttribute("data-voice-active",voiceActive);
     const vLabel=localLabel(voiceActive?"停止 Skydive":"Skydive 实时看屏");
@@ -384,6 +420,7 @@
     for(const track of call.tracks)track.stop();
     voiceCommand("realtimeVoice.endCall");
     post({type:"official-voice-ended",id:call.id,unavailable});
+    maybeApplyPendingSystemLocale();
   }
   function startOfficial(msg){
     const media=window.navigator?.mediaDevices, el=editor();
@@ -467,11 +504,368 @@
       if(root.hasAttribute("data-codex-drawer-open"))window.__codexMobile?.closeIfOpen();
     });
   }
-  new MutationObserver(()=>{
+  let lastReportedPrefKey="", prefReqSeq=0, prefRetryTimer=0;
+  let pendingSystemLocale=null;
+  const PENDING_DRAFTS_KEY="solnext.pendingDrafts";
+  const LEGACY_PENDING_DRAFT_KEY="solnext.pendingDraft";
+  const DRAFT_REV_KEY="solnext.draftRev";
+  const LOCALE_RELOAD_GUARD_KEY="solnext.localeReloadGuard";
+  const initialStaticLang=(root.lang||"").trim();
+  let rendererLocaleReady=root.dataset?.codexLocaleReady==="true" || root.dataset?.codexLocaleReady==="1" ||
+    (!!initialStaticLang && !/^en(?:[-_]|$)/i.test(initialStaticLang));
+  let localeReadyTimer=0;
+  let draftRevCounter=0;
+  let draftReadyPath=null;
+  function readDraftRev(){
+    try {
+      if(typeof sessionStorage!=="undefined"){
+        const stored=Number(sessionStorage.getItem(DRAFT_REV_KEY)||0);
+        if(Number.isSafeInteger(stored) && stored>draftRevCounter)draftRevCounter=stored;
+      }
+    }catch{}
+    return draftRevCounter;
+  }
+  function bumpDraftRev(minRev=0){
+    const next=Math.max(readDraftRev(), minRev)+1;
+    draftRevCounter=next;
+    try {if(typeof sessionStorage!=="undefined")sessionStorage.setItem(DRAFT_REV_KEY,String(next))}catch{}
+    return next;
+  }
+  function observeDraftRev(rev){
+    if(typeof rev!=="number" || !Number.isSafeInteger(rev) || rev<=0)return;
+    if(rev>readDraftRev()){
+      draftRevCounter=rev;
+      try {if(typeof sessionStorage!=="undefined")sessionStorage.setItem(DRAFT_REV_KEY,String(rev))}catch{}
+    }
+  }
+  function readPendingDraftMap(){
+    try {
+      if(typeof sessionStorage==="undefined")return {};
+      const raw=sessionStorage.getItem(PENDING_DRAFTS_KEY);
+      if(!raw)return {};
+      const parsed=JSON.parse(raw);
+      return parsed && typeof parsed==="object" && !Array.isArray(parsed) ? parsed : {};
+    }catch{return {}}
+  }
+  function writePendingDraftMap(map){
+    try {
+      if(typeof sessionStorage==="undefined")return false;
+      const keys=Object.keys(map);
+      if(!keys.length){
+        sessionStorage.removeItem(PENDING_DRAFTS_KEY);
+        return true;
+      }
+      if(keys.length>8){
+        const sorted=keys.sort((a,b)=>(map[a]?.rev||0)-(map[b]?.rev||0));
+        for(const staleKey of sorted.slice(0,keys.length-8))delete map[staleKey];
+      }
+      sessionStorage.setItem(PENDING_DRAFTS_KEY,JSON.stringify(map));
+      return true;
+    }catch{return false}
+  }
+  function savePendingDraft(path,text,rev){
+    try {
+      if(typeof sessionStorage==="undefined")return false;
+      sessionStorage.removeItem(LEGACY_PENDING_DRAFT_KEY);
+      if(!text)return clearPendingDraft(path);
+      const map=readPendingDraftMap();
+      const effectiveRev=typeof rev==="number" && Number.isSafeInteger(rev) && rev>0 ? rev : bumpDraftRev();
+      map[path]={rev:effectiveRev,text};
+      return writePendingDraftMap(map);
+    }catch{return false}
+  }
+  function loadPendingDraft(expectedPath){
+    try {
+      if(typeof sessionStorage==="undefined")return null;
+      const map=readPendingDraftMap();
+      const entry=map[expectedPath];
+      if(entry && typeof entry.text==="string" && entry.text){
+        const rev=typeof entry.rev==="number" && Number.isSafeInteger(entry.rev) && entry.rev>0 ? entry.rev : 0;
+        observeDraftRev(rev);
+        return {path:expectedPath,draft:entry.text,rev};
+      }
+      // Backwards compatibility with legacy single-key sessionStorage entry.
+      const legacyRaw=sessionStorage.getItem(LEGACY_PENDING_DRAFT_KEY);
+      if(legacyRaw){
+        const parsed=JSON.parse(legacyRaw);
+        const legacyText=typeof parsed?.text==="string"?parsed.text:(typeof parsed?.draft==="string"?parsed.draft:"");
+        if(parsed && parsed.path===expectedPath && legacyText){
+          const rev=typeof parsed.rev==="number" && Number.isSafeInteger(parsed.rev) && parsed.rev>0 ? parsed.rev : 0;
+          observeDraftRev(rev);
+          return {path:expectedPath,draft:legacyText,rev};
+        }
+      }
+    }catch{}
+    return null;
+  }
+  function clearPendingDraft(path){
+    try {
+      if(typeof sessionStorage==="undefined")return true;
+      sessionStorage.removeItem(LEGACY_PENDING_DRAFT_KEY);
+      if(!path){
+        sessionStorage.removeItem(PENDING_DRAFTS_KEY);
+        return true;
+      }
+      const map=readPendingDraftMap();
+      if(Object.prototype.hasOwnProperty.call(map,path)){
+        delete map[path];
+        return writePendingDraftMap(map);
+      }
+      return true;
+    }catch{return false}
+  }
+  function localeReloadScope(){
+    try {
+      if(typeof sessionStorage!=="undefined"){
+        const sid=sessionStorage.getItem("codex.mobile");
+        if(sid)return sid;
+      }
+    }catch{}
+    return location.origin || "default";
+  }
+  function readLocaleReloadGuard(scope){
+    try {
+      if(typeof sessionStorage==="undefined")return null;
+      const raw=sessionStorage.getItem(LOCALE_RELOAD_GUARD_KEY);
+      if(!raw)return null;
+      const parsed=JSON.parse(raw);
+      if(parsed && parsed.scope===scope && typeof parsed.locale==="string" && typeof parsed.count==="number"){
+        return parsed;
+      }
+    }catch{}
+    return null;
+  }
+  function writeLocaleReloadGuard(scope,locale,count){
+    try {
+      if(typeof sessionStorage==="undefined")return;
+      if(count<=0)sessionStorage.removeItem(LOCALE_RELOAD_GUARD_KEY);
+      else sessionStorage.setItem(LOCALE_RELOAD_GUARD_KEY,JSON.stringify({scope,locale,count,at:Date.now()}));
+    }catch{}
+  }
+  function hasMountedCodexShell(){
+    if(current?.isConnected && visible(current))return true;
+    const composers=document.querySelectorAll?.(composerSelector);
+    if(composers && [...composers].some(el=>visible(el)))return true;
+    const workspace=document.querySelector?.("[data-app-shell-workspace]");
+    if(workspace && visible(workspace))return true;
+    const workspaces=document.querySelectorAll?.("[data-app-shell-workspace]");
+    if(workspaces && [...workspaces].some(el=>visible(el)))return true;
+    return false;
+  }
+  function isRendererLocaleReady(){
+    if(rendererLocaleReady)return true;
+    if(root.dataset?.codexLocaleReady==="true" || root.dataset?.codexLocaleReady==="1"){
+      rendererLocaleReady=true;
+      return true;
+    }
+    const curLang=(root.lang||"").trim();
+    if(curLang && (!/^en(?:[-_]|$)/i.test(curLang) || (initialStaticLang && curLang!==initialStaticLang))){
+      rendererLocaleReady=true;
+      return true;
+    }
+    return false;
+  }
+  function clearPendingSystemLocale(){
+    if(localeReadyTimer){
+      clearTimeout(localeReadyTimer);
+      localeReadyTimer=0;
+    }
+    if(!pendingSystemLocale)return;
+    clearTimeout(pendingSystemLocale.retryTimer);
+    clearTimeout(pendingSystemLocale.waitTimer);
+    pendingSystemLocale=null;
+  }
+  function syncLanguagePreference(attempt=0){
+    if(!port || typeof fetch!=="function")return;
+    clearTimeout(prefRetryTimer);prefRetryTimer=0;
+    const attached=port, seq=++prefReqSeq;
+    fetch("/__backend/language-preference",{cache:"no-store"}).then(async res=>{
+      let data=null;
+      try {data=await res.json()}catch{}
+      if(!res.ok || !data || typeof data!=="object" || data.ok===false || data.status==="unavailable"){
+        throw new Error(data?.error || ("HTTP "+res.status));
+      }
+      return data;
+    }).then(data=>{
+      if(attached!==port || seq!==prefReqSeq || !data || typeof data!=="object")return;
+      const rawOverride=data.status==="auto" ? null : (typeof data.override==="string" && data.override.trim() ? data.override.trim() :
+        (data.status==="explicit" && typeof data.locale==="string" && data.locale.trim() ? data.locale.trim() : null));
+      const override=rawOverride;
+      const effective=typeof data.effective==="string" && data.effective.trim()?data.effective.trim():(activeLocaleTag()||"en-US");
+      const revision=typeof data.revision==="number" || typeof data.revision==="string"?data.revision:0;
+      const key=JSON.stringify([override,effective,revision]);
+      if(key===lastReportedPrefKey)return;
+      lastReportedPrefKey=key;
+      post({type:"language-preference",override,effective,revision});
+    }).catch(()=>{
+      if(attached!==port || seq!==prefReqSeq || attempt>=4)return;
+      prefRetryTimer=setTimeout(()=>syncLanguagePreference(attempt+1),500*(2**attempt));
+    });
+  }
+  function hasDirtyDialog(){
+    if(document.querySelector?.('[data-sol-dirty="true"]'))return true;
+    const cfg=document.getElementById?.("solnext-config-editor");
+    if(cfg && (cfg.open || cfg.hasAttribute?.("open")))return true;
+    const dialogs=document.querySelectorAll?.('dialog[open],[role="dialog"],[role="alertdialog"]');
+    if(!dialogs)return false;
+    for(const dlg of dialogs){
+      if(!visible(dlg) || dlg.dataset?.state==="closed")continue;
+      if(dlg.dataset?.solDirty==="true")return true;
+      const inputs=dlg.querySelectorAll?.('textarea,input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"])');
+      if(!inputs)continue;
+      for(const field of inputs){
+        if(field.dataset?.solDirty==="true")return true;
+        if(typeof field.value==="string" && field.value!==(field.defaultValue??""))return true;
+      }
+    }
+    return false;
+  }
+  function maybeApplyPendingSystemLocale(){
+    const entry=pendingSystemLocale;
+    if(!entry || !entry.posted || !port || entry.port!==port)return;
+    const norm=tag=>i18n()?.locale?.(tag)||String(tag||"").trim().replace(/_/g,"-").toLowerCase();
+    if(entry.prefUnavailable){
+      // R2-P2-08: Never assume Auto or trigger reload when config.toml could not be read.
+      if(!entry.waitTimer){
+        entry.waitTimer=setTimeout(()=>{
+          if(pendingSystemLocale===entry){
+            entry.waitTimer=0;
+            postPendingSystemLocale(entry);
+          }
+        },1200);
+      }
+      return;
+    }
+    const targetLocale=entry.targetEffective||entry.locale;
+    const normTarget=norm(targetLocale);
+    const scope=localeReloadScope();
+    const existingGuard=readLocaleReloadGuard(scope);
+    if(existingGuard && existingGuard.locale!==normTarget){
+      writeLocaleReloadGuard(scope,normTarget,0);
+    }
+    if(typeof entry.override==="string" && entry.override.trim()){
+      clearPendingSystemLocale();
+      post({type:"system-locale-ack",revision:entry.revision,applied:true});
+      syncLanguagePreference();
+      return;
+    }
+    if(!isRendererLocaleReady()){
+      // Wait for an actual renderer initialization signal (data-codex-locale-ready,
+      // <html lang> mutation, or a mounted Codex shell control + short micro-settle).
+      // Never fire a blind timer on an empty, unmounted document (R3-P1-14).
+      if(!hasMountedCodexShell())return;
+      const settleMs=typeof window.__codexLocaleSettleMs==="number" && window.__codexLocaleSettleMs>=0
+        ? window.__codexLocaleSettleMs : 32;
+      if(!localeReadyTimer){
+        localeReadyTimer=setTimeout(()=>{
+          localeReadyTimer=0;
+          if(!hasMountedCodexShell() && !isRendererLocaleReady())return;
+          rendererLocaleReady=true;
+          maybeApplyPendingSystemLocale();
+        },settleMs);
+      }
+      return;
+    }
+    if(root.lang && norm(root.lang)===normTarget){
+      clearPendingSystemLocale();
+      post({type:"system-locale-ack",revision:entry.revision,applied:true});
+      syncLanguagePreference();
+      return;
+    }
+    const guard=readLocaleReloadGuard(scope);
+    if(!entry.reloadIfAuto || (guard && guard.locale===normTarget && guard.count>=1)){
+      // R2-P1-11 / R3-P1-14: Never reload-loop, and never falsely claim applied:true
+      // when the observed rendered locale still differs from the target effective locale.
+      clearPendingSystemLocale();
+      post({type:"system-locale-ack",revision:entry.revision,applied:false,deferred:true});
+      syncLanguagePreference();
+      return;
+    }
+    const el=editor();
+    const draft=el?plainText(el):"";
+    const path=draftPath();
+    let longDraftSaved=true;
+    if(draft.length>24000){
+      const rev=(lastDraft?.path===path && lastDraft.draft===draft && lastDraft.rev) ? lastDraft.rev : bumpDraftRev();
+      longDraftSaved=savePendingDraft(path,draft,rev);
+      if(longDraftSaved)lastDraft={path,draft,rev};
+    }
+    const blocked=busy || taskRunning || !!composingEditor || generatingReply() ||
+      hasAttachments(el) || chatVoice || voiceActive || !!official || !!spokenTurn ||
+      !!pending || hasDirtyDialog() || (draft.length>24000 && !longDraftSaved);
+    if(blocked){
+      if(!entry.deferredAcked){
+        entry.deferredAcked=true;
+        post({type:"system-locale-ack",revision:entry.revision,applied:false,deferred:true});
+      }
+      if(!entry.waitTimer){
+        entry.waitTimer=setTimeout(()=>{
+          if(pendingSystemLocale===entry){
+            entry.waitTimer=0;
+            maybeApplyPendingSystemLocale();
+          }
+        },1200);
+      }
+      return;
+    }
+    clearPendingSystemLocale();
+    checkpoint();
+    writeLocaleReloadGuard(scope,normTarget,1);
+    post({type:"system-locale-ack",revision:entry.revision,applied:true});
+    location.reload();
+  }
+  function postPendingSystemLocale(entry){
+    if(pendingSystemLocale!==entry || entry.port!==port || typeof fetch!=="function")return;
+    clearTimeout(entry.retryTimer);entry.retryTimer=0;
+    fetch("/__backend/system-locale",{
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        locale:entry.locale,
+        preferred:entry.preferredLanguages,
+        preferredLanguages:entry.preferredLanguages,
+        revision:entry.revision,
+      }),
+    }).then(async res=>{
+      if(!res.ok)throw new Error("HTTP "+res.status);
+      let data=null;
+      try {if(res.status!==204)data=await res.json()}catch{}
+      if(pendingSystemLocale!==entry || entry.port!==port)return;
+      entry.posted=true;
+      entry.prefUnavailable=false;
+      if(data && typeof data==="object"){
+        if(data.ok===false || data.status==="unavailable"){
+          entry.prefUnavailable=true;
+        }
+        if(typeof data.effective==="string" && data.effective.trim())entry.targetEffective=data.effective.trim();
+        entry.override=typeof data.override==="string" && data.override.trim()?data.override.trim():null;
+      }
+      maybeApplyPendingSystemLocale();
+    }).catch(()=>{
+      if(pendingSystemLocale!==entry || entry.port!==port)return;
+      const delay=entry.retryDelay;
+      entry.retryDelay=Math.min(entry.retryDelay*2,10000);
+      entry.retryTimer=setTimeout(()=>postPendingSystemLocale(entry),delay);
+    });
+  }
+  window.addEventListener("solnext-language-preference-changed",()=>syncLanguagePreference());
+  new MutationObserver(records=>{
+    let observedReady=false;
+    for(const rec of records){
+      if(rec.attributeName==="lang"){
+        if((root.lang||"").trim())observedReady=true;
+      }else if(rec.attributeName==="data-codex-locale-ready"){
+        if(root.dataset?.codexLocaleReady==="true" || root.dataset?.codexLocaleReady==="1")observedReady=true;
+      }
+    }
+    if(observedReady){
+      rendererLocaleReady=true;
+      if(localeReadyTimer){clearTimeout(localeReadyTimer);localeReadyTimer=0}
+    }
     if(!port)return;
     shortcuts?.remove();shortcuts=null;
-    reflect();queueSettings();schedule();
-  }).observe(root,{attributes:true,attributeFilter:["lang"]});
+    reflect();mountContextActions();queueSettings();syncHomeHeroWirelessNote();syncLanguagePreference();maybeApplyPendingSystemLocale();schedule();
+  }).observe(root,{attributes:true,attributeFilter:["lang","data-codex-locale-ready"]});
   let shortcuts=null;
   function mountSidebar(){
     const nav=document.getElementById?.("app-shell-sidebar");
@@ -513,25 +907,142 @@
   }
   // The account, balance and consent stay in Android. Neither the CTA nor closing it
   // can claim a trial, select a route or charge an account.
-  const offerLabels=["DeepSeek V4.1 Flash · 查看额度与优惠","DeepSeek V4.1 Flash · Credit & offers"];
+  const offerKey="DeepSeek V4.1 Flash · 查看额度与优惠";
   const homeGroup='[class~="group/home-composer-layout"] ';
   const homeGuide=homeGroup+'[data-solnext-home-guide]';
+  const visibleHomeGuideSelector='[data-solnext-home-guide]:not([aria-hidden="true"]):not([inert])';
+  const visibleHomeHeroSelector='[data-solnext-home-hero]:not([aria-hidden="true"]):not([inert])';
+  const visibleCodexHomeHeroSelector='[class~="group/home-composer-layout"] [data-feature="game-source"].heading-xl:not([aria-hidden="true"]):not([inert]):not(.invisible)';
+  const visibleWorkHomeHeroSelector='[data-feature="game-source"] .heading-xl:not([aria-hidden="true"]):not([inert]):not(.invisible)';
   const homeIcon=homeGroup+'[data-testid="home-icon"][aria-hidden="true"]';
   const homeFeedComposer="[data-home-feed-composer]";
   let modelOffer="", offerDismissed=false;
   const offerRows={home:null,sidebar:null};
   let homeCommunityBar=null;
   let homeWirelessNote=null;
+  let homeHeroWirelessNote=null;
+  let watchedHomeSource=null;
+  const homeHeadingTextObserver=new MutationObserver(()=>{
+    if(port && location.pathname==="/" && !active && !preview && !busy && !taskRunning)schedule();
+  });
+  function followHomeHeadingSource() {
+    const next=(port && location.pathname==="/" && !active && !preview && !busy && !taskRunning && !browserSurfaces.size)
+      ? (document.querySelector?.('[data-feature="game-source"]') || null)
+      : null;
+    if(watchedHomeSource===next)return;
+    homeHeadingTextObserver.disconnect();
+    watchedHomeSource=next;
+    if(next)homeHeadingTextObserver.observe(next,{subtree:true,childList:true,characterData:true});
+  }
   function removeHomeCommunity() {
     homeCommunityBar?.remove();
     homeCommunityBar=null;
     homeWirelessNote?.remove();
     homeWirelessNote=null;
   }
+  function removeHomeHeroWirelessNote() {
+    homeHeroWirelessNote?.remove();
+    homeHeroWirelessNote=null;
+  }
   function wirelessNoteText(lang) {
-    if(/^zh[-_](?:Hant|TW|HK|MO)(?:[-_]|$)/i.test(lang))return "注意：無線偵錯配對後關閉 Wi-Fi 也可使用，無線偵錯一直保持連線狀態。";
-    if(/^zh(?:[-_]|$)/i.test(lang))return "注意：无线调试配对后关闭 Wi-Fi 也可使用，无线调试一直保持连接状态。";
-    return "Note: After pairing Wireless debugging, it stays connected even if you turn off Wi-Fi.";
+    return localLabel("注意：无线调试配对后关闭 Wi-Fi 也可使用，无线调试一直保持连接状态。", lang);
+  }
+  function findVisibleHomeGuide() {
+    for(const selector of [visibleHomeGuideSelector,visibleHomeHeroSelector,visibleCodexHomeHeroSelector,visibleWorkHomeHeroSelector]){
+      const candidates=document.querySelectorAll?.(selector);
+      if(!candidates)continue;
+      for(const el of candidates){
+        if(visible(el) && el.getAttribute?.("aria-hidden")!=="true" && !el.hasAttribute?.("inert") && !el.classList?.contains?.("invisible")){
+          let hiddenVis=false;
+          try{ hiddenVis=getComputedStyle(el)?.visibility==="hidden"; }catch{}
+          if(hiddenVis)continue;
+          if((selector===visibleCodexHomeHeroSelector || selector===visibleWorkHomeHeroSelector) && !el.textContent?.trim())continue;
+          return el;
+        }
+      }
+    }
+    return null;
+  }
+  function isAbsolutePositioned(el) {
+    if(!el || el.nodeType!==1)return false;
+    const cls=typeof el.className==="string"?el.className:(el.getAttribute?.("class")||"");
+    if(/\babsolute\b/.test(cls))return true;
+    try{
+      return getComputedStyle(el)?.position==="absolute";
+    }catch{}
+    return false;
+  }
+  function isHeadlineOverlay(el, host) {
+    if(!isAbsolutePositioned(el))return false;
+    const cls=typeof el.className==="string"?el.className:(el.getAttribute?.("class")||"");
+    if(/\binset-x-0\b/.test(cls) && /\bbottom-0\b/.test(cls))return true;
+    if(host?.querySelector?.('h1[aria-hidden="true"],[data-solnext-home-guide][aria-hidden="true"],[data-solnext-home-hero][aria-hidden="true"]'))return true;
+    return false;
+  }
+  function isHorizontalFlexRow(el) {
+    if(!el || el.nodeType!==1)return false;
+    const cls=typeof el.className==="string"?el.className:(el.getAttribute?.("class")||"");
+    if(/\b(?:inline-flex|flex-row|browser:inline-flex)\b/.test(cls) && !/\bflex-col\b/.test(cls))return true;
+    try{
+      const style=getComputedStyle(el);
+      const display=style?.display||"";
+      const dir=style?.flexDirection||"row";
+      if((display==="inline-flex" || display==="flex") && dir.startsWith("row"))return true;
+    }catch{}
+    return false;
+  }
+  function heroNoteAnchor(guide) {
+    let cur=guide?.parentElement;
+    for(let depth=0; depth<4 && cur && cur!==document.body && cur!==root; depth++){
+      const host=cur.parentElement;
+      if(isHeadlineOverlay(cur, host)){
+        if(host && host.isConnected && host!==document.body && host!==root && typeof host.after==="function"){
+          return host;
+        }
+        break;
+      }
+      cur=host;
+    }
+    const parent=guide?.parentElement;
+    if(parent && parent.isConnected && parent!==document.body && parent!==root &&
+        typeof parent.after==="function" && isHorizontalFlexRow(parent)){
+      const grand=parent.parentElement;
+      if(grand && grand.isConnected && grand!==document.body && grand!==root &&
+          typeof grand.after==="function" && isHorizontalFlexRow(grand)){
+        return grand;
+      }
+      return parent;
+    }
+    return guide;
+  }
+  function syncHomeHeroWirelessNote() {
+    followHomeHeadingSource();
+    if(!port || location.pathname!=="/" || active || preview || busy || taskRunning || browserSurfaces.size){
+      removeHomeHeroWirelessNote();
+      return;
+    }
+    const guide=findVisibleHomeGuide();
+    if(!guide?.isConnected){
+      removeHomeHeroWirelessNote();
+      return;
+    }
+    const anchor=heroNoteAnchor(guide);
+    const langTag=activeLocaleTag();
+    const text=wirelessNoteText(langTag);
+    if(homeHeroWirelessNote?.isConnected && homeHeroWirelessNote.previousElementSibling===anchor){
+      if(homeHeroWirelessNote.dataset.wirelessNoteLang!==langTag || homeHeroWirelessNote.textContent!==text){
+        homeHeroWirelessNote.dataset.wirelessNoteLang=langTag;
+        homeHeroWirelessNote.textContent=text;
+      }
+      return;
+    }
+    removeHomeHeroWirelessNote();
+    const note=document.createElement("p");
+    note.dataset.phoneHomeWirelessNote="hero";
+    note.dataset.wirelessNoteLang=langTag;
+    note.textContent=text;
+    homeHeroWirelessNote=note;
+    anchor.after(note);
   }
   function mountHomeCommunity() {
     if(!port || location.pathname!=="/" || active || preview || busy || taskRunning || browserSurfaces.size){
@@ -540,22 +1051,23 @@
     }
     const host=document.querySelector(homeFeedComposer);
     if(!host?.isConnected){removeHomeCommunity();return}
-    const rawLang=root.lang||"zh";
-    const english=!/^zh(?:[-_]|$)/i.test(rawLang);
-    const langTag=english?"en":(/^zh[-_](?:Hant|TW|HK|MO)(?:[-_]|$)/i.test(rawLang)?"zh-TW":"zh");
+    const langTag=activeLocaleTag();
+    const noteText=wirelessNoteText(langTag);
     if(homeCommunityBar?.isConnected && homeCommunityBar.parentElement===host &&
         homeCommunityBar.dataset.homeCommunityLang===langTag &&
-        homeWirelessNote?.isConnected && homeWirelessNote.parentElement===host)return;
+        homeWirelessNote?.isConnected && homeWirelessNote.parentElement===host &&
+        homeWirelessNote.dataset.wirelessNoteLang===langTag &&
+        homeWirelessNote.textContent===noteText)return;
     removeHomeCommunity();
     const client=port;
     const bar=document.createElement("div");
     bar.dataset.phoneHomeCommunity="";
     bar.dataset.homeCommunityLang=langTag;
     bar.setAttribute("role","group");
-    bar.setAttribute("aria-label",localLabel("社区与开源支持"));
+    bar.setAttribute("aria-label",localLabel("社区与开源支持",langTag));
     const ready=()=>client===port && bar===homeCommunityBar && bar.isConnected &&
       location.pathname==="/" && !active && !preview && !busy && !taskRunning && !browserSurfaces.size && !overlay();
-    const joinLabel=localLabel("加入交流群");
+    const joinLabel=localLabel("加入交流群",langTag);
     const joinBtn=button("community",joinLabel,()=>{
       if(!ready())return;
       post({type:"open",page:"community"});
@@ -564,7 +1076,7 @@
     const joinText=document.createElement("span");
     joinText.textContent=joinLabel;
     joinBtn.append(joinText);
-    const starLabel=localLabel("给作者点个 Star");
+    const starLabel=localLabel("给作者点个 Star",langTag);
     const starBtn=button("star",starLabel,()=>{
       if(!ready())return;
       post({type:"open",page:"star"});
@@ -578,7 +1090,7 @@
     const note=document.createElement("p");
     note.dataset.phoneWirelessNote="";
     note.dataset.wirelessNoteLang=langTag;
-    note.textContent=wirelessNoteText(rawLang);
+    note.textContent=noteText;
     homeWirelessNote=note;
     host.append(bar,note);
   }
@@ -586,11 +1098,11 @@
     offerRows[slot]?.remove();
     offerRows[slot]=null;
   }
-  function showOffer(slot,anchor,english) {
+  function showOffer(slot,anchor,langForOffer) {
     const old=offerRows[slot], tier=modelOffer, client=port;
     if(!anchor?.isConnected){removeOffer(slot);return}
     const home=slot==="home";
-    const label=offerLabels[english?1:0];
+    const label=localLabel(offerKey,langForOffer);
     if(old?.isConnected && old.dataset.offerLabel===label &&
         (home?old.previousElementSibling===anchor:old.parentElement===anchor))return;
     removeOffer(slot);
@@ -607,7 +1119,7 @@
     const title=document.createElement("span");
     title.textContent=label;
     open.append(title);
-    const dismiss=button("dismiss",english?"Dismiss model offers":"不再显示模型服务推荐",()=>{
+    const dismiss=button("dismiss",localLabel("不再显示模型服务推荐",langForOffer),()=>{
       if(!valid())return;
       offerDismissed=true;
       modelOffer="";
@@ -627,10 +1139,18 @@
       return;
     }
     const home=location.pathname==="/";
-    const guide=home&&document.querySelector(homeGuide);
-    const english=!guide && !/^zh(?:[-_]|$)/i.test(root.lang||"zh");
-    showOffer("home",guide||(home&&document.querySelector(homeIcon)),english);
-    showOffer("sidebar",shortcuts,english);
+    const guide=home&&(findVisibleHomeGuide()||document.querySelector(homeGuide));
+    const langTag=activeLocaleTag();
+    const isZhCn=guide?.hasAttribute?.("data-solnext-home-guide") &&
+      /^zh(?:[-_]|$)/i.test(langTag) &&
+      !/^zh[-_](?:Hant|TW|HK|MO)(?:[-_]|$)/i.test(langTag);
+    const langForOffer=isZhCn?"zh-CN":langTag;
+    const noteAnchor=guide?heroNoteAnchor(guide):null;
+    const homeAnchor=(noteAnchor && homeHeroWirelessNote?.isConnected && homeHeroWirelessNote.previousElementSibling===noteAnchor)
+      ? homeHeroWirelessNote
+      : (noteAnchor||guide||(home&&document.querySelector(homeIcon)));
+    showOffer("home",homeAnchor,langForOffer);
+    showOffer("sidebar",shortcuts,langForOffer);
   }
   function clearIfUnchanged(snapshot) {
     const node=snapshot.el;
@@ -669,12 +1189,25 @@
     const el=editor();
     if(!port || el!==watchedEditor || composingEditor===el || currentPath!==location.pathname || !visible(el))return;
     const path=draftPath();
+    const attachments=hasAttachments(el);
     let draft=plainText(el);
-    if(draft.length>24000 || hasAttachments(el))draft="";
+    if(attachments)draft="";
     if(restore && restore.path===path && !draft)return;
+    // Never let an empty editor wipe a per-path sessionStorage draft before native
+    // finishes the per-path revision handshake on boot or thread navigation (R3-P1-01).
+    const storedForPath=loadPendingDraft(path);
+    if(draftReadyPath!==path && !draft && !attachments && storedForPath)return;
+    if(draft || attachments)draftReadyPath=path;
     if(lastDraft?.path===path && lastDraft.draft===draft)return;
-    lastDraft={path,draft};
-    post({type:"checkpoint",path,draft});
+    const rev=bumpDraftRev(storedForPath?.rev||0);
+    lastDraft={path,draft,rev};
+    if(draft.length>24000){
+      savePendingDraft(path,draft,rev);
+      post({type:"checkpoint",path,rev,draft:"",text:"",truncated:true});
+    }else{
+      clearPendingDraft(path);
+      post({type:"checkpoint",path,rev,draft,text:draft,truncated:false});
+    }
   }
   // A candidate string belongs to the keyboard. Only checkpoint committed
   // edits, and never walk the document for an individual character change.
@@ -722,6 +1255,7 @@
     committedAt=event.timeStamp??now();
     deferCheckpoint();
     if(restore || quotes.length)schedule();
+    maybeApplyPendingSystemLocale();
   },true);
   // Some IMEs emit a second, unmarked Enter immediately after committing.
   // A key release or the next physical key starts a new gesture.
@@ -763,15 +1297,27 @@
     followEditor(el);
     if((!restore && !quotes.length) || !el || composingEditor===el || overlay(blockers) || !visible(el))return;
     const path=draftPath();
-    if(restore && restore.path===path){
+    if(restore && restore.path===path && draftReadyPath===path){
       const text=plainText(el);
-      if(text.trim()===restore.draft.trim())restore=null;
-      else if(!text && !hasAttachments(el)){
-        if(window.codexAppendDraft?.(restore.draft,el))restore=null;
-      } else {
-        // A newer renderer draft wins. Do not silently append stale or duplicate text.
-        toast("已保留当前会话中的草稿");
+      if(text.trim()===restore.draft.trim()){
+        const restoredLen=restore.draft.length;
+        const restoredRev=restore.rev||0;
+        lastDraft={path,draft:text,rev:restoredRev||readDraftRev()};
         restore=null;
+        if(restoredLen<=24000)clearPendingDraft(path);
+      }else if(!text && !hasAttachments(el)){
+        const restoredText=restore.draft;
+        const restoredRev=restore.rev||0;
+        if(window.codexAppendDraft?.(restoredText,el)){
+          restore=null;
+          lastDraft={path,draft:restoredText,rev:restoredRev||bumpDraftRev()};
+          if(restoredText.length<=24000)clearPendingDraft(path);
+        }
+      }else{
+        // A newer renderer draft wins. Do not silently append stale or duplicate text.
+        toast(localLabel("已保留当前会话中的草稿"));
+        restore=null;
+        clearPendingDraft(path);
       }
     }
     if(location.pathname!==path || spokenTurn || chatVoice)return;
@@ -883,12 +1429,31 @@
   // Keep Android on the original route until the real thread is available.
   const creatingSpokenThread=()=>spokenTurn?.sent && spokenTurn.path==="/" &&
     /^\/thread\/client-new-thread(?:%3A|:)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(location.pathname);
-  const stopPattern=/^(停止|Stop|中止|Detener|Arrêter|Stopp)/i;
+  const stopFallback=/^(停止|Stop|中止|Detener|Arrêter|Stopp)(?:\b|$)/i;
+  const endCallFallback=/^(Stop voice chat|End voice chat|停止语音(?:聊天|对话)?|停止語音(?:聊天|對話)?|音声チャットを停止)$/i;
+  const isEndCallAria=label=>{
+    const text=(label||"").trim();
+    if(!text)return false;
+    return !!(i18n()?.isEndCallLabel?.(text) || endCallFallback.test(text));
+  };
+  const isStopAria=label=>{
+    const text=(label||"").trim();
+    if(!text || isEndCallAria(text))return false;
+    return !!(i18n()?.isStopLabel?.(text) || stopFallback.test(text));
+  };
+  const isSendAria=label=>{
+    const text=(label||"").trim();
+    if(!text)return false;
+    return !!(i18n()?.isSendLabel?.(text) || /^(发送|提交|Send|Envoyer|Enviar|送信|전송|Senden|Invia|Отправить)/i.test(text));
+  };
   const spokenIds=new Set();
-  const generatingReply=()=>!!current && [...current.querySelectorAll('button[aria-label],[data-testid="stop-button"]')].some(b=>
-    b!==voiceBtn && b!==chatBtn && visible(b) && (b.dataset.testid==="stop-button" ||
-    (stopPattern.test(b.ariaLabel||"") && !(official?.path===location.pathname &&
-      /^(Stop voice chat|停止语音(?:聊天|对话)?)$/i.test(b.ariaLabel)))));
+  const generatingReply=()=>!!current && [...current.querySelectorAll('button[aria-label],[data-testid="stop-button"]')].some(b=>{
+    if(b===voiceBtn || b===chatBtn || !visible(b))return false;
+    if(b.dataset.testid==="stop-button")return true;
+    const aria=b.ariaLabel||b.getAttribute?.("aria-label")||"";
+    if(isEndCallAria(aria))return official?.path!==location.pathname;
+    return isStopAria(aria);
+  });
   function cancelSpoken(){
     clearTimeout(voiceTimer);spokenTurn=null;
   }
@@ -897,6 +1462,7 @@
     cancelSpoken();
     post({type:"chat-voice-result",id:turn.id,path:location.pathname,text});
     schedule();
+    maybeApplyPendingSystemLocale();
   }
   function monitorSpoken(turn) {
     if(turn!==spokenTurn)return;
@@ -958,7 +1524,8 @@
        plainText(el) || overlay(blockers) || restore || quotes.some(q=>q.path===path))return reject();
     const canSend=()=>[...current.querySelectorAll("[data-composer-trailing-controls] button")].find(b=>
       b!==send && b!==chatBtn && b!==voiceBtn && !b.disabled && b.getAttribute("aria-disabled")!=="true" && visible(b) &&
-      !stopPattern.test(b.ariaLabel||"") && /^(发送|提交|Send|Envoyer|Enviar|送信|전송|Senden|Invia|Отправить)/i.test(b.ariaLabel||""));
+      !isStopAria(b.ariaLabel||b.getAttribute?.("aria-label")||"") && !isEndCallAria(b.ariaLabel||b.getAttribute?.("aria-label")||"") &&
+      isSendAria(b.ariaLabel||b.getAttribute?.("aria-label")||""));
     if(generatingReply())return reject();
     // The desktop insertion command requires focus, but a voice turn must not
     // summon the keyboard, even when the send button mounts on a later frame.
@@ -1000,28 +1567,31 @@
 
   function reconnect(){
     const el=editor();
-    if(composingEditor){toast("请先确认输入法候选词");return}
-    if(busy||hasAttachments(el)){toast("请先处理附件或等待任务提交完成");return}
-    if(current?.querySelector('button[aria-label^="停止"],button[aria-label^="Stop"]')){
-      toast("请先停止当前回复或等待完成");return;
+    if(composingEditor){toast(localLabel("请先确认输入法候选词"));return}
+    if(busy||hasAttachments(el)){toast(localLabel("请先处理附件或等待任务提交完成"));return}
+    if(generatingReply()){
+      toast(localLabel("请先停止当前回复或等待完成"));return;
     }
-    if(!el){toast("请等输入框加载完成再重新连接");return}
+    if(!el){toast(localLabel("请等输入框加载完成再重新连接"));return}
     const draft=plainText(el);
-    if(draft.length>24000) {toast("草稿过长，请先保存");return}
+    if(draft.length>24000) {toast(localLabel("草稿过长，请先保存"));return}
     cancelCheckpoint();
-    post({type:"reconnect",path:draftPath(),draft});
+    const path=draftPath();
+    const rev=bumpDraftRev();
+    clearPendingDraft(path);
+    post({type:"reconnect",path,draft,rev});
   }
   function submit(){
     const el=editor();
-    if(!active||!el||busy||action==="启动中"||composingEditor===el||overlay())return;
+    if(!active||!el||busy||action==="启动中"||action==="暂不能补充"||composingEditor===el||overlay())return;
     if(currentPath!==location.pathname || el!==watchedEditor || !visible(el)){schedule();return}
-    if(!port){toast("连接已断开，已保留草稿");return}
+    if(!port){toast(localLabel("连接已断开，已保留草稿"));return}
     if(hasAttachments(el)){
-      toast("虚拟屏接收文字指令，附件请在对话中发送");return;
+      toast(localLabel("虚拟屏接收文字指令，附件请在对话中发送"));return;
     }
     const text=el.innerText.trim();
     if(!text){el.focus();return}
-    if(text.length>12000){toast("指令过长，请分段发送");return}
+    if(text.length>12000){toast(localLabel("指令过长，请分段发送"));return}
     const id=crypto.randomUUID?.()||String(Date.now());
     pending={id,el,html:el.innerHTML,path:currentPath,edited:false};
     busy=true;reflect();sync();
@@ -1037,7 +1607,8 @@
     else if(!active)toggle.remove();
     const trail=next.querySelector("[data-composer-trailing-controls]");
     const regular=trail && [...trail.querySelectorAll("button")].find(el=>el!==send && el!==voiceBtn && el!==chatBtn &&
-      (el.querySelector(".icon-primary-action") || /^(发送|Send|提交|补充|排队|停止|Stop|Queue|Steer)/i.test(el.getAttribute("aria-label")||"")));
+      (el.querySelector(".icon-primary-action") || isSendAria(el.getAttribute("aria-label")||"") || isStopAria(el.getAttribute("aria-label")||"") ||
+      /^(发送|Send|提交|补充|排队|停止|Stop|Queue|Steer)/i.test(el.getAttribute("aria-label")||"")));
     const previous=next.querySelector("[data-codex-phone-primary]");
     if(!active){
       if(typeof next.querySelectorAll==="function"){
@@ -1070,11 +1641,15 @@
     if(!port||!document.body)return;
     if(currentPath!==location.pathname) {
       mount=true;
+      cancelCheckpoint();
       currentPath=location.pathname;
-      restore=null;lastDraft=null;
-      if(!creatingSpokenThread())post({type:"chat-path",path:location.pathname});
+      restore=null;lastDraft=null;draftReadyPath=null;
+      const nextPath=draftPath();
+      if(!creatingSpokenThread()){
+        post({type:"chat-path",path:location.pathname});
+        post({type:"path-change",path:nextPath});
+      }
       followEditor(null);
-      post({type:"checkpoint",path:draftPath(),draft:""});
       if(active&&!busy){active=false;reflect();post({type:"mode",task:false})}
     }
     // Keyboard, ResizeObserver and scroll frames only need geometry. A width
@@ -1085,8 +1660,10 @@
       mountSidebar();
       mountProfileMenu();
       mountControls();
+      syncHomeHeroWirelessNote();
       mountOffers();
       mountHomeCommunity();
+      if(pendingSystemLocale?.posted)maybeApplyPendingSystemLocale();
       mount=true;
     }
     const dark=root.dataset.theme==="dark" || (!root.dataset.theme && matchMedia("(prefers-color-scheme:dark)").matches);
@@ -1143,14 +1720,24 @@
   }
   window.addEventListener("message",event=>{
     if(event.data!=="codex.mobile/1" || event.ports?.length!==1 || event.source!=null)return;
-    if(port && busy){pending=null;busy=false;toast("连接已恢复，请先核对当前任务进度")}
+    if(port && busy){pending=null;busy=false;toast(localLabel("连接已恢复，请先核对当前任务进度"))}
     endOfficial();cancelSpoken();chatVoice=false;showVoiceOrb();
+    clearPendingSystemLocale();clearTimeout(prefRetryTimer);prefRetryTimer=0;
     port?.close();
     removeOffer("home");
     removeOffer("sidebar");
     removeHomeCommunity();
+    removeHomeHeroWirelessNote();
+    homeHeadingTextObserver.disconnect();
+    watchedHomeSource=null;
     modelOffer="";
     offerDismissed=false;
+    lastReportedPrefKey="";
+    // Defer sessionStorage draft restore until Android replies with authoritative
+    // native draft state after "ready" (R3-P1-01).
+    restore=null;
+    lastDraft=null;
+    draftReadyPath=null;
     port=event.ports[0];lastLayout=null;
     reflectReplyAnimation(false);
     const attached=port;
@@ -1159,6 +1746,33 @@
       let msg;
       try {msg=JSON.parse(e.data)}catch{return}
       if(!msg || typeof msg.type!=="string")return;
+      if(msg.type==="system-locale"){
+        const locale=typeof msg.locale==="string"?msg.locale.trim():"";
+        const rawPreferred=Array.isArray(msg.preferredLanguages)?msg.preferredLanguages:
+          Array.isArray(msg.preferred)?msg.preferred:(locale?[locale]:[]);
+        const preferredLanguages=rawPreferred.filter(x=>typeof x==="string" && x.trim()).map(x=>x.trim());
+        const primary=locale||preferredLanguages[0]||"";
+        if(!primary)return;
+        if(!preferredLanguages.length)preferredLanguages.push(primary);
+        clearPendingSystemLocale();
+        const entry={
+          port:attached,
+          locale:primary,
+          preferredLanguages,
+          revision:msg.revision??0,
+          reloadIfAuto:msg.reloadIfAuto===true,
+          posted:false,
+          deferredAcked:false,
+          targetEffective:"",
+          override:null,
+          retryDelay:400,
+          retryTimer:0,
+          waitTimer:0,
+        };
+        pendingSystemLocale=entry;
+        postPendingSystemLocale(entry);
+        return;
+      }
       if(msg.type==="official-voice-open"){startOfficial(msg);return}
       if(msg.type==="official-voice-close"){if(official?.id===msg.id)endOfficial();return}
       if(msg.type==="desktop-action" && desktop){desktopAction(msg.name);return}
@@ -1179,8 +1793,50 @@
       if(msg.type==="codex-tab-open"){window.solnextBrowser?.open(msg.url,msg.requestId);return}
       if(msg.type==="codex-link"){window.solnextBrowser?.follow?.(msg.url);return}
       if(msg.type==="reconnect"){reconnect();return}
-      if(msg.type==="restore"){
-        if(location.pathname===msg.path && msg.draft)restore={path:msg.path,draft:msg.draft};
+      if(msg.type==="restore" || msg.type==="draft-state"){
+        const targetPath=typeof msg.path==="string"?msg.path:"";
+        if(targetPath && (location.pathname===targetPath || draftPath()===targetPath)){
+          const canonicalPath=draftPath();
+          const incomingText=typeof msg.draft==="string"?msg.draft:(typeof msg.text==="string"?msg.text:"");
+          const incomingRev=typeof msg.rev==="number" && Number.isSafeInteger(msg.rev) && msg.rev>0 ? msg.rev : 0;
+          const incomingTruncated=msg.truncated===true;
+          const nativePresent=msg.present!==false;
+          observeDraftRev(incomingRev);
+          draftReadyPath=canonicalPath;
+          const sessionDraft=loadPendingDraft(canonicalPath);
+          const sessionRev=sessionDraft?.rev||0;
+          const existingRev=(restore && restore.path===canonicalPath) ? (restore.rev||0) : 0;
+          const localRev=Math.max(sessionRev, existingRev);
+          if(!nativePresent){
+            if(sessionDraft)restore=sessionDraft;
+          }else if(incomingRev>0){
+            if(incomingRev>localRev){
+              if(!incomingTruncated){
+                clearPendingDraft(canonicalPath);
+                restore=incomingText ? {path:canonicalPath,draft:incomingText,rev:incomingRev} : null;
+              }else{
+                restore=null;
+              }
+            }else if(incomingRev===localRev){
+              if(incomingTruncated){
+                if(sessionDraft)restore=sessionDraft;
+              }else{
+                clearPendingDraft(canonicalPath);
+                restore=incomingText ? {path:canonicalPath,draft:incomingText,rev:incomingRev} : null;
+              }
+            }else if(sessionDraft && sessionRev>=existingRev){
+              restore=sessionDraft;
+            }
+          }else if(incomingText){
+            if(!sessionDraft || !(sessionRev>0)){
+              restore={path:canonicalPath,draft:incomingText,rev:0};
+            }else{
+              restore=sessionDraft;
+            }
+          }else if(sessionDraft){
+            restore=sessionDraft;
+          }
+        }
       }else if(msg.type==="state"){
         if(typeof msg.replyAnimation==="boolean")reflectReplyAnimation(msg.replyAnimation);
         if(typeof msg.systemDark==="boolean"){
@@ -1199,12 +1855,14 @@
         if(!chatVoice)cancelSpoken();
         showVoiceOrb(msg.chatPhase);
         active=!!msg.task;target=msg.target||"";taskRunning=!!msg.running;action=msg.action||"运行";reflect();
+        maybeApplyPendingSystemLocale();
       }else if(msg.type==="resolved"&&pending?.id===msg.id){
         const task=pending;
         busy=false;pending=null;
         if(msg.accepted)clearIfUnchanged(task);
-        else toast("指令未确认，请先核对屏幕。草稿已保留");
+        else toast(localLabel("指令未确认，请先核对屏幕。草稿已保留"));
         reflect();
+        maybeApplyPendingSystemLocale();
       }else if(msg.type==="chat-level"){
         if(chatVoice && orb?.renderer)orb.renderer.setAudioLevels(msg.levels);
         return;
@@ -1222,7 +1880,12 @@
     browserSurfaces.clear();
     window.solnextBrowser?.connect(forwardBrowser);
     root.setAttribute("data-phone-client","");
-    reflect();sync();syncSettings();post({type:"ready",path:location.pathname,wide:desktop});
+    reflect();sync();syncSettings();
+    const initialLang=typeof root.lang==="string"?root.lang.trim():"";
+    const readyPayload={type:"ready",path:location.pathname,wide:desktop};
+    if(initialLang)readyPayload.locale=initialLang;
+    post(readyPayload);
+    syncLanguagePreference();
   },true);
   window.addEventListener("keydown",event=>{
     if((event.key==="Enter" || event.key===" ")&&!event.isComposing)routePet(event);
@@ -1382,7 +2045,8 @@
     return false;
   };
   const attachmentNodes="[data-composer-attachments],[data-composer-attachment-pill],[data-inline-selection-pill]";
-  const controls=[composerSelector,editorSelector,"[data-composer-leading-controls]","[data-composer-trailing-controls]",contextSection,titlebar,"#app-shell-sidebar","[data-app-action-sidebar-scroll]","[data-sidebar-destination]","[data-phone-shortcuts]","[data-solnext-home-guide]",'[data-testid="home-icon"]',"[data-phone-model-offer]",homeFeedComposer,"[data-phone-home-community]","[data-phone-wireless-note]",profileMenu,menuKey].join(",");
+  const controls=[composerSelector,editorSelector,"[data-composer-leading-controls]","[data-composer-trailing-controls]",contextSection,titlebar,"#app-shell-sidebar","[data-app-action-sidebar-scroll]","[data-sidebar-destination]","[data-phone-shortcuts]","[data-solnext-home-guide]","[data-solnext-home-hero]",'[data-feature="game-source"]','[data-feature="game-source"] .heading-xl','[data-feature="game-surface"]','[data-testid="home-icon"]',"[data-phone-model-offer]",homeFeedComposer,"[data-phone-home-community]","[data-phone-wireless-note]","[data-phone-home-wireless-note]",profileMenu,menuKey].join(",");
+  const homeHeadingTarget='[data-solnext-home-guide],[data-solnext-home-hero],[data-feature="game-source"]';
   const watched=[controls,blockers].join(",");
   const streamedText="[data-markdown-animated],[data-markdown-copy-content],pre,code";
   const transcript='[data-thread-user-message-navigation-content],[data-markdown-text-style="assistant-message"]';
@@ -1398,8 +2062,15 @@
       (!added.length || added.length===1&&added[0].nodeType===3) &&
       (!removed.length || removed.length===1&&removed[0].nodeType===3);
   }
+  function isHomeHeadingMutation(change){
+    if(!port || location.pathname!=="/" || active || preview || busy || taskRunning)return false;
+    const t=change.target;
+    const el=t?.nodeType===3?t.parentElement:t;
+    return !!(el && typeof el.closest==="function" && el.closest(homeHeadingTarget));
+  }
   new MutationObserver(changes=>{
-    if(changes.every(textOnly))return;
+    if(pendingSystemLocale?.posted)maybeApplyPendingSystemLocale();
+    if(changes.every(c=>textOnly(c)&&!isHomeHeadingMutation(c)))return;
     // One ID lookup on entry. Once mounted, only the settings workspace is watched.
     if(port && !settingsQueued && !settingsHost?.isConnected &&
        (settingsHost || document.getElementById?.("settings-search")))queueSettings();
@@ -1422,7 +2093,10 @@
     // In ordinary chat the transcript contains no phone controls.
     const ignored=needsLayers?streamedText:chatContent;
     for(const change of changes){
-      if(textOnly(change))continue;
+      if(textOnly(change)){
+        if(isHomeHeadingMutation(change)){schedule();return}
+        continue;
+      }
       if(change.type==="attributes"){
         if(layerAttributes.includes(change.attributeName)){
           if(!needsLayers)continue;
@@ -1439,7 +2113,7 @@
         if(n.matches(selector)||(n.childElementCount&&n.querySelector(selector))){schedule();return}
       }
     }
-  }).observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:["data-theme","data-visible-attachments","data-solnext-uploading","data-codex-drawer-open","data-codex-right-open",...layerAttributes]});
+  }).observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:["data-theme","data-visible-attachments","data-solnext-uploading","data-codex-drawer-open","data-codex-right-open","data-sol-dirty",...layerAttributes]});
   for(const name of ["popstate","pageshow","focus"])window.addEventListener(name,schedule,{passive:true});
   window.addEventListener("resize",()=>mountedWidth!==innerWidth?schedule():measureSoon(),{passive:true});
   window.visualViewport?.addEventListener("resize",measureSoon);

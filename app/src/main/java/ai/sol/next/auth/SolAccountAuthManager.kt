@@ -76,16 +76,16 @@ class SolAccountAuthManager internal constructor(
         appContext = context.applicationContext,
     )
 
-    enum class AuthProvider(val code: String, val label: String) {
-        PHONE("phone", "手机账号"),
-        EMAIL("email", "邮箱账号"),
-        USERNAME("username", "用户名"),
-        PASSCODE("passcode", "通行码"),
-        WECHAT("wechat", "微信"),
-        QQ("qq", "QQ"),
-        FEISHU("feishu", "飞书"),
-        GOOGLE("google", "Google"),
-        GITHUB("github", "GitHub");
+    enum class AuthProvider(val code: String, val label: String, val enLabel: String) {
+        PHONE("phone", "手机账号", "Phone"),
+        EMAIL("email", "邮箱账号", "Email"),
+        USERNAME("username", "用户名", "Username"),
+        PASSCODE("passcode", "通行码", "Passcode"),
+        WECHAT("wechat", "微信", "WeChat"),
+        QQ("qq", "QQ", "QQ"),
+        FEISHU("feishu", "飞书", "Feishu"),
+        GOOGLE("google", "Google", "Google"),
+        GITHUB("github", "GitHub", "GitHub");
 
         companion object {
             fun fromCode(raw: String?): AuthProvider =
@@ -169,6 +169,22 @@ class SolAccountAuthManager internal constructor(
     private val accountLock = Any()
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private fun activeLanguage(): ai.sol.next.i18n.SolLanguage? {
+        val app = appContext?.applicationContext as? ai.sol.next.SolNextApp ?: return null
+        return ai.sol.next.i18n.SolI18n.resolveForContext(app, app.settings.appLanguage.value)
+    }
+
+    private fun tr(zh: String, en: String): String {
+        val lang = activeLanguage()
+        return if (lang != null) {
+            ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(lang, zh, en)
+        } else {
+            ai.sol.next.i18n.SolLabels.show(zh)
+        }
+    }
+
+    private fun providerDisplayLabel(provider: AuthProvider): String = tr(provider.label, provider.enLabel)
+
     private val _account = MutableStateFlow(loadPersistedAccount())
     val account: StateFlow<SolUserAccount?> = _account.asStateFlow()
 
@@ -194,15 +210,21 @@ class SolAccountAuthManager internal constructor(
         countryCode: String = "+86",
     ): AuthActionResult = signIn {
         val parsed = parseIdentifier(identifier, countryCode)
-            ?: return@signIn AuthActionResult(false, invalidIdentifierMessage(identifier, countryCode))
+            ?: return@signIn AuthActionResult(false, invalidIdentifierMessage(identifier, countryCode, activeLanguage()))
         if (password.length < MIN_PASSWORD_LENGTH) {
-            return@signIn AuthActionResult(false, "密码长度至少为 $MIN_PASSWORD_LENGTH 位字符")
+            return@signIn AuthActionResult(
+                false,
+                tr("密码长度至少为 %d 位字符", "Password must be at least %d characters").replace("%d", MIN_PASSWORD_LENGTH.toString()),
+            )
         }
         if (password.length > MAX_PASSWORD_LENGTH) {
-            return@signIn AuthActionResult(false, "密码长度不能超过 $MAX_PASSWORD_LENGTH 位")
+            return@signIn AuthActionResult(
+                false,
+                tr("密码长度不能超过 %d 位", "Password cannot exceed %d characters").replace("%d", MAX_PASSWORD_LENGTH.toString()),
+            )
         }
         if (password != confirmPassword) {
-            return@signIn AuthActionResult(false, "两次输入的密码不一致，请核对后重试")
+            return@signIn AuthActionResult(false, tr("两次输入的密码不一致，请核对后重试", "Passwords do not match. Please check and retry."))
         }
         val cleanDisplay = displayName.trim().take(24)
         val wireIdentifier = if (parsed.isUsername) parsed.username else parsed.canonical
@@ -219,7 +241,7 @@ class SolAccountAuthManager internal constructor(
             bodyJson = body,
             parsedIdentifier = parsed,
             fallbackDisplayName = cleanDisplay,
-            successMessage = "✓ 注册并登录成功 · 可在模型菜单自由接入自有模型或本地模型",
+            successMessage = tr("✓ 注册并登录成功 · 可在模型菜单自由接入自有模型或本地模型", "✓ Account created and signed in. Connect your own or local models anytime."),
         )
     }
 
@@ -230,9 +252,9 @@ class SolAccountAuthManager internal constructor(
         countryCode: String = "+86",
     ): AuthActionResult = signIn {
         val parsed = parseIdentifier(identifier, countryCode)
-            ?: return@signIn AuthActionResult(false, invalidIdentifierMessage(identifier, countryCode))
+            ?: return@signIn AuthActionResult(false, invalidIdentifierMessage(identifier, countryCode, activeLanguage()))
         if (password.isEmpty()) {
-            return@signIn AuthActionResult(false, "请输入登录密码")
+            return@signIn AuthActionResult(false, tr("请输入登录密码", "Please enter your password"))
         }
         val wireIdentifier = if (parsed.isUsername) parsed.username else parsed.canonical
         val body = buildJsonObject {
@@ -245,7 +267,7 @@ class SolAccountAuthManager internal constructor(
             bodyJson = body,
             parsedIdentifier = parsed,
             fallbackDisplayName = "",
-            successMessage = "✓ 登录成功 · 可在模型菜单自由接入自有模型或本地模型",
+            successMessage = tr("✓ 登录成功 · 可在模型菜单自由接入自有模型或本地模型", "✓ Signed in. Connect your own or local models anytime."),
         )
     }
 
@@ -256,22 +278,25 @@ class SolAccountAuthManager internal constructor(
         confirmPassword: String,
     ): AuthActionResult = withContext(Dispatchers.IO) {
         val current = synchronized(accountLock) { _account.value }
-            ?: return@withContext AuthActionResult(false, "请先登录账号")
+            ?: return@withContext AuthActionResult(false, tr("请先登录账号", "Please sign in first"))
         val requestToken = current.sessionToken
         if (requestToken.isBlank()) {
-            return@withContext AuthActionResult(false, "当前登录状态已失效，请重新登录")
+            return@withContext AuthActionResult(false, tr("当前登录状态已失效，请重新登录", "Session expired. Please sign in again."))
         }
         if (oldPassword.isEmpty()) {
-            return@withContext AuthActionResult(false, "请输入当前原密码")
+            return@withContext AuthActionResult(false, tr("请输入当前原密码", "Please enter your current password"))
         }
         if (newPassword.length < MIN_PASSWORD_LENGTH) {
-            return@withContext AuthActionResult(false, "新密码长度至少为 $MIN_PASSWORD_LENGTH 位字符")
+            return@withContext AuthActionResult(
+                false,
+                tr("新密码长度至少为 %d 位字符", "New password must be at least %d characters").replace("%d", MIN_PASSWORD_LENGTH.toString()),
+            )
         }
         if (newPassword != confirmPassword) {
-            return@withContext AuthActionResult(false, "两次输入的新密码不一致")
+            return@withContext AuthActionResult(false, tr("两次输入的新密码不一致", "New passwords do not match"))
         }
         if (newPassword == oldPassword) {
-            return@withContext AuthActionResult(false, "新密码不能与原密码相同")
+            return@withContext AuthActionResult(false, tr("新密码不能与原密码相同", "New password must differ from current password"))
         }
         val body = buildJsonObject {
             put("old_password", oldPassword)
@@ -284,11 +309,11 @@ class SolAccountAuthManager internal constructor(
             body = body,
         )
         if (netErr != null || obj == null) {
-            return@withContext AuthActionResult(false, "网络异常，无法连接认证服务修改密码", statusCode = code)
+            return@withContext AuthActionResult(false, tr("网络异常，无法连接认证服务修改密码", "Network error. Unable to reach authentication service."), statusCode = code)
         }
         val ok = code in 200..299 && (obj.bool("ok") != false)
         if (!ok) {
-            val msg = extractServerMessage(obj, code, default401 = "原密码不正确，请重新输入")
+            val msg = extractServerMessage(obj, code, default401 = tr("原密码不正确，请重新输入", "Current password is incorrect. Please try again."))
             return@withContext AuthActionResult(false, msg, statusCode = code)
         }
         val newToken = obj.str("token").ifBlank { requestToken }
@@ -301,21 +326,21 @@ class SolAccountAuthManager internal constructor(
                 persistAccountUnlocked(updated)
                 updated
             }
-        } ?: return@withContext AuthActionResult(false, "登录状态已变更，请重新登录后再试", statusCode = code)
-        AuthActionResult(true, "✓ 密码修改成功，已更新加密会话", committed, statusCode = code)
+        } ?: return@withContext AuthActionResult(false, tr("登录状态已变更，请重新登录后再试", "Sign-in state changed. Please sign in again."), statusCode = code)
+        AuthActionResult(true, tr("✓ 密码修改成功，已更新加密会话", "✓ Password updated and encrypted session refreshed"), committed, statusCode = code)
     }
 
     /** Updates the signed-in user's profile display name (`1..24` chars) on cloud & local encrypted store. */
     suspend fun updateDisplayName(newName: String): AuthActionResult = withContext(Dispatchers.IO) {
         val current = synchronized(accountLock) { _account.value }
-            ?: return@withContext AuthActionResult(false, "请先登录账号")
+            ?: return@withContext AuthActionResult(false, tr("请先登录账号", "Please sign in first"))
         val clean = newName.trim()
         if (clean.length !in 1..24) {
-            return@withContext AuthActionResult(false, "昵称长度需在 1–24 个字符之间")
+            return@withContext AuthActionResult(false, tr("昵称长度需在 1–24 个字符之间", "Display name must be 1–24 characters"))
         }
         val requestToken = current.sessionToken
         if (requestToken.isBlank()) {
-            return@withContext AuthActionResult(false, "当前会话已过期，请重新登录")
+            return@withContext AuthActionResult(false, tr("当前会话已过期，请重新登录", "Session expired. Please sign in again."))
         }
         val body = buildJsonObject {
             put("display_name", clean)
@@ -327,7 +352,7 @@ class SolAccountAuthManager internal constructor(
             body = body,
         )
         if (netErr != null || obj == null) {
-            return@withContext AuthActionResult(false, "网络异常，暂时无法同步修改昵称", statusCode = code)
+            return@withContext AuthActionResult(false, tr("网络异常，暂时无法同步修改昵称", "Network error. Unable to update display name right now."), statusCode = code)
         }
         if (code == 401) {
             synchronized(accountLock) {
@@ -335,10 +360,10 @@ class SolAccountAuthManager internal constructor(
                     clearLocalSessionUnlocked()
                 }
             }
-            return@withContext AuthActionResult(false, "登录状态已过期，请重新登录", statusCode = 401)
+            return@withContext AuthActionResult(false, tr("登录状态已过期，请重新登录", "Session expired. Please sign in again."), statusCode = 401)
         }
         if (code !in 200..299 || obj.bool("ok") == false) {
-            val msg = extractServerMessage(obj, code, default401 = "登录状态已过期")
+            val msg = extractServerMessage(obj, code, default401 = tr("登录状态已过期", "Session expired"))
             return@withContext AuthActionResult(false, msg, statusCode = code)
         }
         val serverName = obj.str("display_name").ifBlank { clean }.take(24)
@@ -354,8 +379,13 @@ class SolAccountAuthManager internal constructor(
                 persistAccountUnlocked(updated)
                 updated
             }
-        } ?: return@withContext AuthActionResult(false, "登录状态已变更，已忽略过期昵称更新", statusCode = code)
-        AuthActionResult(true, "✓ 昵称已更新为「$serverName」", committed, statusCode = code)
+        } ?: return@withContext AuthActionResult(false, tr("登录状态已变更，已忽略过期昵称更新", "Sign-in state changed; ignored stale profile update."), statusCode = code)
+        AuthActionResult(
+            true,
+            tr("✓ 昵称已更新为「%s」", "✓ Display name updated to \"%s\"").replace("%s", serverName),
+            committed,
+            statusCode = code,
+        )
     }
 
     /**
@@ -364,11 +394,11 @@ class SolAccountAuthManager internal constructor(
      */
     suspend fun deleteAccount(password: String = ""): AuthActionResult = withContext(Dispatchers.IO) {
         val current = synchronized(accountLock) { _account.value }
-            ?: return@withContext AuthActionResult(false, "当前未登录任何账号")
+            ?: return@withContext AuthActionResult(false, tr("当前未登录任何账号", "No account is currently signed in"))
         val requestToken = current.sessionToken
         val needsPassword = current.requiresPasswordForAccountChanges
         if (needsPassword && password.isEmpty()) {
-            return@withContext AuthActionResult(false, "请输入当前登录密码以确认永久注销账号")
+            return@withContext AuthActionResult(false, tr("请输入当前登录密码以确认永久注销账号", "Enter your current password to confirm permanent account deletion"))
         }
         if (requestToken.isBlank()) {
             synchronized(accountLock) {
@@ -376,7 +406,7 @@ class SolAccountAuthManager internal constructor(
                     clearLocalSessionUnlocked()
                 }
             }
-            return@withContext AuthActionResult(true, "账号本地数据已清除")
+            return@withContext AuthActionResult(true, tr("账号本地数据已清除", "Local account data cleared"))
         }
         val body = buildJsonObject {
             if (password.isNotEmpty()) {
@@ -390,10 +420,10 @@ class SolAccountAuthManager internal constructor(
             body = body,
         )
         if (netErr != null || obj == null) {
-            return@withContext AuthActionResult(false, "网络异常，无法连接服务器完成账号注销", statusCode = code)
+            return@withContext AuthActionResult(false, tr("网络异常，无法连接服务器完成账号注销", "Network error. Unable to reach server to delete account."), statusCode = code)
         }
         if (code !in 200..299 || obj.bool("ok") == false) {
-            val msg = extractServerMessage(obj, code, default401 = "密码校验未通过，无法注销账号")
+            val msg = extractServerMessage(obj, code, default401 = tr("密码校验未通过，无法注销账号", "Password verification failed. Account was not deleted."))
             return@withContext AuthActionResult(false, msg, statusCode = code)
         }
         synchronized(accountLock) {
@@ -401,7 +431,7 @@ class SolAccountAuthManager internal constructor(
                 clearLocalSessionUnlocked()
             }
         }
-        AuthActionResult(true, "账号已永久注销，云端会话与本机加密凭证已全部清除", statusCode = code)
+        AuthActionResult(true, tr("账号已永久注销，云端会话与本机加密凭证已全部清除", "Account permanently deleted. Cloud sessions and local encrypted credentials cleared."), statusCode = code)
     }
 
     /**
@@ -474,7 +504,7 @@ class SolAccountAuthManager internal constructor(
         ++loginGeneration
     }
 
-    private fun obsoleteLogin() = AuthActionResult(false, "登录状态已更改，请重新登录")
+    private fun obsoleteLogin() = AuthActionResult(false, tr("登录状态已更改，请重新登录", "Sign-in state changed. Please sign in again."))
 
     private suspend fun signIn(
         attempt: Long = beginLogin(),
@@ -593,13 +623,13 @@ class SolAccountAuthManager internal constructor(
     ): AuthActionResult = signIn(attempt) {
         val cleanEmail = email.trim().lowercase()
         if (!isValidEmail(cleanEmail)) {
-            return@signIn AuthActionResult(false, "请选择有效的 Google 邮箱账号")
+            return@signIn AuthActionResult(false, tr("请选择有效的 Google 邮箱账号", "Please choose a valid Google email account"))
         }
         val cleanIdToken = idToken.trim()
         if (cleanIdToken.isBlank() || cleanIdToken.length < 24) {
             return@signIn AuthActionResult(
                 ok = false,
-                message = "Google 登录必须携带有效的身份验证令牌（ID Token），请使用 Google 网页授权登录或手机号/邮箱登录",
+                message = tr("Google 登录必须携带有效的身份验证令牌（ID Token），请使用 Google 网页授权登录或手机号/邮箱登录", "Google sign-in requires a valid ID Token. Use Google web sign-in or phone/email sign-in."),
                 statusCode = 400,
             )
         }
@@ -618,15 +648,15 @@ class SolAccountAuthManager internal constructor(
         }
         val (code, obj, netErr) = exchange
         if (netErr != null || obj == null) {
-            return@signIn AuthActionResult(false, "连接云端 Google 认证服务失败，请检查网络后重试", statusCode = code)
+            return@signIn AuthActionResult(false, tr("连接云端 Google 认证服务失败，请检查网络后重试", "Failed to reach Google sign-in service. Check your network and retry."), statusCode = code)
         }
         if (code !in 200..299 || obj.bool("ok") == false) {
-            val msg = extractServerMessage(obj, code, default401 = "Google 账号授权校验未通过")
+            val msg = extractServerMessage(obj, code, default401 = tr("Google 账号授权校验未通过", "Google account verification failed"))
             return@signIn AuthActionResult(false, msg, statusCode = code)
         }
         val token = obj.str("token")
         if (token.isBlank()) {
-            return@signIn AuthActionResult(false, "云端未返回有效会话令牌，请重试", statusCode = code)
+            return@signIn AuthActionResult(false, tr("云端未返回有效会话令牌，请重试", "Server did not return a valid session token. Please retry."), statusCode = code)
         }
         val resolvedName = obj.str("display_name").ifBlank { cleanName }.take(28)
         val acct = SolUserAccount(
@@ -641,7 +671,7 @@ class SolAccountAuthManager internal constructor(
             entitlements = obj.strList("entitlements").ifEmpty { listOf(ENTITLEMENT_DEEPSEEK_FLASH) },
             hasPassword = obj.bool("has_password") ?: false,
         )
-        AuthActionResult(true, "✓ Google 账号登录成功 · 可在模型菜单自由接入自有模型或本地模型", acct, statusCode = code)
+        AuthActionResult(true, tr("✓ Google 账号登录成功 · 可在模型菜单自由接入自有模型或本地模型", "✓ Signed in with Google. Connect your own or local models anytime."), acct, statusCode = code)
     }
 
     /**
@@ -652,7 +682,7 @@ class SolAccountAuthManager internal constructor(
     suspend fun signInWithGitHubToken(rawToken: String): AuthActionResult = signIn {
         val tok = rawToken.trim()
         if (tok.length < 16 || tok.any { it !in '!'..'~' }) {
-            return@signIn AuthActionResult(false, "请粘贴有效的 GitHub Personal Access Token (ghp_ / github_pat_)")
+            return@signIn AuthActionResult(false, tr("请粘贴有效的 GitHub Personal Access Token (ghp_ / github_pat_)", "Paste a valid GitHub Personal Access Token (ghp_ / github_pat_)"))
         }
         val ghReq = Request.Builder()
             .url("https://api.github.com/user")
@@ -666,11 +696,11 @@ class SolAccountAuthManager internal constructor(
                 if (!resp.isSuccessful) return@use null
                 accountJson.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
             }
-        }.getOrNull() ?: return@signIn AuthActionResult(false, "GitHub 身份校验失败，请检查 Token 或网络连接")
+        }.getOrNull() ?: return@signIn AuthActionResult(false, tr("GitHub 身份校验失败，请检查 Token 或网络连接", "GitHub verification failed. Check your token or network connection."))
 
         val login = ghObj.str("login")
         val ghId = ghObj["id"]?.toString()?.trim('"').orEmpty().ifBlank { login }
-        if (login.isBlank()) return@signIn AuthActionResult(false, "无法获取 GitHub 账号用户名")
+        if (login.isBlank()) return@signIn AuthActionResult(false, tr("无法获取 GitHub 账号用户名", "Could not read GitHub username"))
         val display = ghObj.str("name").ifBlank { login }.take(28)
         val email = ghObj.str("email")
 
@@ -687,11 +717,13 @@ class SolAccountAuthManager internal constructor(
             ""
         }
         if (cloudToken.isBlank()) {
-            val detail = obj?.let { extractServerMessage(it, code, default401 = "云端未签发会话令牌") }
-                ?: "无法连接 Sol 云端认证服务"
+            val detail = obj?.let { extractServerMessage(it, code, default401 = tr("云端未签发会话令牌", "Server did not issue a session token")) }
+                ?: tr("无法连接 Sol 云端认证服务", "Unable to reach cloud authentication service")
             return@signIn AuthActionResult(
                 ok = false,
-                message = "GitHub 身份（@$login）已验证，但同步 Sol 云端会话失败：$detail",
+                message = tr("GitHub 身份（@%1\$s）已验证，但同步云端会话失败：%2\$s", "GitHub (@%1\$s) verified, but syncing cloud session failed: %2\$s")
+                    .replace("%1\$s", login)
+                    .replace("%2\$s", detail),
                 statusCode = code,
             )
         }
@@ -707,7 +739,12 @@ class SolAccountAuthManager internal constructor(
             entitlements = obj?.strList("entitlements")?.ifEmpty { null } ?: listOf(ENTITLEMENT_DEEPSEEK_FLASH),
             hasPassword = obj?.bool("has_password") ?: false,
         )
-        AuthActionResult(true, "✓ GitHub 账号 @$login 登录成功 · 已同步解锁内置权益", acct, statusCode = code)
+        AuthActionResult(
+            true,
+            tr("✓ GitHub 账号 @%s 登录成功", "✓ Signed in with GitHub (@%s)").replace("%s", login),
+            acct,
+            statusCode = code,
+        )
     }
 
     /** Resets a forgotten password using a verified 6-digit Email OTP (`POST /password/reset`). */
@@ -718,14 +755,17 @@ class SolAccountAuthManager internal constructor(
         countryCode: String = "+86",
     ): AuthActionResult = signIn {
         val parsed = parseIdentifier(identifier, countryCode)
-            ?: return@signIn AuthActionResult(false, invalidIdentifierMessage(identifier, countryCode))
+            ?: return@signIn AuthActionResult(false, invalidIdentifierMessage(identifier, countryCode, activeLanguage()))
         if (!parsed.isEmail) {
-            return@signIn AuthActionResult(false, "请使用绑定邮箱接收验证码并重置密码")
+            return@signIn AuthActionResult(false, tr("请使用绑定邮箱接收验证码并重置密码", "Use your account email to receive a code and reset your password"))
         }
         val cleanCode = verificationCode.filter { it.isDigit() }
-        if (cleanCode.length != 6) return@signIn AuthActionResult(false, "请输入 6 位数字验证码")
+        if (cleanCode.length != 6) return@signIn AuthActionResult(false, tr("请输入 6 位数字验证码", "Please enter the 6-digit verification code"))
         if (newPassword.length < MIN_PASSWORD_LENGTH) {
-            return@signIn AuthActionResult(false, "新密码长度至少为 $MIN_PASSWORD_LENGTH 位字符")
+            return@signIn AuthActionResult(
+                false,
+                tr("新密码长度至少为 %d 位字符", "New password must be at least %d characters").replace("%d", MIN_PASSWORD_LENGTH.toString()),
+            )
         }
         val body = buildJsonObject {
             put("identifier", parsed.canonical)
@@ -740,7 +780,7 @@ class SolAccountAuthManager internal constructor(
             bodyJson = body,
             parsedIdentifier = parsed,
             fallbackDisplayName = "",
-            successMessage = "✓ 密码已重置并自动登录",
+            successMessage = tr("✓ 密码已重置并自动登录", "✓ Password reset and signed in"),
         )
     }
 
@@ -757,18 +797,18 @@ class SolAccountAuthManager internal constructor(
             body = body,
         )
         if (netErr != null || obj == null) {
-            return@signIn AuthActionResult(false, "无法连接云端账号服务，请检查网络后重试", statusCode = code)
+            return@signIn AuthActionResult(false, tr("无法连接云端账号服务，请检查网络后重试", "Unable to reach cloud account service. Check your network and retry."), statusCode = code)
         }
         if (code !in 200..299 || obj.bool("ok") == false) {
-            val msg = extractServerMessage(obj, code, default401 = "一键创建账号失败，请稍后重试")
+            val msg = extractServerMessage(obj, code, default401 = tr("一键创建账号失败，请稍后重试", "Failed to create instant account. Please retry."))
             return@signIn AuthActionResult(false, msg, statusCode = code)
         }
         val token = obj.str("token")
         if (token.isBlank()) {
-            return@signIn AuthActionResult(false, "服务端未返回有效登录令牌，请重试", statusCode = code)
+            return@signIn AuthActionResult(false, tr("服务端未返回有效登录令牌，请重试", "Server did not return a valid sign-in token. Please retry."), statusCode = code)
         }
         val passcode = obj.str("passcode")
-        val resolvedName = obj.str("display_name").ifBlank { cleanDisplay }.ifBlank { "Codex 用户" }.take(28)
+        val resolvedName = obj.str("display_name").ifBlank { cleanDisplay }.ifBlank { "Codex User" }.take(28)
         val acct = SolUserAccount(
             uid = obj.str("uid").ifBlank { stableUid("passcode", token.take(16)) },
             provider = AuthProvider.PASSCODE,
@@ -782,7 +822,7 @@ class SolAccountAuthManager internal constructor(
         )
         AuthActionResult(
             ok = true,
-            message = "✓ 已一键创建云端账号，请妥善备份你的通行码以便换机登录",
+            message = tr("✓ 已一键创建云端账号，请妥善备份你的通行码以便换机登录", "✓ Cloud account created. Save your recovery passcode to sign in on other devices."),
             account = acct,
             statusCode = code,
             generatedPasscode = passcode,
@@ -792,7 +832,7 @@ class SolAccountAuthManager internal constructor(
     /** Signs into an existing quick-start account using its 16-char recovery passcode (`POST /passcode/login`). */
     suspend fun loginWithPasscode(rawPasscode: String): AuthActionResult = signIn {
         val formatted = normalizePasscode(rawPasscode)
-            ?: return@signIn AuthActionResult(false, "请输入有效的 16 位通行码（格式如 SOL-XXXX-XXXX-XXXX-XXXX）")
+            ?: return@signIn AuthActionResult(false, tr("请输入有效的 16 位通行码（格式如 SOL-XXXX-XXXX-XXXX-XXXX）", "Enter a valid 16-character passcode (SOL-XXXX-XXXX-XXXX-XXXX)"))
         val body = buildJsonObject {
             put("passcode", formatted)
         }
@@ -803,17 +843,17 @@ class SolAccountAuthManager internal constructor(
             body = body,
         )
         if (netErr != null || obj == null) {
-            return@signIn AuthActionResult(false, "无法连接云端账号服务，请检查网络后重试", statusCode = code)
+            return@signIn AuthActionResult(false, tr("无法连接云端账号服务，请检查网络后重试", "Unable to reach cloud account service. Check your network and retry."), statusCode = code)
         }
         if (code !in 200..299 || obj.bool("ok") == false) {
-            val msg = extractServerMessage(obj, code, default401 = "通行码无效或输入有误，请核对后重试")
+            val msg = extractServerMessage(obj, code, default401 = tr("通行码无效或输入有误，请核对后重试", "Invalid passcode. Please check and retry."))
             return@signIn AuthActionResult(false, msg, statusCode = code)
         }
         val token = obj.str("token")
         if (token.isBlank()) {
-            return@signIn AuthActionResult(false, "服务端未返回有效登录令牌，请重试", statusCode = code)
+            return@signIn AuthActionResult(false, tr("服务端未返回有效登录令牌，请重试", "Server did not return a valid sign-in token. Please retry."), statusCode = code)
         }
-        val resolvedName = obj.str("display_name").ifBlank { "Codex 用户" }.take(28)
+        val resolvedName = obj.str("display_name").ifBlank { "Codex User" }.take(28)
         val acct = SolUserAccount(
             uid = obj.str("uid").ifBlank { stableUid("passcode", formatted) },
             provider = AuthProvider.PASSCODE,
@@ -825,7 +865,7 @@ class SolAccountAuthManager internal constructor(
             entitlements = obj.strList("entitlements").ifEmpty { listOf(ENTITLEMENT_DEEPSEEK_FLASH) },
             hasPassword = false,
         )
-        AuthActionResult(true, "✓ 通行码登录成功", acct, statusCode = code)
+        AuthActionResult(true, tr("✓ 通行码登录成功", "✓ Signed in with passcode"), acct, statusCode = code)
     }
 
     /** Queries the cloud auth server for live enabled OTP & OAuth provider channels (`GET /providers`). */
@@ -866,17 +906,22 @@ class SolAccountAuthManager internal constructor(
      */
     suspend fun requestEmailOtp(
         email: String,
-        lang: String = defaultOtpLang(),
+        lang: String = "",
     ): VerificationCodeResult = withContext(Dispatchers.IO) {
+        val cleanLang = lang.trim().take(16).ifBlank { activeLanguage()?.code ?: defaultOtpLang() }
+        val otpLang = ai.sol.next.i18n.SolLanguage.fromCodeOrNull(cleanLang)
+            ?: activeLanguage()
+            ?: ai.sol.next.i18n.SolLanguage.resolveFromLocale(Locale.forLanguageTag(cleanLang))
+        fun trOtp(zh: String, en: String): String =
+            if (otpLang != null) ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(otpLang, zh, en) else tr(zh, en)
         val cleanEmail = email.trim().lowercase(Locale.ROOT)
         if (!isValidEmail(cleanEmail)) {
             return@withContext VerificationCodeResult(
                 ok = false,
-                message = "请输入正确的邮箱地址（如 name@example.com）",
+                message = trOtp("请输入正确的邮箱地址（如 name@example.com）", "Enter a valid email address (e.g. name@example.com)"),
                 cooldownSeconds = 0,
             )
         }
-        val cleanLang = lang.trim().take(16).ifBlank { defaultOtpLang() }
         val body = buildJsonObject {
             put("email", cleanEmail)
             put("lang", cleanLang)
@@ -890,18 +935,17 @@ class SolAccountAuthManager internal constructor(
         if (netErr != null || obj == null) {
             return@withContext VerificationCodeResult(
                 ok = false,
-                message = if (cleanLang.startsWith("zh", ignoreCase = true)) {
-                    "无法连接云端邮箱验证码服务，请检查网络后重试"
-                } else {
-                    "Unable to reach the email verification service. Please check your network and retry."
-                },
+                message = trOtp(
+                    "无法连接云端邮箱验证码服务，请检查网络后重试",
+                    "Unable to reach the email verification service. Please check your network and retry.",
+                ),
                 cooldownSeconds = 0,
                 statusCode = code,
             )
         }
         val cooldown = (obj.int("cooldown_sec") ?: obj.int("retry_after_sec") ?: 60).coerceIn(1, 300)
         if (code !in 200..299 || obj.bool("ok") == false) {
-            val msg = extractServerMessage(obj, code, default401 = "邮箱验证码发送失败，请稍后重试")
+            val msg = extractServerMessage(obj, code, default401 = trOtp("邮箱验证码发送失败，请稍后重试", "Failed to send email verification code. Please retry."))
             return@withContext VerificationCodeResult(
                 ok = false,
                 message = msg,
@@ -910,11 +954,10 @@ class SolAccountAuthManager internal constructor(
             )
         }
         val ttlMinutes = ((obj.int("expires_in_sec") ?: 600) / 60).coerceIn(1, 60)
-        val fallbackMsg = if (cleanLang.startsWith("zh", ignoreCase = true)) {
-            "✓ 6 位验证码已发送至您的邮箱，$ttlMinutes 分钟内有效"
-        } else {
-            "✓ 6-digit verification code sent to your email (valid for $ttlMinutes min)"
-        }
+        val fallbackMsg = trOtp(
+            "✓ 6 位验证码已发送至您的邮箱，%d 分钟内有效",
+            "✓ 6-digit verification code sent to your email (valid for %d min)",
+        ).replace("%d", ttlMinutes.toString())
         VerificationCodeResult(
             ok = true,
             message = obj.str("message").ifBlank { fallbackMsg },
@@ -937,11 +980,11 @@ class SolAccountAuthManager internal constructor(
     private fun verifyEmailCodeRequest(email: String, code: String, displayName: String): AuthActionResult {
         val cleanEmail = email.trim().lowercase(Locale.ROOT)
         if (!isValidEmail(cleanEmail)) {
-            return AuthActionResult(false, "请输入正确的邮箱地址（如 name@example.com）")
+            return AuthActionResult(false, tr("请输入正确的邮箱地址（如 name@example.com）", "Enter a valid email address (e.g. name@example.com)"))
         }
         val cleanCode = code.filter { it.isDigit() }
         if (cleanCode.length != 6) {
-            return AuthActionResult(false, "请输入 6 位数字验证码")
+            return AuthActionResult(false, tr("请输入 6 位数字验证码", "Please enter the 6-digit verification code"))
         }
         val cleanDisplay = displayName.trim().take(24)
         val body = buildJsonObject {
@@ -955,7 +998,7 @@ class SolAccountAuthManager internal constructor(
             bodyJson = body,
             parsedIdentifier = NormalizedIdentifier(canonical = cleanEmail, isEmail = true),
             fallbackDisplayName = cleanDisplay,
-            successMessage = "✓ 邮箱验证码登录成功 · 可在模型菜单自由接入自有模型或本地模型",
+            successMessage = tr("✓ 邮箱验证码登录成功 · 可在模型菜单自由接入自有模型或本地模型", "✓ Signed in with email code. Connect your own or local models anytime."),
             defaultHasPassword = false,
         )
     }
@@ -971,9 +1014,9 @@ class SolAccountAuthManager internal constructor(
         countryCode: String = "+86",
     ): VerificationCodeResult = withContext(Dispatchers.IO) {
         val parsed = parseIdentifier(identifier, countryCode)
-            ?: return@withContext VerificationCodeResult(false, invalidIdentifierMessage(identifier, countryCode), cooldownSeconds = 0)
+            ?: return@withContext VerificationCodeResult(false, invalidIdentifierMessage(identifier, countryCode, activeLanguage()), cooldownSeconds = 0)
         if (parsed.isEmail) {
-            return@withContext requestEmailOtp(email = parsed.canonical, lang = defaultOtpLang())
+            return@withContext requestEmailOtp(email = parsed.canonical, lang = activeLanguage()?.code ?: defaultOtpLang())
         }
         val body = buildJsonObject {
             put("identifier", parsed.canonical)
@@ -986,14 +1029,14 @@ class SolAccountAuthManager internal constructor(
             body = body,
         )
         if (netErr != null || obj == null) {
-            return@withContext VerificationCodeResult(false, "无法连接云端验证码服务，请检查网络后重试", cooldownSeconds = 0, statusCode = code)
+            return@withContext VerificationCodeResult(false, tr("无法连接云端验证码服务，请检查网络后重试", "Unable to reach verification code service. Check your network and retry."), cooldownSeconds = 0, statusCode = code)
         }
         val cooldown = (obj.int("cooldown_sec") ?: obj.int("retry_after_sec") ?: 60).coerceIn(1, 300)
         if (code !in 200..299 || obj.bool("ok") == false) {
-            val msg = extractServerMessage(obj, code, default401 = "验证码发送失败，请稍后重试")
+            val msg = extractServerMessage(obj, code, default401 = tr("验证码发送失败，请稍后重试", "Failed to send verification code. Please retry."))
             return@withContext VerificationCodeResult(false, msg, cooldownSeconds = if (code == 429) cooldown else 0, statusCode = code)
         }
-        val msg = obj.str("message").ifBlank { "✓ 6 位验证码已发送至您的手机短信，5 分钟内有效" }
+        val msg = obj.str("message").ifBlank { tr("✓ 6 位验证码已发送至您的手机短信，5 分钟内有效", "✓ 6-digit verification code sent via SMS (valid for 5 min)") }
         VerificationCodeResult(true, msg, cooldownSeconds = cooldown, statusCode = code)
     }
 
@@ -1008,10 +1051,10 @@ class SolAccountAuthManager internal constructor(
         countryCode: String = "+86",
     ): AuthActionResult = signIn {
         val parsed = parseIdentifier(identifier, countryCode)
-            ?: return@signIn AuthActionResult(false, invalidIdentifierMessage(identifier, countryCode))
+            ?: return@signIn AuthActionResult(false, invalidIdentifierMessage(identifier, countryCode, activeLanguage()))
         val cleanCode = verificationCode.filter { it.isDigit() }
         if (cleanCode.length != 6) {
-            return@signIn AuthActionResult(false, "请输入 6 位数字验证码")
+            return@signIn AuthActionResult(false, tr("请输入 6 位数字验证码", "Please enter the 6-digit verification code"))
         }
         val cleanDisplay = displayName.trim().take(24)
         if (parsed.isEmail) {
@@ -1033,7 +1076,7 @@ class SolAccountAuthManager internal constructor(
             bodyJson = body,
             parsedIdentifier = parsed,
             fallbackDisplayName = cleanDisplay,
-            successMessage = "✓ 验证码登录成功 · 可在模型菜单自由接入自有模型或本地模型",
+            successMessage = tr("✓ 验证码登录成功 · 可在模型菜单自由接入自有模型或本地模型", "✓ Signed in with verification code. Connect your own or local models anytime."),
             defaultHasPassword = false,
         )
     }
@@ -1060,9 +1103,13 @@ class SolAccountAuthManager internal constructor(
             else -> false
         }
         if (!ready) {
+            val provLabel = providerDisplayLabel(provider)
             return AuthActionResult(
                 ok = false,
-                message = "服务端尚未绑定「${provider.label}」开放平台 AppID，请先使用验证码、密码或系统 Google 账号登录",
+                message = tr(
+                    "服务端尚未绑定「%s」开放平台 AppID，请先使用验证码、密码或系统 Google 账号登录",
+                    "%s OAuth is not configured on this server. Use a verification code, password, or Google sign-in.",
+                ).replace("%s", provLabel),
                 statusCode = 503,
             )
         }
@@ -1078,10 +1125,17 @@ class SolAccountAuthManager internal constructor(
                 true
             }.getOrDefault(false)
         }
+        val provLabel = providerDisplayLabel(provider)
         return if (opened) {
-            AuthActionResult(true, "已打开 ${provider.label} 授权页，确认登录后将自动返回 Sol Next")
+            AuthActionResult(
+                true,
+                tr("已打开 %s 授权页，确认登录后将自动返回应用", "Opened %s authorization page. You will return automatically after sign-in.").replace("%s", provLabel),
+            )
         } else {
-            AuthActionResult(false, "无法拉起系统浏览器完成 ${provider.label} 授权")
+            AuthActionResult(
+                false,
+                tr("无法拉起系统浏览器完成 %s 授权", "Unable to open the browser for %s authorization").replace("%s", provLabel),
+            )
         }
     }
 
@@ -1099,7 +1153,7 @@ class SolAccountAuthManager internal constructor(
     ): AuthActionResult = signIn(attempt) {
         val cleanTok = sessionToken.trim()
         if (!cleanTok.startsWith("sol_sess_") || cleanTok.length < 24) {
-            return@signIn AuthActionResult(false, "授权回调令牌格式无效，请重试")
+            return@signIn AuthActionResult(false, tr("授权回调令牌格式无效，请重试", "Invalid OAuth callback token. Please retry."))
         }
         val (code, obj, netErr) = executeJsonCall(
             path = "/me",
@@ -1108,10 +1162,11 @@ class SolAccountAuthManager internal constructor(
             body = null,
         )
         if (netErr != null || obj == null || code !in 200..299 || obj.bool("ok") == false) {
-            return@signIn AuthActionResult(false, "云端会话校验未通过，请重新发起授权登录", statusCode = code)
+            return@signIn AuthActionResult(false, tr("云端会话校验未通过，请重新发起授权登录", "Cloud session verification failed. Please sign in again."), statusCode = code)
         }
         val resolvedProv = AuthProvider.fromCode(obj.str("provider").ifBlank { providerHint })
-        val resolvedName = obj.str("display_name").ifBlank { "${resolvedProv.label} 用户" }.take(28)
+        val provLabel = providerDisplayLabel(resolvedProv)
+        val resolvedName = obj.str("display_name").ifBlank { "$provLabel User" }.take(28)
         val acct = SolUserAccount(
             uid = obj.str("uid").ifBlank { stableUid(resolvedProv.code, cleanTok.take(16)) },
             provider = resolvedProv,
@@ -1125,7 +1180,12 @@ class SolAccountAuthManager internal constructor(
             entitlements = obj.strList("entitlements").ifEmpty { listOf(ENTITLEMENT_DEEPSEEK_FLASH) },
             hasPassword = obj.bool("has_password") ?: (resolvedProv == AuthProvider.PHONE || resolvedProv == AuthProvider.EMAIL),
         )
-        AuthActionResult(true, "✓ ${resolvedProv.label} 授权登录成功 · 可在模型菜单自由接入自有模型或本地模型", acct, statusCode = code)
+        AuthActionResult(
+            true,
+            tr("✓ %s 授权登录成功 · 可在模型菜单自由接入自有模型或本地模型", "✓ Signed in with %s. Connect your own or local models anytime.").replace("%s", provLabel),
+            acct,
+            statusCode = code,
+        )
     }
 
     /** Handles `solnext://auth/session?...` & `solnext://auth/google?...` OAuth deep-link callbacks. */
@@ -1138,11 +1198,11 @@ class SolAccountAuthManager internal constructor(
         if (seg == "session") {
             val err = uri.getQueryParameter("error")?.trim().orEmpty()
             if (err.isNotEmpty()) {
-                return AuthActionResult(false, "授权已取消或未完成（${err.take(48)}）")
+                return AuthActionResult(false, tr("授权已取消或未完成（%s）", "Authorization cancelled or incomplete (%s)").replace("%s", err.take(48)))
             }
             val prov = uri.getQueryParameter("provider").orEmpty()
             val attempt = consumeAndVerifyOAuthState(state, callbackProvider = prov)
-                ?: return AuthActionResult(false, "安全校验失败：授权回调 state 缺失或已失效，请重新发起登录", statusCode = 403)
+                ?: return AuthActionResult(false, tr("安全校验失败：授权回调 state 缺失或已失效，请重新发起登录", "Security check failed: OAuth callback state missing or expired. Please retry."), statusCode = 403)
             val token = uri.getQueryParameter("token").orEmpty()
             return completeCloudSessionToken(token, prov, attempt)
         }
@@ -1177,10 +1237,10 @@ class SolAccountAuthManager internal constructor(
         if (prov.isBlank()) return null
         val cleanError = error?.trim().orEmpty()
         if (cleanError.isNotEmpty()) {
-            return AuthActionResult(false, "授权已取消或未完成（${cleanError.take(40)}）")
+            return AuthActionResult(false, tr("授权已取消或未完成（%s）", "Authorization cancelled or incomplete (%s)").replace("%s", cleanError.take(40)))
         }
         val attempt = consumeAndVerifyOAuthState(state, callbackProvider = prov)
-            ?: return AuthActionResult(false, "安全校验失败：授权回调 state 缺失或不匹配，请重新发起授权登录", statusCode = 403)
+            ?: return AuthActionResult(false, tr("安全校验失败：授权回调 state 缺失或不匹配，请重新发起授权登录", "Security check failed: OAuth callback state missing or mismatched. Please retry."), statusCode = 403)
         val cleanName = name?.trim().orEmpty()
         val cleanEmail = email?.trim().orEmpty()
         val cleanCode = openId?.trim().orEmpty()
@@ -1193,10 +1253,10 @@ class SolAccountAuthManager internal constructor(
                     // Exchange one-time OAuth code on the backend; NEVER fabricate `${code}@oauth.google.user`!
                     exchangeGoogleAuthCodeRemote(cleanCode, state.orEmpty(), attempt)
                 } else {
-                    AuthActionResult(false, "Google 授权回调缺少有效的授权码或 ID Token，请重试", statusCode = 400)
+                    AuthActionResult(false, tr("Google 授权回调缺少有效的授权码或 ID Token，请重试", "Google callback missing valid authorization code or ID Token. Please retry."), statusCode = 400)
                 }
             }
-            else -> AuthActionResult(false, "不支持的授权回调类型，请使用手机号、邮箱或 Google 登录")
+            else -> AuthActionResult(false, tr("不支持的授权回调类型，请使用手机号、邮箱或 Google 登录", "Unsupported OAuth callback. Use phone, email, or Google sign-in."))
         }
     }
 
@@ -1218,16 +1278,16 @@ class SolAccountAuthManager internal constructor(
             body = body,
         )
         if (netErr != null || obj == null || httpCode !in 200..299 || obj.bool("ok") == false) {
-            val detail = obj?.let { extractServerMessage(it, httpCode, default401 = "Google 授权码交换失败") }
-                ?: "无法连接云端完成 Google 授权码交换，请改用手机号/邮箱验证码登录"
+            val detail = obj?.let { extractServerMessage(it, httpCode, default401 = tr("Google 授权码交换失败", "Google authorization exchange failed")) }
+                ?: tr("无法连接云端完成 Google 授权码交换，请改用手机号/邮箱验证码登录", "Unable to reach server for Google sign-in. Try phone or email instead.")
             return@signIn AuthActionResult(false, detail, statusCode = httpCode)
         }
         val token = obj.str("token")
         if (token.isBlank()) {
-            return@signIn AuthActionResult(false, "Google 授权交换未返回有效会话令牌，请重试", statusCode = httpCode)
+            return@signIn AuthActionResult(false, tr("Google 授权交换未返回有效会话令牌，请重试", "Google sign-in did not return a valid session token. Please retry."), statusCode = httpCode)
         }
         val email = obj.str("email")
-        val resolvedName = obj.str("display_name").ifBlank { email.substringBefore('@').ifBlank { "Google 用户" } }.take(28)
+        val resolvedName = obj.str("display_name").ifBlank { email.substringBefore('@').ifBlank { "Google User" } }.take(28)
         val acct = SolUserAccount(
             uid = obj.str("uid").ifBlank { stableUid("google", email.ifBlank { token.take(16) }) },
             provider = AuthProvider.GOOGLE,
@@ -1240,7 +1300,7 @@ class SolAccountAuthManager internal constructor(
             entitlements = obj.strList("entitlements").ifEmpty { listOf(ENTITLEMENT_DEEPSEEK_FLASH) },
             hasPassword = obj.bool("has_password") ?: false,
         )
-        AuthActionResult(true, "✓ Google 账号登录成功 · 可在模型菜单自由接入自有模型或本地模型", acct, statusCode = httpCode)
+        AuthActionResult(true, tr("✓ Google 账号登录成功 · 可在模型菜单自由接入自有模型或本地模型", "✓ Signed in with Google. Connect your own or local models anytime."), acct, statusCode = httpCode)
     }
 
     /**
@@ -1317,7 +1377,7 @@ class SolAccountAuthManager internal constructor(
         if (netErr != null || obj == null) {
             return AuthActionResult(
                 ok = false,
-                message = "无法连接云端账号服务，请检查网络后重试",
+                message = tr("无法连接云端账号服务，请检查网络后重试", "Unable to reach cloud account service. Check your network and retry."),
                 statusCode = code,
             )
         }
@@ -1325,13 +1385,13 @@ class SolAccountAuthManager internal constructor(
             val msg = extractServerMessage(
                 obj = obj,
                 statusCode = code,
-                default401 = "账号或密码错误，请核对后重试",
+                default401 = tr("账号或密码错误，请核对后重试", "Incorrect account or password. Please check and retry."),
             )
             return AuthActionResult(false, msg, statusCode = code)
         }
         val token = obj.str("token")
         if (token.isBlank()) {
-            return AuthActionResult(false, "服务端未返回有效登录令牌，请重试", statusCode = code)
+            return AuthActionResult(false, tr("服务端未返回有效登录令牌，请重试", "Server did not return a valid sign-in token. Please retry."), statusCode = code)
         }
         val idType = obj.str("identifier_type").lowercase()
         val isEmail = idType == "email" || parsedIdentifier.isEmail
@@ -1407,7 +1467,11 @@ class SolAccountAuthManager internal constructor(
                         val trimmedRaw = raw.trim()
                         val looksLikeHtml = trimmedRaw.startsWith("<") || trimmedRaw.contains("<html", ignoreCase = true)
                         if (looksLikeHtml) {
-                            put("message", "云端账号服务暂时繁忙（HTTP ${resp.code}），请稍后重试")
+                            put(
+                                "message",
+                                tr("云端账号服务暂时繁忙（HTTP %d），请稍后重试", "Cloud account service is temporarily busy (HTTP %d). Please retry.")
+                                    .replace("%d", resp.code.toString()),
+                            )
                         } else if (trimmedRaw.isNotBlank()) {
                             put("message", trimmedRaw.take(180))
                         }
@@ -1432,26 +1496,31 @@ class SolAccountAuthManager internal constructor(
         val retryAfter = obj.int("retry_after_sec") ?: obj.int("locked_sec") ?: obj.int("cooldown_sec")
 
         if (statusCode == 409) {
-            return direct.ifBlank { "该账号已注册，请直接切换到「账号登录」" }
+            return direct.ifBlank { tr("该账号已注册，请直接切换到「账号登录」", "This account is already registered. Switch to Sign In.") }
         }
         if (statusCode == 429) {
             if (direct.isNotBlank()) return direct
             return if (retryAfter != null && retryAfter > 0) {
-                "密码错误次数过多，请 ${retryAfter} 秒后再试"
+                tr("密码错误次数过多，请 %d 秒后再试", "Too many failed attempts. Please retry in %d seconds.")
+                    .replace("%d", retryAfter.toString())
             } else {
-                "密码错误次数过多，账号已临时锁定 5 分钟，请稍后再试"
+                tr("密码错误次数过多，账号已临时锁定 5 分钟，请稍后再试", "Too many failed attempts. Account temporarily locked for 5 minutes.")
             }
         }
         if (statusCode == 401) {
             return when {
                 direct.isNotBlank() && remaining != null && remaining >= 0 && !direct.contains("$remaining") ->
-                    "$direct（还可重试 $remaining 次）"
+                    "$direct${tr("（还可重试 %d 次）", " (%d attempts remaining)").replace("%d", remaining.toString())}"
                 direct.isNotBlank() -> direct
-                remaining != null && remaining > 0 -> "$default401（还可重试 $remaining 次）"
+                remaining != null && remaining > 0 ->
+                    "$default401${tr("（还可重试 %d 次）", " (%d attempts remaining)").replace("%d", remaining.toString())}"
                 else -> default401
             }
         }
-        return direct.ifBlank { "请求未能完成（HTTP $statusCode），请稍后重试" }
+        return direct.ifBlank {
+            tr("请求未能完成（HTTP %d），请稍后重试", "Request failed (HTTP %d). Please retry later.")
+                .replace("%d", statusCode.toString())
+        }
     }
 
     private fun clearLocalSession() = synchronized(accountLock) {
@@ -1464,9 +1533,11 @@ class SolAccountAuthManager internal constructor(
         _pendingPasscodeBackup.value = null
         prefs.edit().remove(K_ACCOUNT_ENC).remove(K_PENDING_OAUTH_STATE).apply()
         _account.value = null
+        ai.sol.next.skydive.SolOpenAiPkceLogin.onAppAccountChanged(appContext)
     }
 
     private fun persistAccountUnlocked(account: SolUserAccount) {
+        val previousUid = _account.value?.uid
         val json = buildJsonObject {
             put("uid", account.uid)
             put("provider", account.provider.code)
@@ -1488,6 +1559,9 @@ class SolAccountAuthManager internal constructor(
         val enc = cipher.encryptStringToBase64(json)
         prefs.edit().putString(K_ACCOUNT_ENC, enc).apply()
         _account.value = account
+        if (previousUid != account.uid) {
+            ai.sol.next.skydive.SolOpenAiPkceLogin.onAppAccountChanged(appContext)
+        }
     }
 
     private fun loadPersistedAccount(): SolUserAccount? {
@@ -1539,39 +1613,95 @@ class SolAccountAuthManager internal constructor(
         private const val CIPHER_ALIAS = "sol-next-account-auth-aes"
 
         val COUNTRY_CODES = listOf(
-            "+86" to "中国大陆 · China",
-            "+852" to "中国香港 · Hong Kong",
-            "+853" to "中国澳门 · Macao",
-            "+886" to "中国台湾 · Taiwan",
-            "+1" to "US / Canada",
-            "+44" to "UK · 英国",
-            "+81" to "日本 · Japan",
-            "+82" to "한국 · South Korea",
-            "+65" to "Singapore · 新加坡",
-            "+60" to "Malaysia · 马来西亚",
-            "+62" to "Indonesia · 印度尼西亚",
-            "+66" to "ไทย · Thailand",
-            "+84" to "Việt Nam · 越南",
-            "+63" to "Philippines · 菲律宾",
-            "+91" to "India · 印度",
-            "+61" to "Australia · 澳大利亚",
-            "+33" to "France · 法国",
-            "+49" to "Deutschland · 德国",
-            "+34" to "España · 西班牙",
-            "+39" to "Italia · 意大利",
-            "+31" to "Nederland · 荷兰",
-            "+48" to "Polska · 波兰",
-            "+46" to "Sverige · 瑞典",
-            "+55" to "Brasil · 巴西",
-            "+52" to "México · 墨西哥",
-            "+7" to "Россия · Russia",
-            "+380" to "Україна · Ukraine",
-            "+90" to "Türkiye · 土耳其",
-            "+966" to "السعودية · Saudi Arabia",
-            "+971" to "الإمارات · UAE",
-            "+27" to "South Africa · 南非",
-            "+254" to "Kenya · 肯尼亚",
+            "+86" to "CN",
+            "+852" to "HK",
+            "+853" to "MO",
+            "+886" to "TW",
+            "+1" to "US/CA",
+            "+44" to "GB",
+            "+81" to "JP",
+            "+82" to "KR",
+            "+65" to "SG",
+            "+60" to "MY",
+            "+62" to "ID",
+            "+66" to "TH",
+            "+84" to "VN",
+            "+63" to "PH",
+            "+95" to "MM",
+            "+91" to "IN",
+            "+92" to "PK",
+            "+880" to "BD",
+            "+976" to "MN",
+            "+61" to "AU",
+            "+33" to "FR",
+            "+49" to "DE",
+            "+34" to "ES",
+            "+351" to "PT",
+            "+39" to "IT",
+            "+31" to "NL",
+            "+48" to "PL",
+            "+46" to "SE",
+            "+47" to "NO",
+            "+45" to "DK",
+            "+358" to "FI",
+            "+354" to "IS",
+            "+420" to "CZ",
+            "+421" to "SK",
+            "+36" to "HU",
+            "+40" to "RO",
+            "+359" to "BG",
+            "+30" to "GR",
+            "+372" to "EE",
+            "+371" to "LV",
+            "+370" to "LT",
+            "+385" to "HR",
+            "+386" to "SI",
+            "+387" to "BA",
+            "+381" to "RS",
+            "+389" to "MK",
+            "+355" to "AL",
+            "+380" to "UA",
+            "+7" to "RU/KZ",
+            "+374" to "AM",
+            "+995" to "GE",
+            "+90" to "TR",
+            "+972" to "IL",
+            "+98" to "IR",
+            "+966" to "SA",
+            "+971" to "AE",
+            "+55" to "BR",
+            "+52" to "MX",
+            "+27" to "ZA",
+            "+254" to "KE",
+            "+251" to "ET",
+            "+252" to "SO",
         )
+
+        private val COUNTRY_CODES_BY_PREFIX_LENGTH = COUNTRY_CODES.sortedByDescending { it.first.length }
+
+        /** Returns a clean localized region label for [dialCode] in [language] without mixed-script text. */
+        fun localizedCountryName(dialCode: String, language: ai.sol.next.i18n.SolLanguage): String {
+            val iso = COUNTRY_CODES.firstOrNull { it.first == dialCode }?.second ?: return dialCode
+            val loc = language.toLocale()
+            if (iso == "US/CA") {
+                val us = Locale("", "US").getDisplayCountry(loc).ifBlank { "US" }
+                val ca = Locale("", "CA").getDisplayCountry(loc).ifBlank { "CA" }
+                return "$us / $ca"
+            }
+            if (iso == "RU/KZ") {
+                val ru = Locale("", "RU").getDisplayCountry(loc).ifBlank { "RU" }
+                val kz = Locale("", "KZ").getDisplayCountry(loc).ifBlank { "KZ" }
+                return "$ru / $kz"
+            }
+            if (iso == "CN") {
+                return when (language) {
+                    ai.sol.next.i18n.SolLanguage.ZH_CN -> "中国大陆"
+                    ai.sol.next.i18n.SolLanguage.ZH_TW, ai.sol.next.i18n.SolLanguage.ZH_HK -> "中國大陸"
+                    else -> Locale("", "CN").getDisplayCountry(loc).ifBlank { "China" }
+                }
+            }
+            return Locale("", iso).getDisplayCountry(loc).ifBlank { iso }
+        }
 
         private fun defaultOtpLang(): String =
             Locale.getDefault().toLanguageTag().takeIf { it.isNotBlank() && it != "und" }?.take(16) ?: "en"
@@ -1655,7 +1785,7 @@ class SolAccountAuthManager internal constructor(
                         NormalizedIdentifier("+86$local", isEmail = false, rawDigits = local, countryCode = "+86")
                     } else null
                 }
-                for ((cc, _) in COUNTRY_CODES) {
+                for ((cc, _) in COUNTRY_CODES_BY_PREFIX_LENGTH) {
                     val ccDigits = cc.drop(1)
                     if (allDigits.startsWith(ccDigits)) {
                         val local = allDigits.drop(ccDigits.length)
@@ -1675,14 +1805,21 @@ class SolAccountAuthManager internal constructor(
             } else null
         }
 
-        internal fun invalidIdentifierMessage(raw: String, countryCode: String): String {
+        internal fun invalidIdentifierMessage(
+            raw: String,
+            countryCode: String,
+            language: ai.sol.next.i18n.SolLanguage? = null,
+        ): String {
+            fun l(zh: String, en: String): String =
+                if (language != null) ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(language, zh, en)
+                else ai.sol.next.i18n.SolLabels.show(zh)
             val trimmed = raw.trim()
             return when {
-                trimmed.isEmpty() -> "请输入手机号、邮箱地址或用户名"
-                trimmed.contains('@') -> "请输入正确的邮箱地址（如 name@example.com）"
-                trimmed.any { it.isLetter() } -> "用户名需 3–24 位且以英文字母开头，仅支持字母、数字、_、-、."
-                normalizeCountryCode(countryCode) == "+86" -> "请输入正确的 11 位中国大陆手机号、邮箱或用户名"
-                else -> "请输入正确的手机号码（7–15 位数字）、邮箱或用户名"
+                trimmed.isEmpty() -> l("请输入手机号、邮箱地址或用户名", "Enter your phone number, email address, or username")
+                trimmed.contains('@') -> l("请输入正确的邮箱地址（如 name@example.com）", "Enter a valid email address (e.g. name@example.com)")
+                trimmed.any { it.isLetter() } -> l("用户名需 3–24 位且以英文字母开头，仅支持字母、数字、_、-、.", "Username must be 3–24 chars starting with a letter (letters, digits, _, -, .)")
+                normalizeCountryCode(countryCode) == "+86" -> l("请输入正确的 11 位中国大陆手机号、邮箱或用户名", "Enter a valid 11-digit mainland China phone number, email, or username")
+                else -> l("请输入正确的手机号码（7–15 位数字）、邮箱或用户名", "Enter a valid phone number (7–15 digits), email, or username")
             }
         }
 

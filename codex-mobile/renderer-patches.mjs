@@ -41,26 +41,75 @@ export function mobileHomeChildren(jsx, logo, heading, title, locale) {
 export function mobileChatHomeHeadline(jsx, headline, hidden, leading, cls, jsxs) {
   const copy = "自然语言对话，Codex 自主判断调用 CLI 或虚拟屏执行任务";
   const text = Array.isArray(headline) && headline.every(x => typeof x === "string") ? headline.join("") : headline;
-  if (text === copy || text === "我们要做什么？") {
-    const split = copy.indexOf("，") + 1;
-    const props = hidden
-      ? {"aria-hidden": true, inert: true, "data-solnext-home-guide": "", className: "invisible"}
-      : {"data-solnext-home-guide": ""};
-    const guide = jsx("h1", {
-      ...props,
-      children: [
-        jsx("span", {children: copy.slice(0, split)}, "intro"),
-        jsx("span", {children: copy.slice(split)}, "detail"),
-      ],
-    }, hidden ? "home-guide-spacer" : "home-guide");
-    if (hidden) return guide;
-    return jsx("div", {
-      className: "text-default browser:min-h-10.5",
-      children: jsxs("div", {
-        className: cls("relative inline-block max-w-full", leading != null && "browser:inline-flex browser:min-h-10.5 browser:items-baseline"),
-        children: [leading, guide],
-      }),
+  const isZhString = text === copy || text === "我们要做什么？";
+  const msgId = headline?.props?.id;
+  if (isZhString || msgId === "home.hero.workModeWhatShouldWeWorkOn" || msgId === "home.hero.noProjectWhatShouldWeBuild") {
+    const Comp = (globalThis.__codexMobileHomeHeadlineComp ??= function MobileHomeHeadline(p) {
+      const guideCopy = "自然语言对话，Codex 自主判断调用 CLI 或虚拟屏执行任务";
+      const fallbackDefault = "What should we work on?";
+      let intl;
+      try { intl = globalThis.__codexUseIntl?.(); } catch {}
+      const loc = intl?.locale || globalThis.document?.documentElement?.lang || "";
+      const isZhCn = /^zh(?:[-_]|$)/i.test(loc) && !/^zh[-_](?:Hant|TW|HK|MO)(?:[-_]|$)/i.test(loc);
+      if (isZhCn) {
+        const split = guideCopy.indexOf("，") + 1;
+        const hProps = p.hidden
+          ? {"aria-hidden": true, inert: true, "data-solnext-home-guide": "", className: "invisible"}
+          : {"data-solnext-home-guide": ""};
+        const guide = p.jsx("h1", {
+          ...hProps,
+          children: [
+            p.jsx("span", {children: guideCopy.slice(0, split)}, "intro"),
+            p.jsx("span", {children: guideCopy.slice(split)}, "detail"),
+          ],
+        }, p.hidden ? "home-guide-spacer" : "home-guide");
+        if (p.hidden) return guide;
+        return p.jsx("div", {
+          className: "text-default browser:min-h-10.5",
+          children: p.jsxs("div", {
+            className: p.cls("relative inline-block max-w-full", p.leading != null && "browser:inline-flex browser:min-h-10.5 browser:items-baseline"),
+            children: [p.leading, guide],
+          }),
+        });
+      }
+      let child = p.headline;
+      if (p.isZhString) {
+        let formatted = "";
+        try {
+          if (typeof intl?.formatMessage === "function") {
+            formatted = intl.formatMessage({
+              id: "home.hero.workModeWhatShouldWeWorkOn",
+              defaultMessage: fallbackDefault,
+            });
+          }
+        } catch {}
+        child = typeof formatted === "string" && formatted && formatted !== guideCopy && formatted !== "我们要做什么？"
+          ? formatted
+          : fallbackDefault;
+      } else if (!intl) {
+        const dm = p.headline?.props?.defaultMessage;
+        child = typeof dm === "string" && dm && dm !== guideCopy && dm !== "我们要做什么？"
+          ? dm
+          : fallbackDefault;
+      }
+      if (p.hidden) {
+        return p.jsx("h1", {
+          "aria-hidden": true,
+          inert: true,
+          "data-solnext-home-hero": "",
+          className: "heading-xl invisible font-normal whitespace-pre-wrap browser:min-h-10.5",
+          children: child,
+        });
+      }
+      return p.jsx("div", {
+        className: "heading-xl font-normal whitespace-pre-wrap text-default browser:min-h-10.5",
+        children: p.jsxs("div", {
+          className: p.cls("relative inline-block max-w-full", p.leading != null && "browser:inline-flex browser:min-h-10.5 browser:items-baseline"),
+          children: [p.leading, p.jsx("h1", {className: "inline", "data-solnext-home-hero": "", children: child})],
+        }),
+      });
     });
+    return jsx(Comp, {headline, hidden, leading, cls, jsx, jsxs, isZhString}, hidden ? "home-guide-spacer" : "home-guide");
   }
   if (hidden) {
     return jsx("h1", {
@@ -95,6 +144,46 @@ export function upgradeHomeHero(source) {
   if (start < 0 || end < start || end - start > 1200 ||
       !source.slice(start,end).includes('"data-solnext-home-guide"')) throw Error("Incompatible mobile home hero");
   return source.slice(0,start) + desktopHero + source.slice(end + tail.length);
+}
+
+export function upgradeChatHomeHeadline(source) {
+  const slots = [
+    ["n=(function mobileChatHomeHeadline(", ")(o.jsx,m,!0)", desktopChatSpacer, phoneChatSpacer],
+    ["children:(function mobileChatHomeHeadline(", ")(o.jsx,m,!1,h,a.A,o.jsxs)", desktopChatVisible, phoneChatVisible],
+  ];
+  let out = source;
+  for (const [prefix, tail, desktop, phone] of slots) {
+    if (out.includes(desktop) || out.includes(phone)) continue;
+    const start = out.indexOf(prefix);
+    const end = start < 0 ? -1 : out.indexOf(tail, start);
+    if (start < 0 || end < start || end - start > 8000 ||
+        !out.slice(start, end).includes('"data-solnext-home-guide"')) {
+      throw Error("Incompatible mobile chat home headline");
+    }
+    out = out.slice(0, start) + desktop + out.slice(end + tail.length);
+  }
+  return out;
+}
+
+// React 19 <Activity mode="hidden"> can skip lazy context propagation for
+// bailed-out FormattedMessage consumers when IntlProvider updates while hidden
+// and a second commit occurs before reveal. Notify useIntl subscribers via a
+// per-IntlProvider external snapshot store (constant-identity context ref whose
+// snapshot is `n.current` itself) so active visible consumers avoid a 2nd render
+// via Object.is(n.current, get()) while hidden <Activity> consumers wake once on reveal.
+const intlYBefore = "let p=o.createContext(null),m=p.Provider;function y(){let e=o.useContext(p);return c(e),e}";
+const intlYLegacy = "let p=o.createContext(null),m=p.Provider,__intlRev=0,__intlSubs=new Set;const __subIntl=fn=>(__intlSubs.add(fn),()=>__intlSubs.delete(fn)),__getIntlRev=()=>__intlRev;function y(){o.useSyncExternalStore(__subIntl,__getIntlRev,__getIntlRev);let e=o.useContext(p);return c(e),e}globalThis.__codexUseIntl=y;";
+const intlYAfter = "let p=o.createContext(null),m=p.Provider,__sp=o.createContext(null),__np=()=>()=>{},__nz=()=>0;function y(){let __st=o.useContext(__sp);o.useSyncExternalStore(__st?__st.sub:__np,__st?__st.get:__nz,__st?__st.get:__nz);let e=o.useContext(p);return c(e),e}globalThis.__codexUseIntl=y;";
+const intlTBefore = "return i.current&&f(i.current,h)||(i.current=h,n.current=C(h,r.current)),c(n.current),(0,s.jsx)(m,{value:n.current,children:e.children})";
+const intlTLegacy = "i.current&&f(i.current,h)||(i.current=h,n.current=C(h,r.current)),c(n.current);let __prev=o.useRef(n.current);return o.useEffect(()=>{if(__prev.current!==n.current){__prev.current=n.current;__intlRev++;__intlSubs.forEach(fn=>fn())}},[n.current]),(0,s.jsx)(m,{value:n.current,children:e.children})";
+const intlTR4Legacy = "i.current&&f(i.current,h)||(i.current=h,n.current=C(h,r.current)),c(n.current);let __prev=o.useRef(n.current),__st=o.useRef(null);if(!__st.current){let __r=0,__s=new Set;__st.current={sub:fn=>(__s.add(fn),()=>{__s.delete(fn)}),get:()=>__r,bump:()=>{__r++;__s.forEach(fn=>fn())}}}return o.useEffect(()=>{if(__prev.current!==n.current){__prev.current=n.current;__st.current.bump()}},[n.current]),(0,s.jsx)(__sp.Provider,{value:__st.current,children:(0,s.jsx)(m,{value:n.current,children:e.children})})";
+const intlTAfter = "i.current&&f(i.current,h)||(i.current=h,n.current=C(h,r.current)),c(n.current);let __prev=o.useRef(n.current),__st=o.useRef(null);if(!__st.current){let __s=new Set;__st.current={sub:fn=>(__s.add(fn),()=>{__s.delete(fn)}),get:()=>n.current,notify:()=>{__s.forEach(fn=>fn())}}}return o.useEffect(()=>{if(__prev.current!==n.current){__prev.current=n.current;__st.current.notify()}},[n.current]),(0,s.jsx)(__sp.Provider,{value:__st.current,children:(0,s.jsx)(m,{value:n.current,children:e.children})})";
+
+export function upgradeIntlStore(source) {
+  return source
+    .replace(intlYLegacy, () => intlYBefore)
+    .replace(intlTLegacy, () => intlTBefore)
+    .replace(intlTR4Legacy, () => intlTBefore);
 }
 
 // Keep the user's animation preference in both stages of the pinned renderer.
@@ -192,6 +281,10 @@ const patches = new Map([
     ['L="codex"===t,M=ic.Z(!!_.isCapable&&re.g())',
      'L=!0,M=ic.Z(!!_.isCapable&&re.g())'],
   ]],
+  ["451501.83ee92752d.js", [
+    [intlYBefore, intlYAfter],
+    [intlTBefore, intlTAfter],
+  ]],
   ["463526.433b183cf9.js", [homePrompt]],
   ["624235.ccefc0e164.js", [homePrompt]],
   ["628488.d0167acc00.js", [
@@ -243,7 +336,13 @@ export function patchRenderer(runtime) {
     const original = source;
     if (demandAssets.has(file)) source = patchOnDemand(file, source);
     if (file === chatAsset) source = patchReplyAnimation(source);
-    if (file === "628488.d0167acc00.js") source = upgradeHomeHero(source);
+    if (file === "451501.83ee92752d.js") {
+      source = upgradeIntlStore(source);
+    }
+    if (file === "628488.d0167acc00.js") {
+      source = upgradeHomeHero(source);
+      source = upgradeChatHomeHeadline(source);
+    }
     if (file === "946952.b43b24a148.js") source = source.replace(
       '"data-solnext-title":"",role:"heading","aria-level":1,children:"solnext"',
       '"data-solnext-title":"",role:"heading","aria-level":1,children:"codex go"');

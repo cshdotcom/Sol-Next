@@ -44,10 +44,46 @@
   font-size: clamp(13.5px, 3.7vw, 15px);
   text-wrap: balance;
 }
+[data-phone-home-wireless-note] {
+  display: block;
+  width: 100%;
+  flex: 0 0 auto;
+  align-self: center;
+  margin: 8px auto 0;
+  box-sizing: border-box;
+  max-width: min(100%, 360px);
+  padding-inline: 16px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.45;
+  font-weight: 400;
+  color: var(--color-text-secondary, var(--phone-secondary, #6d6d6d));
+  text-wrap: balance;
+  pointer-events: none;
+  user-select: none;
+}
+:has(> [data-solnext-home-guide]):has(> [data-phone-home-wireless-note]),
+:has(> [data-solnext-home-hero]):has(> [data-phone-home-wireless-note]),
+:has([data-solnext-home-guide], [data-solnext-home-hero]):has(> [data-phone-home-wireless-note]) {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+[class*="inline-flex"] > [data-phone-home-wireless-note],
+[class*="flex-row"] > [data-phone-home-wireless-note] {
+  flex-basis: 100%;
+  width: 100%;
+}
+[data-codex-drawer-open] [data-phone-home-wireless-note],
+[data-codex-right-open] [data-phone-home-wireless-note] {
+  visibility: hidden;
+}
 @media (max-height: 460px) and (max-width: 1023px) {
   [data-solnext-home-guide] {
     font-size: 14px;
     line-height: 1.4;
+  }
+  [data-phone-home-wireless-note] {
+    display: none;
   }
 }
 /* Inline, dismissible service shortcut. The regular model settings stay available. */
@@ -168,7 +204,8 @@
 [data-codex-right-open] [data-phone-home-community],
 [data-codex-ime] [data-phone-wireless-note],
 [data-codex-drawer-open] [data-phone-wireless-note],
-[data-codex-right-open] [data-phone-wireless-note] {
+[data-codex-right-open] [data-phone-wireless-note],
+[data-codex-ime] [data-phone-home-wireless-note] {
   display: none;
 }
 [data-phone-client] [data-phone-wireless-note] {

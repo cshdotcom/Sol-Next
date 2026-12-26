@@ -124,7 +124,10 @@ internal fun SolPackStoreSheet(
         return
     }
 
-    val isZh = solTr("zh", "en") == "zh"
+    val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
+    fun localizePackText(zh: String, en: String): String =
+        if (zh.isNotBlank()) ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(activeLang, zh, en.ifBlank { zh })
+        else en
     val reloadingHostText = solTr("正在重载本机服务…", "Reloading local host…")
     val taskRunningText = solTr("当前有任务运行中，任务结束后自动生效", "Task running; activates after reconnect")
     val connectFirstText = solTr("请先登录再查看本机会话", "Sign in to view local sessions")
@@ -212,9 +215,11 @@ internal fun SolPackStoreSheet(
                         solTr("尚未安装扩展包", "No packs installed")
                     } else {
                         solTr(
-                            "已安装 ${installedMap.size} 个 · 占用 ${formatPackBytes(totalInstalledBytes)}",
-                            "${installedMap.size} installed · ${formatPackBytes(totalInstalledBytes)}",
+                            "已安装 %d 个 · 占用 %s",
+                            "%d installed · %s",
                         )
+                            .replace("%d", installedMap.size.toString())
+                            .replace("%s", formatPackBytes(totalInstalledBytes))
                     },
                     color = palette.ink2,
                     fontSize = 12.sp,
@@ -428,7 +433,7 @@ internal fun SolPackStoreSheet(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (isZh) spec.nameZh else spec.name,
+                                    text = localizePackText(spec.nameZh, spec.name),
                                     color = palette.ink,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -468,7 +473,7 @@ internal fun SolPackStoreSheet(
 
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = if (isZh) spec.summaryZh else spec.summary,
+                            text = localizePackText(spec.summaryZh, spec.summary),
                             color = palette.ink2,
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
@@ -495,9 +500,11 @@ internal fun SolPackStoreSheet(
                                     } else ""
                                     val host = transfer.activeHost.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
                                     solTr(
-                                        "下载中 ${formatPackBytes(transfer.downloadedBytes)} / ${formatPackBytes(transfer.totalBytes)}$speed$host",
-                                        "Downloading ${formatPackBytes(transfer.downloadedBytes)} / ${formatPackBytes(transfer.totalBytes)}$speed$host",
+                                        "下载中 %1\$s / %2\$s",
+                                        "Downloading %1\$s / %2\$s",
                                     )
+                                        .replace("%1\$s", formatPackBytes(transfer.downloadedBytes))
+                                        .replace("%2\$s", formatPackBytes(transfer.totalBytes)) + speed + host
                                 }
                                 SolPackRepository.Phase.VERIFYING -> solTr("正在校验 SHA-256 完整性…", "Verifying SHA-256…")
                                 SolPackRepository.Phase.EXTRACTING -> solTr("正在原子解压并激活…", "Extracting & activating…")
@@ -547,8 +554,8 @@ internal fun SolPackStoreSheet(
                                     Text(
                                         text = when {
                                             isBusy -> solTr("处理中…", "Installing…")
-                                            hasUpdate -> solTr("更新 (${formatPackBytes(spec.sizeBytes)})", "Update (${formatPackBytes(spec.sizeBytes)})")
-                                            else -> solTr("一键下载 (${formatPackBytes(spec.sizeBytes)})", "Install (${formatPackBytes(spec.sizeBytes)})")
+                                            hasUpdate -> solTr("更新 (%s)", "Update (%s)").replace("%s", formatPackBytes(spec.sizeBytes))
+                                            else -> solTr("一键下载 (%s)", "Install (%s)").replace("%s", formatPackBytes(spec.sizeBytes))
                                         },
                                         fontSize = 13.sp,
                                     )
@@ -562,7 +569,7 @@ internal fun SolPackStoreSheet(
                                             val owner = app.auth.account.value
                                             if (owner != null && owner.uid.isNotBlank()) {
                                                 activeWebViewer = ReplayOwner(
-                                                    if (isZh) spec.nameZh else spec.name, owner.uid, owner.loggedInAtMs,
+                                                    localizePackText(spec.nameZh, spec.name), owner.uid, owner.loggedInAtMs,
                                                 )
                                             } else {
                                                 Toast.makeText(app, connectFirstText, Toast.LENGTH_SHORT).show()
@@ -581,11 +588,17 @@ internal fun SolPackStoreSheet(
                                         }
                                     }
                                     !spec.binCommand.isNullOrBlank() -> {
-                                        val prompt = (if (isZh) spec.samplePromptZh else spec.samplePromptEn)
-                                            ?: solTr(
-                                                "请使用已安装的 `${spec.binCommand}` 工具帮我检查当前工作区并展示用法。",
-                                                "Use the installed `${spec.binCommand}` CLI tool on the current workspace.",
-                                            )
+                                        val prompt = when {
+                                            !spec.samplePromptZh.isNullOrBlank() || !spec.samplePromptEn.isNullOrBlank() ->
+                                                localizePackText(
+                                                    spec.samplePromptZh.orEmpty(),
+                                                    spec.samplePromptEn.orEmpty(),
+                                                )
+                                            else -> solTr(
+                                                "请使用已安装的 `%s` 工具帮我检查当前工作区并展示用法。",
+                                                "Use the installed `%s` CLI tool on the current workspace.",
+                                            ).replace("%s", spec.binCommand)
+                                        }
                                         solTr("在对话中试用", "Try in Chat") to {
                                             onUsePrompt(prompt)
                                             onBack()
@@ -633,9 +646,11 @@ internal fun SolPackStoreSheet(
             text = {
                 Text(
                     solTr(
-                        "将删除「${confirmUninstall.nameZh}」并释放 ${formatPackBytes(confirmUninstall.sizeBytes)} 空间，后续可随时重新下载。",
-                        "Remove ${confirmUninstall.name} and free ${formatPackBytes(confirmUninstall.sizeBytes)}. You can re-install anytime.",
-                    ),
+                        "将删除「%1\$s」并释放 %2\$s 空间，后续可随时重新下载。",
+                        "Remove %1\$s and free %2\$s. You can re-install anytime.",
+                    )
+                        .replace("%1\$s", localizePackText(confirmUninstall.nameZh, confirmUninstall.name))
+                        .replace("%2\$s", formatPackBytes(confirmUninstall.sizeBytes)),
                 )
             },
             confirmButton = {
@@ -704,10 +719,12 @@ private fun PackWebAppOverlay(
             onDismissRequest = { confirmation = null },
             title = { Text(solTr("导出本机会话？", "Export local session?")) },
             text = {
-                Text(solTr(
-                    "将把「${pending.substringAfterLast('/')}」的完整记录保存到下载目录。内容可能包含私人信息、工具输入和输出。",
-                    "Save the full record of ${pending.substringAfterLast('/')} in Downloads? It may include private messages, tool inputs and outputs.",
-                ))
+                Text(
+                    solTr(
+                        "将把「%s」的完整记录保存到下载目录。内容可能包含私人信息、工具输入和输出。",
+                        "Save the full record of %s in Downloads? It may include private messages, tool inputs and outputs.",
+                    ).replace("%s", pending.substringAfterLast('/')),
+                )
             },
             dismissButton = { TextButton(onClick = { confirmation = null }) { Text(solTr("取消", "Cancel")) } },
             confirmButton = {

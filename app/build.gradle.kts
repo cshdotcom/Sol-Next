@@ -86,9 +86,9 @@ android {
         minSdk = 29
         targetSdk = 36
         versionCode = when {
-            mobileRelease == "public" -> 1101
+            mobileRelease == "public" -> 1104
             mobileRelease == "dev" -> 1070
-            codexWebAssets != null -> 1101
+            codexWebAssets != null -> 1104
             aurora -> 1050
             else -> 1069
         }
@@ -96,7 +96,7 @@ android {
         buildConfigField("String", "SOL_RUNTIME_SHA", "\"${if (solLite) runtimeSha else ""}\"")
         buildConfigField("String", "SOL_RUNTIME_URL", "\"${if (solLite) runtimeUrl else ""}\"")
         buildConfigField("boolean", "SOL_CODEX_MOBILE", (codexWebAssets != null).toString())
-        versionName = if (mobileRelease != null) "0.3.8" else if (codexWebAssets != null) "0.3.8-preview.1101" else if (aurora) "0.3.8-aurora.3" else "0.3.8-source"
+        versionName = if (mobileRelease != null) "0.3.8" else if (codexWebAssets != null) "0.3.8-preview.1104" else if (aurora) "0.3.8-aurora.3" else "0.3.8-source"
 
         val deepseekUrl = providers.gradleProperty("solDeepseekUrl")
             .orElse("https://api.deepseek.com/v1").get().trim()
@@ -279,6 +279,116 @@ android {
         compose = true
         buildConfig = true
         aidl = true
+    }
+}
+
+val solResolvedVersionCode: Int = requireNotNull(android.defaultConfig.versionCode) {
+    "android.defaultConfig.versionCode must be configured"
+}
+val solResolvedVersionName: String = requireNotNull(android.defaultConfig.versionName) {
+    "android.defaultConfig.versionName must be configured"
+}
+val solResolvedApplicationId: String = android.defaultConfig.applicationId.orEmpty()
+val solBuildConfigFingerprint: String = buildString {
+    append("appId=").append(solResolvedApplicationId)
+    append("|versionCode=").append(solResolvedVersionCode)
+    append("|versionName=").append(solResolvedVersionName)
+    append("|publicEdition=").append(solPublicEdition)
+    append("|mobileRelease=").append(mobileRelease.orEmpty())
+    append("|codexMobile=").append(codexWebAssets != null)
+    append("|lab=").append(solLab)
+    append("|aurora=").append(aurora)
+    append("|lite=").append(solLite)
+    append("|tinyOcr=").append(ocrDir != null)
+    android.defaultConfig.buildConfigFields.toSortedMap().forEach { (fieldName, fieldDef) ->
+        append('|').append(fieldName).append('=').append(fieldDef.type).append(':').append(fieldDef.value)
+    }
+}
+
+// Guard against Gradle build-cache reuse AND Kotlin incremental compilation skipping
+// Kotlin/Java classes that inline BuildConfig.* static final constants (e.g. VERSION_CODE)
+// whenever versionCode, versionName, or any BuildConfig field changes.
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    val taskName = name
+    val expectedStamp = "$taskName|$solBuildConfigFingerprint"
+    val stampFileProvider = layout.buildDirectory.file("intermediates/sol-buildconfig-stamps/$taskName.txt")
+    val kotlinWorkDirProvider = layout.buildDirectory.dir("kotlin/$taskName")
+
+    inputs.property("solVersionCode", solResolvedVersionCode)
+    inputs.property("solVersionName", solResolvedVersionName)
+    inputs.property("solPublicEdition", solPublicEdition)
+    inputs.property("solMobileRelease", mobileRelease.orEmpty())
+    inputs.property("solCodexMobile", codexWebAssets != null)
+    inputs.property("solBuildConfigFingerprint", solBuildConfigFingerprint)
+    // Never restore :app Kotlin classes from Gradle build cache (keeps UP-TO-DATE & local IC fast
+    // while preventing stale cached bytecode or stamp/output desynchronization).
+    outputs.cacheIf("App Kotlin compiles never reuse Gradle build cache") { false }
+
+    doFirst {
+        val stampFile = stampFileProvider.get().asFile
+        if (stampFile.isDirectory) stampFile.deleteRecursively()
+        val previousStamp = if (stampFile.isFile) stampFile.readText(Charsets.UTF_8).trim() else null
+        if (previousStamp != expectedStamp) {
+            logger.lifecycle("[$taskName] BuildConfig changed; clearing Kotlin outputs & IC cache for clean recompile (versionCode=$solResolvedVersionCode)")
+            if (stampFile.exists()) stampFile.delete()
+            val outDir = destinationDirectory.get().asFile
+            if (outDir.exists()) {
+                outDir.listFiles()?.forEach { it.deleteRecursively() }
+            }
+            val workDir = kotlinWorkDirProvider.get().asFile
+            for (subName in listOf("cacheable", "local-state", "classpath-snapshot")) {
+                val subDir = workDir.resolve(subName)
+                if (subDir.isDirectory) {
+                    subDir.listFiles()?.forEach { it.deleteRecursively() }
+                }
+            }
+        }
+    }
+    doLast {
+        val stampFile = stampFileProvider.get().asFile
+        if (stampFile.isDirectory) stampFile.deleteRecursively()
+        stampFile.parentFile?.mkdirs()
+        val currentStamp = if (stampFile.isFile) stampFile.readText(Charsets.UTF_8).trim() else null
+        if (currentStamp != expectedStamp) {
+            stampFile.writeText(expectedStamp + "\n", Charsets.UTF_8)
+        }
+    }
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    val taskName = name
+    val expectedStamp = "$taskName|$solBuildConfigFingerprint"
+    val stampFileProvider = layout.buildDirectory.file("intermediates/sol-buildconfig-stamps/$taskName.txt")
+
+    inputs.property("solVersionCode", solResolvedVersionCode)
+    inputs.property("solVersionName", solResolvedVersionName)
+    inputs.property("solPublicEdition", solPublicEdition)
+    inputs.property("solMobileRelease", mobileRelease.orEmpty())
+    inputs.property("solCodexMobile", codexWebAssets != null)
+    inputs.property("solBuildConfigFingerprint", solBuildConfigFingerprint)
+    outputs.cacheIf("App Java compiles never reuse Gradle build cache") { false }
+
+    doFirst {
+        val stampFile = stampFileProvider.get().asFile
+        if (stampFile.isDirectory) stampFile.deleteRecursively()
+        val previousStamp = if (stampFile.isFile) stampFile.readText(Charsets.UTF_8).trim() else null
+        if (previousStamp != expectedStamp) {
+            logger.lifecycle("[$taskName] BuildConfig changed; clearing Java outputs for clean recompile (versionCode=$solResolvedVersionCode)")
+            if (stampFile.exists()) stampFile.delete()
+            val outDir = destinationDirectory.get().asFile
+            if (outDir.exists()) {
+                outDir.listFiles()?.forEach { it.deleteRecursively() }
+            }
+        }
+    }
+    doLast {
+        val stampFile = stampFileProvider.get().asFile
+        if (stampFile.isDirectory) stampFile.deleteRecursively()
+        stampFile.parentFile?.mkdirs()
+        val currentStamp = if (stampFile.isFile) stampFile.readText(Charsets.UTF_8).trim() else null
+        if (currentStamp != expectedStamp) {
+            stampFile.writeText(expectedStamp + "\n", Charsets.UTF_8)
+        }
     }
 }
 

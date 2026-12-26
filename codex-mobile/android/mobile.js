@@ -28,14 +28,47 @@
   const usable = (node) =>
     node && !node.disabled && !node.closest('[aria-hidden="true"],[inert],[hidden]');
   const toggle = (selector) => [...document.querySelectorAll(selector)].find(usable);
+  const tr = (label) => {
+    const fn = window.__codexMobileI18n?.t;
+    if (typeof fn === "function") return fn(label, root.lang);
+    return /^zh(?:[-_]|$)/i.test(root.lang || "zh") ? label : ({
+      "收起预览，返回对话": "Close preview and return to chat",
+      "关闭侧边栏": "Close sidebar",
+      "返回对话": "Back to chat",
+      "向右滑动收起": "Swipe right to close",
+    }[label] || label);
+  };
+  const findButtonByAria = (matcher) => {
+    const scoped = [...document.querySelectorAll("button[data-app-shell-workspace-layout-toggle][aria-label]")];
+    const rest = [...document.querySelectorAll("button[aria-label]")];
+    const seen = new Set();
+    for (const b of [...scoped, ...rest]) {
+      if (seen.has(b)) continue;
+      seen.add(b);
+      if (usable(b) && !b.hasAttribute("data-codex-close") && matcher((b.getAttribute("aria-label") || "").trim())) {
+        return b;
+      }
+    }
+    return undefined;
+  };
   const hideSidebar = () =>
-    toggle(
-      'button[aria-controls="app-shell-sidebar"][aria-expanded="true"],button[data-app-shell-sidebar-trigger][aria-expanded="true"],button[aria-label="隐藏侧边栏"],button[aria-label="Hide sidebar"],button[aria-label="关闭侧边栏"]:not([data-codex-close])',
+    toggle('button[aria-controls="app-shell-sidebar"][aria-expanded="true"],button[data-app-shell-sidebar-trigger][aria-expanded="true"]') ||
+    findButtonByAria((label) =>
+      window.__codexMobileI18n?.isHideSidebarLabel?.(label) ||
+      label === "隐藏侧边栏" || label === "Hide sidebar" || label === "关闭侧边栏",
     );
-  const hidePreview = () => toggle('button[aria-label="隐藏标签页"],button[aria-label="Hide tabs"]');
+  const hidePreview = () =>
+    findButtonByAria((label) =>
+      window.__codexMobileI18n?.isHideTabsLabel?.(label) ||
+      window.__codexMobileI18n?.isClosePanelLabel?.(label) ||
+      label === "隐藏标签页" || label === "Hide tabs" ||
+      label === "关闭面板" || label === "Close panel" || label === "パネルを閉じる",
+    );
   const splitView = () =>
-    toggle(
-      'button[aria-label="退出完整视图"],button[aria-label="Exit full view"],button[aria-label="进入拆分视图"],button[aria-label="进入分屏视图"],button[aria-label="Enter split view"]',
+    findButtonByAria((label) =>
+      window.__codexMobileI18n?.isSplitOrExitFullLabel?.(label) ||
+      label === "退出完整视图" || label === "Exit full view" ||
+      label === "进入拆分视图" || label === "进入分屏视图" || label === "Enter split view",
     );
 
   let drawer = null;
@@ -335,11 +368,13 @@
     shade.addEventListener("click", dismiss);
     host.append(shade);
     const button = right
-      ? returnButton("right-close", "收起预览，返回对话", dismiss)
-      : returnButton("close", "关闭侧边栏", dismiss);
+      ? returnButton("right-close", tr("收起预览，返回对话"), dismiss)
+      : returnButton("close", tr("关闭侧边栏"), dismiss);
     let bar = button;
     let frame = null;
     let clip = null;
+    let backText = null;
+    let hintNode = null;
     if (right) {
       host.setAttribute("data-codex-right-host", "");
       frame = [...panel.querySelectorAll("div[style]")].find(
@@ -350,10 +385,12 @@
       clip?.setAttribute("data-codex-right-clip", "");
       bar = document.createElement("div");
       bar.setAttribute("data-codex-right-bar", "");
-      button.append(document.createTextNode("返回对话"));
+      backText = document.createTextNode(tr("返回对话"));
+      button.append(backText);
       const hint = document.createElement("span");
       hint.setAttribute("data-codex-right-hint", "");
-      hint.textContent = "向右滑动收起";
+      hint.textContent = tr("向右滑动收起");
+      hintNode = hint;
       bar.append(button, hint);
     }
     panel.append(bar);
@@ -364,6 +401,11 @@
       panel,
       bar,
       shade,
+      refreshLocale() {
+        button.setAttribute("aria-label", right ? tr("收起预览，返回对话") : tr("关闭侧边栏"));
+        if (backText) backText.data = tr("返回对话");
+        if (hintNode) hintNode.textContent = tr("向右滑动收起");
+      },
       release() {
         stopSwipe();
         if (right) host.removeAttribute("data-codex-right-host");
@@ -431,8 +473,13 @@
   new MutationObserver((records) => {
     if (homeComposer && !homeComposer.isConnected) homeComposer = null;
     if (!compact.matches && !drawer && !preview) return;
+    let langChanged = false;
     for (const record of records) {
-      if (syncPending && inspectHome) return;
+      if (record.type === "attributes" && record.attributeName === "lang") {
+        if (record.target === root) langChanged = true;
+        continue;
+      }
+      if (syncPending && inspectHome) continue;
       if (textOnlyMutation(record)) continue;
       if (record.type === "attributes") {
         if (!syncPending && record.target.matches(watched)) scheduleSync();
@@ -456,11 +503,15 @@
         }
       }
     }
+    if (langChanged) {
+      drawer?.refreshLocale?.();
+      preview?.refreshLocale?.();
+    }
   }).observe(root, {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ["aria-hidden", "aria-expanded", "aria-label", "inert"],
+    attributeFilter: ["aria-hidden", "aria-expanded", "aria-label", "inert", "lang"],
   });
   document.addEventListener(
     "keydown",

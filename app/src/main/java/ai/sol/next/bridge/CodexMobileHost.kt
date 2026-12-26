@@ -16,6 +16,7 @@ internal object CodexMobileHost {
     class Endpoint(
         val port: Int, val nonce: String, val model: String, val workspace: File,
         internal val routeFingerprint: ByteArray,
+        val codexHome: File = File(workspace.parentFile ?: workspace, ".codex"),
     ) {
         val origin = "http://127.0.0.1:$port"
         val entry get() = "$origin/#session=$nonce"
@@ -32,6 +33,7 @@ internal object CodexMobileHost {
                 selected.effort,
                 selected.candidate.profileId,
                 app.workbenchRuntime.configuredChatCatalogSignature(selected),
+                activePromptPreset = runCatching { app.ccSwitchExtras.activePromptContent() }.getOrNull().orEmpty(),
             ),
         )
     }
@@ -119,7 +121,7 @@ internal object CodexMobileHost {
                             line=="SOL_APP_SERVER" -> stage="连接 codex go 本机服务"
                         }
                         if (port in 1..65535 && window) {
-                            started.complete(Endpoint(port, nonce, session.model, session.cwd, session.routeFingerprint))
+                            started.complete(Endpoint(port, nonce, session.model, session.cwd, session.routeFingerprint, session.codexHome))
                         }
                     }
                 }

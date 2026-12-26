@@ -1,7 +1,9 @@
 // Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
 package ai.sol.next.bridge
 
+import ai.sol.next.superapp.SolTomlFileLock
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import kotlinx.serialization.json.*
@@ -59,7 +61,11 @@ internal object SolWebWorkspace {
         val temp = File.createTempFile(".workspace-", ".tmp", dest.parentFile)
         try {
             temp.writeText(text)
-            Files.move(temp.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            try {
+                Files.move(temp.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
         } finally { temp.delete() }
     }
 
@@ -69,13 +75,18 @@ internal object SolWebWorkspace {
         val config = File(codex, "config.toml")
         val state = File(codex, ".codex-global-state.json")
         for (file in listOf(config, state)) check(file.canonicalFile == file)
-        if (config.isFile) {
-            val text = config.readText()
-            val seed = "projectlessWorkspaceRoot = \"$old/tasks\""
-            val changed = text.split('\n').joinToString("\n") {
-                if (it.trim() == seed) it.replace(old, root) else it
+        if (codex.isDirectory) {
+            SolTomlFileLock.withLock(config) {
+                check(config.canonicalFile == config)
+                if (config.isFile) {
+                    val text = config.readText()
+                    val seed = "projectlessWorkspaceRoot = \"$old/tasks\""
+                    val changed = text.split('\n').joinToString("\n") {
+                        if (it.trim() == seed) it.replace(old, root) else it
+                    }
+                    if (changed != text) replaceFile(config, changed)
+                }
             }
-            if (changed != text) replaceFile(config, changed)
         }
         if (!state.isFile) return
         val values = Json.parseToJsonElement(state.readText()).jsonObject.toMutableMap()

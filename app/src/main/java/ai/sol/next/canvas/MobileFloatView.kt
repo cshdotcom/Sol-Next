@@ -9,6 +9,7 @@ package ai.sol.next.canvas
 
 import ai.sol.next.bg.SolMultiVirtualScreenPool.SlotView
 import ai.sol.next.canvas.orbit.overviewStatus
+import ai.sol.next.i18n.SolLabels
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.*
@@ -35,6 +36,8 @@ internal fun dockScreens(slots:List<SlotView>) = slots.asSequence()
     .filter { it.backendMode=="shell_vd" && it.displayId>0 }.distinctBy { it.displayId }
     .take(4).map { DockScreen(it.id,it.displayId,it.previewEpoch,it.index,it.overviewStatus()) }.toList()
 
+internal enum class DockStatusKind { NONE, PAUSED, ERROR }
+
 internal data class DockState(
     val open:Boolean=false, val sharing:Boolean=false, val listening:Boolean=false,
     val working:Boolean=false, val control:Boolean=false, val confirm:Boolean=false,
@@ -42,16 +45,18 @@ internal data class DockState(
     val preparingVoice:Boolean=false, val marked:Bitmap?=null,
     val screens:List<DockScreen> = emptyList(), val grid:Boolean=false,
     val freefall:Boolean=false,
+    val statusKind:DockStatusKind=DockStatusKind.NONE,
+    val rawStatus:Boolean=false,
 ) {
     val voiceActive get()=listening || preparingVoice
     val compactLabel get()=when {
-        control -> "接回控制"
-        preparingVoice -> "连接中"
-        listening -> "正在听"
-        speaking -> "朗读中"
-        working -> "思考中"
-        sharing -> "共享中"
-        answer.isNotBlank() -> "查看回复"
+        control -> SolLabels.show("接回控制")
+        preparingVoice -> SolLabels.show("连接中")
+        listening -> SolLabels.show("正在听")
+        speaking -> SolLabels.show("朗读中")
+        working -> SolLabels.show("思考中")
+        sharing -> SolLabels.show("共享中")
+        answer.isNotBlank() -> SolLabels.show("查看回复")
         else -> ""
     }
 }
@@ -68,10 +73,10 @@ internal fun DockState.voiceMode(draft:CharSequence?) = when {
 }
 
 internal fun DockState.micLabel(draft:CharSequence?) = when {
-    preparingVoice -> "取消连接"
-    listening -> "结束语音"
-    voiceMode(draft) == DockVoiceMode.DICTATE -> "听写"
-    else -> "实时语音"
+    preparingVoice -> SolLabels.show("取消连接")
+    listening -> SolLabels.show("结束语音")
+    voiceMode(draft) == DockVoiceMode.DICTATE -> SolLabels.show("听写")
+    else -> SolLabels.show("实时语音")
 }
 
 internal val DockState.phase:DockPhase get() = when {
@@ -80,6 +85,8 @@ internal val DockState.phase:DockPhase get() = when {
     confirm || preparingVoice -> DockPhase.WAITING
     working -> DockPhase.THINKING
     speaking -> DockPhase.WORKING
+    statusKind == DockStatusKind.PAUSED -> DockPhase.PAUSED
+    statusKind == DockStatusKind.ERROR -> DockPhase.ERROR
     status.startsWith("已结束录音") || answer.startsWith("已停止接管") -> DockPhase.PAUSED
     listOf("未取得", "提问未完成", "无法", "系统限制", "系统未允许", "没有获得", "语音模型不可用", "主屏已变化",
         "共享的画面暂不可用", "朗读不可用", "语音暂不可用", "朗读暂不可用").any { status.startsWith(it) || answer.startsWith(it) } -> DockPhase.ERROR
@@ -92,12 +99,12 @@ internal val DockState.showScreenPicker get() = open && !control && !confirm
 internal val DockState.showFreefall get() = !control && !confirm && !working && !voiceActive
 internal val DockState.canSubmitFromKeyboard get() = !voiceActive && !(confirm && freefall)
 internal val DockState.dockNotice:String get() = when {
-    confirm && freefall -> "点箭头后，当前屏幕画面会发给所选模型，AI 只操作当前应用。可能产生用量，可随时接回。"
-    confirm -> "确认后将结束共享，并允许 AI 操作整个手机主屏。输入指令后点箭头确认。"
-    control && freefall -> "正在操作当前应用 · 可随时接回"
-    control -> "正在操作主屏 · 可随时接回"
-    status.isNotBlank() -> status
-    sharing -> "共享中 · 提问时发送当前画面。输入框为空时，点麦克风开启实时语音。"
+    confirm && freefall -> SolLabels.show("点箭头后，当前屏幕画面会发给所选模型，AI 只操作当前应用。可能产生用量，可随时接回。")
+    confirm -> SolLabels.show("确认后将结束共享，并允许 AI 操作整个手机主屏。输入指令后点箭头确认。")
+    control && freefall -> SolLabels.show("正在操作当前应用 · 可随时接回")
+    control -> SolLabels.show("正在操作主屏 · 可随时接回")
+    status.isNotBlank() -> if (rawStatus) status else SolLabels.show(status)
+    sharing -> SolLabels.show("共享中 · 提问时发送当前画面。输入框为空时，点麦克风开启实时语音。")
     else -> ""
 }
 
@@ -132,11 +139,12 @@ private class DockGlyph(c:Context,kind:String):View(c) {
     private val brush=Paint(Paint.ANTI_ALIAS_FLAG).apply {strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND}
     private var palette=DockTheme(context.isNight())
     private var phase=DockPhase.IDLE
+    private var readyIdle=false
     private var started=SystemClock.uptimeMillis()
-    fun bind(theme:DockTheme,state:DockPhase){
-        if(phase==state && palette===theme)return
+    fun bind(theme:DockTheme,state:DockPhase,ready:Boolean=false){
+        if(phase==state && palette===theme && readyIdle==ready)return
         if(phase!=state)started=SystemClock.uptimeMillis()
-        phase=state;palette=theme
+        phase=state;palette=theme;readyIdle=ready
         invalidate()
     }
     private fun paint(color:Int,width:Float=0f):Paint {
@@ -158,7 +166,7 @@ private class DockGlyph(c:Context,kind:String):View(c) {
         val p=palette
         if(symbol=="dot"){
             val pulse=phase==DockPhase.LISTENING && motion
-            val tone=if(phase==DockPhase.IDLE && contentDescription=="就绪")p.landed else p.dot(phase)
+            val tone=if(phase==DockPhase.IDLE && readyIdle)p.landed else p.dot(phase)
             c.drawCircle(0f,0f,d*.5f,paint(if(pulse)tone.opacity((.55+.45*cos(2*PI*time/1.2)).toFloat()) else tone))
             if(pulse)postInvalidateDelayed(48)
             return
@@ -237,7 +245,7 @@ internal class MobileFloatView(
     private val compact=column().apply {gravity=Gravity.CENTER_HORIZONTAL}
     private val launcher=ImageView(context).apply {
         scaleType=ImageView.ScaleType.FIT_CENTER
-        contentDescription="展开 codex go 悬浮窗，拖动可移动"
+        contentDescription=SolLabels.show("展开 codex go 悬浮窗，拖动可移动")
         press(DockAction.OPEN)
         setOnTouchListener(drag)
     }
@@ -254,7 +262,7 @@ internal class MobileFloatView(
     }
     private val header=row().apply {
         press(DockAction.FOLD);setOnTouchListener(drag)
-        contentDescription="收起，拖动可移动"
+        contentDescription=SolLabels.show("收起，拖动可移动")
     }
     private val title=line("codex go",13f).apply {
         gravity=Gravity.START or Gravity.CENTER_VERTICAL
@@ -263,7 +271,7 @@ internal class MobileFloatView(
     private val headerDot=DockGlyph(context,"dot")
     private val label=line("",11f).apply { maxWidth=dp(70);setPadding(dp(5),0,dp(3),0) }
     private val fold=DockGlyph(context,"fold").apply {
-        contentDescription="收起，拖动可移动";press(DockAction.FOLD);setOnTouchListener(drag)
+        contentDescription=SolLabels.show("收起，拖动可移动");press(DockAction.FOLD);setOnTouchListener(drag)
     }
     private val bar=row().apply {setPadding(0,0,dp(2),0)}
     private val mic=DockGlyph(context,"mic").apply {press(DockAction.VOICE)}
@@ -277,7 +285,7 @@ internal class MobileFloatView(
         typeface=Typeface.DEFAULT;ellipsize=null;setLineSpacing(dp(2).toFloat(),1f)
     }
     private val mark=ImageView(context).apply {
-        scaleType=ImageView.ScaleType.FIT_CENTER;contentDescription="本次共享画面中的位置提示"
+        scaleType=ImageView.ScaleType.FIT_CENTER;contentDescription=SolLabels.show("本次共享画面中的位置提示")
     }
     private val grid=column()
     // Only the drag handle, handback and fold controls must stay pinned. On a
@@ -341,18 +349,18 @@ internal class MobileFloatView(
         updateMicLabel(input.text)
         stop.show(state.needsStop);smallStop.show(state.needsStop)
         send.contentDescription=when {
-            state.confirm && state.freefall -> "确认仅接管当前应用"
-            state.confirm -> "确认接管"
-            state.control -> "补充指令"
-            state.sharing -> "发送提问"
-            else -> "带入对话"
+            state.confirm && state.freefall -> SolLabels.show("确认仅接管当前应用")
+            state.confirm -> SolLabels.show("确认接管")
+            state.control -> SolLabels.show("补充指令")
+            state.sharing -> SolLabels.show("发送提问")
+            else -> SolLabels.show("带入对话")
         }
         val stopLabel=when {
-            state.control -> "立即接回控制权"
-            state.sharing -> "停止共享"
-            state.preparingVoice -> "取消连接"
-            state.listening -> "结束听写"
-            else -> "停止"
+            state.control -> SolLabels.show("立即接回控制权")
+            state.sharing -> SolLabels.show("停止共享")
+            state.preparingVoice -> SolLabels.show("取消连接")
+            state.listening -> SolLabels.show("结束听写")
+            else -> SolLabels.show("停止")
         }
         stop.contentDescription=stopLabel;smallStop.contentDescription=stopLabel
     }
@@ -549,16 +557,20 @@ internal class MobileFloatView(
         return super.dispatchTouchEvent(ev)
     }
     private var gridColumns=2
+    private var lastGridLangSignature=""
+    private fun currentGridLangSignature():String =
+        "${SolLabels.show("屏")}|${SolLabels.show("进入对话")}|${SolLabels.show("虚拟屏任务")}"
     private fun fillGrid(s:DockState){
+        lastGridLangSignature = currentGridLangSignature()
         grid.removeAllViews()
         for(group in s.screens.chunked(gridColumns))grid.addView(row().apply {
-            for(item in group)addView(line("屏 "+item.number+"  ·  "+item.status,13f).apply {
+            for(item in group)addView(line("${SolLabels.show("屏")} ${item.number}  ·  ${SolLabels.show(item.status)}",13f).apply {
                 setOnClickListener{select(item)}
             },weight(44))
         })
         grid.addView(row().apply {
-            addView(action("进入对话",DockAction.CHAT),weight(44))
-            addView(action("虚拟屏任务",DockAction.TASK),weight(44))
+            addView(action(SolLabels.show("进入对话"),DockAction.CHAT),weight(44))
+            addView(action(SolLabels.show("虚拟屏任务"),DockAction.TASK),weight(44))
         })
     }
     fun bind(s:DockState) {
@@ -568,9 +580,14 @@ internal class MobileFloatView(
         val retint=theme.dark!=night
         if(retint){theme=DockTheme(night);refreshTheme()}
         val phase=s.phase
-        dot.bind(theme,phase);headerDot.bind(theme,phase)
+        val readyIdle=phase==DockPhase.IDLE && s.answer.isBlank()
+        dot.bind(theme,phase);headerDot.bind(theme,phase,ready=readyIdle)
         mic.bind(theme,phase);fold.bind(theme,phase);send.bind(theme,phase)
         stop.bind(theme,phase);smallStop.bind(theme,phase)
+        launcher.contentDescription=SolLabels.show("展开 codex go 悬浮窗，拖动可移动")
+        val foldDesc=SolLabels.show("收起，拖动可移动")
+        header.contentDescription=foldDesc;fold.contentDescription=foldDesc
+        mark.contentDescription=SolLabels.show("本次共享画面中的位置提示")
         compact.show(!s.open);panel.show(s.open)
         if(before.marked!==s.marked)mark.setImageBitmap(s.marked)
         buttons()
@@ -582,37 +599,40 @@ internal class MobileFloatView(
         val active=s.voiceActive||s.sharing||s.control||s.speaking
         val notice=s.dockNotice
         val labelText=when {
-            s.preparingVoice -> "连接中"
-            s.listening -> "正在听"
-            s.control -> "执行中"
-            s.confirm -> "等待确认"
-            s.working -> "思考中"
-            s.speaking -> "朗读中"
-            phase==DockPhase.ERROR -> "遇到问题"
-            phase==DockPhase.PAUSED -> "已停止"
-            s.sharing -> "共享中"
-            s.answer.isNotBlank() -> "已回复"
-            else -> "就绪"
+            s.preparingVoice -> SolLabels.show("连接中")
+            s.listening -> SolLabels.show("正在听")
+            s.control -> SolLabels.show("执行中")
+            s.confirm -> SolLabels.show("等待确认")
+            s.working -> SolLabels.show("思考中")
+            s.speaking -> SolLabels.show("朗读中")
+            phase==DockPhase.ERROR -> SolLabels.show("遇到问题")
+            phase==DockPhase.PAUSED -> SolLabels.show("已停止")
+            s.sharing -> SolLabels.show("共享中")
+            s.answer.isNotBlank() -> SolLabels.show("已回复")
+            else -> SolLabels.show("就绪")
         }
         headerDot.contentDescription=labelText
         label.text=labelText
         input.hint=when {
-            s.control -> "补充指令"
-            s.confirm -> "输入要执行的操作"
-            active -> "说话或打字"
-            else -> "你想做什么？"
+            s.control -> SolLabels.show("补充指令")
+            s.confirm -> SolLabels.show("输入要执行的操作")
+            active -> SolLabels.show("说话或打字")
+            else -> SolLabels.show("你想做什么？")
         }
         mic.symbol=if(s.voiceActive)"wave" else "mic"
-        share.text=if(s.sharing)"停止共享" else "共享屏幕"
+        share.text=if(s.sharing) SolLabels.show("停止共享") else SolLabels.show("共享屏幕")
         share.show(!s.control && !s.confirm)
-        control.text=when {s.control->"立即接回";s.confirm->"取消接管";else->"接管主屏"}
+        control.text=when {s.control->SolLabels.show("立即接回");s.confirm->SolLabels.show("取消接管");else->SolLabels.show("接管主屏")}
         control.setTextColor(if(s.confirm||s.control)theme.cutaway else theme.ink)
+        freefall.text=SolLabels.show("接管应用")
+        freefall.contentDescription=SolLabels.show("接管当前应用，点按后需确认")
         freefall.show(s.showFreefall)
-        screens.text=when {s.grid->"收起";s.screens.isEmpty()->"虚拟屏";else->"虚拟屏 "+s.screens.size}
+        screens.text=when {s.grid->SolLabels.show("收起");s.screens.isEmpty()->SolLabels.show("虚拟屏");else->"${SolLabels.show("虚拟屏")} ${s.screens.size}"}
         screens.show(s.showScreenPicker)
+        close.text=SolLabels.show("隐藏")
         close.show(!s.needsStop && !s.confirm)
         read.show(s.answer.isNotBlank()&&!s.confirm&&!s.control)
-        read.text=if(s.speaking)"停读" else "朗读"
+        read.text=if(s.speaking) SolLabels.show("停读") else SolLabels.show("朗读")
         if(before.answer!=s.answer || !before.open)answer.text=s.answer
         if(!before.open || before.answer!=s.answer || before.confirm!=s.confirm ||
             before.grid && !s.grid)scroll.scrollTo(0,0)
@@ -623,7 +643,8 @@ internal class MobileFloatView(
         status.text=notice;status.show(notice.isNotEmpty())
         val showGrid=s.grid&&s.showScreenPicker
         grid.show(showGrid)
-        if(showGrid && (retint||!before.grid||before.screens!=s.screens||!before.open))fillGrid(s)
+        val gridLangChanged = lastGridLangSignature != currentGridLangSignature()
+        if(showGrid && (retint||gridLangChanged||!before.grid||before.screens!=s.screens||!before.open))fillGrid(s)
         if(!before.open && ValueAnimator.areAnimatorsEnabled() && !s.control){
             panel.animate().cancel();panel.alpha=.82f
             panel.animate().alpha(1f).setDuration(180).start()

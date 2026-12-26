@@ -22,14 +22,88 @@ if (env.SOL_WEB_PARENT) {
 require("./access.cjs").seedAccess(env.CODEX_HOME);
 const {mobileAppServerArgs,seedMobileBrowserPreference}=require("./src/server/mobile-config.ts");
 seedMobileBrowserPreference();
+function loadMobileI18n() {
+  try {
+    const i18nPath = path.join(__dirname, "scratch/asar/webview/i18n.js");
+    if (fs.existsSync(i18nPath)) {
+      const api = require(i18nPath);
+      if (api && typeof api.t === "function") return api;
+    }
+  } catch {}
+  return null;
+}
+function readConfiguredLocaleOverride(codexHome) {
+  try {
+    if (typeof fs.readFileSync !== "function") return null;
+    const cfgPath = path.join(codexHome, "config.toml");
+    if (!fs.existsSync(cfgPath)) return null;
+    const text = fs.readFileSync(cfgPath, "utf8");
+    if (!text || !text.trim()) return null;
+    const parser = globalThis.Bun && globalThis.Bun.TOML;
+    if (parser && typeof parser.parse === "function") {
+      const parsed = parser.parse(text);
+      const raw = parsed && parsed.desktop && parsed.desktop.localeOverride;
+      if (typeof raw === "string" && raw.trim()) return raw.trim();
+      return null;
+    }
+  } catch {}
+  return null;
+}
+function resolveActiveBootLocale(api) {
+  const override = readConfiguredLocaleOverride(env.CODEX_HOME);
+  if (override) return override;
+  const candidates = [];
+  if (env.CODEX_WEB_LOCALE) candidates.push(env.CODEX_WEB_LOCALE);
+  if (env.CODEX_WEB_PREFERRED_LANGUAGES) {
+    for (const part of String(env.CODEX_WEB_PREFERRED_LANGUAGES).split(",")) {
+      const tag = part.trim();
+      if (tag && !candidates.includes(tag)) candidates.push(tag);
+    }
+  }
+  if (api && typeof api.resolveSupported === "function") {
+    for (const candidate of candidates) {
+      const supported = api.resolveSupported(candidate);
+      if (supported) return supported;
+    }
+  }
+  return candidates[0] || "en-US";
+}
+function initialWorkspaceLabels(rawLocale, api) {
+  if (api && typeof api.t === "function") {
+    return {
+      workspace: api.t("手机工作区", rawLocale),
+      storage: api.t("手机存储", rawLocale),
+    };
+  }
+  const tag = String(rawLocale || "en-US").replace(/_/g, "-").toLowerCase();
+  if (/^zh-(?:hans)(?:-|$)/.test(tag)) return { workspace: "手机工作区", storage: "手机存储" };
+  if (/^zh-(?:hant|tw|hk|mo)(?:-|$)/.test(tag)) return { workspace: "手機工作區", storage: "手機儲存空間" };
+  if (/^zh(?:-|$)/.test(tag)) return { workspace: "手机工作区", storage: "手机存储" };
+  if (/^ja(?:-|$)/.test(tag)) return { workspace: "モバイルワークスペース", storage: "端末ストレージ" };
+  return { workspace: "Phone workspace", storage: "Phone storage" };
+}
+function knownDefaultWorkspaceLabels(api) {
+  const workspace = new Set(["手机工作区", "手機工作區", "Phone workspace", "モバイルワークスペース", "端末ワークスペース"]);
+  const storage = new Set(["手机存储", "手機儲存空間", "Phone storage", "端末ストレージ"]);
+  if (api && Array.isArray(api.supportedLocales) && typeof api.t === "function") {
+    for (const loc of api.supportedLocales) {
+      workspace.add(api.t("手机工作区", loc));
+      storage.add(api.t("手机存储", loc));
+    }
+  }
+  return { workspace, storage };
+}
+const mobileI18n = loadMobileI18n();
+const activeBootLocale = resolveActiveBootLocale(mobileI18n);
+const wsLabels = initialWorkspaceLabels(activeBootLocale, mobileI18n);
 const statePath=path.join(env.CODEX_HOME,".codex-global-state.json");
 if (!fs.existsSync(statePath)) {
   const initialRoots=[cwd];
-  const rootLabels={[cwd]:"手机工作区"};
+  const rootLabels={[cwd]:wsLabels.workspace};
   try {
     if (fs.existsSync("/storage/emulated/0")) {
       initialRoots.push("/storage/emulated/0");
-      rootLabels["/storage/emulated/0"]="手机存储";
+      rootLabels["/storage/emulated/0"]=wsLabels.storage;
     }
   } catch {}
   fs.writeFileSync(statePath, JSON.stringify({
@@ -44,6 +118,31 @@ if (!fs.existsSync(statePath)) {
     "electron-saved-workspace-roots":initialRoots,
     "electron-workspace-root-labels":rootLabels
   }),{flag:"wx",mode:0o600});
+} else if (typeof fs.readFileSync === "function" && typeof fs.writeFileSync === "function") {
+  // Refresh generated default labels on language changes while leaving custom user-renamed labels untouched.
+  try {
+    const rawState = fs.readFileSync(statePath, "utf8");
+    const parsedState = JSON.parse(rawState);
+    const rootLabels = parsedState && typeof parsedState === "object" ? parsedState["electron-workspace-root-labels"] : null;
+    if (rootLabels && typeof rootLabels === "object" && !Array.isArray(rootLabels)) {
+      const defaults = knownDefaultWorkspaceLabels(mobileI18n);
+      let changed = false;
+      if (typeof rootLabels[cwd] === "string" && defaults.workspace.has(rootLabels[cwd]) && rootLabels[cwd] !== wsLabels.workspace) {
+        rootLabels[cwd] = wsLabels.workspace;
+        changed = true;
+      }
+      if (typeof rootLabels["/storage/emulated/0"] === "string" && defaults.storage.has(rootLabels["/storage/emulated/0"]) && rootLabels["/storage/emulated/0"] !== wsLabels.storage) {
+        rootLabels["/storage/emulated/0"] = wsLabels.storage;
+        changed = true;
+      }
+      if (changed) {
+        const tmpState = statePath + ".tmp-" + process.pid + "-" + Date.now();
+        fs.writeFileSync(tmpState, JSON.stringify(parsedState), { mode: 0o600 });
+        if (typeof fs.renameSync === "function") fs.renameSync(tmpState, statePath);
+        else fs.writeFileSync(statePath, JSON.stringify(parsedState), { mode: 0o600 });
+      }
+    }
+  } catch {}
 }
 const nativeFetch=globalThis.fetch;
 globalThis.fetch=async(input,init)=>{

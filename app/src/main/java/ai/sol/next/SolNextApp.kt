@@ -139,6 +139,10 @@ class SolNextApp : Application() {
         ai.sol.next.superapp.SolCcSwitchStore(this, settings)
     }
 
+    val ccSwitchExtras: ai.sol.next.superapp.SolCcSwitchExtrasStore by lazy {
+        ai.sol.next.superapp.SolCcSwitchExtrasStore(this)
+    }
+
     val mediaGen: ai.sol.next.superapp.SolMediaGenEngine by lazy {
         ai.sol.next.superapp.SolMediaGenEngine(ccSwitch, fileAssistant)
     }
@@ -723,6 +727,9 @@ class SolNextApp : Application() {
             hybridRouteChainProvider = { _, effort ->
                 module?.chain { resolveHybridRouteChain(effort) } ?: resolveHybridRouteChain(effort)
             },
+            systemPromptDecorator = { base ->
+                runCatching { ccSwitchExtras.applyActivePrompt(base) }.getOrDefault(base)
+            },
         ).also { client ->
             // Universal Text-Model Multimodal Empowerment: transparently distills images/screenshots/video
             // filmstrips into spatial+OCR+scene+game+Douyin dossiers whenever the active model is pure text-only!
@@ -998,31 +1005,23 @@ class SolNextApp : Application() {
             mesh = mesh,
             braveApiKeyProvider = { SolModelCredentials.braveApiKey() },
             primarySearchProvider = { query, maxResults ->
-                val active = runCatching { searchEngine.activeProvider() }.getOrNull()
-                val canUseEngine = searchEngine.isCloudSearchAvailable() || (
-                    active != null && active.kind != "builtin" &&
-                        (active.apiKey.isNotBlank() || (active.kind == "searxng" && active.endpointUrl.isNotBlank()))
-                    )
-                if (!canUseEngine) {
-                    emptyList()
-                } else {
-                    val resp = runCatching { searchEngine.search(query, maxResults = maxResults) }.getOrNull()
-                    if (resp != null && resp.ok && resp.hits.isNotEmpty()) {
-                        resp.hits.mapIndexed { idx, hit ->
-                            ai.sol.next.core.frontier.SolDeepResearchEngine.WebSource(
-                                index = idx + 1,
-                                title = hit.title,
-                                url = hit.url,
-                                snippet = hit.snippet,
-                            )
-                        }
-                    } else {
-                        emptyList()
+                val limit = maxResults.coerceIn(1, ai.sol.next.superapp.SolSearchEngine.MAX_SEARCH_RESULTS)
+                val resp = runCatching { searchEngine.search(query, maxResults = limit) }.getOrNull()
+                if (resp != null && resp.ok && resp.hits.isNotEmpty()) {
+                    resp.hits.mapIndexed { idx, hit ->
+                        ai.sol.next.core.frontier.SolDeepResearchEngine.WebSource(
+                            index = idx + 1,
+                            title = hit.title,
+                            url = hit.url,
+                            snippet = hit.snippet,
+                        )
                     }
+                } else {
+                    emptyList()
                 }
             },
             primaryFetchProvider = { targetUrl ->
-                val resp = runCatching { searchEngine.fetchMarkdown(targetUrl) }.getOrNull()
+                val resp = runCatching { searchEngine.fetch(targetUrl) }.getOrNull()
                 if (resp != null && resp.ok && resp.content.isNotBlank()) {
                     if (resp.title.isNotBlank() && !resp.content.startsWith("#")) {
                         "# ${resp.title}\n\n${resp.content}"
@@ -1695,6 +1694,14 @@ class SolNextApp : Application() {
         startupCheck?.start()
         if (!BuildConfig.SOL_CODEX_MOBILE) eventRules.start()
         if (BuildConfig.SOL_CODEX_MOBILE) appScope.launch(Dispatchers.IO) { mobileSettings.read.awaitReady() }
+        // Pre-warm encrypted CC-Switch stores off the main thread after startup checks so Compose
+        // never blocks on cold lazy disk reads when opening Model Studio.
+        appScope.launch(Dispatchers.IO) {
+            runCatching { startupCheck?.await() }
+            runCatching { awaitSettings() }
+            runCatching { ccSwitch }
+            runCatching { ccSwitchExtras }
+        }
         appScope.launch(Dispatchers.IO) {
             awaitSettings().appLanguage.collect { code ->
                 val lang=ai.sol.next.i18n.SolI18n.resolveForContext(this@SolNextApp,code)

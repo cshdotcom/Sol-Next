@@ -98,8 +98,11 @@ function openBrowserFilePicker({
 }
 
 const mobileByteLimit = 100 * 1024 * 1024;
-const fileLabel = (cn: string, en: string) =>
-  /^zh(?:[-_]|$)/i.test(document.documentElement.lang || "zh") ? cn : en;
+const fileLabel = (cn: string, en: string) => {
+  const tr = (window as unknown as { __codexMobileI18n?: { t?: (k: string, l?: string) => string } }).__codexMobileI18n?.t;
+  if (typeof tr === "function") return tr(cn, document.documentElement.lang);
+  return /^zh(?:[-_]|$)/i.test(document.documentElement.lang || "zh") ? cn : en;
+};
 class FileTransferError extends Error {}
 function notifyTransferError(message: string) {
   window.dispatchEvent(new CustomEvent("solnext-file-transfer-error", { detail: message }));

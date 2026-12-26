@@ -228,6 +228,8 @@ class SolCanvasActivity : ComponentActivity() {
         const val TAB_CONTROL = "control"
 
         private const val PREF_PERM_UX = "sol_perm_ux_v1"
+        private const val PREF_LOCALE_SYNC = "sol_locale_sync_v1"
+        private const val KEY_LAST_SYNCED_OS_APP_LOCALES = "last_synced_os_app_locales"
         private const val KEY_MIC_REQUESTED_ONCE = "mic_requested_once"
         private const val KEY_RUNTIME_REQUESTED_PREFIX = "rt_perm_req_"
         private const val KEY_HANDLED_VOICE_SHEET_TOKEN = "sol_handled_voice_sheet_token"
@@ -445,6 +447,8 @@ class SolCanvasActivity : ComponentActivity() {
             handledVoiceSheetToken = savedInstanceState.getLong(KEY_HANDLED_VOICE_SHEET_TOKEN, 0L)
         }
         val app = application as SolNextApp
+        ai.sol.next.i18n.SolLanguage.bindContext(app)
+        reconcileExternalOsAppLocale(app)
         val mobile = ai.sol.next.BuildConfig.SOL_CODEX_MOBILE
         val startup = if (mobile) MobileActivityStartup(mobileStores(app)).also {
             mobileActivityStartup = it
@@ -482,7 +486,7 @@ class SolCanvasActivity : ComponentActivity() {
             val reduceMotion = reduceMotionState.value
             var statusBarLightIcons by remember { mutableStateOf(mobile && isDark) }
 
-            // Synchronize Android OS LocaleManager (API 33+) & JVM default Locale when user switches app language
+            // Synchronize Android OS LocaleManager (API 33+) when user switches app language in-app
             LaunchedEffect(appLanguage) {
                 syncOsLocaleForAppLanguage(appLanguage)
             }
@@ -669,6 +673,9 @@ class SolCanvasActivity : ComponentActivity() {
         reduceMotionState.value = solAnimationsOff(this)
         if (!ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) configureGpuWindowAndTouchBoost()
         val app = (application as? SolNextApp) ?: return
+        ai.sol.next.i18n.SolLanguage.bindContext(app)
+        reconcileExternalOsAppLocale(app)
+        ai.sol.next.i18n.SolLanguage.notifySystemLocaleChanged()
         bindCaptureHook(app)
         permissionRefreshTick.intValue += 1
         val mobile = ai.sol.next.BuildConfig.SOL_CODEX_MOBILE
@@ -1105,9 +1112,9 @@ class SolCanvasActivity : ComponentActivity() {
                     val code = deepUri.getQueryParameter("code").orEmpty().trim()
                     if (oauthErr.isNotBlank() || code.isBlank()) {
                         val msg = if (oauthErr.isNotBlank()) {
-                            "OpenRouter 授权失败：$oauthErr"
+                            "${ai.sol.next.i18n.SolLabels.show("OpenRouter 授权失败")}：$oauthErr"
                         } else {
-                            "OpenRouter 授权回调缺少有效授权码"
+                            ai.sol.next.i18n.SolLabels.show("OpenRouter 授权回调缺少有效授权码")
                         }
                         mainUiHandler.post {
                             runCatching { android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_LONG).show() }
@@ -1146,6 +1153,7 @@ class SolCanvasActivity : ComponentActivity() {
                                 }
                                 if (saved != null) {
                                     runCatching {
+                                        app.activeManagedModel()?.let(app::clearManagedModel)
                                         app.ccSwitch.upsertProfile(
                                             id = "settings_${saved.id}",
                                             name = saved.displayName,
@@ -1155,16 +1163,20 @@ class SolCanvasActivity : ComponentActivity() {
                                             protocol = saved.protocol,
                                             apiKey = saved.apiKey,
                                             chatModel = saved.modelId,
-                                            imageModel = "",
-                                            videoModel = "",
-                                            activateFor = "",
+                                            imageModel = null,
+                                            videoModel = null,
+                                            activateFor = "chat",
                                         )
                                     }
                                 }
                             }
                             mainUiHandler.post {
                                 runCatching {
-                                    android.widget.Toast.makeText(app, exchanged.message, android.widget.Toast.LENGTH_LONG).show()
+                                    android.widget.Toast.makeText(
+                                        app,
+                                        ai.sol.next.i18n.SolLabels.show(exchanged.message),
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
                                 }
                             }
                         }
@@ -1486,6 +1498,11 @@ class SolCanvasActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        (application as? SolNextApp)?.let { app ->
+            ai.sol.next.i18n.SolLanguage.bindContext(app)
+            reconcileExternalOsAppLocale(app)
+        }
+        ai.sol.next.i18n.SolLanguage.notifySystemLocaleChanged()
         if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) mobileTouchRefresh?.refreshDisplay()
         else configureGpuWindowAndTouchBoost()
     }
@@ -1564,33 +1581,91 @@ class SolCanvasActivity : ComponentActivity() {
         }
     }
 
-    /** Syncs Android OS `LocaleManager` (API 33+) & JVM default `Locale` when user changes app language. */
-    private fun syncOsLocaleForAppLanguage(savedLanguageCode: String) {
+    private fun resolveFirstSupportedOsLocale(localeList: android.os.LocaleList): ai.sol.next.i18n.SolLanguage? {
+        for (i in 0 until localeList.size()) {
+            val loc = localeList.get(i) ?: continue
+            ai.sol.next.i18n.SolLanguage.resolveFromLocale(loc)?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * Reconciles external Android 13+ per-app language changes made in Android Settings so
+     * initialization/resume adopts the external OS choice instead of overwriting it with stale prefs.
+     */
+    private fun reconcileExternalOsAppLocale(app: SolNextApp) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return
         runCatching {
+            val lm = getSystemService(android.app.LocaleManager::class.java) ?: return@runCatching
+            val prefs = getSharedPreferences(PREF_LOCALE_SYNC, MODE_PRIVATE)
+            val osLocales = lm.applicationLocales
+            val osTags = osLocales.toLanguageTags()
+            val hasSyncedBefore = prefs.contains(KEY_LAST_SYNCED_OS_APP_LOCALES)
+            val lastSyncedOsTags = if (hasSyncedBefore) prefs.getString(KEY_LAST_SYNCED_OS_APP_LOCALES, "") ?: "" else null
+
+            if (lastSyncedOsTags == null) {
+                // First run after install/upgrade: if Android Settings already has a per-app locale set, adopt it
+                // and enqueue the exact same Web/config.toml sync pipeline used by the in-app picker.
+                if (osTags.isNotEmpty()) {
+                    val externalLang = resolveFirstSupportedOsLocale(osLocales)
+                    if (externalLang != null) {
+                        val capturedUid = app.auth.account.value?.uid?.takeIf { it.isNotBlank() }
+                        if (app.settings.appLanguage.value != externalLang.code) {
+                            app.settings.setAppLanguage(externalLang.code)
+                        }
+                        ai.sol.next.bridge.SolEmbeddedAgentRuntime.enqueueAppLanguageSync(app, externalLang.code, capturedUid)
+                    }
+                    prefs.edit().putString(KEY_LAST_SYNCED_OS_APP_LOCALES, osTags).apply()
+                }
+                return@runCatching
+            }
+
+            if (osTags != lastSyncedOsTags) {
+                val desiredCode = if (osLocales.isEmpty) {
+                    ai.sol.next.i18n.SolLanguage.AUTO_CODE
+                } else {
+                    resolveFirstSupportedOsLocale(osLocales)?.code ?: ai.sol.next.i18n.SolLanguage.AUTO_CODE
+                }
+                val capturedUid = app.auth.account.value?.uid?.takeIf { it.isNotBlank() }
+                if (app.settings.appLanguage.value != desiredCode) {
+                    app.settings.setAppLanguage(desiredCode)
+                }
+                ai.sol.next.bridge.SolEmbeddedAgentRuntime.enqueueAppLanguageSync(app, desiredCode, capturedUid)
+                prefs.edit().putString(KEY_LAST_SYNCED_OS_APP_LOCALES, osTags).apply()
+            }
+        }
+    }
+
+    /**
+     * Syncs Android OS `LocaleManager.applicationLocales` (API 33+) when user changes app language in-app.
+     * Deliberately NEVER mutates `Locale.setDefault(...)` so Auto resolution is never polluted.
+     */
+    private fun syncOsLocaleForAppLanguage(savedLanguageCode: String) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return
+        runCatching {
+            val app = application as? SolNextApp
+            if (app != null) {
+                reconcileExternalOsAppLocale(app)
+                // Re-read after reconciliation in case an external Android Settings change won.
+                val currentSaved = app.settings.appLanguage.value
+                if (currentSaved != savedLanguageCode) return@runCatching
+            }
             val isAuto = savedLanguageCode.isBlank() ||
                 savedLanguageCode.equals(ai.sol.next.i18n.SolLanguage.AUTO_CODE, ignoreCase = true)
-            val resolved = ai.sol.next.i18n.SolLanguage.resolve(savedLanguageCode, resources.configuration)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                val lm = getSystemService(android.app.LocaleManager::class.java)
-                if (lm != null) {
-                    val desired = if (isAuto) {
-                        android.os.LocaleList.getEmptyLocaleList()
-                    } else {
-                        android.os.LocaleList.forLanguageTags(resolved.bcp47Tag)
-                    }
-                    if (lm.applicationLocales.toLanguageTags() != desired.toLanguageTags()) {
-                        lm.applicationLocales = desired
-                    }
+            val resolved = ai.sol.next.i18n.SolI18n.resolveForContext(this, savedLanguageCode)
+            val lm = getSystemService(android.app.LocaleManager::class.java) ?: return@runCatching
+            val currentOsLocales = lm.applicationLocales
+            val currentOsLang = if (currentOsLocales.isEmpty) null else resolveFirstSupportedOsLocale(currentOsLocales)
+            val desiredLang = if (isAuto) null else resolved
+            val prefs = getSharedPreferences(PREF_LOCALE_SYNC, MODE_PRIVATE)
+            if (isAuto) {
+                if (!currentOsLocales.isEmpty) {
+                    lm.applicationLocales = android.os.LocaleList.getEmptyLocaleList()
                 }
+            } else if (currentOsLang != desiredLang) {
+                lm.applicationLocales = android.os.LocaleList.forLanguageTags(resolved.bcp47Tag)
             }
-            val targetLocale = if (isAuto) {
-                resources.configuration.locales.takeIf { !it.isEmpty }?.get(0) ?: resolved.toLocale()
-            } else {
-                resolved.toLocale()
-            }
-            if (java.util.Locale.getDefault() != targetLocale) {
-                java.util.Locale.setDefault(targetLocale)
-            }
+            prefs.edit().putString(KEY_LAST_SYNCED_OS_APP_LOCALES, lm.applicationLocales.toLanguageTags()).apply()
         }
     }
 

@@ -237,8 +237,12 @@ internal fun openCommunityExternalUrl(app: SolNextApp, url: String, errorMessage
 }
 
 internal fun openCommunityRepository(app: SolNextApp): Boolean {
-    val isZh = Locale.getDefault().language.equals("zh", ignoreCase = true)
-    val error = if (isZh) "未能打开 GitHub，请确认已安装浏览器。" else "Couldn’t open GitHub. Check your browser."
+    val lang = ai.sol.next.i18n.SolI18n.resolveForContext(app, app.settings.appLanguage.value)
+    val error = ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(
+        lang,
+        "未能打开 GitHub，请确认已安装浏览器。",
+        "Couldn’t open GitHub. Check your browser.",
+    )
     return openCommunityExternalUrl(app, SolCommunityInvite.REPOSITORY, error)
 }
 
@@ -309,8 +313,9 @@ internal fun SolCommunityCard(app: SolNextApp, palette: OrbitPalette) {
 @Composable
 internal fun CommunityInviteDialog(app: SolNextApp, palette: OrbitPalette, dismiss: () -> Unit) {
     val phase by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val isZhLocale = Locale.getDefault().language.equals("zh", ignoreCase = true)
-    var channel by rememberSaveable { mutableStateOf(defaultCommunityChannel()) }
+    val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
+    val isZhLocale = activeLang.code.startsWith("zh", ignoreCase = true)
+    var channel by rememberSaveable { mutableStateOf(defaultCommunityChannel(activeLang.code)) }
     var revision by remember { mutableIntStateOf(0) }
     var localCode by remember(app) { mutableStateOf<CommunityState.QQ?>(null) }
     // Reset the displayed code synchronously on a tab change, before launching the next loader.

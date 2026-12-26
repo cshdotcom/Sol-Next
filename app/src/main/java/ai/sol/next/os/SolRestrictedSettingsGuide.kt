@@ -89,130 +89,68 @@ object SolRestrictedSettingsGuide {
         }
     }
 
-    fun copyFor(profile: Profile, english: Boolean): GuideCopy {
+    fun copyFor(profile: Profile, english: Boolean, language: ai.sol.next.i18n.SolLanguage? = null): GuideCopy {
+        val lang = language ?: if (english) ai.sol.next.i18n.SolLanguage.EN else ai.sol.next.i18n.SolLanguage.ZH_CN
+        fun l(zh: String, en: String) = ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(lang, zh, en)
         if (profile == Profile.LEGACY_PRE_13) {
-            return if (english) {
-                GuideCopy(
-                    title = "Enable Accessibility Service",
-                    steps = listOf(
-                        "Open Accessibility settings.",
-                        "Find codex go under Downloaded / Installed apps and turn it on.",
-                    ),
-                    needsRestrictedSettingsUnlock = false,
-                )
-            } else {
-                GuideCopy(
-                    title = "开启无障碍服务",
-                    steps = listOf(
-                        "打开系统「无障碍」设置。",
-                        "在「已下载的应用 / 已安装的服务」中找到 codex go 并开启开关。",
-                    ),
-                    needsRestrictedSettingsUnlock = false,
-                )
-            }
+            return GuideCopy(
+                title = l("开启无障碍服务", "Enable Accessibility Service"),
+                steps = listOf(
+                    l("打开系统「无障碍」设置。", "Open Accessibility settings."),
+                    l("在「已下载的应用 / 已安装的服务」中找到 codex go 并开启开关。", "Find codex go under Downloaded / Installed apps and turn it on."),
+                ),
+                needsRestrictedSettingsUnlock = false,
+            )
         }
-        return if (english) {
-            when (profile) {
-                Profile.SAMSUNG_13, Profile.SAMSUNG_14, Profile.SAMSUNG_15, Profile.SAMSUNG_16_PLUS -> GuideCopy(
-                    title = "Samsung Galaxy: Unlock Restricted Settings first",
-                    steps = listOf(
-                        "Tap \"Open App Info\" below, then tap the top-right ⋮ menu → Allow restricted settings.",
-                        "Go to Settings → Accessibility → Installed apps → codex go and turn on the top switch.",
-                    ),
-                    needsRestrictedSettingsUnlock = true,
-                )
-                Profile.XIAOMI_HYPEROS -> GuideCopy(
-                    title = "Xiaomi / HyperOS: Unlock Restricted Settings",
-                    steps = listOf(
-                        "Tap \"Open App Info\" below → scroll down (or tap ⋮) → Allow restricted settings.",
-                        "Then open Accessibility → Downloaded apps → codex go and enable it.",
-                    ),
-                    needsRestrictedSettingsUnlock = true,
-                )
-                Profile.OPPO_FAMILY -> GuideCopy(
-                    title = "OPPO / OnePlus / Realme: Unlock Restricted Settings",
-                    steps = listOf(
-                        "Tap \"Open App Info\" below → tap top-right ⋮ → Allow restricted settings.",
-                        "Then open Accessibility → Downloaded apps → codex go and turn it on.",
-                    ),
-                    needsRestrictedSettingsUnlock = true,
-                )
-                Profile.VIVO_FAMILY -> GuideCopy(
-                    title = "vivo / iQOO: Unlock Restricted Settings",
-                    steps = listOf(
-                        "Tap \"Open App Info\" below → tap ⋮ / Permissions → Allow restricted settings.",
-                        "Then open Shortcuts & Accessibility → Accessibility → Downloaded apps → codex go.",
-                    ),
-                    needsRestrictedSettingsUnlock = true,
-                )
-                Profile.HUAWEI_HONOR -> GuideCopy(
-                    title = "Huawei / Honor: Enable Installed Service",
-                    steps = listOf(
-                        "If Accessibility is greyed out, open App Info → ⋮ → Allow restricted settings (or Pure Mode).",
-                        "Open Accessibility features → Accessibility → Installed services → codex go.",
-                    ),
-                    needsRestrictedSettingsUnlock = true,
-                )
-                else -> GuideCopy(
-                    title = "Android 13+: Unlock Restricted Settings if greyed out",
-                    steps = listOf(
-                        "Tap \"Open App Info\" below → tap the top-right ⋮ menu → Allow restricted settings.",
-                        "Return to Accessibility settings → Downloaded apps → codex go and enable it.",
-                    ),
-                    needsRestrictedSettingsUnlock = true,
-                )
-            }
-        } else {
-            when (profile) {
-                Profile.SAMSUNG_13, Profile.SAMSUNG_14, Profile.SAMSUNG_15, Profile.SAMSUNG_16_PLUS -> GuideCopy(
-                    title = "三星手机：开关置灰时先「允许受限设置」",
-                    steps = listOf(
-                        "点下方「打开应用信息」→ 点击右上角 ⋮ 菜单 → 选择「允许受限设置」。",
-                        "再打开「无障碍 → 已安装的应用 → codex go」开启顶部开关即可。",
-                    ),
-                    needsRestrictedSettingsUnlock = true,
-                )
-                Profile.XIAOMI_HYPEROS -> GuideCopy(
-                    title = "小米 / 澎湃 OS：开关置灰时先「允许受限设置」",
-                    steps = listOf(
-                        "点下方「打开应用信息」→ 滑到底部（或右上角 ⋮）开启「允许受限设置」。",
-                        "再进入「更多设置 → 无障碍 → 已下载的应用 → codex go」打开开关。",
-                    ),
-                    needsRestrictedSettingsUnlock = true,
-                )
-                Profile.OPPO_FAMILY -> GuideCopy(
-                    title = "OPPO / 一加 / 真我：先开启「允许受限设置」",
-                    steps = listOf(
-                        "点下方「打开应用信息」→ 点击右上角 ⋮ → 选择「允许受限设置」。",
-                        "再进入「无障碍 → 已下载的应用 → codex go」打开开关。",
-                    ),
-                    needsRestrictedSettingsUnlock = true,
-                )
-                Profile.VIVO_FAMILY -> GuideCopy(
-                    title = "vivo / iQOO：先开启「允许受限设置」",
-                    steps = listOf(
-                        "点下方「打开应用信息」→ 点击右上角 ⋮ 或权限设置 → 选择「允许受限设置」。",
-                        "再进入「快捷与辅助 → 无障碍 → 已下载的应用 → codex go」打开开关。",
-                    ),
-                    needsRestrictedSettingsUnlock = true,
-                )
-                Profile.HUAWEI_HONOR -> GuideCopy(
-                    title = "华为 / 荣耀：先解除受限设置再开无障碍",
-                    steps = listOf(
-                        "如无障碍开关置灰，先点下方「打开应用信息」→ 右上角 ⋮ 开启「允许受限设置」。",
-                        "再进入「辅助功能 → 无障碍 → 已安装的服务 → codex go」打开开关。",
-                    ),
-                    needsRestrictedSettingsUnlock = true,
-                )
-                else -> GuideCopy(
-                    title = "Android 13+ 开关置灰？先点右上角「允许受限设置」",
-                    steps = listOf(
-                        "点下方「打开应用信息」→ 点击右上角 ⋮ 菜单 → 选择「允许受限设置」。",
-                        "随后返回「无障碍 → 已下载的应用 → codex go」即可正常开启。",
-                    ),
-                    needsRestrictedSettingsUnlock = true,
-                )
-            }
+        return when (profile) {
+            Profile.SAMSUNG_13, Profile.SAMSUNG_14, Profile.SAMSUNG_15, Profile.SAMSUNG_16_PLUS -> GuideCopy(
+                title = l("三星手机：开关置灰时先「允许受限设置」", "Samsung Galaxy: Unlock Restricted Settings first"),
+                steps = listOf(
+                    l("点下方「打开应用信息」→ 点击右上角 ⋮ 菜单 → 选择「允许受限设置」。", "Tap \"Open App Info\" below, then tap the top-right ⋮ menu → Allow restricted settings."),
+                    l("再打开「无障碍 → 已安装的应用 → codex go」开启顶部开关即可。", "Go to Settings → Accessibility → Installed apps → codex go and turn on the top switch."),
+                ),
+                needsRestrictedSettingsUnlock = true,
+            )
+            Profile.XIAOMI_HYPEROS -> GuideCopy(
+                title = l("小米 / 澎湃 OS：开关置灰时先「允许受限设置」", "Xiaomi / HyperOS: Unlock Restricted Settings"),
+                steps = listOf(
+                    l("点下方「打开应用信息」→ 滑到底部（或右上角 ⋮）开启「允许受限设置」。", "Tap \"Open App Info\" below → scroll down (or tap ⋮) → Allow restricted settings."),
+                    l("再进入「更多设置 → 无障碍 → 已下载的应用 → codex go」打开开关。", "Then open Accessibility → Downloaded apps → codex go and enable it."),
+                ),
+                needsRestrictedSettingsUnlock = true,
+            )
+            Profile.OPPO_FAMILY -> GuideCopy(
+                title = l("OPPO / 一加 / 真我：先开启「允许受限设置」", "OPPO / OnePlus / Realme: Unlock Restricted Settings"),
+                steps = listOf(
+                    l("点下方「打开应用信息」→ 点击右上角 ⋮ → 选择「允许受限设置」。", "Tap \"Open App Info\" below → tap top-right ⋮ → Allow restricted settings."),
+                    l("再进入「无障碍 → 已下载的应用 → codex go」打开开关。", "Then open Accessibility → Downloaded apps → codex go and turn it on."),
+                ),
+                needsRestrictedSettingsUnlock = true,
+            )
+            Profile.VIVO_FAMILY -> GuideCopy(
+                title = l("vivo / iQOO：先开启「允许受限设置」", "vivo / iQOO: Unlock Restricted Settings"),
+                steps = listOf(
+                    l("点下方「打开应用信息」→ 点击右上角 ⋮ 或权限设置 → 选择「允许受限设置」。", "Tap \"Open App Info\" below → tap ⋮ / Permissions → Allow restricted settings."),
+                    l("再进入「快捷与辅助 → 无障碍 → 已下载的应用 → codex go」打开开关。", "Then open Shortcuts & Accessibility → Accessibility → Downloaded apps → codex go."),
+                ),
+                needsRestrictedSettingsUnlock = true,
+            )
+            Profile.HUAWEI_HONOR -> GuideCopy(
+                title = l("华为 / 荣耀：先解除受限设置再开无障碍", "Huawei / Honor: Enable Installed Service"),
+                steps = listOf(
+                    l("如无障碍开关置灰，先点下方「打开应用信息」→ 右上角 ⋮ 开启「允许受限设置」。", "If Accessibility is greyed out, open App Info → ⋮ → Allow restricted settings (or Pure Mode)."),
+                    l("再进入「辅助功能 → 无障碍 → 已安装的服务 → codex go」打开开关。", "Open Accessibility features → Accessibility → Installed services → codex go."),
+                ),
+                needsRestrictedSettingsUnlock = true,
+            )
+            else -> GuideCopy(
+                title = l("Android 13+ 开关置灰？先点右上角「允许受限设置」", "Android 13+: Unlock Restricted Settings if greyed out"),
+                steps = listOf(
+                    l("点下方「打开应用信息」→ 点击右上角 ⋮ 菜单 → 选择「允许受限设置」。", "Tap \"Open App Info\" below → tap the top-right ⋮ menu → Allow restricted settings."),
+                    l("随后返回「无障碍 → 已下载的应用 → codex go」即可正常开启。", "Return to Accessibility settings → Downloaded apps → codex go and enable it."),
+                ),
+                needsRestrictedSettingsUnlock = true,
+            )
         }
     }
 
@@ -241,8 +179,9 @@ fun SolRestrictedSettingsGuideCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
     val profile = remember { SolRestrictedSettingsGuide.detectProfile() }
-    val copy = remember(profile, english) { SolRestrictedSettingsGuide.copyFor(profile, english) }
+    val copy = remember(profile, english, activeLang) { SolRestrictedSettingsGuide.copyFor(profile, english, activeLang) }
     var showVideo by remember { mutableStateOf(copy.needsRestrictedSettingsUnlock) }
 
     Surface(
@@ -305,23 +244,23 @@ fun SolRestrictedSettingsGuideCard(
                         onClick = { SolRestrictedSettingsGuide.openAppDetails(context) },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(if (english) "Open App Info" else "打开应用信息")
+                        Text(ai.sol.next.i18n.solTr("打开应用信息", "Open App Info"))
                     }
                 }
                 OutlinedButton(
                     onClick = onOpenAccessibility,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(if (english) "Accessibility" else "打开无障碍")
+                    Text(ai.sol.next.i18n.solTr("打开无障碍", "Accessibility"))
                 }
             }
             if (copy.needsRestrictedSettingsUnlock) {
                 TextButton(onClick = { showVideo = !showVideo }) {
                     Text(
                         text = if (showVideo) {
-                            if (english) "Hide 3s demo" else "收起 3 秒演示"
+                            ai.sol.next.i18n.solTr("收起 3 秒演示", "Hide 3s demo")
                         } else {
-                            if (english) "Watch 3s demo" else "查看 3 秒操作演示"
+                            ai.sol.next.i18n.solTr("查看 3 秒操作演示", "Watch 3s demo")
                         },
                         color = accentColor,
                         fontSize = 12.sp,

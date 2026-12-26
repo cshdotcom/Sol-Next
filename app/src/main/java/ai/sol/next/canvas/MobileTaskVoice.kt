@@ -122,7 +122,8 @@ internal class MobileTaskVoice(
         speechStart=null
         if (!valid() || changing || first!=null && !MobileVoiceRules.sameTurn(slot,first))
             return feedback("任务已变化，请重新说一次")
-        val kind=MobileVoiceRules.parse(text)
+        val activeLang=ai.sol.next.i18n.SolI18n.resolveForContext(app, app.settings.appLanguage.value)
+        val kind=MobileVoiceRules.parse(text, activeLang)
         activeUntil=now()+5_000
         val capability=key
         when (kind) {

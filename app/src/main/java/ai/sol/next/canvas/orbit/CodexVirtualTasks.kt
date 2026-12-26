@@ -14,6 +14,10 @@ import ai.sol.next.bg.isStandbyInstruction
 import ai.sol.next.bg.matchesTarget
 import ai.sol.next.bg.mobileGuidanceRejection
 import ai.sol.next.ui.theme.SolType
+import ai.sol.next.i18n.LocalSolLanguage
+import ai.sol.next.i18n.SolLabels
+import ai.sol.next.i18n.SolLanguage
+import ai.sol.next.i18n.SolZeroBlindspotLocalizer
 import ai.sol.next.i18n.solTr
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -107,21 +111,22 @@ private fun TaskLogs(pool: SolMultiVirtualScreenPool, id: String, palette: Orbit
             .flowOn(Dispatchers.Default)
     }
     val logs by lines.collectAsState(initial = emptyList())
-    val entries = remember(logs) {
+    val activeLang = LocalSolLanguage.current
+    val entries = remember(logs, activeLang) {
         logs.asReversed().filterNot { it.isBlank() }.map { line ->
             // A command can contain a private value. Keep the operation in the timeline.
             when {
-                line.startsWith("输入并提交：") -> "输入并提交文字"
-                line.startsWith("输入：") || line.startsWith("人工输入：") -> "输入文字"
-                line.startsWith("指令：") -> "收到新任务"
-                line.startsWith("✓ 回复：") -> "已收到回复"
+                line.startsWith("输入并提交：") -> SolZeroBlindspotLocalizer.tr(activeLang, "输入并提交文字", "Typed and submitted text")
+                line.startsWith("输入：") || line.startsWith("人工输入：") -> SolZeroBlindspotLocalizer.tr(activeLang, "输入文字", "Typed text")
+                line.startsWith("指令：") -> SolZeroBlindspotLocalizer.tr(activeLang, "收到新任务", "Received new task")
+                line.startsWith("✓ 回复：") -> SolZeroBlindspotLocalizer.tr(activeLang, "已收到回复", "Received reply")
                 else -> line
             }
         }
     }
     if (entries.isNotEmpty()) {
         HorizontalDivider(color = palette.hairline)
-        Text("此屏最近操作 · 最新在前", style = SolType.Label, color = palette.ink2)
+        Text(solTr("此屏最近操作 · 最新在前", "Recent screen activity · newest first"), style = SolType.Label, color = palette.ink2)
         Column(Modifier.fillMaxWidth().testTag("codex-screen-timeline")) {
             entries.forEachIndexed { i, entry ->
                 Text(entry, style = SolType.Caption, color = if (i == 0) palette.ink else palette.ink2,
@@ -137,14 +142,29 @@ private fun TaskLogs(pool: SolMultiVirtualScreenPool, id: String, palette: Orbit
     }
 }
 
-internal fun TaskScreen.statusLabel() = when {
-    humanTakeover -> "手动操控"
-    status == "running" -> "运行中"
-    status == "done" -> "已完成"
-    status == "error" -> "执行失败"
-    status == "incomplete" || (status == "idle" && hasTaskResult()) -> "待核验"
-    status == "cancelled" -> "已停止"
-    else -> "待命"
+internal fun TaskScreen.statusLabel(lang: SolLanguage? = null): String {
+    val (zh, en) = when {
+        humanTakeover -> "手动操控" to "Manual"
+        status == "running" -> "运行中" to "Running"
+        status == "done" -> "已完成" to "Completed"
+        status == "error" -> "执行失败" to "Failed"
+        status == "incomplete" || (status == "idle" && hasTaskResult()) -> "待核验" to "Review"
+        status == "cancelled" -> "已停止" to "Stopped"
+        else -> "待命" to "Idle"
+    }
+    return if (lang != null) SolZeroBlindspotLocalizer.tr(lang, zh, en) else SolLabels.show(zh)
+}
+
+internal fun TaskScreen.compactStatusLabel(lang: SolLanguage): String = when {
+    !isVirtual() -> SolZeroBlindspotLocalizer.tr(lang, "断连", "Off")
+    isSecureProtected -> SolZeroBlindspotLocalizer.tr(lang, "保护", "Safe")
+    humanTakeover -> SolZeroBlindspotLocalizer.tr(lang, "手动", "Man")
+    status == "running" -> SolZeroBlindspotLocalizer.tr(lang, "运行", "Run")
+    status == "done" -> SolZeroBlindspotLocalizer.tr(lang, "完成", "Done")
+    status == "error" -> SolZeroBlindspotLocalizer.tr(lang, "失败", "Err")
+    status == "incomplete" || (status == "idle" && hasTaskResult()) -> SolZeroBlindspotLocalizer.tr(lang, "核验", "Check")
+    status == "cancelled" -> SolZeroBlindspotLocalizer.tr(lang, "停止", "Stop")
+    else -> SolZeroBlindspotLocalizer.tr(lang, "待命", "Idle")
 }
 
 internal fun TaskScreen.statusColor(p: OrbitPalette): Color = when {
@@ -157,11 +177,11 @@ internal fun TaskScreen.statusColor(p: OrbitPalette): Color = when {
 }
 
 internal fun TaskScreen.displayNotice(connected: Boolean): String? = when {
-    !connected -> "连接已断开，画面已隐藏"
-    !isVirtual() -> "正在重新连接虚拟屏…"
-    isSecureProtected -> "系统保护页面，无法显示画面"
-    !contentReady && lastStep.startsWith("应用已移出") -> "应用已移出此屏"
-    !contentReady -> "画面暂不可用"
+    !connected -> SolLabels.show("连接已断开，画面已隐藏")
+    !isVirtual() -> SolLabels.show("正在重新连接虚拟屏…")
+    isSecureProtected -> SolLabels.show("系统保护页面，无法显示画面")
+    !contentReady && lastStep.startsWith("应用已移出") -> SolLabels.show("应用已移出此屏")
+    !contentReady -> SolLabels.show("画面暂不可用")
     else -> null
 }
 
@@ -189,15 +209,20 @@ private fun ScreenTabs(
     enabled: Boolean, onChoose: (TaskScreen) -> Unit, onCreate: (() -> Unit)?,
     onOverview: (() -> Unit)?,
 ) {
+    val activeLang = LocalSolLanguage.current
     Row(Modifier.fillMaxWidth().selectableGroup().padding(start = 8.dp, end = 6.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         for (screen in slots) key(screen.id) {
             val current = screen.id == selected
             val tint = screen.statusColor(palette)
             val background = if (current) palette.ink.copy(alpha = .09f) else Color.Transparent
+            val fullStatus = screen.statusLabel(activeLang)
+            val tabDesc = solTr("虚拟屏 %d · %s", "Virtual screen %d · %s")
+                .replace("%d", screen.index.toString())
+                .replace("%s", fullStatus)
             Row(Modifier.weight(1f).heightIn(min = 38.dp).clip(RoundedCornerShape(9.dp)).background(background)
                 .testTag("codex-screen-tab-${screen.index}")
-                .semantics { contentDescription = "虚拟屏 ${screen.index}，${screen.statusLabel()}" }
+                .semantics { contentDescription = tabDesc }
                 .selectable(current, enabled = enabled, role = Role.Tab, onClick = { onChoose(screen) })
                 .padding(horizontal = 3.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
@@ -209,24 +234,18 @@ private fun ScreenTabs(
                             color = if (current) palette.ink else palette.ink2, maxLines = 1)
                     }
                     if (!showStatus) {
-                        val label = when {
-                            !screen.isVirtual() -> "断连"
-                            screen.isSecureProtected -> "保护"
-                            screen.humanTakeover -> "手动"
-                            screen.status == "running" -> "运行"
-                            else -> screen.statusLabel().takeLast(2)
-                        }
+                        val label = screen.compactStatusLabel(activeLang)
                         Text(label, color = tint, fontSize = 10.sp, lineHeight = 13.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (showStatus) Text("  ${screen.statusLabel()}", color = tint, fontSize = 11.sp,
+                if (showStatus) Text("  $fullStatus", color = tint, fontSize = 11.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (onOverview != null) ScreenIcon(OrbitIconKind.GRID_LIBRARY, "多屏总览", palette.ink,
+        if (onOverview != null) ScreenIcon(OrbitIconKind.GRID_LIBRARY, solTr("多屏总览", "All screens"), palette.ink,
             "codex-screen-overview", onOverview)
-        if (onCreate != null) ScreenIcon(OrbitIconKind.PLUS, "新建屏", palette.ink, "codex-screen-add", onCreate)
+        if (onCreate != null) ScreenIcon(OrbitIconKind.PLUS, solTr("新建屏", "New screen"), palette.ink, "codex-screen-add", onCreate)
     }
 }
 
@@ -472,13 +491,14 @@ internal fun CodexVirtualTasks(
         restoreFailed = !restored && pool.snapshot.value.slots.any { it.matchesTarget(lost) }
     }
     val p = screenPalette(dark)
+    val activeLang = LocalSolLanguage.current
     var menu by remember(slot?.id) { mutableStateOf(false) }
     var detail by remember(slot?.id) { mutableStateOf(false) }
     var close by remember(slot?.id) { mutableStateOf<TaskScreen?>(null) }
     val hasResult = slot?.hasTaskResult() == true
     val appName = taskAppLabel(app, slot?.appPkg.orEmpty())
     val objective = remember(slot?.task) { slot?.task?.trim()?.takeUnless(::isStandbyInstruction).orEmpty() }
-    val displayNotice = if (restoreFailed) "重连失败，请检查连接后重试" else slot?.displayNotice(connected)
+    val displayNotice = if (restoreFailed) solTr("重连失败，请检查连接后重试", "Reconnect failed. Check connection and retry.") else slot?.displayNotice(connected)
     val tint = slot?.statusColor(p) ?: p.ink2
     val warning = if (dark) Color(0xffffcb78) else Color(0xff915509)
     val targetLine = remember(objective, appName) {
@@ -492,10 +512,11 @@ internal fun CodexVirtualTasks(
     }
     // The worker's second number is its step budget, not an expected completion percentage.
     val step = remember(running, message) { if (running) numberedStep.matchEntire(message) else null }
-    val summary = remember(message, step, hasResult, p) {
+    val stepPrefix = solTr("第 %s 步", "Step %s")
+    val summary = remember(message, step, hasResult, p, stepPrefix) {
         val firstLine = message.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(480)
         when {
-            step != null -> "第 ${step.groupValues[1]} 步 · ${step.groupValues[3]}"
+            step != null -> "${stepPrefix.replace("%s", step.groupValues[1])} · ${step.groupValues[3]}"
             hasResult -> buildOrbitRichAnnotatedText(firstLine, p).text
             else -> firstLine
         }
@@ -572,20 +593,20 @@ internal fun CodexVirtualTasks(
             if (!grid) expand(true)
         }
         val title = when {
-            slot == null -> "虚拟屏"
-            compact -> "屏 ${slot.index}"
-            else -> "虚拟屏 ${slot.index}"
+            slot == null -> solTr("虚拟屏", "Virtual screen")
+            compact -> "${solTr("屏", "Screen")} ${slot.index}"
+            else -> "${solTr("虚拟屏", "Virtual screen")} ${slot.index}"
         }
         val hint = when {
-            error.isNotBlank() -> error
-            creating -> "正在新建虚拟屏…"
+            error.isNotBlank() -> SolLabels.show(error)
+            creating -> solTr("正在新建虚拟屏…", "Creating virtual screen…")
             displayNotice != null -> displayNotice
-            !connected -> "连接无线调试后即可运行"
-            slot == null && full -> "屏幕已满，请先关闭闲置窗口"
-            slot == null -> "发送任务时自动新建"
-            expanded && !preview -> "收起键盘或缩短草稿以查看画面"
-            !expanded && !hasResult -> "预览已收起 · ${summary.ifBlank { targetLine }}"
-            manual -> "从下方输入文字到虚拟屏"
+            !connected -> solTr("连接无线调试后即可运行", "Connect Wireless debugging to run")
+            slot == null && full -> solTr("屏幕已满，请先关闭闲置窗口", "Screen limit reached; close an idle screen first")
+            slot == null -> solTr("发送任务时自动新建", "Created automatically when you send a task")
+            expanded && !preview -> solTr("收起键盘或缩短草稿以查看画面", "Hide keyboard or shorten draft to view screen")
+            !expanded && !hasResult -> "${solTr("预览已收起", "Preview collapsed")} · ${summary.ifBlank { targetLine }}"
+            manual -> solTr("从下方输入文字到虚拟屏", "Type below to send text to the virtual screen")
             else -> summary.ifBlank { slot.statusLabel() }
         }
         val hintColor = when {
@@ -626,10 +647,10 @@ internal fun CodexVirtualTasks(
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (slot != null && !creating) {
                                     val state = when {
-                                        !connected -> "已断连"
-                                        reconnecting -> "重连中"
-                                        running && !slot.acceptsGuidance -> "暂不能补充"
-                                        else -> slot.statusLabel()
+                                        !connected -> solTr("已断连", "Disconnected")
+                                        reconnecting -> solTr("重连中", "Reconnecting")
+                                        running && !slot.acceptsGuidance -> solTr("暂不能补充", "Guidance paused")
+                                        else -> slot.statusLabel(activeLang)
                                     }
                                     val color = if (!connected || reconnecting) warning else tint
                                     Spacer(Modifier.width(6.dp))
@@ -651,40 +672,40 @@ internal fun CodexVirtualTasks(
                             color = p.ink2, strokeWidth = 1.5.dp)
                     } else if (slot == null) {
                         if (!connected) {
-                            ScreenAction("连接", p.blue, "codex-connect-display", onPermissions)
+                            ScreenAction(solTr("连接", "Connect"), p.blue, "codex-connect-display", onPermissions)
                         } else if (!full) {
-                            ScreenAction("新建屏", p.blue, "codex-new-display") { create(null) }
+                            ScreenAction(solTr("新建屏", "New screen"), p.blue, "codex-new-display") { create(null) }
                         }
                     } else {
                         if (restoreFailed) {
-                            ScreenAction("重连", p.blue, "codex-retry-display") { retry++ }
+                            ScreenAction(solTr("重连", "Reconnect"), p.blue, "codex-retry-display") { retry++ }
                         }
                         if (connected && slot.isVirtual())
-                            ai.sol.next.canvas.MobileVoiceControls(app,p,listOf(slot),onVoiceSettings)
+                            ai.sol.next.canvas.MobileVoiceControls(app, p, listOf(slot), onVoiceSettings, language = activeLang)
                         if (running || slot.taskActive) {
-                            ScreenIcon(OrbitIconKind.STOP, "停止任务", p.ink, "codex-stop-display-task") {
+                            ScreenIcon(OrbitIconKind.STOP, solTr("停止任务", "Stop task"), p.ink, "codex-stop-display-task") {
                                 changeScreen(slot) { pool.stopSlotTask(slot.id, slot) }
                             }
                         } else if (hasResult && !compact) {
-                            ScreenAction("引用", p.blue, "codex-transfer-result", ::quote)
+                            ScreenAction(solTr("引用", "Quote"), p.blue, "codex-transfer-result", ::quote)
                         } else if (!connected && !compact) {
-                            ScreenAction("连接", p.blue, "codex-connect-display", onPermissions)
+                            ScreenAction(solTr("连接", "Connect"), p.blue, "codex-connect-display", onPermissions)
                         } else if (!full && !tabs && !grid && connected && !narrow && request == null) {
-                            ScreenIcon(OrbitIconKind.PLUS, "新建屏", p.ink2, "codex-screen-add") { create(null) }
+                            ScreenIcon(OrbitIconKind.PLUS, solTr("新建屏", "New screen"), p.ink2, "codex-screen-add") { create(null) }
                         }
-                        if (grid) ScreenIcon(OrbitIconKind.VIRTUAL_PHONE, "单屏操控", p.ink,
+                        if (grid) ScreenIcon(OrbitIconKind.VIRTUAL_PHONE, solTr("单屏操控", "Single screen"), p.ink,
                             "codex-screen-focus") { overview = false }
                         Box {
-                            ScreenIcon(OrbitIconKind.MORE_HORIZ, "屏幕与操作", p.ink2, "codex-screen-menu") { menu = true }
+                            ScreenIcon(OrbitIconKind.MORE_HORIZ, solTr("屏幕与操作", "Screen & actions"), p.ink2, "codex-screen-menu") { menu = true }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = p.menuBg) {
                                 fun itemClick(action: () -> Unit) { menu = false; action() }
                                 if (slots.size > 1) {
                                     if (canOverview) DropdownMenuItem(
-                                        text = { Text(if (grid) "单屏操控" else "多屏总览", color = p.ink) },
+                                        text = { Text(if (grid) solTr("单屏操控", "Single screen") else solTr("多屏总览", "All screens"), color = p.ink) },
                                         onClick = { itemClick(::toggleOverview) })
                                     for (s in slots) {
                                         DropdownMenuItem(
-                                            text = { Text("虚拟屏 ${s.index} · ${s.statusLabel()}", style = SolType.Body, color = p.ink) },
+                                            text = { Text("${solTr("虚拟屏", "Virtual screen")} ${s.index} · ${s.statusLabel(activeLang)}", style = SolType.Body, color = p.ink) },
                                             trailingIcon = { if (s.id == slot.id) OrbitIcon(OrbitIconKind.CHECK, p.blue, 16.dp) },
                                             modifier = Modifier.testTag("codex-slot-${s.id}"),
                                             enabled = request == null && !creating,
@@ -694,12 +715,12 @@ internal fun CodexVirtualTasks(
                                     HorizontalDivider(color = p.hairline)
                                 }
                                 if (!full) DropdownMenuItem(
-                                    text = { Text("新建屏", color = p.ink) },
+                                    text = { Text(solTr("新建屏", "New screen"), color = p.ink) },
                                     modifier = Modifier.testTag("codex-new-display"),
                                     enabled = request == null,
                                     onClick = { itemClick { create(null) } },
                                 )
-                                DropdownMenuItem(text = { Text("任务详情", color = p.ink) },
+                                DropdownMenuItem(text = { Text(solTr("任务详情", "Task details"), color = p.ink) },
                                     onClick = { itemClick { detail = true } })
                                 if (slot.isVirtual() && connected) DropdownMenuItem(
                                     text = { Text(when {
@@ -715,32 +736,32 @@ internal fun CodexVirtualTasks(
                                     } },
                                 )
                                 if (compact && hasResult) DropdownMenuItem(
-                                    text = { Text("引用结果", color = p.ink) },
+                                    text = { Text(solTr("引用结果", "Quote result"), color = p.ink) },
                                     modifier = Modifier.testTag("codex-transfer-result"),
                                     onClick = { itemClick(::quote) })
                                 if (compact && slot.isVirtual() && connected) DropdownMenuItem(
-                                    text = { Text(if (preview) "收起预览" else "展开预览", color = p.ink) },
+                                    text = { Text(if (preview) solTr("收起预览", "Hide preview") else solTr("展开预览", "Show preview"), color = p.ink) },
                                     modifier = Modifier.testTag("codex-screen-expand"),
                                     onClick = { itemClick { expand(!preview) } })
                                 if (!controls || grid) DropdownMenuItem(
-                                    text = { Text(if (manual) "交回" else "接管", color = p.ink) },
+                                    text = { Text(if (manual) solTr("交回", "Hand back") else solTr("接管", "Take over"), color = p.ink) },
                                     onClick = { itemClick(::takeOver) })
-                                if (!connected) DropdownMenuItem(text = { Text("连接无线调试", color = p.ink) },
+                                if (!connected) DropdownMenuItem(text = { Text(solTr("连接无线调试", "Connect Wireless debugging"), color = p.ink) },
                                     onClick = { itemClick(permissions) })
                                 if (manual && (!controls || narrow || grid)) {
-                                    DropdownMenuItem(text = { Text("返回", color = p.ink) },
+                                    DropdownMenuItem(text = { Text(solTr("返回", "Back"), color = p.ink) },
                                         onClick = { itemClick { navigate("back") } })
-                                    DropdownMenuItem(text = { Text("回到桌面", color = p.ink) },
+                                    DropdownMenuItem(text = { Text(solTr("回到桌面", "Home"), color = p.ink) },
                                         onClick = { itemClick { navigate("home") } })
                                 }
-                                DropdownMenuItem(text = { Text("关闭此屏", color = p.ink) },
+                                DropdownMenuItem(text = { Text(solTr("关闭此屏", "Close screen"), color = p.ink) },
                                     onClick = { itemClick { close = slot } })
                             }
                         }
                         if (slot.isVirtual() && connected && !compact && !grid) ScreenIcon(if (preview) OrbitIconKind.CHEVRON_DOWN else OrbitIconKind.CHEVRON_UP,
-                            if (preview) "收起预览" else "展开预览", p.ink2, "codex-screen-expand") { expand(!preview) }
+                            if (preview) solTr("收起预览", "Hide preview") else solTr("展开预览", "Show preview"), p.ink2, "codex-screen-expand") { expand(!preview) }
                     }
-                    ScreenIcon(OrbitIconKind.CLOSE, "返回对话，保留任务", p.ink2, "codex-screen-dismiss", onDismiss)
+                    ScreenIcon(OrbitIconKind.CLOSE, solTr("返回对话，保留任务", "Return to chat and keep task"), p.ink2, "codex-screen-dismiss", onDismiss)
                 }
                 if (tabs && slot != null) {
                     val add = !full && connected && !creating && request == null && !compact
@@ -758,10 +779,14 @@ internal fun CodexVirtualTasks(
                     Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         val activeCount = slots.count { it.status == "running" && !it.humanTakeover }
-                        Text(error.ifBlank { "$activeCount 屏运行中 · 发往屏 ${slot.index}" },
+                        val overviewSummary = if (error.isNotBlank()) SolLabels.show(error) else solTr(
+                            "%1\$d 屏运行中 · 发往屏 %2\$d",
+                            "%1\$d running · sending to Screen %2\$d",
+                        ).replace("%1\$d", activeCount.toString()).replace("%2\$d", slot.index.toString())
+                        Text(overviewSummary,
                             style = SolType.Caption, color = if (error.isBlank()) p.ink2 else warning,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        ScreenAction("查看当前屏", p.blue, "codex-grid-selected") { overview = false }
+                        ScreenAction(solTr("查看当前屏", "View screen"), p.blue, "codex-grid-selected") { overview = false }
                     }
                 } else if (preview) {
                     // Handback lives in the controls below, outside the interactive image. Do not
@@ -772,7 +797,7 @@ internal fun CodexVirtualTasks(
                         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp).heightIn(min = 46.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Row(Modifier.weight(1f).heightIn(min = 40.dp).clip(RoundedCornerShape(8.dp))
-                                .testTag("codex-screen-details").clickable(role = Role.Button, onClickLabel = "任务详情") { detail = true }
+                                .testTag("codex-screen-details").clickable(role = Role.Button, onClickLabel = solTr("任务详情", "Task details")) { detail = true }
                                 .padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (!compact && !manual) {
                                     OrbitIcon(OrbitIconKind.HISTORY, hintColor, 15.dp)
@@ -783,10 +808,10 @@ internal fun CodexVirtualTasks(
                                 OrbitIcon(OrbitIconKind.CHEVRON_RIGHT, p.ink3, 14.dp)
                             }
                             if (manual && !narrow) {
-                                ScreenAction("返回", p.ink, "codex-screen-back") { navigate("back") }
-                                ScreenAction("桌面", p.ink, "codex-screen-home") { navigate("home") }
+                                ScreenAction(solTr("返回", "Back"), p.ink, "codex-screen-back") { navigate("back") }
+                                ScreenAction(solTr("桌面", "Home"), p.ink, "codex-screen-home") { navigate("home") }
                             }
-                            ScreenAction(if (manual) "交回" else "接管", p.blue, "codex-screen-control", ::takeOver)
+                            ScreenAction(if (manual) solTr("交回", "Hand back") else solTr("接管", "Take over"), p.blue, "codex-screen-control", ::takeOver)
                         }
                     } else Spacer(Modifier.height(6.dp))
                 }
@@ -800,27 +825,29 @@ internal fun CodexVirtualTasks(
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OrbitIcon(OrbitIconKind.VIRTUAL_PHONE, p.ink2, 19.dp)
-                Text("虚拟屏 ${slot.index}", style = SolType.Title)
-                Text(slot.statusLabel(), color = tint, style = SolType.Label)
+                Text("${solTr("虚拟屏", "Virtual screen")} ${slot.index}", style = SolType.Title)
+                Text(slot.statusLabel(activeLang), color = tint, style = SolType.Label)
             }
         },
         text = {
             Column(Modifier.testTag("codex-screen-detail-scroll").verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (displayNotice != null) Text(displayNotice, color = warning, style = SolType.Label)
-                if (appName.isNotEmpty()) Text("任务应用 · $appName", style = SolType.Caption, color = p.ink2)
+                if (appName.isNotEmpty()) Text("${solTr("任务应用", "Task app")} · $appName", style = SolType.Caption, color = p.ink2)
                 if (objective.isNotBlank()) {
-                    Text("任务目标", style = SolType.Label, color = p.ink2)
+                    Text(solTr("任务目标", "Task goal"), style = SolType.Label, color = p.ink2)
                     Text(objective, style = SolType.BodyStrong)
                 }
                 if (message.isNotBlank() && (hasResult || displayNotice == null)) {
                     val heading = when {
-                        slot.status == "error" -> "失败原因"
-                        slot.status == "cancelled" -> "停止前的结果"
-                        hasResult && slot.status != "done" -> "仍需核验"
-                        hasResult -> "执行结果"
-                        step != null -> "第 ${step.groupValues[1]} 步 · 本轮上限 ${step.groupValues[2]} 步"
-                        else -> "当前状态"
+                        slot.status == "error" -> solTr("失败原因", "Failure reason")
+                        slot.status == "cancelled" -> solTr("停止前的结果", "Result before stop")
+                        hasResult && slot.status != "done" -> solTr("仍需核验", "Needs review")
+                        hasResult -> solTr("执行结果", "Result")
+                        step != null -> solTr("第 %1\$s 步 · 本轮上限 %2\$s 步", "Step %1\$s · limit %2\$s")
+                            .replace("%1\$s", step.groupValues[1])
+                            .replace("%2\$s", step.groupValues[2])
+                        else -> solTr("当前状态", "Current status")
                     }
                     Column(Modifier.fillMaxWidth().background(p.surfaceHigh, RoundedCornerShape(12.dp))
                         .padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -832,23 +859,28 @@ internal fun CodexVirtualTasks(
                 TaskLogs(pool, slot.id, p)
             }
         },
-        confirmButton = { TextButton(onClick = { detail = false }) { Text("关闭详情", color = p.ink) } },
-        dismissButton = { if (hasResult) TextButton(onClick = { detail = false; quote() }) { Text("引用结果", color = p.blue) } },
+        confirmButton = { TextButton(onClick = { detail = false }) { Text(solTr("关闭详情", "Close"), color = p.ink) } },
+        dismissButton = { if (hasResult) TextButton(onClick = { detail = false; quote() }) { Text(solTr("引用结果", "Quote result"), color = p.blue) } },
     )
     val closing = close
     if (closing != null) AlertDialog(
         onDismissRequest = { close = null },
         containerColor = p.surface, titleContentColor = p.ink, textContentColor = p.ink2,
         shape = RoundedCornerShape(16.dp),
-        title = { Text("关闭虚拟屏 ${closing.index}？", style = SolType.Title) },
-        text = { Text("此屏的任务也会停止。其他屏幕不受影响。") },
+        title = {
+            Text(
+                solTr("关闭虚拟屏 %d？", "Close virtual screen %d?").replace("%d", closing.index.toString()),
+                style = SolType.Title,
+            )
+        },
+        text = { Text(solTr("此屏的任务也会停止。其他屏幕不受影响。", "The task on this screen will stop. Other screens are unaffected.")) },
         confirmButton = {
             TextButton(onClick = {
                 close = null
                 changeScreen(closing) { pool.closeSlot(closing.id, closing) to "任务已变化，请重新确认关闭" }
-            }) { Text("关闭", color = p.ink) }
+            }) { Text(solTr("关闭", "Close"), color = p.ink) }
         },
-        dismissButton = { TextButton(onClick = { close = null }) { Text("取消", color = p.ink2) } },
+        dismissButton = { TextButton(onClick = { close = null }) { Text(solTr("取消", "Cancel"), color = p.ink2) } },
     )
 }
 

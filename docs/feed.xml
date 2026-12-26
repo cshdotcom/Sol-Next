@@ -3,20 +3,44 @@
   <title>codex go · Android releases · codex go</title>
   <link href="https://solnext.app/feed.xml" rel="self"/>
   <link href="https://solnext.app/"/>
-  <updated>2026-12-24T14:22:00Z</updated>
+  <updated>2026-12-25T21:45:00Z</updated>
   <id>https://chongyangzhang92-hub.github.io/Sol-Next/</id>
   <author><name>codex go</name><email>chongyangzhang92@gmail.com</email></author>
   <entry>
-    <title>codex go · Build 1101 · Codex CLI 0.181.0-alpha.15, Root assistant &amp; 1:1 GitHub community · ARM64</title>
-    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1101" />
+    <title>codex go · Build 1104 · OTA update-loop hotfix, runtime PackageManager version checks &amp; DEX bytecode release gate · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1104" />
     <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
     <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
     <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
-    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk" length="589811121" title="ARM64 APK" />
-    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/Sol-Next-v0.3.8-build.1101-arm64.apk" title="ARM64 APK on GitHub" />
-    <id>tag:solnext.app,2026-12-24:v0.3.8-build.1101</id>
-    <updated>2026-12-24T14:22:00Z</updated>
-    <summary>codex go Build 1101 upgrades the bundled Codex CLI to 0.181.0-alpha.15, adds one-tap voice chat, offline local helper continuity across Wi-Fi disconnects, an end-to-end Root assistant (payload.bin/Pixel/Samsung extraction, USB-OTG Fastboot flashing, verified PC scripts), a built-in interactive Codex CLI terminal, automatic extension pack downloads, and a 1:1 GitHub Primer Global Community.</summary>
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1104-arm64.apk" length="601437953" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/Sol-Next-v0.3.8-build.1104-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-26:v0.3.8-build.1104</id>
+    <updated>2026-12-25T21:45:00Z</updated>
+    <summary>codex go Build 1104 fixes the Build 1103 OTA update loop by reading the installed package's real PackageManager longVersionCode in the OTA updater and version UI, adds permanent BuildConfig-fingerprint invalidation to Gradle Kotlin/Java compilation, enforces an automated DEX bytecode versionCode gate on releases, preserves all Build 1103 composer/foldable/67-language/off-Wi-Fi fixes, and ships direct incremental updates from 12 previous builds (34.2 MiB for Build 1103 to 1104 saving 94.0%, ~36.6 MiB via chunk-index rescue saving 93.6%, and 39.1 MiB for Build 1102 to 1104 saving 93.2%).</summary>
+  </entry>
+  <entry>
+    <title>codex go · Build 1103 · Composer layout, foldable permission controls &amp; live reloadless 67-language switching · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1103" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1103-arm64.apk" length="601429761" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1103/Sol-Next-v0.3.8-build.1103-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-25:v0.3.8-build.1103</id>
+    <updated>2026-12-25T17:15:00Z</updated>
+    <summary>codex go Build 1103 fixes composer model-name and reasoning-effort layout on narrow and standard phones, fixes foldable expanded/folded permission controls, adds per-Provider react-intl snapshot synchronization for live reloadless 67-language switching (eliminating stale Chinese text on Japanese and other non-Chinese home screens), hardens the centered Chat Home off-Wi-Fi wireless debugging tip, and ships direct incremental delta patches from 11 previous builds (15.2 MiB for Build 1102 to 1103, saving 97.4%).</summary>
+  </entry>
+  <entry>
+    <title>codex go · Build 1102 · 67-language localization, Official Native Skydive, CC-Switch Studio &amp; off-Wi-Fi virtual screens · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1102" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1102-arm64.apk" length="601413377" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1102/Sol-Next-v0.3.8-build.1102-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-25:v0.3.8-build.1102</id>
+    <updated>2026-12-25T11:30:00Z</updated>
+    <summary>codex go Build 1102 delivers full 67-language native localization with automatic system-language follow, 16 official and mainstream provider logins with ChatGPT sign-in automatically powering Official Native Skydive, single-model 6-task shared fallback and the complete CC-Switch Studio (Profiles, By-Task routing, MCP, Prompts, Skills, redacted Backup/Restore), universal upstream reasoning effort, hardened zero-Wi-Fi wireless debugging and virtual-screen auto-recovery, and a 50.3 MiB Build 1101 to 1102 incremental delta patch (saving 91.2%).</summary>
   </entry>
   <entry>
     <title>codex go · Build 1098 · Voice conversations and wireless debugging recovery · ARM64</title>

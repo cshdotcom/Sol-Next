@@ -25,6 +25,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.content.Intent
 import android.content.pm.PackageManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -137,6 +138,33 @@ class SkydiveVirtualCore(
     }
 
     /**
+     * Zero-Wi-Fi self-healing before failing a Skydive virtual-screen action:
+     * 1. Fast-path if the helper Binder is already connected and alive.
+     * 2. Local abstract-socket wakeup (`tryWakeHelperAndAwait`) to re-attach a surviving `uid=2000`
+     *    helper daemon in <30ms with zero Wi-Fi (fails fast in <5ms if no daemon is listening).
+     * 3. Short bounded silent reconnect via `wirelessAdb` (if paired; includes loopback/Shizuku/TLS)
+     *    or `shizukuBridge` (if already authorized and running).
+     */
+    private suspend fun ensureHelperConnectedForSkydive(): Boolean =
+        ensureHelperConnected(
+            isConnected = { app.bgHelper.connected.value },
+            ping = { app.bgHelper.ping() },
+            tryWake = { app.bgHelper.tryWakeHelperAndAwait(timeoutMs = 2_000L) },
+            isWirelessPaired = { app.wirelessAdb.state.value.paired },
+            reconnectWireless = {
+                withTimeoutOrNull(4_000L) {
+                    app.wirelessAdb.connectAndLaunchHelper(silent = true)
+                }
+            },
+            isShizukuReady = { app.shizukuBridge.isReadyToLaunch() },
+            launchShizuku = {
+                withTimeoutOrNull(4_000L) {
+                    app.shizukuBridge.launchHelperViaShizuku(silent = true)
+                }
+            },
+        )
+
+    /**
      * Ultra-fast single-goal entry point for Codex CLI (`sol_vscreen_exec` turbo fast-path).
      * Never blocks on stale `MobileRunJournal` entries, reuses the pre-warmed virtual display
      * in <1ms, launches the target app (or reuses it immediately if already foreground), and
@@ -149,10 +177,10 @@ class SkydiveVirtualCore(
         confirmSensitive: (suspend (title: String, detail: String) -> Boolean)? = null,
     ): ToolResult = withContext(Dispatchers.IO) {
         execMutex.withLock {
-            if (!app.bgHelper.connected.value) {
+            if (!ensureHelperConnectedForSkydive()) {
                 return@withLock ToolResult(
                     ok = false,
-                    text = "虚拟屏助手未连接。请先打开「权限与设备 → 独立虚拟屏」完成无线调试连接后再操作手机应用。",
+                    text = "虚拟屏助手未连接。请先打开「权限与设备 → 独立虚拟屏」完成无线调试连接后再操作手机应用（虚拟屏离线期间可改用内置 WebView 浏览器 sol_os_action(op='open_url') 或 sol_web_search / sol_web_fetch）。",
                 )
             }
             val bound = app.vscreenPool.ensureSkydiveSlot(screen)
@@ -211,10 +239,10 @@ class SkydiveVirtualCore(
             val query = args.str("query").ifEmpty { args.str("app") }.ifEmpty { args.str("text") }
             return listInstalledAppsResult(query)
         }
-        if (!app.bgHelper.connected.value) {
+        if (!ensureHelperConnectedForSkydive()) {
             return ToolResult(
                 ok = false,
-                text = "虚拟屏助手未连接。请先打开「后台虚拟屏 / 权限与连接」完成无线调试连接后再操作手机应用。",
+                text = "虚拟屏助手未连接。请先打开「后台虚拟屏 / 权限与连接」完成无线调试连接后再操作手机应用（虚拟屏离线期间可改用内置 WebView 浏览器 sol_os_action(op='open_url') 或 sol_web_search / sol_web_fetch）。",
             )
         }
         val screenParam = args.str("screen")
@@ -3163,6 +3191,40 @@ class SkydiveVirtualCore(
                     put("type", JsonPrimitive("object"))
                 })
             })
+        }
+
+        internal suspend fun ensureHelperConnected(
+            isConnected: () -> Boolean,
+            ping: () -> Boolean,
+            tryWake: suspend () -> Boolean,
+            isWirelessPaired: () -> Boolean,
+            reconnectWireless: suspend () -> Unit,
+            isShizukuReady: () -> Boolean,
+            launchShizuku: suspend () -> Unit,
+        ): Boolean {
+            if (isConnected() && ping()) return true
+            if (tryWake() && isConnected() && ping()) return true
+            if (isWirelessPaired()) {
+                try {
+                    reconnectWireless()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Best-effort silent reconnect; fall through cleanly.
+                }
+                if (isConnected() && ping()) return true
+            }
+            if (isShizukuReady()) {
+                try {
+                    launchShizuku()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Best-effort silent Shizuku reconnect; fall through cleanly.
+                }
+                if (isConnected() && ping()) return true
+            }
+            return isConnected() && ping()
         }
     }
 }

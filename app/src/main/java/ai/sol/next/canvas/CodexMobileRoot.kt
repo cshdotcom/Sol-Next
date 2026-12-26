@@ -4,12 +4,17 @@ package ai.sol.next.canvas
 import ai.sol.next.SolNextApp
 import ai.sol.next.BuildConfig
 import ai.sol.next.skydive.CodexVoiceHandoffs
+import ai.sol.next.i18n.LocalSolLanguage
+import ai.sol.next.i18n.SolLabels
+import ai.sol.next.i18n.SolLanguage
+import ai.sol.next.i18n.SolZeroBlindspotLocalizer
 import ai.sol.next.i18n.solTr
 import ai.sol.next.auth.SolAccountAuthManager
 import ai.sol.next.auth.SolModelServiceClient
 import ai.sol.next.settings.SolSettingsStore
 import ai.sol.next.bridge.CodexMobileHost
 import ai.sol.next.bridge.MobileCodexBrowser
+import ai.sol.next.bridge.SolEmbeddedAgentRuntime
 import ai.sol.next.canvas.orbit.*
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -280,6 +285,8 @@ internal fun CodexMobileRoot(
         )
     }
     val draft = remember(owner) { MobileDraft() }
+    val pathDrafts = remember(owner) { mutableMapOf<String, NativePathDraft>() }
+    var latestDraftRev by remember(owner) { mutableLongStateOf(0L) }
     var replyAnimation by remember(owner) { mutableStateOf(false) }
     var animationTouched by remember(owner) { mutableStateOf(false) }
     val animationPrefs = remember(owner) { lazy { app.getSharedPreferences("mobile_motion", android.content.Context.MODE_PRIVATE) } }
@@ -304,11 +311,12 @@ internal fun CodexMobileRoot(
     val fromWindow by dock.returning.collectAsState()
     var floatingTarget by remember(dock) { mutableStateOf<DockScreen?>(null) }
     var pendingMicDock by remember(dock) { mutableStateOf<MobileTaskWindow?>(null) }
+    val micPermissionDockHint = solTr("请在权限与设备中允许麦克风，文字输入仍可用", "Allow microphone in Permissions & devices; text input still works.")
     val requestMic=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){ granted->
         val requested = pendingMicDock
         pendingMicDock = null
         if (requested === dock && dock.ownsSession()) {
-            if(granted) dock.show() else Toast.makeText(context,"请在权限与设备中允许麦克风，文字输入仍可用",Toast.LENGTH_SHORT).show()
+            if(granted) dock.show() else Toast.makeText(context, micPermissionDockHint, Toast.LENGTH_SHORT).show()
         }
     }
     val officialSkydiveActive by remember {
@@ -364,11 +372,12 @@ internal fun CodexMobileRoot(
             }
         }
     }
+    val requestVoiceMicHint = solTr("请允许麦克风权限以开启实时语音", "Allow microphone permission to start live voice.")
     val requestVoiceMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             launchRealtimeVoice()
         } else {
-            Toast.makeText(context, "请允许麦克风权限以开启实时语音", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, requestVoiceMicHint, Toast.LENGTH_SHORT).show()
         }
     }
     var leftClient by remember { mutableStateOf(false) }
@@ -428,8 +437,11 @@ internal fun CodexMobileRoot(
     val lifecycle=LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val account by app.auth.account.collectAsState()
     val voiceScope = rememberCoroutineScope()
-    val english = solTr("zh", "en") == "en"
-    val notices = remember(owner, channel, english) { MobileDesktopNotices(app, english) }
+    val activeLang = LocalSolLanguage.current
+    val appLanguagePref by app.settings.appLanguage.collectAsState()
+    val ownerUid = remember(owner) { owner?.substringBeforeLast('@')?.takeIf { it.isNotBlank() } }
+    val webLocaleSyncTick by SolEmbeddedAgentRuntime.webLocaleSyncTick.collectAsState()
+    val notices = remember(owner, channel, activeLang) { MobileDesktopNotices(app, activeLang) }
     DisposableEffect(notices) { onDispose { notices.clear() } }
     var requestedDisplay by remember(owner, channel) { mutableStateOf(false) }
     val allowDisplay by app.settings.keepScreenOnDuringTask.collectAsState()
@@ -448,14 +460,16 @@ internal fun CodexMobileRoot(
         !applyRoute && scheduleConsent == null && owner != null && account != null &&
         interactive && channel?.acknowledged == true && lifecycle.value == Lifecycle.State.RESUMED
     val canSpeak by rememberUpdatedState(allowSpeech)
-    var retryVoicePath by remember(owner, channel, epoch, connected, english) { mutableStateOf("") }
-    val speech = remember(owner, channel, epoch, connected, english) {
+    val latestActiveLang by rememberUpdatedState(activeLang)
+    // Keep conversation voice controller bound to conversation/connection lifecycle, NOT `activeLang` (P2-02 / R2-P2-07).
+    var retryVoicePath by remember(owner, channel, epoch, connected) { mutableStateOf("") }
+    val speech = remember(owner, channel, epoch, connected) {
         val client = channel
         CodexConversationVoice(app, voiceScope, valid = {
             canSpeak && client != null && client === channel && client.acknowledged &&
                 lifecycle.value == Lifecycle.State.RESUMED &&
                 app.auth.account.value?.let { it.uid + "@" + it.loggedInAtMs } == owner
-        }, post = { client?.post(it) }, english = english, offerRetry = { retryVoicePath = it })
+        }, post = { client?.post(it) }, languageProvider = { latestActiveLang }, offerRetry = { retryVoicePath = it })
     }
     DisposableEffect(speech) { onDispose { speech.stop() } }
     var desktopVoiceRequest by remember(speech) { mutableStateOf(false) }
@@ -465,6 +479,324 @@ internal fun CodexMobileRoot(
     val voiceWrongChat = solTr("对话已切换，请在当前对话重新点语音", "The chat changed. Tap voice in the current chat.")
     val voiceUnavailable = solTr("对话尚未就绪，请回到当前对话后再试", "Chat isn't ready. Return to your conversation and try again.")
     var micDenied by remember(speech) { mutableStateOf(false) }
+    // Reliable full ordered locale-list + explicit override synchronization (P1-02 / P1-03 / P1-07).
+    var systemLocaleRevision by remember(owner, endpoint) { mutableLongStateOf(0L) }
+    var pendingSystemLocale by remember(owner, endpoint) { mutableStateOf<Pair<Long, SystemLocaleSyncPayload>?>(null) }
+    var lastAckedSystemLocale by remember(owner, endpoint) { mutableStateOf<SystemLocaleSyncPayload?>(null) }
+    var lastAckedSystemLocaleForEndpoint by remember(owner, endpoint) { mutableStateOf<SystemLocaleSyncPayload?>(null) }
+    var lastDispatchedConnection by remember(owner, endpoint) { mutableIntStateOf(-1) }
+    var lastDispatchedPayload by remember(owner, endpoint) { mutableStateOf<SystemLocaleSyncPayload?>(null) }
+    var lastDispatchedRetryNonce by remember(owner, endpoint) { mutableIntStateOf(-1) }
+    var lastDispatchedSyncTick by remember(owner, endpoint) { mutableLongStateOf(-1L) }
+    var systemLocaleRetryNonce by remember(owner, endpoint) { mutableIntStateOf(0) }
+    var lastWebPrefRevision by remember(owner, endpoint) { mutableLongStateOf(-1L) }
+    var seenStructuredWebPref by remember(owner, endpoint) { mutableStateOf(false) }
+    var pendingAndroidOverrideRev by remember(owner, endpoint) { mutableLongStateOf(0L) }
+    var expectedAndroidOverrideTag by remember(owner, endpoint) { mutableStateOf<String?>(null) }
+    var lastObservedAppLanguagePref by remember(owner, endpoint) { mutableStateOf(appLanguagePref) }
+    var lastCommittedFromWebPref by remember(owner, endpoint) { mutableStateOf<String?>(null) }
+    var webLocaleDocGeneration by remember(owner, endpoint) { mutableLongStateOf(0L) }
+    var webPrefApplySeq by remember(owner, endpoint) { mutableLongStateOf(0L) }
+    var localeSyncJob by remember(owner, endpoint) { mutableStateOf<Job?>(null) }
+    var wasLocaleBlocked by remember(owner, endpoint) { mutableStateOf(false) }
+    var wasResumedForLocale by remember(owner, endpoint) { mutableStateOf(false) }
+    val localeBlockedNow = running || speech.active
+    LaunchedEffect(localeBlockedNow) {
+        if (wasLocaleBlocked && !localeBlockedNow && pendingSystemLocale != null) {
+            systemLocaleRetryNonce++
+        }
+        wasLocaleBlocked = localeBlockedNow
+    }
+    LaunchedEffect(lifecycle.value) {
+        val nowResumed = lifecycle.value == Lifecycle.State.RESUMED
+        if (!wasResumedForLocale && nowResumed && pendingSystemLocale != null) {
+            systemLocaleRetryNonce++
+        }
+        wasResumedForLocale = nowResumed
+    }
+    fun resetWebLocaleDocumentState() {
+        webLocaleDocGeneration++
+        lastWebPrefRevision = -1L
+        seenStructuredWebPref = false
+        lastAckedSystemLocale = null
+        lastDispatchedConnection = -1
+        lastDispatchedPayload = null
+        lastDispatchedRetryNonce = -1
+        lastDispatchedSyncTick = -1L
+    }
+    val systemLocaleTagsKey = runCatching {
+        android.content.res.Resources.getSystem().configuration.locales.toLanguageTags()
+    }.getOrDefault("")
+    val localConfigLocaleTagsKey = runCatching {
+        androidx.compose.ui.platform.LocalConfiguration.current.locales.toLanguageTags()
+    }.getOrDefault("")
+    LaunchedEffect(
+        systemLocaleTagsKey,
+        localConfigLocaleTagsKey,
+        appLanguagePref,
+        webLocaleSyncTick,
+        channel,
+        connected,
+        lifecycle.value,
+        systemLocaleRetryNonce,
+    ) {
+        val port = channel ?: return@LaunchedEffect
+        if (!port.acknowledged || connected <= 0) return@LaunchedEffect
+        val codexDir = endpoint?.codexHome
+        val syncTickChanged = webLocaleSyncTick != lastDispatchedSyncTick
+        val hasPendingNativeSync = codexDir != null && SolEmbeddedAgentRuntime.pendingAppLanguageSync(codexDir) != null
+        val prefChangedLocally = appLanguagePref != lastObservedAppLanguagePref &&
+            appLanguagePref != lastCommittedFromWebPref
+        lastObservedAppLanguagePref = appLanguagePref
+        if (appLanguagePref == lastCommittedFromWebPref) {
+            lastCommittedFromWebPref = null
+        }
+        if ((prefChangedLocally || hasPendingNativeSync || syncTickChanged) && codexDir != null) {
+            withContext(Dispatchers.IO) {
+                SolEmbeddedAgentRuntime.awaitLocaleWritesIdle(codexDir)
+            }
+        }
+        val snapshot = SolEmbeddedAgentRuntime.resolveSystemLocaleSnapshot()
+        val isAuto = appLanguagePref.isBlank() || appLanguagePref.equals(SolLanguage.AUTO_CODE, ignoreCase = true)
+        val overrideTag = if (isAuto) null else SolLanguage.fromCodeOrNull(appLanguagePref)?.codexLocaleTag
+        val desired = SystemLocaleSyncPayload(
+            effectiveLocale = snapshot.effectiveLocale,
+            preferredLanguages = snapshot.preferredLanguages,
+            overrideTag = overrideTag,
+            reloadIfAuto = isAuto,
+        )
+        if (desired != lastAckedSystemLocaleForEndpoint) {
+            lastAckedSystemLocaleForEndpoint = null
+        }
+        if (desired == lastAckedSystemLocale &&
+            pendingSystemLocale == null &&
+            connected == lastDispatchedConnection &&
+            !prefChangedLocally &&
+            !syncTickChanged &&
+            !hasPendingNativeSync
+        ) {
+            return@LaunchedEffect
+        }
+        val shouldDispatch = prefChangedLocally ||
+            syncTickChanged ||
+            hasPendingNativeSync ||
+            connected != lastDispatchedConnection ||
+            desired != lastDispatchedPayload ||
+            systemLocaleRetryNonce != lastDispatchedRetryNonce
+        if (!shouldDispatch) return@LaunchedEffect
+        val rev = ++systemLocaleRevision
+        pendingSystemLocale = rev to desired
+        lastDispatchedConnection = connected
+        lastDispatchedPayload = desired
+        lastDispatchedRetryNonce = systemLocaleRetryNonce
+        lastDispatchedSyncTick = webLocaleSyncTick
+        if (prefChangedLocally || hasPendingNativeSync) {
+            expectedAndroidOverrideTag = overrideTag
+            pendingAndroidOverrideRev = rev
+        }
+        val allowReloadForDispatch = desired.reloadIfAuto && desired != lastAckedSystemLocaleForEndpoint
+        port.post(
+            JSONObject()
+                .put("type", "system-locale")
+                .put("locale", desired.effectiveLocale)
+                .put("preferredLanguages", jsonArrayOf(desired.preferredLanguages))
+                .put("preferred", jsonArrayOf(desired.preferredLanguages))
+                .put("override", desired.overrideTag ?: JSONObject.NULL)
+                .put("revision", rev)
+                .put("reloadIfAuto", allowReloadForDispatch),
+        )
+    }
+    fun handleSystemLocaleAck(event: JSONObject) {
+        val rev = event.optLong("revision", -1L)
+        val applied = event.optBoolean("applied", false)
+        if (!applied) return
+        val pending = pendingSystemLocale
+        if (pending != null && (rev < 0L || rev >= pending.first)) {
+            lastAckedSystemLocale = pending.second
+            lastAckedSystemLocaleForEndpoint = pending.second
+            pendingSystemLocale = null
+        }
+    }
+    fun handleWebLanguagePreference(event: JSONObject) {
+        val status = event.optString("status", "").trim().lowercase(java.util.Locale.ROOT)
+        if ((event.has("ok") && !event.optBoolean("ok", true)) || status == "unavailable") {
+            // R2-P2-08: Failed/corrupt locale reads must NEVER reset a user's manual language to Auto.
+            return
+        }
+        val hasRevision = event.has("revision") && !event.isNull("revision")
+        val rev = if (hasRevision) event.optLong("revision", -1L) else -1L
+        if (hasRevision && rev >= 0L && rev <= lastWebPrefRevision) return
+        if (hasRevision && rev >= 0L) lastWebPrefRevision = rev
+        seenStructuredWebPref = true
+
+        // Update Android directly from `override` (null = Auto); never infer from `<html lang>` / `effective` (P1-02).
+        val rawOverride = if (event.isNull("override")) "" else event.optString("override", "").trim()
+        val desiredCode = when {
+            rawOverride.isEmpty() || rawOverride.equals(SolLanguage.AUTO_CODE, ignoreCase = true) -> SolLanguage.AUTO_CODE
+            else -> SolLanguage.fromCodeOrNull(rawOverride)?.code ?: return
+        }
+        val normalizedOverrideTag = SolEmbeddedAgentRuntime.toCodexLocaleOverrideOrNull(desiredCode)
+        val capturedOwner = owner
+        val capturedOwnerUid = ownerUid
+        val capturedEndpoint = endpoint
+        val capturedDocGen = webLocaleDocGeneration
+        val capturedPendingRev = pendingAndroidOverrideRev
+        val capturedExpectedTag = expectedAndroidOverrideTag
+        val applySeq = ++webPrefApplySeq
+        val codexDir = capturedEndpoint?.codexHome
+        val nativePending = codexDir?.let { SolEmbeddedAgentRuntime.pendingAppLanguageSync(it) }
+        val needsDiskConfirmation = nativePending != null ||
+            (capturedPendingRev > 0L && normalizedOverrideTag != capturedExpectedTag)
+
+        fun applyLanguageChoiceOnMain(clearPendingAndroidOverride: Boolean) {
+            if (clearPendingAndroidOverride) {
+                pendingAndroidOverrideRev = 0L
+            }
+            lastCommittedFromWebPref = desiredCode
+            lastAckedSystemLocale?.let { acked ->
+                lastAckedSystemLocale = acked.copy(
+                    overrideTag = normalizedOverrideTag,
+                    reloadIfAuto = desiredCode == SolLanguage.AUTO_CODE,
+                )
+            }
+            if (app.settings.appLanguage.value != desiredCode) {
+                app.settings.setAppLanguage(desiredCode)
+            }
+        }
+
+        if (!needsDiskConfirmation) {
+            localeSyncJob?.cancel()
+            if (capturedOwnerUid != null) {
+                localeSyncJob = voiceScope.launch(Dispatchers.IO) {
+                    val currentOwner = app.auth.account.value?.let { "${it.uid}@${it.loggedInAtMs}" }
+                    if ((capturedOwner != null && currentOwner != capturedOwner) ||
+                        webPrefApplySeq != applySeq
+                    ) return@launch
+                    SolEmbeddedAgentRuntime.markExplicitLocaleSelectionForAccount(app, capturedOwnerUid, desiredCode)
+                }
+            }
+            applyLanguageChoiceOnMain(
+                clearPendingAndroidOverride = capturedPendingRev > 0L && normalizedOverrideTag == capturedExpectedTag,
+            )
+            return
+        }
+
+        // R3-P2-03: Never acquire SolTomlFileLock or read config.toml on the Main/UI thread.
+        localeSyncJob?.cancel()
+        localeSyncJob = voiceScope.launch(Dispatchers.IO) {
+            if (codexDir == null) return@launch
+            val pendingNow = SolEmbeddedAgentRuntime.pendingAppLanguageSync(codexDir)
+            if (pendingNow?.inFlight == true) {
+                SolEmbeddedAgentRuntime.awaitLocaleWritesIdle(codexDir)
+                withContext(Dispatchers.Main.immediate) {
+                    val currentOwner = app.auth.account.value?.let { "${it.uid}@${it.loggedInAtMs}" }
+                    if ((capturedOwner != null && currentOwner != capturedOwner) ||
+                        endpoint !== capturedEndpoint ||
+                        webLocaleDocGeneration != capturedDocGen ||
+                        webPrefApplySeq != applySeq
+                    ) {
+                        return@withContext
+                    }
+                    systemLocaleRetryNonce++
+                }
+                return@launch
+            }
+            if (pendingNow != null &&
+                !SolEmbeddedAgentRuntime.confirmWebObservedLocaleOverride(codexDir, normalizedOverrideTag)
+            ) {
+                withContext(Dispatchers.Main.immediate) {
+                    val currentOwner = app.auth.account.value?.let { "${it.uid}@${it.loggedInAtMs}" }
+                    if ((capturedOwner != null && currentOwner != capturedOwner) ||
+                        endpoint !== capturedEndpoint ||
+                        webLocaleDocGeneration != capturedDocGen ||
+                        webPrefApplySeq != applySeq
+                    ) {
+                        return@withContext
+                    }
+                    systemLocaleRetryNonce++
+                }
+                return@launch
+            }
+            var clearPendingOverride = false
+            if (capturedPendingRev > 0L) {
+                if (normalizedOverrideTag == capturedExpectedTag) {
+                    clearPendingOverride = true
+                } else if (SolEmbeddedAgentRuntime.pendingAppLanguageSync(codexDir) != null) {
+                    return@launch
+                } else {
+                    // Only clear pending Android override once disk confirms Web's newer edit.
+                    val onDisk = SolEmbeddedAgentRuntime.readWebDesktopLocaleOverrideResult(codexDir)
+                    if (onDisk.status == SolEmbeddedAgentRuntime.DesktopLocaleReadStatus.UNAVAILABLE ||
+                        onDisk.override != normalizedOverrideTag
+                    ) {
+                        return@launch
+                    }
+                    clearPendingOverride = true
+                }
+            }
+            val currentOwnerBeforePrefs = app.auth.account.value?.let { "${it.uid}@${it.loggedInAtMs}" }
+            if (capturedOwner != null && currentOwnerBeforePrefs != capturedOwner) return@launch
+            if (capturedOwnerUid != null) {
+                SolEmbeddedAgentRuntime.markExplicitLocaleSelectionForAccount(app, capturedOwnerUid, desiredCode)
+            }
+            withContext(Dispatchers.Main.immediate) {
+                val currentOwner = app.auth.account.value?.let { "${it.uid}@${it.loggedInAtMs}" }
+                if ((capturedOwner != null && currentOwner != capturedOwner) ||
+                    endpoint !== capturedEndpoint ||
+                    webLocaleDocGeneration != capturedDocGen ||
+                    webPrefApplySeq != applySeq ||
+                    pendingAndroidOverrideRev != capturedPendingRev
+                ) {
+                    return@withContext
+                }
+                applyLanguageChoiceOnMain(clearPendingAndroidOverride = clearPendingOverride)
+            }
+        }
+    }
+    fun handleLegacyWebLocale(event: JSONObject) {
+        if (event.has("override")) {
+            handleWebLanguagePreference(event)
+            return
+        }
+        if (seenStructuredWebPref) return
+        val capturedEndpoint = endpoint ?: return
+        val codexDir = capturedEndpoint.codexHome
+        val capturedOwner = owner
+        val capturedDocGen = webLocaleDocGeneration
+        val capturedApplySeq = webPrefApplySeq
+        val capturedPendingRev = pendingAndroidOverrideRev
+        if (capturedPendingRev > 0L || SolEmbeddedAgentRuntime.pendingAppLanguageSync(codexDir) != null) return
+        localeSyncJob?.cancel()
+        localeSyncJob = voiceScope.launch(Dispatchers.IO) {
+            SolEmbeddedAgentRuntime.awaitLocaleWritesIdle(codexDir)
+            val currentOwner = app.auth.account.value?.let { "${it.uid}@${it.loggedInAtMs}" }
+            if (capturedOwner != null && currentOwner != capturedOwner) return@launch
+            // Backwards-compatible authoritative TOML read only; never reset to Auto when unreadable/corrupt (R2-P2-08).
+            val readResult = SolEmbeddedAgentRuntime.readWebDesktopLocaleOverrideResult(codexDir)
+            if (readResult.status == SolEmbeddedAgentRuntime.DesktopLocaleReadStatus.UNAVAILABLE) return@launch
+            val overrideTag = readResult.override
+            val desiredCode = overrideTag?.let { SolLanguage.fromCodeOrNull(it)?.code } ?: SolLanguage.AUTO_CODE
+            // Confirm on Dispatchers.IO so SolTomlFileLock/config.toml never touches Main (R3-P2-03).
+            if (!SolEmbeddedAgentRuntime.confirmWebObservedLocaleOverride(codexDir, overrideTag)) return@launch
+            if (app.settings.appLanguage.value != desiredCode) {
+                withContext(Dispatchers.Main.immediate) {
+                    val latestOwner = app.auth.account.value?.let { "${it.uid}@${it.loggedInAtMs}" }
+                    if ((capturedOwner != null && latestOwner != capturedOwner) ||
+                        endpoint !== capturedEndpoint ||
+                        webLocaleDocGeneration != capturedDocGen ||
+                        webPrefApplySeq != capturedApplySeq ||
+                        seenStructuredWebPref ||
+                        pendingAndroidOverrideRev > 0L ||
+                        SolEmbeddedAgentRuntime.pendingAppLanguageSync(codexDir) != null
+                    ) {
+                        return@withContext
+                    }
+                    lastCommittedFromWebPref = desiredCode
+                    app.settings.setAppLanguage(desiredCode)
+                }
+            }
+        }
+    }
     fun closeComposerForSpeech() {
         web?.let { SolImeFocusHelper.cancelPendingIme(it) }
         keyboard?.hide()
@@ -490,7 +822,7 @@ internal fun CodexMobileRoot(
         }
     }
     val communityLink = (if (BuildConfig.DEBUG) "http://127.0.0.1:41740/" else "https://dl.solnext.app/community/") +
-        (if (english) "?lang=en" else "?lang=zh")
+        "?lang=${Uri.encode(activeLang.codexLocaleTag)}"
     val browserMissing = solTr("无法打开浏览器，请检查系统设置", "No browser available.")
     fun openCommunity() {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(communityLink))
@@ -564,6 +896,7 @@ internal fun CodexMobileRoot(
     DisposableEffect(documentTabs) { onDispose { documentTabs.dispose() } }
     fun replaceDocument() {
         desktopLayout = false
+        resetWebLocaleDocumentState()
         // The new port may start sending before Compose runs its next frame.
         tabs.dispose()
         tabs = MobileTabs()
@@ -584,13 +917,14 @@ internal fun CodexMobileRoot(
             epoch++
         }
     }
+    val busyReconnectHint = solTr("当前任务仍在执行，请在完成后重新连接", "A task is still running. Reconnect after it finishes.")
     fun reconnectHost() {
         if (owner != null && mobileService.reconnect(owner)) {
             failure = null
             applyRoute = false
             notice = "正在重新连接"
         } else {
-            Toast.makeText(context, "当前任务仍在执行，请在完成后重新连接", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, busyReconnectHint, Toast.LENGTH_SHORT).show()
         }
     }
     // Bind the tool only while this account and this renderer have a live port.
@@ -628,6 +962,52 @@ internal fun CodexMobileRoot(
         CodexVoiceHandoffs.setPath(owner, chatPath)
         speech.navigated(chatPath)
     }
+    fun recordPathDraft(route: String, value: String, rev: Long, truncated: Boolean): Boolean {
+        val normalized = mobileChatPath(route)
+        if (normalized.isEmpty() || value.length > MobileDraft.MAX_CHARS) return false
+        val existing = pathDrafts[normalized]
+        if (rev > 0L && existing != null && rev < existing.revision) return false
+        val nextRev = if (rev > 0L) rev else maxOf(latestDraftRev, existing?.revision ?: 0L) + 1L
+        val storedText = if (truncated) "" else value.takeUnless { it.isBlank() }.orEmpty()
+        draft.update(normalized, value, rev = nextRev, isTruncated = truncated)
+        pathDrafts[normalized] = NativePathDraft(text = storedText, revision = nextRev, truncated = truncated)
+        if (pathDrafts.size > 32) {
+            pathDrafts.entries.minByOrNull { it.value.revision }?.key?.let { pathDrafts.remove(it) }
+        }
+        if (nextRev > latestDraftRev) latestDraftRev = nextRev
+        return true
+    }
+    fun sendDraftState(rawPath: String) {
+        val targetPath = mobileChatPath(rawPath).ifEmpty { "/" }
+        val entry = pathDrafts[targetPath]
+        if (entry != null) {
+            channel?.post(
+                JSONObject()
+                    .put("type", "restore")
+                    .put("path", targetPath)
+                    .put("draft", entry.text)
+                    .put("text", entry.text)
+                    .put("rev", entry.revision)
+                    .put("truncated", entry.truncated)
+                    .put("present", true),
+            )
+        } else {
+            val fallbackPresent = draft.path == targetPath && (draft.text.isNotEmpty() || draft.revision > 0L)
+            val fallbackText = if (fallbackPresent && !draft.truncated) draft.text else ""
+            val fallbackTruncated = fallbackPresent && draft.truncated
+            val rev = if (fallbackPresent) draft.revision else latestDraftRev
+            channel?.post(
+                JSONObject()
+                    .put("type", "restore")
+                    .put("path", targetPath)
+                    .put("draft", fallbackText)
+                    .put("text", fallbackText)
+                    .put("rev", rev)
+                    .put("truncated", fallbackTruncated)
+                    .put("present", fallbackPresent),
+            )
+        }
+    }
     fun handle(event:JSONObject) {
         when(event.optString("type")) {
             "desktop-layout" -> desktopLayout = event.optBoolean("wide")
@@ -645,14 +1025,22 @@ internal fun CodexMobileRoot(
             "ready" -> {
                 desktopLayout = event.optBoolean("wide")
                 setChatPath(event)
+                resetWebLocaleDocumentState()
+                if (event.has("override")) {
+                    handleWebLanguagePreference(event)
+                } else {
+                    handleLegacyWebLocale(event)
+                }
                 connected++
                 update()
-                if(draft.text.isNotEmpty()){
-                    // Keep the checkpoint across a second transport failure. A new
-                    // edit or clearing the editor replaces it, including after send.
-                    channel?.post(JSONObject().put("type","restore").put("path",draft.path).put("draft",draft.text))
-                }
+                // Always reply with authoritative per-path native draft state (even when empty or absent)
+                // so phone.js completes deterministic revision reconciliation before restoring (R3-P1-01).
+                sendDraftState(event.optString("path"))
             }
+            "path-change" -> sendDraftState(event.optString("path"))
+            "language-preference" -> handleWebLanguagePreference(event)
+            "system-locale-ack" -> handleSystemLocaleAck(event)
+            "locale" -> handleLegacyWebLocale(event)
             "chat-path" -> setChatPath(event)
             "quote-ack" -> {
                 val id = event.optString("id")
@@ -707,13 +1095,17 @@ internal fun CodexMobileRoot(
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.toString()))
                         .addCategory(Intent.CATEGORY_BROWSABLE))
                 }.isSuccess
-                if (!opened) Toast.makeText(context, "系统浏览器无法打开此链接", Toast.LENGTH_SHORT).show()
+                if (!opened) Toast.makeText(context, SolLabels.show("系统浏览器无法打开此链接"), Toast.LENGTH_SHORT).show()
             }
             "checkpoint" -> if(failure==null) {
-                draft.update(event.optString("path"), event.optString("draft"))
+                val truncated = event.optBoolean("truncated", false)
+                val rev = event.optLong("rev", 0L)
+                val text = if (event.has("draft")) event.optString("draft") else event.optString("text")
+                recordPathDraft(event.optString("path"), text, rev = rev, truncated = truncated)
             }
             "reconnect" -> if(visible && request==null) {
-                if(draft.update(event.optString("path"), event.optString("draft"))) {
+                val rev = event.optLong("rev", 0L)
+                if(recordPathDraft(event.optString("path"), event.optString("draft"), rev = rev, truncated = false)) {
                     if (mobileService.state.value.busy) {
                         interactive = false
                         channel = null
@@ -838,7 +1230,7 @@ internal fun CodexMobileRoot(
                 text.addAll(refs.map { "@$it" })
             } catch (ex: CancellationException) { throw ex }
               catch (_: Exception) {
-                Toast.makeText(app, "文件未导入，请用附件按钮重新选择", Toast.LENGTH_LONG).show()
+                Toast.makeText(app, SolLabels.show("文件未导入，请用附件按钮重新选择"), Toast.LENGTH_LONG).show()
             }
         }
         ensureActive()
@@ -860,14 +1252,48 @@ internal fun CodexMobileRoot(
         client.post(JSONObject().put("type","quote").put("text",item.text).put("task",toTask)
             .put("id",item.id).put("path",item.path))
     }
-    LaunchedEffect(native) {
-        if(native) leftClient=true
-        else if(leftClient){
-            leftClient=false
-            val active=endpoint
-            if(failure!=null && failedRenderer == null) reconnectHost()
-            else if(active!=null && !withContext(Dispatchers.IO) { CodexMobileHost.isRouteCurrent(app,active) } &&
-                endpoint===active) applyRoute=true
+    val activePromptDigest by produceState<String?>(initialValue = null, key1 = app) {
+        val extras = withContext(Dispatchers.IO) { runCatching { app.ccSwitchExtras }.getOrNull() }
+            ?: return@produceState
+        extras.state
+            .map(::activePromptDigestFor)
+            .distinctUntilChanged()
+            .collect { value = it }
+    }
+    var lastObservedPromptDigest by remember { mutableStateOf<String?>(null) }
+    var pendingPromptReconcile by remember { mutableStateOf(false) }
+    LaunchedEffect(native, activePromptDigest, endpoint, failure) {
+        val promptDigest = activePromptDigest
+        if (promptDigest != null) {
+            val previousPromptDigest = lastObservedPromptDigest
+            lastObservedPromptDigest = promptDigest
+            if ((previousPromptDigest != null && previousPromptDigest != promptDigest) ||
+                (previousPromptDigest == null && endpoint != null)
+            ) {
+                pendingPromptReconcile = true
+            }
+        }
+        if (native) {
+            leftClient = true
+        } else if (leftClient || pendingPromptReconcile) {
+            val returnedFromNative = leftClient
+            val active = endpoint
+            if (returnedFromNative && failure != null && failedRenderer == null) {
+                leftClient = false
+                pendingPromptReconcile = false
+                reconnectHost()
+            } else if (active != null && failure == null) {
+                val routeCurrent = withContext(Dispatchers.IO) {
+                    CodexMobileHost.isRouteCurrent(app, active)
+                }
+                if (endpoint === active) {
+                    leftClient = false
+                    pendingPromptReconcile = false
+                    applyRoute = !routeCurrent
+                }
+            } else if (returnedFromNative) {
+                leftClient = false
+            }
         }
     }
     val noVoiceContextHint = solTr("暂无可同步的语音记录", "No voice context to sync yet")
@@ -1067,12 +1493,15 @@ internal fun CodexMobileRoot(
                             val stage = runtime.text.takeIf {
                                 runtime.step == ai.sol.next.os.SolRuntimeInstall.Step.BUSY
                             } ?: notice
-                            Text(if (item == null) solTr(stage, "Preparing codex go…") else
-                                solTr("正在打开会话…", "Opening your chat…"),
-                                color = fg.copy(alpha=.72f), fontSize = 14.sp)
+                            Text(
+                                if (item == null) localizedMobileNoticeText(stage)
+                                else solTr("正在打开会话…", "Opening your chat…"),
+                                color = fg.copy(alpha=.72f),
+                                fontSize = 14.sp,
+                            )
                         }
                     } else {
-                        Text(failure.orEmpty(),color=fg.copy(alpha=.72f),fontSize=15.sp)
+                        Text(localizedMobileFailureText(failure.orEmpty()), color=fg.copy(alpha=.72f), fontSize=15.sp)
                     }
                     if(failure!=null) {
                         Spacer(Modifier.height(16.dp))
@@ -1120,8 +1549,12 @@ internal fun CodexMobileRoot(
                     val o = ai.sol.next.skydive.SolOfficialSkydiveService.state.value
                     val draft = buildString {
                         if (!officialSkydiveActive) {
-                            if (u.lastUserTranscript.isNotBlank()) appendLine("语音指令：${u.lastUserTranscript}")
-                            if (u.lastAiReply.isNotBlank()) appendLine("实时结果：${u.lastAiReply}")
+                            if (u.lastUserTranscript.isNotBlank()) {
+                                appendLine(formatLabeledTranscript(activeLang, SolLabels.show("语音指令"), u.lastUserTranscript))
+                            }
+                            if (u.lastAiReply.isNotBlank()) {
+                                appendLine(formatLabeledTranscript(activeLang, SolLabels.show("实时结果"), u.lastAiReply))
+                            }
                             if (isEmpty() && u.statusText.isNotBlank()) append(u.statusText)
                         } else if (o.statusText.isNotBlank()) {
                             append(o.statusText)
@@ -1157,7 +1590,9 @@ internal fun CodexMobileRoot(
                 text={Text(solTr("重新连接后使用新设置。当前会话和文字草稿会保留。", "Reconnect to apply the changes. Your chat and draft will be kept."))},
                 confirmButton={ TextButton(onClick={
                     applyRoute=false
-                    channel?.post(JSONObject().put("type","reconnect"))
+                    val client = channel
+                    if (client?.acknowledged == true) client.post(JSONObject().put("type","reconnect"))
+                    else reconnectHost()
                 }) {Text(solTr("重新连接", "Reconnect"))} },
                 dismissButton={ TextButton(onClick={applyRoute=false}){Text(solTr("稍后", "Later"))} })
         }
@@ -1177,8 +1612,7 @@ internal fun CodexMobileRoot(
                     quote(draft)
                     dotOpen=false
                 } else {
-                    Toast.makeText(context,if (java.util.Locale.getDefault().language=="zh")
-                        "聊天尚未就绪，请稍后重试" else "Chat is busy. Try again shortly.",Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, SolZeroBlindspotLocalizer.tr(activeLang, "聊天尚未就绪，请稍后重试", "Chat is busy. Try again shortly."), Toast.LENGTH_SHORT).show()
                 }
             },
         )
@@ -1389,8 +1823,8 @@ internal fun PhoneBrowser(
                 }
             }
             val error = when {
-                chosen.size>20 -> "一次最多添加 20 个文件，请重新选择"
-                chosen.isEmpty() || chosen.any { it.scheme!="content" } -> "无法读取所选文件，请重新选择"
+                chosen.size>20 -> SolLabels.show("一次最多添加 20 个文件，请重新选择")
+                chosen.isEmpty() || chosen.any { it.scheme!="content" } -> SolLabels.show("无法读取所选文件，请重新选择")
                 else -> null
             }
             if(error!=null) {
@@ -1420,7 +1854,7 @@ internal fun PhoneBrowser(
                     }
                 }.isSuccess
             }
-            Toast.makeText(context,if(success)"已保存文件" else "保存失败",Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, if(success) SolLabels.show("已保存文件") else SolLabels.show("保存失败"), Toast.LENGTH_SHORT).show()
         }
     }
     fun local(uri:Uri)=uri.scheme=="http" && uri.host=="127.0.0.1" && uri.port==target.port && uri.userInfo==null
@@ -1439,7 +1873,7 @@ internal fun PhoneBrowser(
             val name=(uri.getQueryParameter("name") ?: file.name).substringAfterLast('/').ifBlank { file.name }
             runCatching { exporter.launch(name) }.onFailure {
                 saving=null
-                Toast.makeText(context,"无法打开保存位置，请重试",Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, SolLabels.show("无法打开保存位置，请重试"), Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -1544,7 +1978,7 @@ internal fun PhoneBrowser(
                     runCatching {picker.launch(intent)}.onFailure{
                         callback=null
                         webCall { result.onReceiveValue(null) }
-                        Toast.makeText(context,"无法打开文件选择器",Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, SolLabels.show("无法打开文件选择器"), Toast.LENGTH_SHORT).show()
                     }
                     return true
                 }
@@ -1652,3 +2086,113 @@ internal fun PhoneBrowser(
 // No account token, notification or message payload is persisted by navigation.
 internal val dotCheckInRequest = kotlinx.coroutines.flow.MutableStateFlow<java.lang.ref.WeakReference<Any>?>(null)
 internal val dotAlertRequest = kotlinx.coroutines.flow.MutableStateFlow<java.lang.ref.WeakReference<Any>?>(null)
+
+private data class NativePathDraft(
+    val text: String,
+    val revision: Long,
+    val truncated: Boolean,
+)
+
+private data class SystemLocaleSyncPayload(
+    val effectiveLocale: String,
+    val preferredLanguages: List<String>,
+    val overrideTag: String?,
+    val reloadIfAuto: Boolean,
+)
+
+private fun jsonArrayOf(items: List<String>): org.json.JSONArray =
+    org.json.JSONArray().apply { items.forEach { put(it) } }
+
+internal fun activePromptDigestFor(state: ai.sol.next.superapp.SolCcSwitchExtrasStore.ExtrasState): String {
+    val active = state.activePromptId.takeIf { it.isNotBlank() }
+        ?.let { id -> state.prompts.firstOrNull { it.id == id } }
+        ?: state.prompts.firstOrNull { it.enabled }
+    val content = active?.content?.trim().orEmpty()
+    if (content.isEmpty()) return ""
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(content.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    return "${active?.id.orEmpty()}:$digest"
+}
+
+private fun formatLabeledTranscript(lang: SolLanguage, label: String, value: String): String {
+    val isolated = if (lang.isRtl) "\u2068$value\u2069" else value
+    val sep = when (lang) {
+        SolLanguage.ZH_CN, SolLanguage.ZH_TW, SolLanguage.ZH_HK, SolLanguage.JA -> "："
+        SolLanguage.FR, SolLanguage.FR_CA -> " : "
+        else -> ": "
+    }
+    return "$label$sep$isolated"
+}
+
+@Composable
+private fun localizedMobileNoticeText(raw: String): String = when (raw.trim()) {
+    "正在准备 codex go", "" -> solTr("正在准备 codex go", "Preparing codex go…")
+    "正在重新连接" -> solTr("正在重新连接", "Reconnecting…")
+    "正在校验本机组件" -> solTr("正在校验本机组件", "Checking local components…")
+    "正在启动 codex go 本机服务" -> solTr("正在启动 codex go 本机服务", "Starting local codex go service…")
+    else -> solTr(raw, "Preparing codex go…")
+}
+
+@Composable
+private fun localizedMobileFailureText(raw: String): String {
+    val trimmed = raw.trim()
+    return when (trimmed) {
+        "codex go 页面已断开，请重新连接" ->
+            solTr("codex go 页面已断开，请重新连接", "The codex go page disconnected. Please reconnect.")
+        "codex go 页面未能完成加载，请重连" ->
+            solTr("codex go 页面未能完成加载，请重连", "The codex go page failed to finish loading. Please reconnect.")
+        "无法启动页面，请检查 Android 系统 WebView 后重新连接" ->
+            solTr("无法启动页面，请检查 Android 系统 WebView 后重新连接", "Unable to start the page. Check Android System WebView and reconnect.")
+        "本机 codex go 已断开，请重新连接" ->
+            solTr("本机 codex go 已断开，请重新连接", "Local codex go disconnected. Please reconnect.")
+        "codex go 界面启动失败" ->
+            solTr("codex go 界面启动失败", "The codex go interface failed to start.")
+        "请先登录，再打开 codex go" ->
+            solTr("请先登录，再打开 codex go", "Please sign in before opening codex go.")
+        "登录状态已更改，请重新打开 codex go" ->
+            solTr("登录状态已更改，请重新打开 codex go", "Sign-in state changed. Please reopen codex go.")
+        "本机登录会话已关闭" ->
+            solTr("本机登录会话已关闭", "Local sign-in session closed.")
+        "请先登录" ->
+            solTr("请先登录", "Please sign in first.")
+        "请先在模型设置中配置可用的对话模型" ->
+            solTr("请先在模型设置中配置可用的对话模型", "Please configure an available chat model in Model Settings first.")
+        "当前模型不可用，请检查模型设置" ->
+            solTr("当前模型不可用，请检查模型设置", "Current model is unavailable. Check Model Settings.")
+        "本机工作区不可用" ->
+            solTr("本机工作区不可用", "Local workspace is unavailable.")
+        "账号已切换，请重新打开 codex go" ->
+            solTr("账号已切换，请重新打开 codex go", "Account switched. Please reopen codex go.")
+        else -> {
+            val exitMatch = Regex("^本机服务在「(.+)」时退出$").matchEntire(trimmed)
+            val timeoutMatch = Regex("^「(.+)」超时，请重新启动$").matchEntire(trimmed)
+            when {
+                exitMatch != null -> {
+                    val stage = localizeMobileStageText(exitMatch.groupValues[1])
+                    ai.sol.next.i18n.SolI18n.safeFormat(
+                        solTr("本机服务在「%s」时退出", "Local service exited during \"%s\"."),
+                        stage,
+                    )
+                }
+                timeoutMatch != null -> {
+                    val stage = localizeMobileStageText(timeoutMatch.groupValues[1])
+                    ai.sol.next.i18n.SolI18n.safeFormat(
+                        solTr("「%s」超时，请重新启动", "\"%s\" timed out. Please restart."),
+                        stage,
+                    )
+                }
+                else -> solTr(trimmed, "The codex go page encountered an error. Please reconnect.")
+            }
+        }
+    }
+}
+
+@Composable
+private fun localizeMobileStageText(stage: String): String = when (stage.trim()) {
+    "启动进程" -> solTr("启动进程", "Starting process")
+    "连接本机服务" -> solTr("连接本机服务", "Connecting to local service")
+    "初始化界面" -> solTr("初始化界面", "Initializing interface")
+    "连接 codex go 本机服务" -> solTr("连接 codex go 本机服务", "Connecting to local codex go service")
+    else -> solTr(stage, "Startup")
+}

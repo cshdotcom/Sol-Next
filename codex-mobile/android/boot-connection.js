@@ -3,6 +3,11 @@
 (()=>{
  if(window.__solredTransport)return;
  const Original=window.WebSocket;let current=null,started=0,state='connecting',changed=performance.now(),notice=null,showTimer=0;
+ const tr=(zh,en)=>{
+  const fn=window.__codexMobileI18n?.t;
+  if(typeof fn==='function')return fn(zh,document.documentElement.lang);
+  return /^zh(?:[-_]|$)/i.test(document.documentElement.lang||navigator.language||'en')?zh:en;
+ };
  const publish=next=>{if(state!==next){state=next;changed=performance.now();}render();};
  function render(){
   clearTimeout(showTimer);
@@ -14,10 +19,14 @@
    notice=document.createElement('div');notice.dataset.solredConnectionStatus='';notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');
    Object.assign(notice.style,{position:'fixed',top:'max(52px,env(safe-area-inset-top))',left:'12px',right:'12px',margin:'auto',maxWidth:'440px',zIndex:'120',padding:'10px 14px',borderRadius:'12px',border:'1px solid #9a9aa333',background:'var(--color-surface,#fff)',color:'inherit',boxShadow:'0 4px 20px #0002',font:'13px/1.5 system-ui',display:'flex',gap:'12px',alignItems:'center'});
    const text=document.createElement('span');text.style.flex='1';notice.append(text);
-   const button=document.createElement('button');button.type='button';button.textContent='重连';Object.assign(button.style,{minHeight:'40px',padding:'0 10px',border:'1px solid #8884',borderRadius:'8px',background:'transparent',color:'inherit',font:'inherit'});button.onclick=()=>{if(current?.readyState===Original.CONNECTING&&performance.now()-started>12000)try{current.close();}catch{}window.dispatchEvent(new Event('online'));};notice.append(button);document.body.append(notice);
+   const button=document.createElement('button');button.type='button';Object.assign(button.style,{minHeight:'40px',padding:'0 10px',border:'1px solid #8884',borderRadius:'8px',background:'transparent',color:'inherit',font:'inherit'});button.onclick=()=>{if(current?.readyState===Original.CONNECTING&&performance.now()-started>12000)try{current.close();}catch{}window.dispatchEvent(new Event('online'));};notice.append(button);document.body.append(notice);
   }
-  notice.firstElementChild.textContent=state==='offline'?'网络已断开，恢复联网后会重新连接。':'正在恢复工作台连接，请勿重复发送消息。';
+  notice.firstElementChild.textContent=state==='offline'
+   ?tr('网络已断开，恢复联网后会重新连接。','Network disconnected. Reconnecting automatically once back online.')
+   :tr('正在恢复工作台连接，请勿重复发送消息。','Reconnecting workspace. Please wait before sending again.');
+  if(notice.lastElementChild)notice.lastElementChild.textContent=tr('重连','Reconnect');
  }
+ new MutationObserver(()=>{if(notice)render();}).observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
  class Socket extends Original {
   constructor(...args){
    super(...args);

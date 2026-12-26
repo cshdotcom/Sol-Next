@@ -731,8 +731,9 @@ internal fun MobileSystemTools(
     var usbPartition by remember { mutableStateOf<String?>(null) }
     var fastbootLog by remember { mutableStateOf("") }
 
-    val english = solTr("zh", "en") == "en"
-    fun t(zh: String, en: String) = if (english) en else zh
+    val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
+    val english = activeLang != ai.sol.next.i18n.SolLanguage.ZH_CN && activeLang != ai.sol.next.i18n.SolLanguage.ZH_TW && activeLang != ai.sol.next.i18n.SolLanguage.ZH_HK
+    fun t(zh: String, en: String) = ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(activeLang, zh, en)
 
     fun syncUsbPartitionForTarget(info: FastbootDeviceInfo?, img: PreparedBootImage?) {
         if (info == null) {
@@ -1475,8 +1476,11 @@ internal fun MobileSystemTools(
                         Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(t("临时 Root 实操步骤（重启即恢复原厂）", "Temp Root Steps (100% Stock on Reboot)"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                (if (english) strategy.tempRootStepsEn else strategy.tempRootStepsZh).forEachIndexed { idx, step ->
-                                    Text("${idx + 1}. $step", style = MaterialTheme.typography.bodySmall, lineHeight = 19.sp)
+                                val tempRootStepCount = maxOf(strategy.tempRootStepsZh.size, strategy.tempRootStepsEn.size)
+                                for (idx in 0 until tempRootStepCount) {
+                                    val zhStep = strategy.tempRootStepsZh.getOrElse(idx) { strategy.tempRootStepsEn[idx] }
+                                    val enStep = strategy.tempRootStepsEn.getOrElse(idx) { zhStep }
+                                    Text("${idx + 1}. ${t(zhStep, enStep)}", style = MaterialTheme.typography.bodySmall, lineHeight = 19.sp)
                                 }
                                 if (strategy.tempRootSupported) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1819,13 +1823,16 @@ internal fun MobileSystemTools(
                         Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    t("本机品牌解锁说明：${guidance.brandLabelZh}", "Brand unlock policy: ${guidance.brandLabelEn}"),
+                                    "${t("本机品牌解锁说明：", "Brand unlock policy: ")}${t(guidance.brandLabelZh, guidance.brandLabelEn)}",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(t(guidance.summaryZh, guidance.summaryEn), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                (if (english) guidance.unlockStepsEn else guidance.unlockStepsZh).forEachIndexed { idx, step ->
-                                    Text("${idx + 1}. $step", style = MaterialTheme.typography.bodySmall, lineHeight = 19.sp)
+                                val unlockStepCount = maxOf(guidance.unlockStepsZh.size, guidance.unlockStepsEn.size)
+                                for (idx in 0 until unlockStepCount) {
+                                    val zhStep = guidance.unlockStepsZh.getOrElse(idx) { guidance.unlockStepsEn[idx] }
+                                    val enStep = guidance.unlockStepsEn.getOrElse(idx) { zhStep }
+                                    Text("${idx + 1}. ${t(zhStep, enStep)}", style = MaterialTheme.typography.bodySmall, lineHeight = 19.sp)
                                 }
                                 (guidance.officialLinks + RootGuideAdvisor.OPEN_SOURCE_TOOLS.last()).forEach { link ->
                                     OutlinedButton(

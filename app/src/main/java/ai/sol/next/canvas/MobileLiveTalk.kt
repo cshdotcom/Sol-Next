@@ -81,6 +81,7 @@ internal class MobileLiveTalk(
     private val sponsored: SponsoredSpeech? = null,
     private val localEngine: SolSenseVoiceOnDeviceEngine? = null,
     private val onMissedSpeech: () -> Unit = {},
+    private val onPartial: ((String) -> Unit)? = null,
 ) {
     companion object {
         private var active:MobileLiveTalk? = null
@@ -157,6 +158,7 @@ internal class MobileLiveTalk(
     @Volatile private var closed=false
     val streaming get() = wire != null && ready.isCompleted && !closed
     private fun now()=SystemClock.elapsedRealtime()
+    private fun activeLanguage() = ai.sol.next.i18n.SolI18n.resolveForContext(app, app.settings.appLanguage.value)
     private fun usable() = !closed && active===this && account!=null && policy.current() && valid() &&
         app.auth.account.value?.let { it.uid to it.loggedInAtMs }==account &&
         app.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED &&
@@ -259,7 +261,8 @@ internal class MobileLiveTalk(
         if ((playing || now()<echoUntil) && MobileVoiceRules.echo(text,playback)) return
         timeout.activity(now())
         if (playing) interrupt()
-        onInfo(text.take(100))
+        val snippet = text.take(100)
+        if (onPartial != null) onPartial.invoke(snippet) else onInfo(snippet)
     }
     private fun deliver(raw:String) {
         if (!usable()) return finish("")
@@ -278,7 +281,7 @@ internal class MobileLiveTalk(
         timeout.activity(time)
         lastText=text
         deliveredAt=time
-        if (MobileVoiceRules.parse(text)==MobileUtterance.END) return finish("已结束语音")
+        if (MobileVoiceRules.isEndVoiceCommand(text, activeLanguage())) return finish("已结束语音")
         onText(text)
     }
 
@@ -289,7 +292,8 @@ internal class MobileLiveTalk(
         if (!offline && chatPath != null) return finish("请在语音面板下载离线 SenseVoice，或配置实时语音模型")
         if (!offline && recognizer.resolveEnabledSystemService() == null)
             return finish("本机未装系统语音服务，可在面板一键下载离线 SenseVoice（免官方账号/免谷歌服务）或配置语音模型")
-        if (silentTurns==0 && lastText.isEmpty()) onInfo("正在听 · 说「结束语音」关闭")
+        val lang = activeLanguage()
+        if (silentTurns==0 && lastText.isEmpty()) onInfo(MobileVoiceRules.endVoicePromptHint(lang, offlineSenseVoice = false))
         watchdog=scope.launch {
             delay(22_000)
             recognizer.stop()
@@ -297,7 +301,8 @@ internal class MobileLiveTalk(
             finish("系统语音未响应，已释放麦克风")
         }
         if (!policy.current()) return finish(MobileDockVoice.SETTINGS_CHANGED)
-        recognizer.start(Locale.getDefault().toLanguageTag(),offline,::partial,{ text, code ->
+        val speechLang = lang.speechLocaleTag
+        recognizer.start(speechLang,offline,::partial,{ text, code ->
             watchdog?.cancel()
             emitBands(DoubleArray(SolVoiceSpectrum.BANDS))
             if (usable()) {
@@ -424,7 +429,7 @@ internal class MobileLiveTalk(
                             captureJob.cancel()
                             break
                         } else {
-                            onInfo("正在听 · 说「结束语音」关闭")
+                            onInfo(MobileVoiceRules.endVoicePromptHint(activeLanguage(), offlineSenseVoice = false))
                         }
                     }
                 } else if (useSenseVoice) launch {
@@ -452,7 +457,7 @@ internal class MobileLiveTalk(
                             deliver(text)
                             if (text.isEmpty()) clips.missed()
                         } else {
-                            onInfo("正在听 · 离线 SenseVoice（说「结束语音」关闭）")
+                            onInfo(MobileVoiceRules.endVoicePromptHint(activeLanguage(), offlineSenseVoice = true))
                         }
                     }
                 }

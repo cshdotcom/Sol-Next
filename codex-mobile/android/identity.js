@@ -18,11 +18,17 @@
   const hints = new Map([
     ["运行", "让 codex go 操作虚拟屏"],
     ["补充", "补充任务要求"],
+    ["暂不能补充", "暂不能补充虚拟屏任务"],
     ["输入", "输入要发送到虚拟屏的文字"],
     ["连接", "连接虚拟屏后继续"],
     ["启动中", "正在启动虚拟屏…"],
   ]);
-  const hintsEn=new Map([["运行","Ask Codex to use the virtual screen"],["补充","Add task instructions"],["输入","Enter text for the virtual screen"],["连接","Connect the virtual screen to continue"],["启动中","Starting virtual screen…"]]);
+  const hintsEn=new Map([["运行","Ask Codex to use the virtual screen"],["补充","Add task instructions"],["暂不能补充","Cannot add instructions right now"],["输入","Enter text for the virtual screen"],["连接","Connect the virtual screen to continue"],["启动中","Starting virtual screen…"]]);
+  const tr = (zhKey, enFallback) => {
+    const fn = window.__codexMobileI18n?.t;
+    if (typeof fn === "function") return fn(zhKey, root.lang);
+    return /^zh(?:[-_]|$)/i.test(root.lang || "zh") ? zhKey : (enFallback || zhKey);
+  };
   const originals = new WeakMap();
   const editors = new Set();
 
@@ -31,9 +37,11 @@
     const live = editor.getAttribute("aria-label");
     if (live !== editor.dataset.codexHint) originals.set(editor, live);
     const original = originals.get(editor);
-    const labels=/^zh/i.test(root.lang||"zh")?hints:hintsEn;
+    const actionKey = root.dataset.codexAction || "运行";
+    const zhHint = hints.get(actionKey) || hints.get("运行");
+    const enHint = hintsEn.get(actionKey) || hintsEn.get("运行");
     const hint = root.hasAttribute("data-codex-task")
-      ? labels.get(root.dataset.codexAction) || labels.get("运行")
+      ? tr(zhHint, enHint)
       : original && brand(original);
     // Keep the original ProseMirror decoration and all text in the draft.
     if (hint && hint !== original) {
@@ -112,7 +120,7 @@
     const more = document.createElement("button");
     more.type = "button";
     more.dataset.settingsAll = "";
-    more.setAttribute("aria-label", root.lang.startsWith("zh") ? "全部设置" : "All settings");
+    more.setAttribute("aria-label", tr("全部设置", "All settings"));
     more.setAttribute("aria-expanded", "false");
     more.innerHTML = '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m5 8 5 5 5-5"/></svg>';
     more.onclick = () => {
@@ -317,7 +325,7 @@
   });
   new MutationObserver(() => {
     const all=activeRail?.querySelector("[data-settings-all]");
-    if(all)all.setAttribute("aria-label", root.lang.startsWith("zh") ? "全部设置" : "All settings");
+    if(all)all.setAttribute("aria-label", tr("全部设置", "All settings"));
     for (const editor of editors) queue(editor);
   }).observe(root, { attributes: true, attributeFilter: ["data-codex-task", "data-codex-action","lang"] });
   inserted(root);

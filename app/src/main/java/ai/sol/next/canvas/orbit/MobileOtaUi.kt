@@ -111,7 +111,7 @@ internal fun MobileUpdateEntry(app: SolNextApp, palette: OrbitPalette, compact: 
                 if (manager.isSourceBuild) {
                     "codex go ${BuildConfig.VERSION_NAME} · " + solTr("源码编译版（支持一键升级官方最新版）", "Source build (upgrades to official release)")
                 } else {
-                    "codex go ${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}"
+                    "codex go ${BuildConfig.VERSION_NAME} · Build ${manager.resolveInstalledVersionCode()}"
                 },
                 style = SolType.BodyStrong, color = palette.ink,
             )
@@ -322,6 +322,7 @@ internal fun MobileUpdatePrompt(
         onAllowMetered = { start(true) },
         autoDownload = autoDownload,
         isSourceBuild = manager.isSourceBuild,
+        currentVersionCode = manager.resolveInstalledVersionCode(),
     )
 }
 
@@ -407,7 +408,9 @@ private fun MobileStartupDetails(palette: OrbitPalette, activity: SolCanvasActiv
         MobileExitPolicy.Protection.CRASH_LOOP -> solTr("连续崩溃，已减少预加载", "Reduced preloading after repeated crashes")
         MobileExitPolicy.Protection.NONE -> solTr("常规启动", "Standard startup")
     }
-    val report = "codex go " + BuildConfig.VERSION_CODE + " · Android " + Build.VERSION.RELEASE +
+    val installedBuild = (LocalContext.current.applicationContext as? SolNextApp)
+        ?.otaManager?.resolveInstalledVersionCode() ?: BuildConfig.VERSION_CODE
+    val report = "codex go " + installedBuild + " · Android " + Build.VERSION.RELEASE +
         " (API " + Build.VERSION.SDK_INT + ")\n" +
         solTr("上次主进程退出 · ", "Previous process exit · ") + cause + "\n" +
         solTr("本次启动 · ", "This start · ") + protection

@@ -234,8 +234,8 @@ class SolSub2ManagedGateway(
                 protocol = SolProviderGateway.PROTO_SUB2API,
                 apiKey = cleanKey,
                 chatModel = chosenModel,
-                imageModel = "",
-                videoModel = "",
+                imageModel = null,
+                videoModel = null,
                 activateFor = "",
             )
         }

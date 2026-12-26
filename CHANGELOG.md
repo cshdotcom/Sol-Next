@@ -1,3 +1,49 @@
+## v0.3.8 (Build 1104) — 2026-12-26
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1104)
+
+- **修复 Build 1103 升级循环与运行时版本识别加固**：根除 Build 1103 因构建缓存残留旧版本号常量导致的反复检测更新循环；OTA 更新器（检查、缓存恢复、补丁重建）与版本展示界面改为优先读取系统 `PackageManager` 真实安装版本号（仅在无法读取时回退至 `BuildConfig.VERSION_CODE`），彻底杜绝同版本重复触发升级。
+- **Gradle 编译缓存防陈旧机制与发布 DEX 字节码闸门**：在 `app/build.gradle.kts` 中为 Kotlin / Java 编译任务绑定完整 `BuildConfig` 指纹并在版本号或配置变更时自动清空输出与增量编译缓存执行干净重编译；在 `scripts/solnext-release-check.mjs` 中新增自动化 DEX 字节码闸门，强制核验 `BuildConfig`、后台助手、Shizuku 桥接、OTA 更新器与更新界面的版本号字节码与 APK 清单完全一致。
+- **完整保留 Build 1103 全部界面与多语言修复**：保留窄屏与常规手机输入框模型名称/推理强度排版、折叠屏展开/折叠权限控制布局与点击响应、67 语言按 Provider 隔离的实时无重载切换（消除日语等非中文主页残留中文），以及聊天主页居中无线调试离线保活提示。
+- **12 个历史版本直达增量升级与源码版迁移**：支持 Build 1103 → 1104 补丁 34.2 MiB（节省 94.0% 流量，分块索引 `.sidx` 自动恢复仅约 36.6 MiB 节省 93.6%）、Build 1102 → 1104 补丁 39.1 MiB（节省 93.2% 流量），同时覆盖 1101 / 1100 / 1099 / 1098 / 1097 / 1096 / 1094 / 1093 / 1086 / 1085 共 12 个历史版本直升，并继续支持源码自编译版工作区安全归档与正式版平滑迁移。
+
+- **Build 1103 OTA Update-Loop Hotfix & Runtime Version Resolution**: Resolves the Build 1103 update loop caused by stale inlined `BuildConfig.VERSION_CODE` constants from incremental compilation cache. The OTA updater and version UI now read the running package's true `PackageManager` `longVersionCode` first (falling back to `BuildConfig.VERSION_CODE` only if unavailable), preventing repeated self-update loops by design.
+- **Gradle BuildConfig Cache Guard & Automated DEX Bytecode Release Gate**: Binds full `BuildConfig` fingerprints onto Kotlin/Java compile tasks in `app/build.gradle.kts` and clears compile outputs and incremental caches whenever version or `BuildConfig` fields change; adds an automated `dexdump` bytecode gate in `scripts/solnext-release-check.mjs` verifying `BuildConfig`, background helper, Shizuku bridge, OTA manager, and update UI bytecode against the APK manifest.
+- **Preserves All Build 1103 UI & Localization Fixes**: Retains composer model-name and reasoning-effort layout fixes, foldable expanded/folded permission controls, per-Provider reloadless 67-language switching across all locales, and the centered Chat Home off-Wi-Fi wireless debugging tip.
+- **12-Build Direct Incremental Deltas & Source Migration**: Ships a 34.2 MiB Build 1103 → 1104 delta (saving 94.0%; ~36.6 MiB via chunk-index auto-rescue saving 93.6%) and a 39.1 MiB Build 1102 → 1104 delta (saving 93.2%), covering all 12 historical builds from 1103 through 1085 plus universal source-build migration support.
+
+## v0.3.8 (Build 1103) — 2026-12-25
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1103)
+
+- **输入框模型名称与推理强度排版修复**：修复窄屏与常规手机上模型名称消失、推理强度标签被挤压截断的问题，恢复清晰完整的模型名省略截断与推理强度展示，并精确隔离上下文用量指示器样式避免窄屏冲突。
+- **折叠屏展开/折叠权限控制修复**：修复折叠屏展开后「完全访问」权限按钮偏离至中间位置、折叠态权限盾牌图标点击无反应的问题，展开态紧贴左侧 `+` 按钮、折叠态单点即可弹出权限菜单。
+- **67 语言实时无重载切换与日语等非中文主页修复**：为 `react-intl` 增加按 Provider 隔离的快照同步机制，彻底修复 React 19 隐藏态切换语言后首页标题（如日语仍残留中文）与权限文案卡死在旧语言的问题，同时零额外重渲染、零兄弟 Provider 串扰；完整覆盖全部 67 种语言与未设语言兜底，消除所有中文残留。
+- **聊天主页居中无线调试提示加固**：在聊天主页大字下方精准居中展示多语言无线调试离线保活提示（弹出输入法或打开分屏浏览器时自动隐藏，覆盖 Codex Home 与 Work Home 全部形态）。
+- **11 个历史版本直达增量升级与源码版迁移**：支持 Build 1102 → 1103 仅 15.2 MiB 超小增量补丁（节省 97.4% 流量），同时覆盖 1101 / 1100 / 1099 / 1098 / 1097 / 1096 / 1094 / 1093 / 1086 / 1085 共 11 个历史版本直升，并继续支持源码自编译版工作区安全归档与正式版平滑迁移。
+
+- **Composer Model Name & Reasoning-Effort Layout Fix**: Restores clean model-name truncation and intact reasoning-effort labels on narrow and standard phones while isolating context-usage indicator styles from narrow-screen composer conflicts.
+- **Foldable Expanded/Folded Permission Controls Fix**: Keeps the expanded Full access permission button flush beside the left `+` button and ensures the folded permission shield icon reliably opens the permission menu on tap.
+- **67-Language Live Reloadless Switching & Non-Chinese Home Screen Fix**: Adds per-Provider snapshot synchronization to `react-intl` so React 19 hidden-tree language switches update home headlines (such as Japanese no longer keeping stale Chinese text) and permission copy live without page reloads, with zero extra re-renders or sibling-Provider bleed across all 67 locales and unset-locale fallback.
+- **Centered Chat Home Wireless Debugging Tip Hardening**: Displays the centered multilingual off-Wi-Fi wireless debugging tip directly beneath the Chat Home headline across both Codex Home and Work Home views, automatically hiding when the soft keyboard or split browser opens.
+- **11-Build Direct Incremental Deltas & Source Migration**: Ships a 15.2 MiB Build 1102 → 1103 delta patch (saving 97.4%) alongside direct deltas covering Builds 1102, 1101, 1100, 1099, 1098, 1097, 1096, 1094, 1093, 1086, and 1085, plus universal source-build migration support.
+
+## v0.3.8 (Build 1102) — 2026-12-25
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1102)
+
+- **67 语言原生本地化与系统语言自动跟随**：对齐 Codex 原生语言设置完整落地 67 种语言本地化，默认自动跟随手机系统语言并支持设置内实时切换；同步覆盖 67 语言语音控制词与 62 个国际电话区号。
+- **16 家官方与主流服务商直连及官方登录直驱 Skydive**：内置 16 家官方与主流模型服务商快捷登录与接入；完成 ChatGPT 官方登录后自动赋能官方原生 Skydive，无需额外重复配置。
+- **单模型 6 项能力自动共用与完整 CC-Switch 模型工作台**：仅配置 1 个有效模型时，对话、智能体、视觉、语音、生图与视频自动共用该模型（手动指定优先；新增第 2 个模型后保留空白专项槽位，删回 1 个后自动恢复共用）；全面打磨托管模型服务与外接密钥界面，并补全 CC-Switch 工作台（配置方案、按任务路由、快速切换、克隆、容灾排序、熔断重置、MCP 服务管理、系统提示词预设、本地 `SKILL.md` 技能管理以及自动脱敏备份与恢复）。
+- **全模型推理强度与无 Wi-Fi 虚拟屏可靠性强化**：为所有非工具类模型统一开放上游推理强度档位；修复窄屏与小窗下输入框右侧按钮越界排版；聊天主页居中展示无线调试离线保活小字说明；强化一次配对后关闭 Wi-Fi 场景下的无线调试与虚拟屏自动恢复，并提升复杂商品详情与结构化报价核对稳定性。
+- **增量更新通道与源码版迁移**：支持 Build 1101 → 1102 仅 50.3 MiB 超小增量补丁（节省 91.2% 流量），同时覆盖 1100 / 1099 / 1098 / 1097 / 1096 / 1094 / 1093 / 1086 / 1085 共 10 个历史版本直升，并支持源码自编译版安全归档与正式版迁移。
+
+- **67-Language Native Localization & System-Language Follow**: Aligns with Codex native language settings across 67 locales with automatic OS system-language follow and live switching, plus 67-locale voice commands and 62 international dialing codes.
+- **16 Official & Mainstream Providers + Official Native Skydive**: Supports 16 official and mainstream provider logins, with ChatGPT official sign-in automatically powering Official Native Skydive.
+- **Single-Model 6-Task Fallback & Complete CC-Switch Studio**: Automatically shares a single configured model across Chat, Agent, Vision, Voice, Image, and Video (manual overrides win; adding a 2nd model keeps specialist slots blank; removing back to 1 restores sharing), refines Model Service & External Keys UI, and delivers full CC-Switch Studio (Profiles, By-Task routing, quick swap, clone, failover reorder, circuit-breaker reset, MCP Server Manager, System Prompt Presets, local `SKILL.md` Skills Manager, and redacted Backup/Restore).
+- **Universal Reasoning Effort & Off-Wi-Fi Virtual-Screen Hardening**: Unlocks upstream reasoning-effort levels across all non-utility models, fixes composer right-edge layout, centers the Chat Home off-Wi-Fi wireless debugging note, hardens zero-Wi-Fi wireless debugging & virtual-screen auto-recovery after one-time pairing, and deepens structured item/quote lookup reliability.
+- **Incremental Delta Updates & Source Migration**: Ships a 50.3 MiB Build 1101 → 1102 patch (saving 91.2%) alongside direct deltas covering Builds 1101, 1100, 1099, 1098, 1097, 1096, 1094, 1093, 1086, 1085, plus universal source-build migration support.
+
 ## v0.3.8 (Build 1101) — 2026-12-25
 
 [Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1101)

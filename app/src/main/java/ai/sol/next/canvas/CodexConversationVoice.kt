@@ -5,6 +5,9 @@ import ai.sol.next.SolNextApp
 import ai.sol.next.voice.SolSenseVoiceOnDeviceEngine
 import ai.sol.next.voice.SolSenseVoiceModelManager
 import ai.sol.next.voice.SolVoiceEngineMode
+import ai.sol.next.i18n.LocalSolLanguage
+import ai.sol.next.i18n.SolLanguage
+import ai.sol.next.i18n.SolZeroBlindspotLocalizer
 import ai.sol.next.i18n.solTr
 import android.widget.Toast
 import androidx.compose.foundation.layout.*
@@ -31,7 +34,7 @@ internal class CodexConversationVoice(
     private val scope: CoroutineScope,
     private val valid: () -> Boolean,
     private val post: (JSONObject) -> Unit,
-    private val english: Boolean,
+    private val languageProvider: () -> SolLanguage,
     private val offerRetry: (String) -> Unit,
 ) {
     enum class Phase { IDLE, PREPARE, LISTEN, WAIT, READ, DESKTOP }
@@ -40,6 +43,7 @@ internal class CodexConversationVoice(
     val active get() = phase != Phase.IDLE
     var line by mutableStateOf("")
         private set
+    private var lineLocalizedPair by mutableStateOf<Pair<String, String>?>(null)
     private var startTime = 0L
     private var mic: MobileLiveTalk? = null
     private var reader: MobileDockVoice? = null
@@ -53,8 +57,19 @@ internal class CodexConversationVoice(
     private var route = SpeechPath.DEVICE
     private var relay: SponsoredSpeech? = null
     private var lastMeterAt = 0L
+    private fun currentLanguage(): SolLanguage = languageProvider()
     private fun ok() = active && valid() && config == app.realtimeVoicePrefs.state.value && explicitConversationVoice(app) == profile
-    private fun tr(zh: String, en: String) = if (english) en else zh
+    private fun tr(zh: String, en: String) = SolZeroBlindspotLocalizer.tr(currentLanguage(), zh, en)
+    private fun setLocalizedLine(zh: String, en: String) {
+        lineLocalizedPair = zh to en
+        line = tr(zh, en)
+    }
+    private fun setRawLine(text: String) {
+        lineLocalizedPair = null
+        line = text
+    }
+    fun displayLine(lang: SolLanguage = currentLanguage()): String =
+        lineLocalizedPair?.let { (zh, en) -> SolZeroBlindspotLocalizer.tr(lang, zh, en) } ?: line
 
     private var micGrantPending = false
     fun startDesktop(target: String) {
@@ -67,7 +82,7 @@ internal class CodexConversationVoice(
         val token = UUID.randomUUID().toString()
         id = token
         phase = Phase.DESKTOP
-        line = tr("正在请求桌面版语音…", "Requesting desktop voice…")
+        setLocalizedLine("正在请求桌面版语音…", "Requesting desktop voice…")
         micGrantPending = true
         timer = scope.launch {
             delay(15_000)
@@ -88,7 +103,7 @@ internal class CodexConversationVoice(
         if (phase != Phase.DESKTOP || event.optString("id") != id) return
         if (event.optString("type") == "official-voice-mic") {
             if (micGrantPending || !ok()) stop()
-            else line = tr("麦克风已开启", "Microphone on")
+            else setLocalizedLine("麦克风已开启", "Microphone on")
         } else if (event.optBoolean("unavailable")) desktopUnavailable() else stop()
     }
 
@@ -151,27 +166,39 @@ internal class CodexConversationVoice(
     private fun listen() {
         if (!valid() || android.os.SystemClock.elapsedRealtime() - startTime > 600_000) return stop()
         phase = Phase.LISTEN
-        line = when (route) {
-            SpeechPath.SPONSORED -> tr("请直接开口说话", "Speak now")
-            SpeechPath.DEVICE -> if (engine != null) "SenseVoice · Offline" else tr("系统离线语音","On-device speech")
-            else -> configuredSpeechProfile(config, profile)?.voiceModel.orEmpty()
+        when (route) {
+            SpeechPath.SPONSORED -> setLocalizedLine("请直接开口说话", "Speak now")
+            SpeechPath.DEVICE -> if (engine != null) setLocalizedLine("SenseVoice · 离线", "SenseVoice · Offline") else setLocalizedLine("系统离线语音", "On-device speech")
+            else -> setRawLine(configuredSpeechProfile(config, profile)?.voiceModel.orEmpty())
         }
         val token = UUID.randomUUID().toString()
         id = token
         val talk = MobileLiveTalk(app, profile, phoneApproved = true,
             valid = { id == token && phase == Phase.LISTEN && ok() },
-            onInfo = { if (id == token && phase == Phase.LISTEN && !english) line = it.take(100) },
+            onInfo = {
+                if (id == token && phase == Phase.LISTEN) {
+                    val snippet = it.take(100)
+                    setLocalizedLine(snippet, snippet)
+                }
+            },
             onMissedSpeech = {
                 if (id == token && phase == Phase.LISTEN && ok()) {
-                    line = tr("没听清，请再说一遍", "I didn’t catch that. Please speak again.")
+                    setLocalizedLine("没听清，请再说一遍", "I didn’t catch that. Please speak again.")
                 }
+            },
+            onPartial = { rawPartial ->
+                if (id == token && phase == Phase.LISTEN) setRawLine(rawPartial.take(100))
             },
             onText = { transcript ->
                 if (id == token && phase == Phase.LISTEN && ok()) {
+                    if (MobileVoiceRules.isEndVoiceCommand(transcript, currentLanguage())) {
+                        stop(tr("已结束语音", "Voice session ended"))
+                        return@MobileLiveTalk
+                    }
                     phase = Phase.WAIT
                     mic?.close()
                     mic = null
-                    line = transcript
+                    setRawLine(transcript)
                     timer = scope.launch {
                         delay(185_000)
                         if (token == id) failed()
@@ -214,7 +241,7 @@ internal class CodexConversationVoice(
         val text = event.optString("text").trim().take(3500)
         if (text.isEmpty()) return failed()
         phase = Phase.READ
-        line = text
+        setRawLine(text)
         val token = id
         val voice = MobileDockVoice(app, relay, onlyDevice = config.engineMode == SolVoiceEngineMode.LOCAL_ONLY,
             offlineReader = true)
@@ -254,6 +281,7 @@ internal class CodexConversationVoice(
         reader = null
         path = ""
         current = ""
+        lineLocalizedPair = null
         line = ""
         if (reason.isNotBlank()) Toast.makeText(app, reason, Toast.LENGTH_SHORT).show()
     }
@@ -261,7 +289,9 @@ internal class CodexConversationVoice(
 
 @Composable
 internal fun ConversationVoiceBar(voice: CodexConversationVoice, dark: Boolean) {
+    val activeLang = LocalSolLanguage.current
     val reading = voice.phase == CodexConversationVoice.Phase.READ
+    val shownLine = voice.displayLine(activeLang)
     Surface(modifier = Modifier.statusBarsPadding().padding(12.dp).fillMaxWidth(),
         shape = RoundedCornerShape(22.dp), shadowElevation = 6.dp,
         color = if (dark) Color(0xff202b35) else Color(0xffedf6ff),
@@ -275,7 +305,7 @@ internal fun ConversationVoiceBar(voice: CodexConversationVoice, dark: Boolean) 
                     CodexConversationVoice.Phase.WAIT -> solTr("等待 Codex 回复", "Waiting for Codex")
                     else -> solTr("Codex 正在听", "Listening")
                 }, fontSize = 15.sp)
-                if (voice.line.isNotBlank()) Text(voice.line, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (shownLine.isNotBlank()) Text(shownLine, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (reading) TextButton(onClick = voice::resume) { Text(solTr("跳过", "Skip")) }
             TextButton(onClick = { voice.stop() }) { Text(solTr("结束", "End"), color = if (dark) Color(0xffff9898) else Color(0xffaf3030)) }

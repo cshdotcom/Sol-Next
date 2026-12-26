@@ -1,251 +1,184 @@
 <div align="center">
 
-**[English](README.md) · [简体中文](README.zh-CN.md)** · <a href="docs/i18n/README.ja.md">日本語</a> · <a href="docs/i18n/README.ko.md">한국어</a> · <a href="docs/i18n/README.es.md">Español</a> · <a href="docs/i18n/README.fr.md">Français</a> · <a href="docs/i18n/README.de.md">Deutsch</a>
+**English** · [简体中文](README.zh-CN.md) · [26 languages](docs/README.md#guides-in-26-languages)
+
+<h1><img src="https://solnext.app/media/codex-go.png" width="46" align="middle" alt="codex go"> codex go</h1>
+
+**Let Codex use your Android apps while you keep using your phone.**<br>Run Codex CLI and virtual screens right on your phone.
+
+<a href="https://dl.solnext.app/fast/?lang=en"><img src="https://solnext.app/media/readme/download-en.svg" alt="Download Android ARM64"></a> <a href="https://github.com/chongyangzhang92-hub/codex-go"><img src="https://solnext.app/media/readme/star-en.svg" alt="Star codex go on GitHub"></a><br>
+<sub>[Build 1104](#release) · Android 10–17 · No root · [All platforms](#platforms)</sub>
+
+<a href="https://github.com/chongyangzhang92-hub/codex-go"><img src="https://img.shields.io/github/stars/chongyangzhang92-hub/codex-go?style=flat-square&color=f59e0b" alt="GitHub Stars"></a> <a href="https://github.com/chongyangzhang92-hub/codex-go/releases"><img src="https://img.shields.io/github/downloads/chongyangzhang92-hub/codex-go/total?style=flat-square&color=2563eb" alt="GitHub release downloads"></a> <a href="https://github.com/chongyangzhang92-hub/codex-go/forks"><img src="https://img.shields.io/github/forks/chongyangzhang92-hub/codex-go?style=flat-square&color=7c3aed" alt="GitHub forks"></a> <a href="https://trendshift.io/repositories/384785"><img src="https://img.shields.io/badge/Trendshift-trends-3f51b5?style=flat-square" alt="View Trendshift activity"></a>
+
+[Videos](#live-demos) · [Screens](#screenshots) · [Start](#start) · [Docs](docs/README.md) · [Star trends](#star-history)
+
+</div>
+
+<a name="media-showcase"></a>
+<a name="live-demos"></a>
+
+<p align="center">
+  <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain-poster.png"><img src="https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain-preview.gif" width="24%" alt="Ask a Taobao seller why a used GPU is listed as new"></picture></a>
+  <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-bargain.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://solnext.app/media/v038/demo-v038-taobao-5090-bargain-poster.png"><img src="https://solnext.app/media/v038/demo-v038-taobao-5090-bargain-preview.gif" width="24%" alt="Calculate tax on an RTX 5090 and send a counteroffer"></picture></a>
+  <a href="https://solnext.app/media/v038/demo-v038-codex-skydive-global-reel.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://solnext.app/media/v038/demo-v038-codex-skydive-global-reel-poster.png"><img src="https://solnext.app/media/v038/demo-v038-codex-skydive-global-reel-preview.gif" width="24%" alt="Tour Codex CLI and the Skydive virtual screen"></picture></a>
+  <a href="https://solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash-poster.png"><img src="https://solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash-preview.gif" width="18%" alt="Open Douyin by voice with DeepSeek Flash in 5.7 seconds"></picture></a>
+</p>
+
+<p align="center">
+  <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4">▶&nbsp;Check&nbsp;a&nbsp;listing&nbsp;0:20</a> &nbsp; <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-bargain.mp4">▶&nbsp;Counteroffer&nbsp;0:32</a> &nbsp; <a href="https://solnext.app/media/v038/demo-v038-codex-skydive-global-reel.mp4">▶&nbsp;Product&nbsp;tour&nbsp;0:52</a> &nbsp; <a href="https://solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4">▶&nbsp;Voice&nbsp;control&nbsp;0:06</a>
+</p>
+
+**The listing says “new.” The seller says “used.”** Watch codex go check an RTX 5090 listing on Taobao, ask about the warranty and negotiate a price including tax.
+
+**[Watch all 10 videos](https://solnext.app/demo.html)** · These clips show earlier releases. See Build 1104 below.
 
 <details>
-<summary>All 26 languages</summary>
+<summary>Download the videos and check release builds</summary>
+
+| Demo | Build | MP4 |
+| --- | --- | --- |
+| Check a listing | 1081 | [Fast](https://dl.solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/demo-v038-taobao-5090-audit-bargain.mp4) |
+| Negotiate a price | 1081 | [Fast](https://dl.solnext.app/media/v038/demo-v038-taobao-5090-bargain.mp4) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/demo-v038-taobao-5090-bargain.mp4) |
+| Product tour | 1081 | [Fast](https://dl.solnext.app/media/v038/demo-v038-codex-skydive-global-reel.mp4) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/demo-v038-codex-skydive-global-reel.mp4) |
+| Open Douyin by voice | 1086 | [Fast](https://dl.solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1086/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4) |
+
+</details>
+
+<a name="screenshots"></a>
+<a name="media-evidence"></a>
+
+## Build 1104 on Android
+
+<p align="center">
+  <a href="docs/media/v038/codex-go-1104-overview-en.png"><img src="https://solnext.app/media/v038/codex-go-1104-overview-en.png" width="100%" alt="Build 1104 Android interface overview with the Codex chat home, phone tools sidebar, model settings and Codex CLI terminal"></a>
+  <br><sub>Current release · Codex chat · phone tools · models and sign-in · CLI terminal</sub>
+</p>
+
+<p align="center">
+  <a href="docs/media/v038/codex-go-self-compile-120hz.jpg"><img src="https://solnext.app/media/v038/codex-go-self-compile-120hz.jpg" width="26%" alt="Build on device"></a>
+  <a href="docs/media/v038/codex-go-dot-muse-handheld.jpg"><img src="https://solnext.app/media/v038/codex-go-dot-muse-handheld.jpg" width="43%" alt="Dot on Android"></a>
+  <a href="docs/media/v038/codex-go-latency-tps-benchmark.jpg"><img src="https://solnext.app/media/v038/codex-go-latency-tps-benchmark.jpg" width="25%" alt="Earlier speed test"></a><br>
+  <sub>Build on device &nbsp; · &nbsp; Dot on Android &nbsp; · &nbsp; Earlier speed test</sub>
+</p>
+
+<details>
+<summary>See all five screens at full resolution</summary>
+
+<p align="center">
+  <a href="docs/media/v038/codex-go-1104-home-en.png"><img src="https://solnext.app/media/v038/codex-go-1104-home-en.png" width="31%" alt="Build 1104 Codex chat home"></a>
+  <a href="docs/media/v038/codex-go-1104-sidebar-en.png"><img src="https://solnext.app/media/v038/codex-go-1104-sidebar-en.png" width="31%" alt="Build 1104 sidebar and phone tools"></a>
+  <a href="docs/media/v038/codex-go-1104-models-en.png"><img src="https://solnext.app/media/v038/codex-go-1104-models-en.png" width="31%" alt="Build 1104 model settings and official ChatGPT sign-in"></a>
+  <a href="docs/media/v038/codex-go-1104-permissions-en.png"><img src="https://solnext.app/media/v038/codex-go-1104-permissions-en.png" width="31%" alt="Build 1104 permissions and wireless debugging settings"></a>
+  <a href="docs/media/v038/codex-go-1104-terminal.png"><img src="https://solnext.app/media/v038/codex-go-1104-terminal.png" width="31%" alt="Build 1104 Codex CLI terminal"></a>
+</p>
+
+</details>
+
+<details>
+<summary>Earlier recordings and interface captures</summary>
+
+<a name="watch-it-happen-on-a-real-phone"></a>
+
+Tap the first six previews for phone recordings. The last two open as GIFs.
+
+<p align="center">
+  <a href="https://solnext.app/media/v030/demo-v030-taobao.mp4"><img src="https://solnext.app/media/v030/demo-v030-taobao-preview.gif" width="28%" alt="Compare GPUs on Taobao · v0.3.0"></a>
+  <a href="https://solnext.app/media/v030/demo-v030-multiscreen.mp4"><img src="https://solnext.app/media/v030/demo-v030-multiscreen-preview.gif" width="28%" alt="Run two virtual screens · v0.3.0"></a>
+  <a href="https://solnext.app/media/v030/demo-v030-douyin.mp4"><img src="https://solnext.app/media/v030/demo-v030-douyin-preview.gif" width="28%" alt="Search and play on Douyin · v0.3.0"></a><br>
+  <sub>GPU prices · Two screens · Douyin search (v0.3.0)</sub>
+</p>
+
+<p align="center">
+  <a href="https://solnext.app/media/v031/demo-v031-asktao-quests.mp4"><img src="https://solnext.app/media/v031/demo-v031-asktao-quests-preview.gif" width="28%" alt="AskTao by voice · v0.3.1"></a>
+  <a href="https://solnext.app/media/v030/demo-v030-asktao.mp4"><img src="https://solnext.app/media/v030/demo-v030-asktao-preview.gif" width="28%" alt="AskTao in picture-in-picture · v0.3.0"></a>
+  <a href="https://solnext.app/media/demo/sol-next-demo.mp4"><img src="https://solnext.app/media/demo/sol-next-demo-preview.gif" width="28%" alt="Draft a Taobao offer · v0.1.0-beta"></a><br>
+  <sub>AskTao by voice (v0.3.1) · Picture in picture (v0.3.0) · Draft an offer (v0.1.0-beta)</sub>
+</p>
+
+<p align="center">
+  <a href="docs/media/v030/demo-v030-walkthrough.gif"><img src="https://solnext.app/media/v030/demo-v030-walkthrough.gif" width="28%" alt="Android 17 screenshots · v0.3.0"></a>
+  <a href="docs/media/sol-next-hero-demo.gif"><img src="https://solnext.app/media/sol-next-hero-demo.gif" width="53%" alt="Early product overview · Sol Next 8.0.1 · Build 801"></a><br>
+  <sub>Android 17 walkthrough (v0.3.0) · Sol Next 8.0.1 (Build 801)</sub>
+</p>
+
+[All ten recordings](https://solnext.app/demo.html) · [Download the AskTao voice demo (2 min 21 s)](https://dl.solnext.app/media/demo-v031-asktao-quests.mp4)
+
+### Interface walkthrough recorded on v0.3.0
+
+Real Android 17 captures, exactly as they appear on the device.
+
+[![Android 17: 60 FPS landscape game in picture-in-picture, portrait game with virtual joystick, and automatic detection of an uncatalogued game.](https://solnext.app/media/v030/showcase-game-multiscreen.png)](docs/media/v030/showcase-game-multiscreen.png)
+
+**Playing, three ways.** A 60 FPS landscape game enlarged in picture-in-picture with a 5.6-second, four-step replay above it; a portrait game with joystick and skills under your thumbs; and a game the system had never seen before, recognised from its canvas alone and rotated to fit.
+
+[![Android 17: the wall of four virtual screens, live Settings control inside one screen, and the v0.3.0 navigation drawer.](https://solnext.app/media/v030/showcase-vscreen-connectors.png)](docs/media/v030/showcase-vscreen-connectors.png)
+
+**Four phones, one pocket.** The multi-screen wall with four isolated displays working at once; a virtual-screen Settings panel opened in picture-in-picture without stealing focus from your own screen; and the v0.3.0 navigation drawer.
+
+[![Flash Mini-App Studio, a generated mini-app running offline, and the searchable 36-language picker.](https://solnext.app/media/v030/showcase-workbench-miniapps.png)](docs/media/v030/showcase-workbench-miniapps.png)
+
+**Made in a sentence.** The Flash Mini-App Studio; a generated app running offline with no network at all; and the searchable 36-language picker with full right-to-left support.
+
+</details>
+
+<details>
+<summary>Read in one of 26 languages</summary>
 
 <a href="docs/i18n/README.en.md">English</a> · <a href="docs/i18n/README.zh-CN.md">简体中文</a> · <a href="docs/i18n/README.zh-TW.md">繁體中文</a> · <a href="docs/i18n/README.ja.md">日本語</a> · <a href="docs/i18n/README.ko.md">한국어</a> · <a href="docs/i18n/README.es.md">Español</a> · <a href="docs/i18n/README.fr.md">Français</a> · <a href="docs/i18n/README.de.md">Deutsch</a> · <a href="docs/i18n/README.pt.md">Português</a> · <a href="docs/i18n/README.it.md">Italiano</a> · <a href="docs/i18n/README.ru.md">Русский</a> · <a href="docs/i18n/README.ar.md">العربية</a> · <a href="docs/i18n/README.hi.md">हिन्दी</a> · <a href="docs/i18n/README.id.md">Bahasa Indonesia</a> · <a href="docs/i18n/README.vi.md">Tiếng Việt</a> · <a href="docs/i18n/README.th.md">ไทย</a> · <a href="docs/i18n/README.tr.md">Türkçe</a> · <a href="docs/i18n/README.nl.md">Nederlands</a> · <a href="docs/i18n/README.pl.md">Polski</a> · <a href="docs/i18n/README.ms.md">Bahasa Melayu</a> · <a href="docs/i18n/README.uk.md">Українська</a> · <a href="docs/i18n/README.sv.md">Svenska</a> · <a href="docs/i18n/README.bn.md">বাংলা</a> · <a href="docs/i18n/README.ur.md">اردو</a> · <a href="docs/i18n/README.fa.md">فارسی</a> · <a href="docs/i18n/README.fil.md">Filipino</a>
 
 </details>
 
-<br>
+<a name="start"></a>
+<a name="quick-start"></a>
 
-<img src="docs/media/codex-go.png" width="84" height="84" alt="codex go">
+## Get started in three steps
 
-# codex go
+1. **Install** the [Android ARM64 APK](https://dl.solnext.app/fast/?lang=en) over your existing official build, or see the [other platforms](#platforms).
+2. **Choose a model.** Sign in and select a hosted model or [connect your own provider](docs/guides/BYOK_SETUP.md) in CC Switch.
+3. **Start a virtual screen.** Follow the permission prompts to start the local helper. Android 12+ supports automatic wireless pairing. Android 10–11 can reuse an existing pairing or may need USB for setup.
 
-### Talk to Codex and run tasks on virtual screens on Android
+Try this request in chat.
 
-*Run Codex CLI on your phone, switch to the desktop layout to review a project, or share a screen with Skydive.*
+> Find a new, standalone RTX 5090 on both Taobao and JD. Show the final price, warranty and link for each. Flag used cards, complete PCs and GPU docks separately. Don’t message sellers or order anything.
 
-<p>
-  <a href="https://dl.solnext.app/fast/?lang=en"><img src="https://img.shields.io/badge/⚡_Download_Android_APK-Build_1101_(ARM64)-111827?style=for-the-badge" alt="Download Android APK Build 1101"></a>
-  <a href="https://github.com/chongyangzhang92-hub/codex-go/stargazers"><img src="https://img.shields.io/badge/★_Star_on_GitHub-Support_Open_Source-f59e0b?style=for-the-badge" alt="Star on GitHub"></a>
-  <a href="https://solnext.app/demo.html"><img src="https://img.shields.io/badge/▶_Watch_Real--Phone_Demos-5.7s_Uncut-2563eb?style=for-the-badge" alt="Watch Real-Phone Demos"></a>
-  <a href="https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l"><img src="https://img.shields.io/badge/💬_Join_X_User_Group-@sqr5u4-0f172a?style=for-the-badge" alt="Join X User Group"></a>
-</p>
+On a compatible phone, each store can run on its own screen. Add “Only check official stores” mid-search, or take over one screen to sign in while the other keeps looking.
 
-<p>
-  <a href="https://github.com/chongyangzhang92-hub/codex-go/stargazers"><img src="https://img.shields.io/github/stars/chongyangzhang92-hub/codex-go?style=flat-square&color=f59e0b" alt="GitHub Stars"></a>
-  <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/latest"><img src="https://img.shields.io/badge/Release-v0.3.8_Build_1101-16a34a?style=flat-square" alt="Latest Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb?style=flat-square" alt="Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/Android_10--17-No_Root_·_No_PC-0d9488?style=flat-square" alt="Android 10-17 No Root">
-  <a href="#platforms"><img src="https://img.shields.io/badge/iOS_(.ipa)_%26_HarmonyOS-Available-64748b?style=flat-square" alt="iOS and HarmonyOS"></a>
-</p>
+[Try more tasks](https://solnext.app/try.html?src=repo) · [Control a screen](#capabilities) · [See permission settings](docs/media/v038/codex-go-1104-permissions-en.png)
 
-<sub>Built for everyone · Android Build 1101 source on GitHub · <a href="#platforms">iOS (.ipa) & HarmonyOS Guide</a> (virtual-screen tasks are Android 10–17 only) · <a href="https://solnext.app/media/codex-go-press.pdf">Press kit (8 languages)</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19">Discussions</a></sub>
+## What you can do on your phone
 
-</div>
+| Task | How it works |
+| --- | --- |
+| Compare stores | Run one to four virtual screens on compatible devices. Use `/screens` to pause a task or take control. |
+| Ask about what you see | Share a screen with Skydive and ask a follow-up with Talk with Codex. |
+| Reconcile expenses | Import receipts in `/results`, review duplicates and export a CSV with a source report. |
+| Follow up on meetings | Delegate work to Dot on a cloud computer and schedule check-ins. |
+| Edit and build code | Open the file tree and native Codex CLI in the desktop layout. Review a Git diff or build a preview APK on the phone. |
 
----
-
-### Earlier Android demo · Open Douyin by voice in 5.7 seconds
-
-<table>
-  <tr>
-    <td width="230" align="center">
-      <a href="https://solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4"><img src="docs/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash-preview.gif" width="215" alt="codex go Build 1094 uncut 5.7s real-phone demo: Skydive-grade real-time voice &amp; virtual-screen control without ChatGPT official sign-in, running on DeepSeek V4.1 Flash (1214)"></a><br>
-      <a href="https://solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4"><strong>▶ Watch HD MP4 (0:06)</strong></a> · <a href="https://dl.solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4">Fast</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1086/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4">GitHub</a>
-    </td>
-    <td>
-      This earlier recording shows DeepSeek V4.1 Flash (1214) opening Douyin on a floating virtual screen. The main chat and keyboard stay visible.<br><br>
-      <a href="https://dl.solnext.app/fast/?lang=en"><strong>Download Build 1101 (Android ARM64)</strong></a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1101">Release Notes</a> · <a href="https://solnext.app/demo.html">All Real-Phone Demos</a>
-    </td>
-  </tr>
-</table>
-
-### Android Build 1101
-
-- In a regular chat, tap **Talk with Codex** beside the message box to start speaking. If Android asks for microphone access, allow it to continue. Tap the same button again to end the voice chat. Choose **Skydive live screen** to share your screen.
-- **Root assistant** replaces System tools with an end-to-end rooting workbench: live hardware/bootloader/GKI KMI detection, in-app Magisk/KernelSU/APatch installation, on-device `payload.bin`/Pixel/Samsung `.tar.md5` (`.lz4`) boot image extraction, USB-OTG Fastboot flashing, verified PC flash & stock-restore scripts, and root verification.
-- **Command panel** opens directly into an interactive **Codex CLI Terminal** supporting multi-turn Codex CLI chat, inline `!shell` commands, and `/sh` full Bash PTY mode.
-- Switch to the **desktop layout** from the sidebar to browse files, open the terminal, run Git commands and review changes. [See Android support and limitations (Chinese)](docs/guides/desktop-on-android.zh-CN.md).
-- **Extension packs** download and update automatically in the background inside the app after sign-in with SHA-256 verification and resumable transfers (no manual store entry required).
-- [Global community](https://dl.solnext.app/community/?lang=en) includes projects, stars, forks, issues, pull requests and chat. Publishing requires a separate community account. Chat alerts are opt-in and require an open community page.
-- The mobile workspace transfers up to 20 files and 2 GiB per batch in resumable chunks. Community uploads and model inputs have separate limits.
-
-<a name="live-demos"></a>
-
-<table align="center">
-  <tr>
-    <td align="center">
-      <strong>Global Launch Reel (EN/ZH)</strong><br><sub>v0.3.8 · Build 1094 · ▶ 0:52</sub><br>
-      <a href="https://solnext.app/media/v038/demo-v038-codex-skydive-global-reel.mp4"><img src="docs/media/v038/demo-v038-codex-skydive-global-reel-preview.gif" width="220" alt="codex go Global Launch Reel · Codex CLI + on-device Skydive engine · Build 1094"></a><br>
-      <a href="https://solnext.app/media/v038/demo-v038-codex-skydive-global-reel.mp4">▶ HD MP4</a> · <a href="https://dl.solnext.app/media/v038/demo-v038-codex-skydive-global-reel.mp4">Fast</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/demo-v038-codex-skydive-global-reel.mp4">GitHub</a>
-    </td>
-    <td align="center">
-      <strong>Catches Pulled-Card Contradiction</strong><br><sub>Store #1 · Unedited · ▶ 0:20</sub><br>
-      <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4"><img src="docs/media/v038/demo-v038-taobao-5090-audit-bargain-preview.gif" width="220" alt="Store #1: Catches Brand-New vs pulled-card contradiction on Taobao · Build 1094"></a><br>
-      <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4">▶ HD MP4</a> · <a href="https://dl.solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4">Fast</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/demo-v038-taobao-5090-audit-bargain.mp4">GitHub</a>
-    </td>
-    <td align="center">
-      <strong>Hidden 9% Tax Counter-Offer</strong><br><sub>Store #2 · Unedited · ▶ 0:32</sub><br>
-      <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-bargain.mp4"><img src="docs/media/v038/demo-v038-taobao-5090-bargain-preview.gif" width="220" alt="Store #2: Calculates hidden 9% tax on RTX 5090 and sends live counter-offer · Build 1094"></a><br>
-      <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-bargain.mp4">▶ HD MP4</a> · <a href="https://dl.solnext.app/media/v038/demo-v038-taobao-5090-bargain.mp4">Fast</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/demo-v038-taobao-5090-bargain.mp4">GitHub</a>
-    </td>
-  </tr>
-</table>
-
-
-### Dot — Full ChatGPT Dot / Muse Experience on a Cloud Computer (BYOK)
-
-<table>
-  <tr>
-    <td width="220" align="center">
-      <a href="docs/media/v038/codex-go-dot-muse-handheld.jpg"><img src="docs/media/v038/codex-go-dot-muse-handheld.jpg" width="210" alt="Dot — ChatGPT Dot / Muse cloud-computer companion running live on Android in codex go"></a><br>
-      <sub>Real Android phone · Dot on DeepSeek Flash (BYOK)</sub>
-    </td>
-    <td>
-      <strong>Dot (same proactive companion model as ChatGPT Dot / Muse)</strong> ships built right into <code>codex go</code> — zero waitlist, zero vendor lock-in:<br><br>
-      • <strong>Complete Dot / Muse companion workflow</strong>: start from anything you want followed up, organize daily todos, break down goals, prep meetings, and receive scheduled proactive check-ins &amp; alerts.<br>
-      • <strong>Runs on a real cloud computer</strong>: delegate asynchronous tasks to execute remotely on a cloud computer while your phone stays locked in your pocket.<br>
-      • <strong>Bring Your Own Model (BYOK)</strong>: shown running on <code>deepseek-flash</code>, or switch in one tap to OpenAI, Claude, Gemini, OpenRouter, or custom endpoints via CC Switch.<br>
-      • <strong>Cloud + On-Device Dual Engine</strong>: cloud computer for persistent remote jobs, paired with native on-device Codex CLI + Skydive-class background Android virtual screens for local phone apps.<br><br>
-      <sub>Independently built open-source project; unaffiliated with OpenAI.</sub>
-    </td>
-  </tr>
-</table>
-
-### Self-Compiling Source Built Right Into the APK (`codex-go-source`)
-
-<table>
-  <tr>
-    <td width="220" align="center">
-      <a href="docs/media/v038/codex-go-self-compile-120hz.jpg"><img src="docs/media/v038/codex-go-self-compile-120hz.jpg" width="210" alt="codex go diagnosing its own UI jank, patching Kotlin source, recompiling a preview APK on-device, and benchmarking locked 120Hz scrolling (0 Missed Vsync, p50 8ms / p99 12ms)"></a><br>
-      <sub>Real Android phone · Self-patched, self-compiled &amp; 120Hz-verified on-device</sub>
-    </td>
-    <td>
-      <strong>An AI coding agent that ships its own full compilable source code inside the APK</strong> — so <code>codex go</code> can inspect, patch, optimize, test, and recompile itself right on your phone:<br><br>
-      • <strong>Full <code>codex-go-source</code> bundle inside every APK</strong>: automatically synced to your local workspace and mirrored to <code>/sdcard/CodexGo/</code> on install or upgrade.<br>
-      • <strong>Bundled on-device self-build script (<code>scripts/self-build-on-device.sh</code>)</strong>: supports <code>--status</code>, <code>--test-web</code>, <code>--rehydrate-assets</code>, <code>--bootstrap-sdk</code>, and <code>--build-apk</code> to rebuild an installable preview APK directly on Android.<br>
-      • <strong>Proven live on a real phone (screenshot left)</strong>: the agent diagnosed its own 60Hz/120Hz touch stutter, patched Kotlin source &amp; window attributes, compiled and installed a preview APK on-device, and verified <strong>578 scroll frames · 0 Missed Vsync · p50 8ms / p99 12ms · locked 120Hz</strong>.<br><br>
-      <sub>Self-evolution loop: ask your phone agent to optimize itself — it edits its own code, compiles a new build, and benchmarks the result on the exact same device.</sub>
-    </td>
-  </tr>
-</table>
-
-
-
-### One model for six tasks
-
-With a single configured profile, chat, agent, vision, voice, image and video share its model automatically. Choose **By task** to override individual tasks. Adding another profile leaves unassigned slots empty. Returning to one restores sharing. Provider capabilities still apply. You can start a voice chat while keeping your current text model.
-
-### Global community and mobile gateway
-
-[Explore repositories](https://dl.solnext.app/community/?lang=en) · [Join global chat](https://dl.solnext.app/community/?lang=en#chat)
-
-Browse files and READMEs without signing in. Use a separate community account to upload folders, star or fork projects, open issues, review changes and merge releases. Repositories store published snapshots. Chat alerts are opt-in and require browser permission and a running community page.
-
-Use your account or configure your own provider with CC Switch. Available credit and rate limits depend on the provider and account. The phone gateway limits concurrent work to keep controls responsive. The workspace supports resumable transfers of up to 20 files and 2 GiB per batch. [Earlier benchmark results](docs/media/v038/codex-go-latency-tps-benchmark.jpg) reflect a specific network and model.
-
-<a name="platforms"></a>
-
-### Multi-Platform Support: Android, iOS & HarmonyOS (Which File to Download & How to Install)
-
-> **Important Platform Scope**: **iOS and HarmonyOS versions do not support virtual-screen tasks yet (`iOS 和鸿蒙版本暂不支持虚拟屏任务`).** All virtual-screen phone automation tools are removed on iOS and HarmonyOS; both editions focus on ultra-low-latency multi-protocol coding & reasoning, extreme mobile networking, and a built-in package/APK installer helper. Full background virtual-screen automation is **Android 10–17 only**.
-
-| Platform | Virtual-Screen Tasks | What to Download | How to Install |
-| --- | --- | --- | --- |
-| **Android 10–17 (ARM64)** | ✅ Full Skydive engine (1–4 screens) | [`Sol-Next-v0.3.8-build.1101-arm64.apk`](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk) ([Fast](https://dl.solnext.app/fast/) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/Sol-Next-v0.3.8-build.1101-arm64.apk)) | Install over your existing copy. In-app updates from Build 1098 use about `159.2 MiB`. Other builds may require a larger patch or the full APK. |
-| **iOS (iPhone / iPad · iOS 17+)** | ❌ Not supported (`暂不支持虚拟屏任务`) | [`CodexGo-v0.3.8-build.1085-iOS.ipa`](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa) ([GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/CodexGo-v0.3.8-build.1085-iOS.ipa)) · Source: [`ios/`](ios/) | Sideload `.ipa` via **AltStore / SideStore / Sideloadly / TrollStore** (trust cert in Settings → General → VPN & Device Management), or build [`ios/`](ios/) in Xcode 16+. Full guide: [`ios/README.md`](ios/README.md). |
-| **HarmonyOS 2.x / 3.x / 4.x** | ❌ Not supported (`暂不支持虚拟屏任务`) | [`Sol-Next-v0.3.8-build.1101-arm64.apk`](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk) ([Fast](https://dl.solnext.app/fast/)) | Download the ARM64 `.apk` and tap to install directly (allow external install under Pure Mode if prompted). |
-| **HarmonyOS NEXT (5.0+ · API 12+)** | ❌ Not supported (`暂不支持虚拟屏任务`) | Native ArkTS source [`harmonyos/`](harmonyos/) (or ARM64 `.apk` via Huawei **EasyAbroad / 卓易通**) | Open [`harmonyos/`](harmonyos/) in **DevEco Studio 5.0+** → Automatic Signing → Run/Build `.hap`; or open the ARM64 `.apk` via **EasyAbroad / 卓易通**. Full guide: [`harmonyos/README.md`](harmonyos/README.md). |
-
-<a name="watch-it-happen-on-a-real-phone"></a>
-
-Tap the first six previews for phone recordings. The last two open as GIFs. Each label identifies the Sol Next version shown.
-
-<table align="center">
-  <tr>
-    <td align="center">
-      <strong>Compare GPUs on Taobao</strong><br><sub>v0.3.0</sub><br>
-      <a href="https://solnext.app/media/v030/demo-v030-taobao.mp4"><img src="docs/media/v030/demo-v030-taobao-preview.gif" width="204" alt="Compare GPUs on Taobao · v0.3.0"></a>
-    </td>
-    <td align="center">
-      <strong>Run two virtual screens</strong><br><sub>v0.3.0</sub><br>
-      <a href="https://solnext.app/media/v030/demo-v030-multiscreen.mp4"><img src="docs/media/v030/demo-v030-multiscreen-preview.gif" width="204" alt="Run two virtual screens · v0.3.0"></a>
-    </td>
-    <td align="center">
-      <strong>Search and play on Douyin</strong><br><sub>v0.3.0</sub><br>
-      <a href="https://solnext.app/media/v030/demo-v030-douyin.mp4"><img src="docs/media/v030/demo-v030-douyin-preview.gif" width="204" alt="Search and play on Douyin · v0.3.0"></a>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <strong>AskTao by voice</strong><br><sub>v0.3.1</sub><br>
-      <a href="https://solnext.app/media/v031/demo-v031-asktao-quests.mp4"><img src="docs/media/v031/demo-v031-asktao-quests-preview.gif" width="204" alt="AskTao by voice · v0.3.1"></a>
-    </td>
-    <td align="center">
-      <strong>AskTao in picture-in-picture</strong><br><sub>v0.3.0</sub><br>
-      <a href="https://solnext.app/media/v030/demo-v030-asktao.mp4"><img src="docs/media/v030/demo-v030-asktao-preview.gif" width="204" alt="AskTao in picture-in-picture · v0.3.0"></a>
-    </td>
-    <td align="center">
-      <strong>Draft a Taobao offer</strong><br><sub>v0.1.0-beta</sub><br>
-      <a href="https://solnext.app/media/demo/sol-next-demo.mp4"><img src="docs/media/demo/sol-next-demo-preview.gif" width="204" alt="Draft a Taobao offer · v0.1.0-beta"></a>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <strong>Android 17 screenshots</strong><br><sub>v0.3.0</sub><br>
-      <a href="docs/media/v030/demo-v030-walkthrough.gif"><img src="docs/media/v030/demo-v030-walkthrough.gif" width="204" alt="Android 17 screenshots · v0.3.0"></a>
-    </td>
-    <td align="center" colspan="2">
-      <strong>Early product overview</strong><br><sub>Sol Next 8.0.1 · Build 801</sub><br>
-      <a href="docs/media/sol-next-hero-demo.gif"><img src="docs/media/sol-next-hero-demo.gif" width="436" alt="Early product overview · Sol Next 8.0.1 · Build 801"></a>
-    </td>
-  </tr>
-</table>
-
-[Watch all six recordings](https://solnext.app/demo.html) · [Download the AskTao voice demo (2 min 21 s)](https://dl.solnext.app/media/demo-v031-asktao-quests.mp4)
-
-Codex CLI runs directly on your Android phone. Describe a task and codex go decides when to use the command line and when to open an app on a virtual screen. Try asking it to check what two stores actually include in the price.
-
-> Compare new RTX 5090 cards on Taobao and JD. Put the final price, warranty and link in a table. List complete PCs and external GPU docks separately.
-
-On a compatible phone, Taobao and JD can run side by side on separate virtual screens. Watch each search, add “Only include official stores,” or take over one screen to sign in while the other search continues.
-
-**What runs on the phone?** The CLI and virtual screens run locally without a computer. You choose a model provider, which may require internet access and an API key and may receive relevant text or images. You decide which app permissions to grant.
-
-[QQ group 1121142613](#qq-group) · [RedNote group](https://api.solnext.app/go/community)
-
-**Build 1101**  Sign in with a new or existing account to use codex go. Hosted models are optional. For mainland China top-ups, each ¥1 adds US$0.14 in service credit after manual verification. No automatic renewal. You can also use your own models through CC Switch. [Update in place](#release) to keep your data.
-
-**DeepSeek V4.1 Flash** costs **¥0.75** per million uncached input tokens, **¥0.015** per million cached input tokens and **¥3** per million output tokens, all day. Each rate is **0.75× the official off-peak rate (25% less)** or **0.375× the official peak rate (62.5% less)** for this model, based on [DeepSeek’s CNY price list](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) as of 16 December 2026. Separate tool fees are excluded. [Compare costs for your usage](https://solnext.app/model-pricing.html?lang=en).
-
-codex go publishes codex go independently. The project is unaffiliated with OpenAI.
-
-**[Fast ARM64 download](https://dl.solnext.app/fast/)** · **[Direct ARM64](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk)** · **[GitHub ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/Sol-Next-v0.3.8-build.1101-arm64.apk)** · **[iOS ARM64 `.ipa`](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa)** · **[HarmonyOS NEXT (`harmonyos/`)](harmonyos/README.md)** · **[Universal APK (legacy Build 1059, manual)](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk)** · **[v0.3.8 · Build 1101](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1101)** · **[Obtainium · ARM64](https://solnext.app/obtainium/codex-go.json)** · **[Interactive website](https://solnext.app/)** · **[Creator page](https://solnext.app/creator.html)** · **[Global press kit](https://solnext.app/press.html)**
-
-<p align="center">
-  <a href="docs/media/codex-go-1066-en.png"><img src="docs/media/codex-go-1066-en.png" width="28%" alt="Build 1066 · Sign in"></a>
-  <br><sub>Build 1066 · Sign-in screen</sub>
-</p>
+Virtual screens can keep working over 4G or 5G while the local helper stays active. Online models still require a connection.
 
 <details>
-<summary>Archived interface previews from 0.3.5 and 0.3.0</summary>
+<summary>Dot and on-device builds</summary>
 
-<p align="center"><img src="docs/media/v035/home.png" width="29%" alt="codex go · home"> <img src="docs/media/v035/night.png" width="29%" alt="codex go · night"> <img src="docs/media/v035/workspace.png" width="29%" alt="codex go · workspace"></p>
+### Dot, a proactive companion on a cloud computer
 
-<p align="center"><sub>Earlier codex go 0.3.5 views on an Android emulator. Search tools, pin chats and group conversations by project.</sub></p>
+Dot is built into codex go for follow-ups, daily tasks, goal breakdowns, meeting preparation and scheduled check-ins. Delegate asynchronous work to a cloud computer while your phone stays with you. Choose DeepSeek, OpenAI, Claude, Gemini, OpenRouter or a compatible endpoint through CC Switch. The Android virtual screen and Codex CLI also run on the phone for local app work. This independently built project is not affiliated with OpenAI.
 
-<a href="https://solnext.app/">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v030/hero-v030-dark.png">
-  <img src="docs/media/v030/hero-v030-light.png" width="100%" alt="codex go v0.3.0 — four private 1080p virtual phones running on Android 10–17">
-</picture>
-</a>
+### The APK includes source you can build on your phone
+
+The Build 1104 ARM64 APK bundles `codex-go-source` and syncs it to the local workspace and `/sdcard/CodexGo/` after install or upgrade. The included [`scripts/self-build-on-device.sh`](scripts/self-build-on-device.sh) can inspect the source, run its web checks, restore assets, prepare the SDK and build a preview APK on Android. In one on-device test, the agent fixed a 60/120 Hz touch issue, built and installed a preview, then measured 578 scroll frames with 0 missed vsync, p50 8 ms and p99 12 ms at 120 Hz. [See the phone capture above](#media-evidence).
 
 </details>
 
-<sub>Android 10–17 · [Watch the demo](#live-demos) · [Compare workflows](#why-codex-go) · [Games and tasks](#capabilities) · [Screenshots](#screenshots) · [Compute grants](#grants) · [Checksums](SHA256SUMS.txt) · [Mac mirroring](#mac-mirror) · [User guide](docs/guides/v037-en.md)</sub>
-
----
-
+<a name="compare"></a>
 <a name="why-sol-next"></a>
 <a name="why-codex-go"></a>
 
-## What makes codex go useful across apps?
+<details>
+<summary>Compare approaches to cross-app tasks</summary>
+
+### What makes codex go useful across apps?
 
 | When you need to… | A common approach | With codex go |
 | --- | --- | --- |
@@ -258,15 +191,20 @@ codex go publishes codex go independently. The project is unaffiliated with Open
 <summary>See the six-pillar advantage board</summary>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v030/sol-next-v030-advantages-en-dark.png">
-  <img src="docs/media/v030/sol-next-v030-advantages-en-light.png" width="100%" alt="Six core daily-driver advantages of codex go v0.3.0">
+  <source media="(prefers-color-scheme: dark)" srcset="https://solnext.app/media/v030/sol-next-v030-advantages-en-dark.png">
+  <img src="https://solnext.app/media/v030/sol-next-v030-advantages-en-light.png" width="100%" alt="Six core daily-driver advantages of codex go v0.3.0">
 </picture>
+
+</details>
+
+<a href="docs/media/v038/codex-go-compare-en.png"><img src="https://solnext.app/media/v038/codex-go-compare-en.png" width="100%" alt="Build 1104 comparison with single-vendor wrappers, cloud-phone agents, screen-hijack bots and desktop or Termux DIY"></a>
 
 </details>
 
 <a name="capabilities"></a>
 
-## From one request to a result you can check
+<details>
+<summary>How to take over a screen, search photos, check receipts and use assistant tools</summary>
 
 The workflows and commands below document earlier codex go releases and the published source. Menus and available tools vary by build, permissions and device.
 
@@ -287,10 +225,6 @@ Use `/hub` to find work tools, `/handoff` to review task handoffs and `/recall` 
 Choose **圈搜** (Circle search) in a photo preview or hold **截屏** (Screenshot) on the floating panel. If two trees match, tap the one you mean. You can draw a circle or adjust a rectangle before searching.
 
 With `/circle`, the phone extracts clues locally. Once you confirm the crop, codex go can search with text keywords, give a text-only model the extracted evidence or send the crop to a vision model. Ask for “local only” to keep the lookup on the phone. A colour match alone cannot establish a species.
-
-<p align="center"><a href="docs/media/v036/circle.png"><img src="docs/media/v036/circle.png" width="29%" alt="Pick the tree on the right"></a> <a href="docs/media/v036/assist.png"><img src="docs/media/v036/assist.png" width="29%" alt="Personal assistant tools"></a> <a href="docs/media/v036/wall.png"><img src="docs/media/v036/wall.png" width="29%" alt="Individual results for four displays"></a></p>
-
-<p align="center"><sub>Emulator views of a synthetic selection, the assistant and four tasks. The fourth task is marked unfinished.</sub></p>
 
 Attach **one to six images** in a single message. Put order screenshots in sequence, crop them, cover personal details and draw arrows before asking codex go to compare model numbers, prices and dates.
 
@@ -334,7 +268,12 @@ Enlarge a landscape game to take over the joystick or hand the controls back to 
 
 Describe a focus timer, an expense tracker or a flashcard deck. Try the mini-app on your phone, pin it to Home and keep the project so you can change it later. Tools that only use local data can run offline.
 
+</details>
+
 <a name="mac-mirror"></a>
+
+<details>
+<summary>Mac mirroring, model usage and shortcuts</summary>
 
 ### Use your Android phone from a Mac
 
@@ -367,65 +306,29 @@ The conversation shows **throughput, cache reuse, tokens used and measured reduc
 
 </details>
 
-<a name="screenshots"></a>
+</details>
 
-## Interface walkthrough recorded on v0.3.0
-
-Real Android 17 captures, exactly as they appear on the device.
-
-[![Android 17: 60 FPS landscape game in picture-in-picture, portrait game with virtual joystick, and automatic detection of an uncatalogued game.](docs/media/v030/showcase-game-multiscreen.png)](docs/media/v030/showcase-game-multiscreen.png)
-
-**Playing, three ways.** A 60 FPS landscape game enlarged in picture-in-picture with a 5.6-second, four-step replay above it; a portrait game with joystick and skills under your thumbs; and a game the system had never seen before, recognised from its canvas alone and rotated to fit.
-
-[![Android 17: the wall of four virtual screens, live Settings control inside one screen, and the v0.3.0 navigation drawer.](docs/media/v030/showcase-vscreen-connectors.png)](docs/media/v030/showcase-vscreen-connectors.png)
-
-**Four phones, one pocket.** The multi-screen wall with four isolated displays working at once; a virtual-screen Settings panel opened in picture-in-picture without stealing focus from your own screen; and the v0.3.0 navigation drawer.
-
-[![Flash Mini-App Studio, a generated mini-app running offline, and the searchable 36-language picker.](docs/media/v030/showcase-workbench-miniapps.png)](docs/media/v030/showcase-workbench-miniapps.png)
-
-**Made in a sentence.** The Flash Mini-App Studio; a generated app running offline with no network at all; and the searchable 36-language picker with full right-to-left support.
-
-<a name="x-user-group"></a>
-
-## Official X User Group · 官方 X 用户交流群
-
-Join the global **codex go** user & developer group chat directly on X for live builds, real-device tips, self-compilation workflows, and direct feedback with the creator ([@sqr5u4](https://x.com/sqr5u4)):
-
-- **Join X User Group (1-click invite)**: [https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l](https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l)
-- **加入官方 X 用户交流群（点击直达）**：[https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l](https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l)
-
-<a name="qq-group"></a>
-
-## Join the codex go QQ group
-
-Search for **1121142613** in QQ or scan the code below. On a phone, open and save the image, then select it from your album in QQ’s scanner.
-
-<p align="center">
-  <a href="docs/media/codex-go-qq-1121142613.jpg?raw=true"><img src="docs/media/codex-go-qq-1121142613.jpg" width="280" alt="QR code for codex go QQ group 1121142613"></a>
-</p>
-
-## Payments, privacy and account access
-
-Virtual screens run on your phone. If you connect a remote model, the provider may receive relevant text and images and charge for requests. Copies imported into Results can be visible to other codex go accounts on the device. Check what you share before enabling screen access, call tools, inbox duty or clipboard sync. [Privacy policy](PRIVACY_POLICY.md)
-
-<a name="grants"></a>
-
-## Compute grants, for the people who need them most
-
-**Dedicated compute grants are reserved for underprivileged children under 16, teachers, and students anywhere in the world.** Write in any language and tell Chongyang what you want to learn or teach: [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com).
-
+<a name="platforms"></a>
 <a name="release"></a>
 
-## Get codex go (Android · iOS · HarmonyOS)
+## Downloads and updates
 
-| Platform & Build | Size / Format | Device | Download & Install Guide |
-| --- | --- | --- | --- |
-| **Android ARM64 · 1101** *(Full Virtual Screen)* | `.apk` | Most Android 10–17 phones & HarmonyOS 2/3/4 | [Fast download](https://dl.solnext.app/fast/) · [Direct](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/Sol-Next-v0.3.8-build.1101-arm64.apk) |
-| **iOS ARM64 · 1085** *(No virtual screen)* | 331 KiB (`.ipa` + SwiftUI source) | iPhone / iPad (iOS 17+) | [Direct `.ipa`](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa) · [GitHub `.ipa`](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/CodexGo-v0.3.8-build.1085-iOS.ipa) · [Install guide (`ios/`)](ios/README.md) |
-| **HarmonyOS NEXT · 1085** *(No virtual screen)* | ArkTS Stage Model (API 12+) | HarmonyOS NEXT 5.0+ (or HarmonyOS 2/3/4 via ARM64 `.apk`) | [Source & `.hap` / EasyAbroad guide (`harmonyos/`)](harmonyos/README.md) |
-| **Android Universal · legacy Build 1059** | 779.7 MiB (`.apk`) | ARM64 and basic x86_64 support | [Manual download](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) |
+**Only Android 10–17 supports background virtual screens.** The iOS and HarmonyOS clients support chat and coding without virtual-screen tasks.
 
-**v0.3.8 · ARM64 Build 1101** Use everyday language to direct tasks across screens on Android, ask questions from a floating window while sharing your screen, or use AI to make and answer calls. On **iOS** and **HarmonyOS**, virtual-screen tasks are not supported yet (`iOS 和鸿蒙版本暂不支持虚拟屏任务`) — see the [Multi-Platform Download & Install Guide](#platforms) above.
+| Device | Download and install |
+| --- | --- |
+| Android ARM64 · Build 1104 | [Fast download](https://dl.solnext.app/fast/?lang=en) · [Direct APK](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1104-arm64.apk) · [GitHub APK](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/Sol-Next-v0.3.8-build.1104-arm64.apk) |
+| iPhone / iPad · iOS 17+ | [Download IPA](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa) · [Signing and source](ios/README.md) |
+| HarmonyOS 2/3/4 | Install the ARM64 APK above |
+| HarmonyOS NEXT 5.0+ | [ArkTS source and setup](harmonyos/README.md) |
+| Universal · legacy 1059 | [Manual download](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) for ARM64 and basic x86_64 support |
+
+Build 1104 fixes the repeated update prompt in 1103. Patches are available for 12 previous ARM64 builds. The patch from 1103 to 1104 is about 34.2 MiB.
+
+[v0.3.8 · Build 1104](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1104) · [SHA-256](SHA256SUMS.txt) · [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/chongyangzhang92-hub/codex-go) · [Obtainium JSON](https://solnext.app/obtainium/codex-go.json) · [Changelog](CHANGELOG.md)
+
+<details>
+<summary>Keep your data and install patches</summary>
 
 Fast ARM64 downloads use parallel connections, resume after interruptions and verify the SHA-256 checksum. You can also download the APK directly from the website or GitHub.
 
@@ -433,22 +336,131 @@ Fast ARM64 downloads use parallel connections, resume after interruptions and ve
 
 **Future updates.** ARM64 builds prefer patches. Large changes can still require most of the APK, and a full download is available if needed. Leave room to rebuild and install the APK. Automatic downloads use Wi-Fi or mobile data by default. Data charges may apply. You can turn off auto-download in Settings. Android 12 and later can try to install when idle, though the system may still ask for confirmation. Android 10 and 11 require confirmation. Universal builds use manual updates.
 
-The Build 1101 tag contains the Android app source alongside the native [iOS](ios/) and [HarmonyOS](harmonyos/) clients. Some runtime assets are distributed separately. See [NOTICE](NOTICE) for third-party licenses.
-
-**Platform summary:** Full virtual-screen automation requires **Android 10–17**. Native **iOS (iOS 17+)** and **HarmonyOS (2/3/4 & NEXT 5.0+)** are supported for all-protocol coding/reasoning and built-in package/APK installation helpers, **without virtual-screen tasks (`iOS 和鸿蒙版本暂不支持虚拟屏任务`)**. Verify your download against [SHA256SUMS.txt](SHA256SUMS.txt), read the [changelog](CHANGELOG.md), or visit the [release page](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1101).
-
-<details>
-<summary>Archived release banner</summary>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v030/sol-next-v030-banner-en-dark.png">
-  <img src="docs/media/v030/sol-next-v030-banner-en-light.png" width="100%" alt="codex go Archived release banner">
-</picture>
+The Build 1104 tag contains the Android app source alongside the native [iOS](ios/) and [HarmonyOS](harmonyos/) clients. Some runtime assets are distributed separately. See [NOTICE](NOTICE) for third-party licenses.
 
 </details>
+
+<details>
+<summary>Install on iOS or HarmonyOS</summary>
+
+### iOS
+1. **Which file to download**: Download the prebuilt ARM64 `.ipa` — **[Direct download `CodexGo-v0.3.8-build.1085-iOS.ipa`](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa)** or **[GitHub Release `.ipa`](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/CodexGo-v0.3.8-build.1085-iOS.ipa)** (`338,699` bytes, SHA-256 `15e8ee81ef056d008135285f2622a1f8742f277cb75866ab43d300c02f190d38`).
+2. **Option A — Sideload `.ipa` (no Mac required)**:
+   - Import `CodexGo-v0.3.8-build.1085-iOS.ipa` into **AltStore**, **SideStore** (supports on-device auto-refresh), **Sideloadly**, **i4Tools**, or **TrollStore** (permanent install on supported devices).
+   - Before first launch, go to **Settings → General → VPN & Device Management** and trust your signing profile (free Apple ID profiles refresh every 7 days; developer/enterprise certificates last 1 year).
+3. **Option B — Build from source with Xcode**: Clone this repo, open [`ios/`](ios/) in Xcode 16+, select your Apple Developer Team under Signing & Capabilities, and click **Run** on your iPhone/iPad.
+4. **Built-in Package / APK Installer Helper**: Includes a local `.apk`/`.hap`/`.ipa` integrity verifier and zero-cable Wi-Fi LAN HTTP installer to push APKs to nearby Android/HarmonyOS devices in one tap (Apple iOS cannot natively execute Android `.apk` binaries on-device).
+5. **Virtual-screen scope**: **Not supported on iOS** — any virtual-screen request explicitly replies `iOS 和鸿蒙版本暂不支持虚拟屏任务`. Full guide: [`ios/README.md`](ios/README.md).
+
+### HarmonyOS
+Check your HarmonyOS version first:
+1. **HarmonyOS 2.x / 3.x / 4.x**:
+   - **Download**: [`Sol-Next-v0.3.8-build.1104-arm64.apk`](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1104-arm64.apk) (or via [Fast Download](https://dl.solnext.app/fast/)).
+   - **Install**: Tap the APK to install directly. If blocked by Pure Mode, allow external-source installs under **Settings → System & updates → Pure Mode**.
+2. **HarmonyOS NEXT (5.0+ / API 12+ · Native ArkTS)**:
+   - **Option A — Native `.hap` build (recommended for developers)**: Clone this repo, open [`harmonyos/`](harmonyos/) in Huawei **DevEco Studio 5.0+**, connect your HarmonyOS device, click **Automatic Signing**, and click **Run** / **Build Hap(s)** (HarmonyOS NEXT requires Huawei developer signing before `.hap` installation).
+   - **Option B — No PC required (EasyAbroad / 卓易通)**: Install Huawei **EasyAbroad (卓易通)** from AppGallery, download [`Sol-Next-v0.3.8-build.1104-arm64.apk`](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1104-arm64.apk), and open it with EasyAbroad. The native HarmonyOS app also ships a built-in APK/HAP validator that invokes the system installer or EasyAbroad in one tap.
+3. **Virtual-screen scope**: **Not supported on HarmonyOS** — any virtual-screen request explicitly replies `iOS 和鸿蒙版本暂不支持虚拟屏任务`. Full guide: [`harmonyos/README.md`](harmonyos/README.md).
+
+</details>
+
+## Accounts and privacy
+
+Virtual screens run on your phone. If you connect a remote model, the provider may receive relevant text and images and charge for requests. Copies imported into Results can be visible to other codex go accounts on the device. Check what you share before enabling screen access, call tools, inbox duty or clipboard sync. [Privacy policy](PRIVACY_POLICY.md)
+
+From December 25 to 27, 2026, eligible signed-in accounts can use the built-in hosted models free of charge without a usage cap. New accounts can receive trial credit. Check your account for eligibility, credit and rate limits.
+
+[Estimate model costs](https://solnext.app/model-pricing.html?lang=en) · [Share credit with another client](docs/API.md#english) · [Bring your own key](docs/guides/BYOK_SETUP.md)
+
+<details>
+<summary>Model settings, billing and community accounts</summary>
+
+### One model for six tasks
+
+With a single configured profile, chat, agent, vision, voice, image and video share its model automatically. Choose **By task** to override individual tasks. Adding another profile leaves unassigned slots empty. Returning to one restores sharing. Provider capabilities still apply. You can start a voice chat while keeping your current text model.
+
+### Global community and mobile gateway
+
+[Explore repositories](https://dl.solnext.app/community/?lang=en) · [Join global chat](https://dl.solnext.app/community/?lang=en#chat)
+
+Browse files and READMEs without signing in. Use a separate community account to upload folders, star or fork projects, open issues, review changes and merge releases. Repositories store published snapshots. Chat alerts are opt-in and require browser permission and a running community page.
+
+Use your account or configure your own provider with CC Switch. Available credit and rate limits depend on the provider and account. The phone gateway limits concurrent work to keep controls responsive. The workspace supports resumable transfers of up to 20 files and 2 GiB per batch. [Earlier benchmark results](docs/media/v038/codex-go-latency-tps-benchmark.jpg) reflect a specific network and model.
+
+For mainland China top-ups, each ¥1 adds US$0.14 in service credit after manual verification. There is no automatic renewal.
+
+</details>
+
+<a name="grants"></a>
+
+### Compute grants, for the people who need them most
+
+**Dedicated compute grants are reserved for underprivileged children under 16, teachers, and students anywhere in the world.** Write in any language and tell codex go what you want to learn or teach: [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com).
+
+## For developers
+
+[Architecture](ARCHITECTURE.md) · [Plugin SDK](plugins/sdk/README.md) · [Android agent skill](skills/sol-next-android-agent/) · [Agensi.io](https://www.agensi.io/skills/sol-next-background-android-agent) · [Mac mirroring](#mac-mirror)
+
+<details>
+<summary>Clone the repository and explore Build 1104</summary>
+
+```bash
+git clone https://github.com/chongyangzhang92-hub/codex-go.git
+cd codex-go
+```
+
+Native ARM64 Codex CLI `v0.181.0-alpha.15` ships with 16 provider profiles, 67 locales and layouts for folded and unfolded screens.
+
+- In a regular chat, tap **Talk with Codex** beside the message box to start speaking. If Android asks for microphone access, allow it to continue. Tap the same button again to end the voice chat. Choose **Skydive live screen** to share your screen.
+- **Root assistant** replaces System tools with an end-to-end rooting workbench: live hardware/bootloader/GKI KMI detection, in-app Magisk/KernelSU/APatch installation, on-device `payload.bin`/Pixel/Samsung `.tar.md5` (`.lz4`) boot image extraction, USB-OTG Fastboot flashing, verified PC flash & stock-restore scripts, and root verification.
+- **Command panel** opens directly into an interactive **Codex CLI Terminal** supporting multi-turn Codex CLI chat, inline `!shell` commands, and `/sh` full Bash PTY mode.
+- Switch to the **desktop layout** from the sidebar to browse files, open the terminal, run Git commands and review changes. [See Android support and limitations (Chinese)](docs/guides/desktop-on-android.zh-CN.md).
+- **Extension packs** download and update automatically in the background inside the app after sign-in with SHA-256 verification and resumable transfers (no manual store entry required).
+- [Global community](https://dl.solnext.app/community/?lang=en) includes projects, stars, forks, issues, pull requests and chat. Publishing requires a separate community account. Chat alerts are opt-in and require an open community page.
+- The mobile workspace transfers up to 20 files and 2 GiB per batch in resumable chunks. Community uploads and model inputs have separate limits.
+
+</details>
+
+<a name="x-user-group"></a>
+<a name="qq-group"></a>
+
+## Community and contributors
+
+[X group](https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l) · [Xiaohongshu](https://api.solnext.app/go/community) · [QQ group 1121142613](docs/media/codex-go-qq-1121142613.jpg?raw=true) · [Discussions](https://github.com/chongyangzhang92-hub/codex-go/discussions) · [Report an issue](https://github.com/chongyangzhang92-hub/codex-go/issues)
+
+Use the [docs index](docs/README.md) to find a module or pick a [good first issue](https://github.com/chongyangzhang92-hub/codex-go/labels/good%20first%20issue). Share a device report, improve a translation or [contribute code](CONTRIBUTING.md).
+
+<a href="https://github.com/chongyangzhang92-hub/codex-go/graphs/contributors"><img src="https://contrib.rocks/image?repo=chongyangzhang92-hub/codex-go&max=100&columns=12" alt="codex go contributors"></a>
+
+Thanks to [@chongyangzhang92-hub](https://github.com/chongyangzhang92-hub) for maintaining the project, [@Zockim](https://github.com/chongyangzhang92-hub/codex-go/issues/7) for English UI feedback, [@tanbopp](https://github.com/chongyangzhang92-hub/codex-go/issues/11) for Indonesian localization and right-to-left layout work, and the players who tested AskTao across devices.
+
+[Website](https://solnext.app/) · [Creator](https://solnext.app/creator.html) · [@sqr5u4](https://x.com/sqr5u4) · [Press kit](https://solnext.app/press.html) · [Media PDF in eight languages](https://solnext.app/media/codex-go-press.pdf)
+
+<a name="star-history"></a>
+
+## Star history and rankings
+
+If codex go saves you time, select **Star** at the top of [the repository](https://github.com/chongyangzhang92-hub/codex-go) to help others find it.
+
+<p align="center">
+  <a href="https://star-history.com/#chongyangzhang92-hub/codex-go&Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=chongyangzhang92-hub/codex-go&type=Date&theme=dark">
+      <img src="https://api.star-history.com/svg?repos=chongyangzhang92-hub/codex-go&type=Date" width="660" alt="GitHub star history for codex go">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://trendshift.io/repositories/384785"><img src="https://solnext.app/media/readme/star-days-en.svg" width="570" alt="Top days for new stars · 27 Nov – 25 Dec 2026 · Nov 29 +20 / Nov 30 +14 / Dec 1 +11"></a>
+</p>
+
+[Trendshift activity](https://trendshift.io/repositories/384785) · [GitHub Kotlin daily](https://github.com/trending/kotlin?since=daily) · [Weekly](https://github.com/trending/kotlin?since=weekly) · [Contributors](https://github.com/chongyangzhang92-hub/codex-go/graphs/contributors)
 
 ## License and research
 
 © 2026 codex go. The published codex go source code is licensed under the Apache License 2.0. Use, modification, distribution and commercial use are permitted under that license. Retain applicable copyright and NOTICE statements. Third-party components and the research paper retain their own licenses. [License](LICENSE) · [Notice](NOTICE)
 
 For technical and academic questions, request access to the AES-256-GCM encrypted companion paper. [Encrypted reader](https://solnext.app/paper.html) · [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
+
+codex go is an independent project unaffiliated with OpenAI.

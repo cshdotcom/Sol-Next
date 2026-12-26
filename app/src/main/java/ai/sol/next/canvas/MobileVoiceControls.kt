@@ -6,6 +6,9 @@ import ai.sol.next.bg.SolMultiVirtualScreenPool.SlotView
 import ai.sol.next.canvas.orbit.OrbitIcon
 import ai.sol.next.canvas.orbit.OrbitIconKind
 import ai.sol.next.canvas.orbit.OrbitPalette
+import ai.sol.next.i18n.LocalSolLanguage
+import ai.sol.next.i18n.SolLanguage
+import ai.sol.next.i18n.SolZeroBlindspotLocalizer
 import ai.sol.next.os.SolPermissionBootstrap
 import ai.sol.next.os.SolVoiceSpectrum
 import ai.sol.next.os.SolVoiceSpectrumIndicator
@@ -39,6 +42,29 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Compatibility overload for callers still passing a legacy `english` flag; always uses the active locale. */
+@Composable
+@Suppress("UNUSED_PARAMETER")
+internal fun MobileVoiceControls(
+    app: SolNextApp,
+    palette: OrbitPalette,
+    slots: List<SlotView>,
+    onSettings: (() -> Unit)? = null,
+    header: Boolean = false,
+    allowAutoSpawn: Boolean = false,
+    fullWidthButton: Boolean = false,
+    english: Boolean,
+) = MobileVoiceControls(
+    app = app,
+    palette = palette,
+    slots = slots,
+    onSettings = onSettings,
+    header = header,
+    allowAutoSpawn = allowAutoSpawn,
+    fullWidthButton = fullWidthButton,
+    language = LocalSolLanguage.current,
+)
+
 /** No saved recording state. Permission grants do not act as consent to a different task. */
 @Composable
 internal fun MobileVoiceControls(
@@ -49,8 +75,9 @@ internal fun MobileVoiceControls(
     header: Boolean = false,
     allowAutoSpawn: Boolean = false,
     fullWidthButton: Boolean = false,
-    english: Boolean = false,
+    language: SolLanguage = LocalSolLanguage.current,
 ) {
+    fun t(zh: String, en: String) = SolZeroBlindspotLocalizer.tr(language, zh, en)
     val helperConnected by app.bgHelper.connected.collectAsState()
     val livePool by app.vscreenPool.snapshot.collectAsState()
     val directCandidates = slots.filter { it.backendMode == "shell_vd" && it.displayId > 0 }
@@ -119,17 +146,18 @@ internal fun MobileVoiceControls(
                     if (created != null && created.backendMode == "shell_vd" && created.displayId > 0) {
                         target = created
                     } else {
-                        message(if (english) "Could not start a virtual screen. Check Wireless ADB." else "暂无法新建虚拟屏，请检查无线调试连接")
+                        message(t("暂无法新建虚拟屏，请检查无线调试连接", "Could not start a virtual screen. Check Wireless debugging."))
                     }
                 }
             }
         }
     }
 
+    val screenIdx = selected?.index?.toString().orEmpty()
     val label = if (active) {
-        if (english) "Stop voice on Screen ${selected?.index}" else "结束 ${selected?.index} 号屏语音"
+        t("结束 %s 号屏语音", "Stop voice on Screen %s").replace("%s", screenIdx)
     } else {
-        if (english) "Voice control virtual screen" else "实时语音控制虚拟屏"
+        t("实时语音控制虚拟屏", "Voice control virtual screen")
     }
     val ink = if (active) palette.red else palette.blue
 
@@ -150,9 +178,9 @@ internal fun MobileVoiceControls(
                 ) {
                     Text(
                         when {
-                            spawning -> if (english) "Starting Virtual Screen…" else "正在新建后台虚拟屏…"
-                            active -> if (english) "Stop Voice (Screen ${selected?.index})" else "结束第 ${selected?.index} 屏语音"
-                            else -> if (english) "Start Voice Command on Virtual Screen" else "开启语音指挥虚拟屏"
+                            spawning -> t("正在新建后台虚拟屏…", "Starting Virtual Screen…")
+                            active -> t("结束第 %s 屏语音", "Stop Voice (Screen %s)").replace("%s", screenIdx)
+                            else -> t("开启语音指挥虚拟屏", "Start Voice Command on Virtual Screen")
                         },
                     )
                 }
@@ -161,8 +189,9 @@ internal fun MobileVoiceControls(
                 }
             }
             if (active && notice.isNotBlank()) {
+                val localizedNotice = SolZeroBlindspotLocalizer.tr(language, notice, notice)
                 Text(
-                    text = "${selected?.index} 屏 · $notice",
+                    text = "${t("屏", "Screen")} $screenIdx · $localizedNotice",
                     color = palette.ink,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
@@ -192,6 +221,7 @@ internal fun MobileVoiceControls(
                 }
             }
             if (active) {
+                val localizedNotice = SolZeroBlindspotLocalizer.tr(language, notice, notice)
                 SolVoiceSpectrumIndicator(
                     levels = levels,
                     color = palette.red,
@@ -202,11 +232,11 @@ internal fun MobileVoiceControls(
                 Box(
                     Modifier.widthIn(max = if (header) 120.dp else 86.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(role = Role.Button) { message(notice) }
+                        .clickable(role = Role.Button) { message(localizedNotice) }
                         .padding(end = 4.dp, top = 3.dp, bottom = 3.dp),
                 ) {
                     Text(
-                        selected?.index.toString() + " 屏 · " + notice,
+                        "${t("屏", "Screen")} $screenIdx · $localizedNotice",
                         color = palette.ink,
                         fontSize = 11.sp,
                         lineHeight = 14.sp,
@@ -222,7 +252,7 @@ internal fun MobileVoiceControls(
     if (choose) {
         AlertDialog(
             onDismissRequest = { choose = false },
-            title = { Text(if (english) "Choose Virtual Screen" else "选择要语音指挥的虚拟屏") },
+            title = { Text(t("选择要语音指挥的虚拟屏", "Choose Virtual Screen")) },
             text = {
                 Column {
                     candidates.forEach { slot ->
@@ -234,7 +264,7 @@ internal fun MobileVoiceControls(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                "第 ${slot.index} 屏   ${slot.task.take(32)}",
+                                "${t("虚拟屏", "Virtual screen")} ${slot.index}   ${slot.task.take(32)}",
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -244,7 +274,7 @@ internal fun MobileVoiceControls(
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { choose = false }) { Text(if (english) "Cancel" else "取消") }
+                TextButton(onClick = { choose = false }) { Text(t("取消", "Cancel")) }
             },
         )
     }
@@ -256,32 +286,38 @@ internal fun MobileVoiceControls(
     val backend = remember(selected, senseStatus) { MobileLiveTalk.resolveBackend(app, profile) }
     val phone = MobileLiveTalk.usesPhone(profile)
     val incoming = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!granted) message(if (english) "Microphone permission denied." else "未开启麦克风。可在系统设置中授权，或继续打字。")
-        else message(if (english) "Permission granted. Tap Start Voice." else "已授权，请核对屏幕后点「开始语音」")
+        if (!granted) message(t("未开启麦克风。可在系统设置中授权，或继续打字。", "Microphone permission denied. Grant it in Settings or continue typing."))
+        else message(t("已授权，请核对屏幕后点「开始语音」", "Permission granted. Check the screen and tap Start Voice."))
     }
     val explanation = when (backend) {
-        MobileVoiceBackend.REALTIME_WS ->
-            if (english) "Audio and changed frames stream to your configured realtime voice model."
-            else "语音和这块虚拟屏的变化画面将持续发给所选实时模型。说「看看屏幕」可听取解说。"
-        MobileVoiceBackend.CLOUD_ASR ->
-            if (english) "Each utterance is transcribed by your configured ASR model (no ChatGPT account required)."
-            else "使用你配置的语音转写模型（免 ChatGPT 官方账号），支持免费额度与任意对话模型驱动虚拟屏。"
-        MobileVoiceBackend.LOCAL_SENSEVOICE ->
-            if (english) "On-device offline SenseVoice neural ASR ready — zero ChatGPT account or cloud ASR required."
-            else "已启用本机离线 SenseVoice 神经语音（免联网、免谷歌服务、免 ChatGPT 官方账号），支持免费额度与任意 BYOK 模型指挥虚拟屏。"
-        MobileVoiceBackend.SYSTEM_SPEECH ->
-            if (english) "Uses Android system speech recognition — no ChatGPT account or paid voice model required."
-            else "使用手机语音识别（免 ChatGPT 官方账号，内置免费额度与任意模型均可直接指挥虚拟屏）；说「看看屏幕」可通过本机 OCR 语音播报画面内容。"
-        null ->
-            if (english) "No system speech service found on this phone. Download offline SenseVoice (239 MB) below or configure a voice model."
-            else "当前手机未检测到系统语音服务。可点击下方一键下载离线 SenseVoice（239MB，免谷歌服务/免官方账号），或在设置中配置任意语音模型。"
+        MobileVoiceBackend.REALTIME_WS -> t(
+            "语音和这块虚拟屏的变化画面将持续发给所选实时模型。说「看看屏幕」可听取解说。",
+            "Audio and changed frames stream to your configured realtime voice model.",
+        )
+        MobileVoiceBackend.CLOUD_ASR -> t(
+            "使用你配置的语音转写模型（免 ChatGPT 官方账号），可搭配任意对话模型驱动虚拟屏。",
+            "Each utterance is transcribed by your configured ASR model (no ChatGPT account required).",
+        )
+        MobileVoiceBackend.LOCAL_SENSEVOICE -> t(
+            "已启用本机离线 SenseVoice 神经语音（免联网、免谷歌服务、免 ChatGPT 官方账号），可搭配任意已配置模型指挥虚拟屏。",
+            "On-device offline SenseVoice neural ASR ready — no ChatGPT account or cloud ASR required.",
+        )
+        MobileVoiceBackend.SYSTEM_SPEECH -> t(
+            "使用手机语音识别（免 ChatGPT 官方账号，可搭配任意已配置模型指挥虚拟屏）；说「看看屏幕」可通过本机 OCR 语音播报画面内容。",
+            "Uses Android system speech recognition — no ChatGPT account or paid voice model required.",
+        )
+        null -> t(
+            "当前手机未检测到系统语音服务。可点击下方一键下载离线 SenseVoice（239MB，免谷歌服务/免官方账号），或在设置中配置任意语音模型。",
+            "No system speech service found on this phone. Download offline SenseVoice (239 MB) below or configure a voice model.",
+        )
     }
+    val latestLanguage by rememberUpdatedState(language)
+    val stopPhrase = remember(language) { MobileVoiceRules.endVoicePhrase(language) }
     AlertDialog(
         onDismissRequest = { target = null },
         title = {
             Text(
-                if (english) "Voice Command · Screen ${selected.index}"
-                else "语音指挥第 ${selected.index} 号虚拟屏",
+                t("语音指挥第 %s 号虚拟屏", "Voice Command · Screen %s").replace("%s", selected.index.toString()),
             )
         },
         containerColor = palette.menuBg,
@@ -293,21 +329,27 @@ internal fun MobileVoiceControls(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    if (selected.taskActive) "进行中 · " + selected.task.take(84)
-                    else if (english) "Speak any task to launch on this background virtual screen."
-                    else "直接说出要在这块后台虚拟屏上执行的任务（如「打开设置看看电量」）。",
+                    if (selected.taskActive) "${t("进行中", "In progress")} · ${selected.task.take(84)}"
+                    else t(
+                        "直接说出要在这块后台虚拟屏上执行的任务（如「打开设置看看电量」）。",
+                        "Speak any task to launch on this background virtual screen.",
+                    ),
                     fontSize = 15.sp,
                     color = palette.ink,
                 )
                 Text(
-                    if (english) "Say \"Pause\", \"Resume\", \"Progress\", \"What do you see\", or \"Stop task\" anytime."
-                    else "支持口令：「暂停」「继续执行」「汇报进度」「看看屏幕」「停止任务」，也可随时口头补充要求。",
+                    t(
+                        "支持口令：「暂停」「继续执行」「汇报进度」「看看屏幕」「停止任务」，也可随时口头补充要求。",
+                        "Say \"Pause\", \"Resume\", \"Progress\", \"What do you see\", or \"Stop task\" anytime.",
+                    ),
                     fontSize = 13.5.sp,
                 )
                 Text(explanation, fontSize = 12.5.sp)
                 Text(
-                    if (english) "Say \"Stop listening\" or tap the red mic to mute while keeping the virtual screen running."
-                    else "说「结束语音」或点红色语音键可关麦，后台虚拟屏任务会继续运行。涉及支付/确认的步骤仍需手动核对。",
+                    t(
+                        "说「%s」或点红色语音键可关麦，后台虚拟屏任务会继续运行。涉及支付/确认的步骤仍需手动核对。",
+                        "Say \"%s\" or tap the red mic to mute while keeping the virtual screen running. Payment and confirmation steps still require manual review.",
+                    ).replace("%s", stopPhrase),
                     fontSize = 12.5.sp,
                 )
                 if (phone && senseStatus !is SenseVoiceModelStatus.READY) {
@@ -315,8 +357,12 @@ internal fun MobileVoiceControls(
                         is SenseVoiceModelStatus.DOWNLOADING -> {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    if (english) "Downloading offline SenseVoice… ${(st.progress * 100).toInt()}%"
-                                    else "正在下载离线 SenseVoice（${(st.progress * 100).toInt()}% · ${st.activeMirror}）…",
+                                    t(
+                                        "正在下载离线 SenseVoice（%1\$d%% · %2\$s）…",
+                                        "Downloading offline SenseVoice… %1\$d%% (%2\$s)",
+                                    )
+                                        .replace("%1\$d%%", "${(st.progress * 100).toInt()}%")
+                                        .replace("%2\$s", st.activeMirror),
                                     fontSize = 12.sp,
                                     color = palette.blue,
                                 )
@@ -325,7 +371,7 @@ internal fun MobileVoiceControls(
                         }
                         is SenseVoiceModelStatus.VERIFYING -> {
                             Text(
-                                if (english) "Verifying SenseVoice SHA-256…" else "正在校验离线语音模型完整性…",
+                                t("正在校验离线语音模型完整性…", "Verifying SenseVoice SHA-256…"),
                                 fontSize = 12.sp,
                                 color = palette.blue,
                             )
@@ -338,8 +384,10 @@ internal fun MobileVoiceControls(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    if (english) "Download Offline SenseVoice (239 MB)"
-                                    else "下载离线 SenseVoice 语音包（239MB · 免谷歌/免联网）",
+                                    t(
+                                        "下载离线 SenseVoice 语音包（239MB · 免谷歌/免联网）",
+                                        "Download Offline SenseVoice (239 MB)",
+                                    ),
                                     fontSize = 12.sp,
                                 )
                             }
@@ -352,8 +400,8 @@ internal fun MobileVoiceControls(
                         onSettings()
                     }) {
                         Text(
-                            if (phone) (if (english) "Configure Custom Voice Model" else "配置自定义语音模型")
-                            else (if (english) "Change Voice Model" else "更改语音模型"),
+                            if (phone) t("配置自定义语音模型", "Configure Custom Voice Model")
+                            else t("更改语音模型", "Change Voice Model"),
                             color = palette.blue,
                         )
                     }
@@ -362,7 +410,7 @@ internal fun MobileVoiceControls(
         },
         dismissButton = {
             TextButton(onClick = { target = null }) {
-                Text(if (english) "Cancel" else "取消", color = palette.ink2)
+                Text(t("取消", "Cancel"), color = palette.ink2)
             }
         },
         confirmButton = {
@@ -372,10 +420,10 @@ internal fun MobileVoiceControls(
                     when {
                         !MobileVoiceRules.sameTurn(surface, selected) || life.currentState != Lifecycle.State.RESUMED -> {
                             target = null
-                            message("屏幕或任务已变化，请重新选择。等待确认时请使用手动操作。")
+                            message(t("屏幕或任务已变化，请重新选择。等待确认时请使用手动操作。", "Screen or task changed. Please select again. Use manual control while waiting for confirmation."))
                         }
                         !SolPermissionBootstrap.hasMicrophonePermission(app) -> incoming.launch(Manifest.permission.RECORD_AUDIO)
-                        MobileLiveTalk.busy() -> message("请先结束另一段语音")
+                        MobileLiveTalk.busy() -> message(t("请先结束另一段语音", "Finish the active voice session first"))
                         else -> {
                             val talk = MobileTaskVoice(
                                 app = app,
@@ -387,7 +435,7 @@ internal fun MobileVoiceControls(
                                     target = null
                                     notice = ""
                                     levels = List(SolVoiceSpectrum.BANDS) { 0f }
-                                    message(reason)
+                                    message(if (reason.isBlank()) "" else SolZeroBlindspotLocalizer.tr(latestLanguage, reason, reason))
                                 },
                                 onLevels = { levels = it },
                             )
@@ -398,7 +446,7 @@ internal fun MobileVoiceControls(
                 },
             ) {
                 Text(
-                    if (english) "Start Voice" else "开始语音",
+                    t("开始语音", "Start Voice"),
                     color = if (backend != null) palette.blue else palette.ink3,
                 )
             }

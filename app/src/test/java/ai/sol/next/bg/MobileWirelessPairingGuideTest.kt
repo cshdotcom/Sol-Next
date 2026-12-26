@@ -8,6 +8,7 @@ package ai.sol.next.bg
 import ai.sol.next.bg.WirelessPairingGuide.Message
 import ai.sol.next.bg.WirelessPairingGuide.Entry
 import ai.sol.next.bg.WirelessPairingGuide.ReplyAccess
+import ai.sol.next.i18n.SolLanguage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -161,13 +162,21 @@ class MobileWirelessPairingGuideTest {
     }
 
     @Test fun usersCanFindTheNamedActionAndManualAlternative() {
-        for (language in listOf("zh-CN", "zh-TW", "en")) {
+        for (lang in SolLanguage.entries) {
+            val language = lang.code
             val action = Message.REPLY.text(language)
+            assertTrue("REPLY blank for $language", action.isNotBlank())
             for (state in listOf(Message.GUIDE, Message.WAITING, Message.FOUND)) {
-                assertTrue(action in state.text(language))
+                val body = state.text(language)
+                assertTrue("$language ${state.name} must quote exact REPLY '$action', got: $body", action in body)
             }
-            assertTrue("5" in Message.TIME.text(language))
-            assertTrue("codex go" in Message.EXPIRED.text(language))
+            val reconnect = Message.RECONNECT.text(language)
+            assertTrue("RECONNECT blank for $language", reconnect.isNotBlank())
+            val offline = Message.PAIRED_OFFLINE.text(language)
+            assertTrue("$language PAIRED_OFFLINE must quote RECONNECT '$reconnect', got: $offline", reconnect in offline)
+            val timeText = Message.TIME.text(language)
+            assertTrue("$language TIME must mention 5 minutes, got: $timeText", "5" in timeText || "၅" in timeText)
+            assertTrue("$language EXPIRED must mention codex go", "codex go" in Message.EXPIRED.text(language))
         }
         assertTrue("無線偵錯" in Message.TITLE.text("zh-TW"))
         assertTrue("分割畫面" in Message.SPLIT.text("zh-TW"))

@@ -51,10 +51,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private fun String.localized(cn: String, tw: String, en: String) = when (this) {
-    "zh-CN" -> cn
-    "zh-TW" -> tw
-    else -> en
+private fun String.localized(cn: String, tw: String, en: String): String {
+    val resolved = ai.sol.next.i18n.SolLanguage.fromCodeOrNull(this) ?: ai.sol.next.i18n.SolLanguage.EN
+    return when (resolved) {
+        ai.sol.next.i18n.SolLanguage.ZH_CN -> cn
+        ai.sol.next.i18n.SolLanguage.ZH_TW, ai.sol.next.i18n.SolLanguage.ZH_HK ->
+            ai.sol.next.i18n.SolCodexLocalePacks.lookup(resolved, cn) ?: tw
+        else -> ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(resolved, cn, en)
+    }
 }
 
 @Composable
@@ -240,9 +244,10 @@ internal fun mobilePermissionSummary(missing: List<String>, language: String): S
         0 -> localized("权限已全部开启", "權限已全部開啟", "All permissions enabled")
         1 -> {
             val name = mobilePermissionLabelFor(missing.single(), language)
-            localized("还有 1 项未开启 · $name", "還有 1 項未開啟 · $name", "1 permission left · $name")
+            "${localized("还有 1 项未开启", "還有 1 項未開啟", "1 permission left")} · $name"
         }
-        else -> localized("还有 $n 项未开启", "還有 $n 項未開啟", "$n permissions left")
+        else -> localized("还有 %d 项未开启", "還有 %d 項未開啟", "%d permissions left")
+            .let { ai.sol.next.i18n.SolI18n.safeFormat(it, n) }
     }
 }
 
@@ -305,7 +310,7 @@ internal fun MobilePermissionRows(
         val reviewed = current.firstOrNull { it.entry.id == id } ?: return@LaunchedEffect
         if (!reviewed.missing) {
             val name = mobilePermissionLabelFor(id, language)
-            Toast.makeText(context, language.localized("已开启 · $name", "已開啟 · $name", "Enabled · $name"),
+            Toast.makeText(context, "${language.localized("已开启", "已開啟", "Enabled")} · $name",
                 Toast.LENGTH_SHORT).show()
         } else if (unavailable != id) cancelled = id
     }
@@ -401,7 +406,10 @@ internal fun MobilePermissionRows(
         TextButton(onClick = { grantedOpen = !grantedOpen },
             modifier = Modifier.fillMaxWidth().testTag("mobile-permission-granted")) {
             Text(if (grantedOpen) language.localized("收起已开启项", "收起已開啟項目", "Hide enabled permissions")
-                else language.localized("查看已开启的 $granted 项", "查看已開啟的 $granted 項", "View enabled permissions ($granted)"),
+                else ai.sol.next.i18n.SolI18n.safeFormat(
+                    language.localized("查看已开启的 %d 项", "查看已開啟的 %d 項", "View enabled permissions (%d)"),
+                    granted,
+                ),
                 color = palette.blue)
         }
         if (grantedOpen) list.filterNot { it.missing }.forEach { show(it) }

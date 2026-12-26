@@ -7,9 +7,7 @@ package ai.sol.next.canvas.v8
 import ai.sol.next.R
 import ai.sol.next.canvas.orbit.OrbitPalette
 import ai.sol.next.canvas.orbit.rememberOrbitPalette
-import ai.sol.next.i18n.LocalSolLanguage
 import ai.sol.next.i18n.LocalSolStrings
-import ai.sol.next.i18n.SolLanguage
 import ai.sol.next.ui.theme.SolShapes
 import ai.sol.next.ui.theme.SolType
 import android.content.ClipData
@@ -84,32 +82,17 @@ fun SolAuthorContactDialog(
 ) {
     val context = LocalContext.current
     val i18n = LocalSolStrings.current
-    val lang = LocalSolLanguage.current
-    val isZh = lang == SolLanguage.ZH_CN || lang == SolLanguage.ZH_TW
     val palette = rememberOrbitPalette(isDark)
     val scope = rememberCoroutineScope()
     var savingQr by remember { mutableStateOf(false) }
     var welfareSelectorOpen by remember { mutableStateOf(false) }
 
-    val title = when (lang) {
-        SolLanguage.ZH_CN -> "联系方式 · 全球与国内通道"
-        SolLanguage.ZH_TW -> "聯絡方式 · 全球與國內通道"
-        SolLanguage.JA -> "お問い合わせ · Global & WeChat"
-        SolLanguage.KO -> "문의 및 연락처 · Global & WeChat"
-        SolLanguage.AR -> "التواصل · القنوات العالمية"
-        else -> "Contact · Global & Direct"
-    }
-    val subtitle = if (isZh) "codex go · 欢迎全球用户反馈建议、Bug 或商务合作" else "codex go · Global feedback, bug reports & collaborations welcome"
-    val saveQrLabel = when (lang) {
-        SolLanguage.ZH_CN -> "保存微信二维码"
-        SolLanguage.ZH_TW -> "儲存微信二維碼"
-        SolLanguage.JA -> "WeChat QRを保存"
-        SolLanguage.KO -> "WeChat QR 저장"
-        else -> "Save WeChat QR"
-    }
-    val savedToast = if (isZh) "已保存微信二维码到相册" else "WeChat QR saved to Gallery"
-    val saveFailedToast = if (isZh) "保存微信二维码失败，请检查存储/相册权限后重试" else "Failed to save WeChat QR to Gallery"
-    val copyFailedToast = if (isZh) "复制失败，系统剪贴板不可用" else "Copy failed: clipboard unavailable"
+    val title = ai.sol.next.i18n.solTr("联系方式 · 全球与国内通道", "Contact · Global & Direct")
+    val subtitle = ai.sol.next.i18n.solTr("codex go · 欢迎全球用户反馈建议、Bug 或商务合作", "codex go · Global feedback, bug reports & collaborations welcome")
+    val saveQrLabel = ai.sol.next.i18n.solTr("保存微信二维码", "Save WeChat QR")
+    val savedToast = ai.sol.next.i18n.solTr("已保存微信二维码到相册", "WeChat QR saved to Gallery")
+    val saveFailedToast = ai.sol.next.i18n.solTr("保存微信二维码失败，请检查存储/相册权限后重试", "Failed to save WeChat QR to Gallery")
+    val copyFailedToast = ai.sol.next.i18n.solTr("复制失败，系统剪贴板不可用", "Copy failed: clipboard unavailable")
 
     fun copyAndToast(label: String, text: String, msg: String) {
         val copied = runCatching {
@@ -189,59 +172,66 @@ fun SolAuthorContactDialog(
                     // Highlighted Public-Welfare Quota Grant Channel (Children <16 in underprivileged areas, Teachers, Students)
                     ContactPillRow(
                         palette = palette,
-                        label = if (isZh) "公益额度申请（贫困地区16岁以下儿童 · 教师 · 学生）" else "Public-Welfare Quota (Underprivileged Children <16 · Teachers · Students)",
-                        actionLabel = if (isZh) "选择身份申请" else "Apply",
+                        label = ai.sol.next.i18n.solTr("公益额度申请（贫困地区16岁以下儿童 · 教师 · 学生）", "Public-Welfare Quota (Underprivileged Children <16 · Teachers · Students)"),
+                        actionLabel = ai.sol.next.i18n.solTr("选择身份申请", "Apply"),
                         onTapBody = { welfareSelectorOpen = true },
                         onTapAction = { welfareSelectorOpen = true },
                     )
                     // International Contact Section (Email + GitHub + X Group + Global Discussions + Website)
+                    val copiedEmailPrefix = ai.sol.next.i18n.solTr("已复制邮箱：", "Copied email: ")
+                    val emailCopiedSep = if (copiedEmailPrefix.endsWith(" ") || copiedEmailPrefix.endsWith("：")) "" else " "
+                    val emailLabelPrefix = ai.sol.next.i18n.solTr("国际邮箱：", "Email: ")
+                    val emailLabelSep = if (emailLabelPrefix.endsWith(" ") || emailLabelPrefix.endsWith("：")) "" else " "
+                    val copiedXGroupMsg = ai.sol.next.i18n.solTr("已复制 X 用户交流群链接", "Copied X User Group link")
+                    val copiedXProfileMsg = ai.sol.next.i18n.solTr("已复制 X 主页链接", "Copied X profile URL")
+                    val copiedGhRepoMsg = ai.sol.next.i18n.solTr("已复制开源仓库链接", "Copied GitHub repo URL")
                     ContactPillRow(
                         palette = palette,
-                        label = if (isZh) "国际邮箱：$AUTHOR_EMAIL" else "Email: $AUTHOR_EMAIL",
-                        actionLabel = if (isZh) "发邮件" else "Mail",
+                        label = "$emailLabelPrefix$emailLabelSep$AUTHOR_EMAIL",
+                        actionLabel = ai.sol.next.i18n.solTr("发邮件", "Mail"),
                         onTapBody = {
-                            copyAndToast("sol_email", AUTHOR_EMAIL, if (isZh) "已复制邮箱：$AUTHOR_EMAIL" else "Copied: $AUTHOR_EMAIL")
+                            copyAndToast("sol_email", AUTHOR_EMAIL, "$copiedEmailPrefix$emailCopiedSep$AUTHOR_EMAIL")
                         },
                         onTapAction = { openExternal("mailto:$AUTHOR_EMAIL?subject=codex%20go%20Feedback") },
                     )
                     ContactPillRow(
                         palette = palette,
-                        label = if (isZh) "X 官方用户交流群 · codex go" else "Official X User Group · codex go",
-                        actionLabel = if (isZh) "加入" else "Join",
+                        label = ai.sol.next.i18n.solTr("X 官方用户交流群 · codex go", "Official X User Group · codex go"),
+                        actionLabel = ai.sol.next.i18n.solTr("加入", "Join"),
                         onTapBody = {
-                            copyAndToast("sol_x_group", AUTHOR_X_GROUP_URL, if (isZh) "已复制 X 用户交流群链接" else "Copied X User Group link")
+                            copyAndToast("sol_x_group", AUTHOR_X_GROUP_URL, copiedXGroupMsg)
                         },
                         onTapAction = { openExternal(AUTHOR_X_GROUP_URL) },
                     )
                     ContactPillRow(
                         palette = palette,
                         label = "X (Twitter): @sqr5u4",
-                        actionLabel = if (isZh) "关注" else "Follow",
+                        actionLabel = ai.sol.next.i18n.solTr("关注", "Follow"),
                         onTapBody = {
-                            copyAndToast("sol_x", AUTHOR_X_PROFILE_URL, if (isZh) "已复制 X 主页链接" else "Copied X profile URL")
+                            copyAndToast("sol_x", AUTHOR_X_PROFILE_URL, copiedXProfileMsg)
                         },
                         onTapAction = { openExternal(AUTHOR_X_PROFILE_URL) },
                     )
                     ContactPillRow(
                         palette = palette,
-                        label = if (isZh) "GitHub 开源仓库 · 点个 Star 支持" else "GitHub Repo · Star codex go",
-                        actionLabel = if (isZh) "点 Star" else "Star",
+                        label = ai.sol.next.i18n.solTr("GitHub 开源仓库 · 点个 Star 支持", "GitHub Repo · Star codex go"),
+                        actionLabel = ai.sol.next.i18n.solTr("点 Star", "Star"),
                         onTapBody = {
-                            copyAndToast("sol_gh_repo", AUTHOR_GITHUB_REPO_URL, if (isZh) "已复制开源仓库链接" else "Copied GitHub repo URL")
+                            copyAndToast("sol_gh_repo", AUTHOR_GITHUB_REPO_URL, copiedGhRepoMsg)
                         },
                         onTapAction = { openExternal(AUTHOR_GITHUB_REPO_URL) },
                     )
                     ContactPillRow(
                         palette = palette,
-                        label = if (isZh) "全球社区讨论 (GitHub Discussions)" else "Global Community · GitHub Discussions",
-                        actionLabel = if (isZh) "进入" else "Join",
+                        label = ai.sol.next.i18n.solTr("全球社区讨论 (GitHub Discussions)", "Global Community · GitHub Discussions"),
+                        actionLabel = ai.sol.next.i18n.solTr("进入", "Join"),
                         onTapBody = { openExternal(AUTHOR_DISCUSSIONS_URL) },
                         onTapAction = { openExternal(AUTHOR_DISCUSSIONS_URL) },
                     )
                     ContactPillRow(
                         palette = palette,
-                        label = if (isZh) "codex go 官网" else "codex go website",
-                        actionLabel = if (isZh) "访问" else "Visit",
+                        label = ai.sol.next.i18n.solTr("codex go 官网", "codex go website"),
+                        actionLabel = ai.sol.next.i18n.solTr("访问", "Visit"),
                         onTapBody = { openExternal(AUTHOR_WEBSITE_URL) },
                         onTapAction = { openExternal(AUTHOR_WEBSITE_URL) },
                     )
@@ -249,10 +239,10 @@ fun SolAuthorContactDialog(
                     // China Domestic Channels (RedNote + WeChat QR)
                     ContactPillRow(
                         palette = palette,
-                        label = if (isZh) "小红书 (RedNote)：871348474" else "RedNote (Xiaohongshu): 871348474",
-                        actionLabel = if (isZh) "复制" else "Copy",
-                        onTapBody = { copyAndToast("sol_xhs", "871348474", i18n.contactCopiedToast) },
-                        onTapAction = { copyAndToast("sol_xhs", "871348474", i18n.contactCopiedToast) },
+                        label = ai.sol.next.i18n.solTr("小红书 (RedNote)：871348474", "RedNote (Xiaohongshu): 871348474"),
+                        actionLabel = ai.sol.next.i18n.solTr("复制", "Copy"),
+                        onTapBody = { copyAndToast("sol_xhs", "871348474", i18n.copiedToast) },
+                        onTapAction = { copyAndToast("sol_xhs", "871348474", i18n.copiedToast) },
                     )
 
                     Box(
@@ -267,7 +257,7 @@ fun SolAuthorContactDialog(
                     ) {
                         Image(
                             painter = painterResource(R.drawable.sol_author_wechat_qr),
-                            contentDescription = "WeChat QR",
+                            contentDescription = ai.sol.next.i18n.solTr("微信二维码", "WeChat QR"),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -276,8 +266,10 @@ fun SolAuthorContactDialog(
                         )
                     }
                     Text(
-                        text = if (isZh) "微信扫一扫也可直接联系，海外用户推荐使用国际邮箱或 GitHub Discussions"
-                        else "International users: reach out anytime via Email or GitHub Discussions. WeChat QR above is also available.",
+                        text = ai.sol.next.i18n.solTr(
+                            "微信扫一扫也可直接联系，海外用户推荐使用国际邮箱或 GitHub Discussions",
+                            "International users: reach out anytime via Email or GitHub Discussions. WeChat QR above is also available.",
+                        ),
                         style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
                         color = palette.ink2,
                         textAlign = TextAlign.Center,

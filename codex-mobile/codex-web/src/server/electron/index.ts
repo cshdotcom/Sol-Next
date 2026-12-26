@@ -459,6 +459,156 @@ let appReady = false;
 const commandLineSwitches = new Map<string, string>();
 const commandLineArguments: string[] = [];
 
+const BCP47_LOCALE_PATTERN = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/;
+const LATAM_ES_REGIONS = new Set([
+  "419", "ar", "bo", "cl", "co", "cr", "cu", "do", "ec", "sv",
+  "gt", "hn", "mx", "ni", "pa", "py", "pe", "pr", "uy", "ve",
+]);
+const EURO_PT_REGIONS = new Set([
+  "pt", "ao", "ch", "cv", "fr", "gq", "gw", "lu", "mo", "mz", "st", "tl",
+]);
+const SUPPORTED_BASE_LOCALES: Record<string, string> = {
+  am: "am", ar: "ar", bg: "bg-BG", bn: "bn-BD", bs: "bs-BA", ca: "ca-ES",
+  cs: "cs-CZ", da: "da-DK", de: "de-DE", el: "el-GR", en: "en-US", et: "et-EE",
+  fa: "fa", fi: "fi-FI", gu: "gu-IN", he: "he", hr: "hr-HR", hu: "hu-HU",
+  hy: "hy-AM", id: "id-ID", is: "is-IS", it: "it-IT", ja: "ja-JP", ka: "ka-GE",
+  kk: "kk", kn: "kn-IN", ko: "ko-KR", lt: "lt", lv: "lv-LV", mk: "mk-MK",
+  ml: "ml", mn: "mn", mr: "mr-IN", ms: "ms-MY", my: "my-MM", nb: "nb-NO",
+  nl: "nl-NL", pa: "pa", pl: "pl-PL", ro: "ro-RO", ru: "ru-RU", sk: "sk-SK",
+  sl: "sl-SI", so: "so-SO", sq: "sq-AL", sr: "sr-RS", sv: "sv-SE", sw: "sw-TZ",
+  ta: "ta-IN", te: "te-IN", th: "th-TH", tl: "tl", tr: "tr-TR", uk: "uk-UA",
+  ur: "ur", vi: "vi-VN",
+};
+
+let liveSystemLocale: string | null = null;
+let livePreferredLanguages: string[] | null = null;
+let systemLocaleRevision = 1;
+
+function sanitizeLocaleTag(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const clean = raw.trim().replaceAll("_", "-");
+  return clean && BCP47_LOCALE_PATTERN.test(clean) ? clean : null;
+}
+
+function resolveSupportedLocaleTag(raw: string | null | undefined): string | null {
+  const clean = sanitizeLocaleTag(raw);
+  if (!clean) return null;
+  const parts = clean.toLowerCase().split("-").filter(Boolean);
+  if (!parts.length) return null;
+
+  let lang = parts[0]!;
+  if (lang === "in") lang = "id";
+  else if (lang === "iw") lang = "he";
+  else if (lang === "no" || lang === "nn") lang = "nb";
+  else if (lang === "fil") lang = "tl";
+
+  let idx = 1;
+  let script = "";
+  if (idx < parts.length && /^[a-z]{4}$/.test(parts[idx]!)) {
+    script = parts[idx]!;
+    idx++;
+  }
+  let region = "";
+  if (idx < parts.length && /^([a-z]{2}|\d{3})$/.test(parts[idx]!)) {
+    region = parts[idx]!;
+  }
+
+  if (lang === "zh") {
+    if (script === "hans") return "zh-CN";
+    if (script === "hant") return region === "hk" || region === "mo" ? "zh-HK" : "zh-TW";
+    if (region === "hk" || region === "mo") return "zh-HK";
+    if (region === "tw") return "zh-TW";
+    return "zh-CN";
+  }
+  if (lang === "hi") {
+    return script === "latn" ? "hi-Latn" : "hi-IN";
+  }
+  if (lang === "es") {
+    return LATAM_ES_REGIONS.has(region) ? "es-419" : "es-ES";
+  }
+  if (lang === "fr") {
+    return region === "ca" ? "fr-CA" : "fr-FR";
+  }
+  if (lang === "pt") {
+    return EURO_PT_REGIONS.has(region) ? "pt-PT" : "pt-BR";
+  }
+  return SUPPORTED_BASE_LOCALES[lang] ?? null;
+}
+
+function parsePreferredLocales(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const out: string[] = [];
+  for (const part of raw.split(",")) {
+    const tag = sanitizeLocaleTag(part);
+    if (tag && !out.includes(tag)) out.push(tag);
+  }
+  return out;
+}
+
+function preferredSystemLocaleList(): string[] {
+  if (livePreferredLanguages && livePreferredLanguages.length > 0) {
+    return [...livePreferredLanguages];
+  }
+  const fromEnv = parsePreferredLocales(process.env.CODEX_WEB_PREFERRED_LANGUAGES);
+  const envPrimary = sanitizeLocaleTag(process.env.CODEX_WEB_LOCALE);
+  if (fromEnv.length > 0) {
+    if (envPrimary && !fromEnv.includes(envPrimary)) {
+      return [envPrimary, ...fromEnv];
+    }
+    return fromEnv;
+  }
+  return [liveSystemLocale || envPrimary || "en-US"];
+}
+
+function resolvedSystemLocale(): string {
+  const candidates: string[] = [];
+  if (liveSystemLocale) candidates.push(liveSystemLocale);
+  for (const tag of preferredSystemLocaleList()) {
+    if (!candidates.includes(tag)) candidates.push(tag);
+  }
+  const envPrimary = sanitizeLocaleTag(process.env.CODEX_WEB_LOCALE);
+  if (envPrimary && !candidates.includes(envPrimary)) candidates.push(envPrimary);
+  for (const candidate of candidates) {
+    const supported = resolveSupportedLocaleTag(candidate);
+    if (supported) return supported;
+  }
+  return "en-US";
+}
+
+(globalThis as Record<string, unknown>).__codexMobileSetSystemLocale = (
+  locale: unknown,
+  preferred?: unknown,
+): boolean => {
+  const clean = sanitizeLocaleTag(locale);
+  const list = Array.isArray(preferred)
+    ? preferred
+        .map((item) => sanitizeLocaleTag(item))
+        .filter((item): item is string => item !== null)
+    : [];
+  const primary = clean ?? list[0] ?? null;
+  if (!primary) return false;
+  const nextPreferred = list.length > 0 ? list : [primary];
+  const changed =
+    liveSystemLocale !== primary ||
+    !livePreferredLanguages ||
+    livePreferredLanguages.length !== nextPreferred.length ||
+    livePreferredLanguages.some((v, i) => v !== nextPreferred[i]);
+  liveSystemLocale = primary;
+  livePreferredLanguages = nextPreferred;
+  if (changed) systemLocaleRevision++;
+  return true;
+};
+
+(globalThis as Record<string, unknown>).__codexMobileGetSystemLocale = (): {
+  effective: string;
+  preferred: string[];
+  revision: number;
+} => ({
+  effective: resolvedSystemLocale(),
+  preferred: preferredSystemLocaleList(),
+  revision: systemLocaleRevision,
+});
+
 const appBase = {
   ...createEmitterStub("app"),
   name: "Codex",
@@ -473,15 +623,15 @@ const appBase = {
   },
   getLocale(): string {
     log("app.getLocale", []);
-    return process.env.CODEX_WEB_LOCALE || "en-US";
+    return resolvedSystemLocale();
   },
   getSystemLocale(): string {
     log("app.getSystemLocale", []);
-    return process.env.CODEX_WEB_LOCALE || "en-US";
+    return resolvedSystemLocale();
   },
   getPreferredSystemLanguages(): string[] {
     log("app.getPreferredSystemLanguages", []);
-    return [process.env.CODEX_WEB_LOCALE || "en-US"];
+    return preferredSystemLocaleList();
   },
   getPath(name: string): string {
     log("app.getPath", [name]);

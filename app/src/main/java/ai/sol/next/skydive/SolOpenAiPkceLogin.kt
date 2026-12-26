@@ -6,6 +6,7 @@
 package ai.sol.next.skydive
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
@@ -25,6 +26,7 @@ import java.security.Key
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.spec.GCMParameterSpec
@@ -34,10 +36,94 @@ import javax.net.ssl.HttpsURLConnection
  * One-tap official OpenAI / ChatGPT / Codex public-client PKCE (`S256`) login on Android.
  *
  * Only the system browser / Chrome Custom Tab sees the login page. Tokens are encrypted at rest
- * with an AndroidKeyStore AES-256-GCM key and can optionally be mirrored into Codex CLI's local
- * `auth.json` so both Official Skydive real-time mode and embedded Codex CLI share one sign-in.
+ * with an owner-scoped AndroidKeyStore AES-256-GCM key and mirrored into the active application
+ * account's Codex CLI / Web `auth.json` homes under serialized owner+generation validation so
+ * switching or signing out of an application account can never leak tokens across accounts.
  */
-class SolOpenAiPkceLogin(context: Context) {
+class SolOpenAiPkceLogin internal constructor(
+    private val backend: PkceSessionBackend,
+    private val appContext: Context? = null,
+) {
+    constructor(context: Context) : this(
+        backend = AndroidPkceSessionBackend(context.applicationContext),
+        appContext = context.applicationContext,
+    )
+
+    internal interface PkceSessionBackend {
+        fun currentOwnerId(): String
+        fun hasEncryptedSession(ownerId: String): Boolean
+        fun readEncryptedSession(ownerId: String): JSONObject?
+        fun writeEncryptedSession(ownerId: String, session: JSONObject): Boolean
+        fun clearEncryptedSession(ownerId: String)
+        fun resolveCodexHomes(expectedOwnerId: String): ResolvedCodexHomes
+    }
+
+    data class ResolvedCodexHomes(
+        val homes: List<File>,
+        val resolutionFailures: Map<File, String> = emptyMap(),
+    )
+
+    private class AndroidPkceSessionBackend(
+        private val appContext: Context,
+    ) : PkceSessionBackend {
+        override fun currentOwnerId(): String = Companion.currentOwnerId(appContext)
+
+        private fun prefsForOwner(ownerId: String): SharedPreferences =
+            appContext.getSharedPreferences(prefsNameForOwner(ownerId), Context.MODE_PRIVATE)
+
+        private fun keyForOwner(ownerId: String): Key {
+            val alias = keyAliasForOwner(ownerId)
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            return ks.getKey(alias, null) ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
+                init(
+                    KeyGenParameterSpec.Builder(
+                        alias,
+                        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                    )
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .build(),
+                )
+                generateKey()
+            }
+        }
+
+        override fun hasEncryptedSession(ownerId: String): Boolean =
+            prefsForOwner(ownerId).contains(SESSION_PREF_KEY)
+
+        override fun readEncryptedSession(ownerId: String): JSONObject? = runCatching {
+            val encoded = prefsForOwner(ownerId).getString(SESSION_PREF_KEY, null) ?: return@runCatching null
+            val data = Base64.decode(encoded, Base64.NO_WRAP)
+            if (data.size <= 12) return@runCatching null
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, keyForOwner(ownerId), GCMParameterSpec(128, data.copyOf(12)))
+            val parsed = JSONObject(String(cipher.doFinal(data, 12, data.size - 12), Charsets.UTF_8))
+            val storedOwner = parsed.optString("owner_id").trim()
+            if (storedOwner.isNotEmpty() && storedOwner != ownerId) return@runCatching null
+            parsed
+        }.getOrNull()
+
+        override fun writeEncryptedSession(ownerId: String, session: JSONObject): Boolean {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, keyForOwner(ownerId))
+            val encrypted = cipher.iv + cipher.doFinal(session.toString().toByteArray(Charsets.UTF_8))
+            return prefsForOwner(ownerId)
+                .edit()
+                .putString(SESSION_PREF_KEY, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                .commit()
+        }
+
+        override fun clearEncryptedSession(ownerId: String) {
+            runCatching { prefsForOwner(ownerId).edit().clear().commit() }
+            runCatching {
+                KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(keyAliasForOwner(ownerId))
+            }
+        }
+
+        override fun resolveCodexHomes(expectedOwnerId: String): ResolvedCodexHomes =
+            resolveAllCodexHomesDetailed(appContext, expectedOwnerId)
+    }
+
     companion object {
         // Complete before Android's 3-minute shortService limit.
         const val CALLBACK_TIMEOUT_MS = 170_000L
@@ -45,18 +131,296 @@ class SolOpenAiPkceLogin(context: Context) {
         const val CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
         const val ISSUER = "https://auth.openai.com"
         const val CALLBACK_URI = "http://127.0.0.1:1455/auth/callback"
-        private const val KEY_ALIAS = "sol.official.openai.pkce"
-        private const val PREF_NAME = "sol_official_openai_session"
+        const val LOCAL_GUEST_OWNER_ID = "local_guest"
+        private const val KEY_ALIAS_PREFIX = "sol.official.openai.pkce"
+        private const val PREF_NAME_PREFIX = "sol_official_openai_session"
+        private const val SESSION_PREF_KEY = "session"
+
+        private val authCommitLock = Any()
+        private val loginGeneration = AtomicLong(0L)
         private val _authRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
         val authRevision: kotlinx.coroutines.flow.StateFlow<Long> = _authRevision
+        private val _lastAuthSyncResult = kotlinx.coroutines.flow.MutableStateFlow<AuthHomeSyncResult?>(null)
+        val lastAuthSyncResult: kotlinx.coroutines.flow.StateFlow<AuthHomeSyncResult?> = _lastAuthSyncResult
+
+        /** Returns the immutable active application account owner ID, or [LOCAL_GUEST_OWNER_ID] when signed out. */
+        fun currentOwnerId(context: Context): String {
+            val solApp = context.applicationContext as? ai.sol.next.SolNextApp
+            val uid = runCatching { solApp?.auth?.account?.value?.uid?.trim() }.getOrNull()
+            return if (!uid.isNullOrBlank()) uid else LOCAL_GUEST_OWNER_ID
+        }
+
+        internal fun currentLoginGeneration(): Long = loginGeneration.get()
+
+        internal fun ownerHash(ownerId: String): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(ownerId.toByteArray(Charsets.UTF_8))
+            return digest.take(16).joinToString("") { "%02x".format(it) }
+        }
+
+        internal fun prefsNameForOwner(ownerId: String): String =
+            "${PREF_NAME_PREFIX}_${ownerHash(ownerId)}"
+
+        internal fun keyAliasForOwner(ownerId: String): String =
+            "${KEY_ALIAS_PREFIX}.${ownerHash(ownerId)}"
 
         /**
-         * Returns true when the user has an official ChatGPT OAuth session either from
-         * `SolOpenAiPkceLogin` OR directly from Codex Desktop / CLI `auth.json` (`auth_mode=chatgpt`).
+         * Invalidates all in-flight PKCE logins/refreshes/retries and clears in-memory sync banners
+         * whenever the application account signs out or switches so Account B can never inherit
+         * Account A's official ChatGPT session or sync state.
          */
-        fun hasOfficialChatGptAuth(context: Context): Boolean {
-            val login = SolOpenAiPkceLogin(context)
-            return login.signedIn || login.readCodexOfficialAuthJson() != null
+        fun onAppAccountChanged(@Suppress("UNUSED_PARAMETER") context: Context? = null) {
+            synchronized(authCommitLock) {
+                loginGeneration.incrementAndGet()
+                _lastAuthSyncResult.value = null
+                _authRevision.value += 1L
+            }
+        }
+
+        /**
+         * Returns true when the current application account has an official ChatGPT OAuth session
+         * either from its owner-scoped `SolOpenAiPkceLogin` store OR from its own Codex `auth.json`.
+         */
+        fun hasOfficialChatGptAuth(context: Context): Boolean =
+            SolOpenAiPkceLogin(context).hasOfficialAuth()
+
+        /**
+         * Resolves all expected Codex homes for the current application account — both Codex Web
+         * (`.codex`) when signed in and native Codex CLI (`runtimeHome()`) — explicitly recording
+         * any home-resolution failure so partial failures are never silently dropped.
+         */
+        fun resolveAllCodexHomesDetailed(
+            context: Context,
+            expectedOwnerId: String? = null,
+        ): ResolvedCodexHomes {
+            val solApp = context.applicationContext as? ai.sol.next.SolNextApp
+                ?: return ResolvedCodexHomes(
+                    homes = emptyList(),
+                    resolutionFailures = mapOf(File("codex_home_unresolved") to "Application context is not SolNextApp"),
+                )
+            val currentUid = runCatching { solApp.auth.account.value?.uid?.trim().orEmpty() }.getOrDefault("")
+            val activeOwner = if (currentUid.isNotEmpty()) currentUid else LOCAL_GUEST_OWNER_ID
+            if (expectedOwnerId != null && activeOwner != expectedOwnerId) {
+                return ResolvedCodexHomes(
+                    homes = emptyList(),
+                    resolutionFailures = mapOf(
+                        File("codex_home_owner_mismatch") to "Account changed while resolving Codex homes",
+                    ),
+                )
+            }
+            val homes = mutableListOf<File>()
+            val failures = LinkedHashMap<File, String>()
+            if (currentUid.isNotEmpty()) {
+                val webOwnerHash = MessageDigest.getInstance("SHA-256")
+                    .digest(currentUid.toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it) }
+                val fallbackWebHome = File(File(File(solApp.noBackupFilesDir, "codex-web"), webOwnerHash), ".codex")
+                runCatching {
+                    val webHome = ai.sol.next.bridge.SolEmbeddedAgentRuntime.webHome(solApp.noBackupFilesDir, currentUid)
+                    File(webHome, ".codex")
+                }.onSuccess { homes += it }
+                    .onFailure { err ->
+                        val msg = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+                        failures[fallbackWebHome] = "web_home_resolution_failed: $msg"
+                    }
+            }
+            val cliOwnerHash = ownerHash(currentUid)
+            val fallbackCliHome = File(File(File(File(solApp.noBackupFilesDir, "codex-native"), cliOwnerHash), "home"), ".codex")
+            runCatching {
+                ai.sol.next.bridge.SolCodexExtensions(solApp).runtimeHome()
+            }.onSuccess { homes += it }
+                .onFailure { err ->
+                    val msg = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+                    failures[fallbackCliHome] = "cli_home_resolution_failed: $msg"
+                }
+            val deduped = dedupeHomes(homes)
+            if (deduped.isEmpty() && failures.isEmpty()) {
+                failures[File("codex_home_unresolved")] = "No Codex home directory resolved"
+            }
+            return ResolvedCodexHomes(homes = deduped, resolutionFailures = failures)
+        }
+
+        /**
+         * Resolves all Codex homes for the current user — both Codex Web (`.codex`) and native
+         * Codex CLI (`runtimeHome()`) — deduplicated by canonical path.
+         */
+        fun resolveAllCodexHomes(context: Context): List<File> =
+            resolveAllCodexHomesDetailed(context).homes
+
+        internal fun dedupeHomes(homes: List<File>): List<File> {
+            val map = LinkedHashMap<String, File>()
+            for (dir in homes) {
+                val key = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+                map.putIfAbsent(key, dir)
+            }
+            return map.values.toList()
+        }
+
+        private fun applyOwnerOnlyPermissions(file: File) {
+            runCatching {
+                file.setReadable(false, false)
+                file.setReadable(true, true)
+                file.setWritable(false, false)
+                file.setWritable(true, true)
+                file.setExecutable(false, false)
+            }
+        }
+
+        /**
+         * Atomically writes the official ChatGPT PKCE token into `<codexHome>/auth.json` with
+         * owner-only (`0600`) permissions so Codex CLI, Codex Web, and Official Native Skydive
+         * share one official sign-in seamlessly.
+         */
+        fun writeCodexAuthJson(
+            codexHome: File,
+            credentials: SolChatCredentials,
+            idToken: String = "",
+            refreshToken: String = "",
+        ) {
+            if (codexHome.exists() && !codexHome.isDirectory) {
+                throw java.io.IOException("Codex home path is not a directory: ${codexHome.path}")
+            }
+            if (!codexHome.exists() && !codexHome.mkdirs() && !codexHome.isDirectory) {
+                throw java.io.IOException("Failed to create Codex home directory: ${codexHome.path}")
+            }
+            val tokens = JSONObject()
+                .put("access_token", credentials.token)
+                .put("refresh_token", refreshToken)
+            if (idToken.isNotBlank()) tokens.put("id_token", idToken)
+            if (!credentials.accountId.isNullOrBlank()) tokens.put("account_id", credentials.accountId)
+            val root = JSONObject()
+                .put("auth_mode", "chatgpt")
+                .put("tokens", tokens)
+                .put("last_refresh", java.time.Instant.now().toString())
+            val target = File(codexHome, "auth.json")
+            val tmp = File(codexHome, ".auth.json.${System.nanoTime()}.tmp")
+            try {
+                tmp.writeText(root.toString(2), Charsets.UTF_8)
+                applyOwnerOnlyPermissions(tmp)
+                try {
+                    java.nio.file.Files.move(
+                        tmp.toPath(),
+                        target.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    )
+                } catch (_: Throwable) {
+                    java.nio.file.Files.move(
+                        tmp.toPath(),
+                        target.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    )
+                }
+                applyOwnerOnlyPermissions(target)
+            } finally {
+                if (tmp.exists()) runCatching { tmp.delete() }
+            }
+        }
+
+        /** Atomically mirrors official ChatGPT credentials into all unique [codexHomes], preserving any [resolutionFailures]. */
+        fun writeCodexAuthJsonToAll(
+            codexHomes: List<File>,
+            credentials: SolChatCredentials,
+            idToken: String = "",
+            refreshToken: String = "",
+            ownerId: String = LOCAL_GUEST_OWNER_ID,
+            resolutionFailures: Map<File, String> = emptyMap(),
+        ): AuthHomeSyncResult {
+            val succeeded = mutableListOf<File>()
+            val failed = LinkedHashMap<File, String>()
+            failed.putAll(resolutionFailures)
+            dedupeHomes(codexHomes).forEach { home ->
+                runCatching { writeCodexAuthJson(home, credentials, idToken, refreshToken) }
+                    .onSuccess { succeeded += home }
+                    .onFailure { err ->
+                        failed[home] = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+                    }
+            }
+            return AuthHomeSyncResult(
+                succeededHomes = succeeded,
+                failedHomes = failed,
+                ownerId = ownerId,
+            )
+        }
+
+        /** Mirrors official ChatGPT credentials into all resolved Codex homes for [context] and updates [lastAuthSyncResult]. */
+        fun writeCodexAuthJsonToAll(
+            context: Context,
+            credentials: SolChatCredentials,
+            idToken: String = "",
+            refreshToken: String = "",
+        ): AuthHomeSyncResult = synchronized(authCommitLock) {
+            val owner = currentOwnerId(context)
+            val resolved = resolveAllCodexHomesDetailed(context, expectedOwnerId = owner)
+            syncTokensToHomesLocked(
+                resolved = resolved,
+                credentials = credentials,
+                idToken = idToken,
+                refreshToken = refreshToken,
+                ownerId = owner,
+            )
+        }
+
+        /** Internal helper that syncs tokens into [codexHomes] and updates [lastAuthSyncResult]. */
+        internal fun syncTokensToHomes(
+            codexHomes: List<File>,
+            credentials: SolChatCredentials,
+            idToken: String = "",
+            refreshToken: String = "",
+            ownerId: String = LOCAL_GUEST_OWNER_ID,
+            resolutionFailures: Map<File, String> = emptyMap(),
+        ): AuthHomeSyncResult = synchronized(authCommitLock) {
+            syncTokensToHomesLocked(
+                resolved = ResolvedCodexHomes(homes = codexHomes, resolutionFailures = resolutionFailures),
+                credentials = credentials,
+                idToken = idToken,
+                refreshToken = refreshToken,
+                ownerId = ownerId,
+            )
+        }
+
+        private fun syncTokensToHomesLocked(
+            resolved: ResolvedCodexHomes,
+            credentials: SolChatCredentials,
+            idToken: String,
+            refreshToken: String,
+            ownerId: String,
+        ): AuthHomeSyncResult {
+            val result = writeCodexAuthJsonToAll(
+                codexHomes = resolved.homes,
+                credentials = credentials,
+                idToken = idToken,
+                refreshToken = refreshToken,
+                ownerId = ownerId,
+                resolutionFailures = resolved.resolutionFailures,
+            )
+            _lastAuthSyncResult.value = result
+            return result
+        }
+
+        /**
+         * Re-syncs the current account's authoritative saved official session to all expected Codex homes
+         * under serialized owner+generation validation, updating [lastAuthSyncResult].
+         */
+        fun retrySyncCodexAuthHomes(context: Context): AuthHomeSyncResult =
+            SolOpenAiPkceLogin(context).retrySyncSavedSession()
+
+        internal fun clearLastAuthSyncResult() {
+            synchronized(authCommitLock) {
+                _lastAuthSyncResult.value = null
+            }
+        }
+
+        /**
+         * Deletes `<codexHome>/auth.json` ONLY if its `auth_mode` is `"chatgpt"`,
+         * leaving API-key-only or other custom Codex auth configs untouched.
+         */
+        fun clearChatGptAuthJson(codexHome: File): Boolean {
+            val target = File(codexHome, "auth.json")
+            if (!target.isFile) return false
+            val parsed = runCatching { JSONObject(target.readText(Charsets.UTF_8)) }.getOrNull() ?: return false
+            val mode = parsed.optString("auth_mode").trim()
+            if (!mode.equals("chatgpt", ignoreCase = true)) return false
+            return runCatching { target.delete() }.getOrDefault(false)
         }
 
         /** Generates an RFC 7636 S256 PKCE code challenge from [verifier]. */
@@ -117,6 +481,14 @@ class SolOpenAiPkceLogin(context: Context) {
         }
     }
 
+    data class AuthHomeSyncResult(
+        val succeededHomes: List<File>,
+        val failedHomes: Map<File, String>,
+        val ownerId: String = LOCAL_GUEST_OWNER_ID,
+    ) {
+        val allSucceeded: Boolean get() = failedHomes.isEmpty() && succeededHomes.isNotEmpty()
+    }
+
     sealed class CallbackParseResult {
         data object Ignore : CallbackParseResult()
         data class Success(val code: String) : CallbackParseResult()
@@ -124,29 +496,31 @@ class SolOpenAiPkceLogin(context: Context) {
     }
 
     class Denied : Exception("官方账号登录已取消")
+    class AccountChangedException : IllegalStateException("应用账号已切换，已中止本次官方账号同步")
     class ExchangeFailed(val status: Int) : Exception("官方令牌交换失败 (HTTP $status)")
 
-    private val appContext = context.applicationContext
-    private val store = appContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    private data class LoginStartBundle(
+        val capturedOwner: String,
+        val capturedGen: Long,
+        val state: String,
+        val verifier: String,
+        val authUrl: Uri,
+        val explicitTargets: List<File>,
+    )
 
-    val signedIn: Boolean get() = store.contains("session")
+    val signedIn: Boolean get() = backend.hasEncryptedSession(backend.currentOwnerId())
+
+    internal fun hasOfficialAuth(): Boolean {
+        val owner = backend.currentOwnerId()
+        return backend.hasEncryptedSession(owner) || readCodexOfficialAuthJson(owner) != null
+    }
 
     /**
-     * Checks Codex web home (`codex-web/<uid>/.codex/auth.json`) and native CLI home (`codex-native/<uid>/home/.codex/auth.json`)
-     * for an official ChatGPT OAuth `auth.json` written when the user signed in via official Codex/ChatGPT login.
+     * Checks the specified owner's Codex web home (`codex-web/<uid>/.codex/auth.json`) and native
+     * CLI home (`codex-native/<uid>/home/.codex/auth.json`) for an official ChatGPT OAuth `auth.json`.
      */
-    internal fun readCodexOfficialAuthJson(): JSONObject? {
-        val solApp = appContext as? ai.sol.next.SolNextApp ?: return null
-        val uid = solApp.auth.account.value?.uid?.takeIf { it.isNotBlank() } ?: return null
-        val candidates = buildList<File> {
-            runCatching {
-                val webHome = ai.sol.next.bridge.SolEmbeddedAgentRuntime.webHome(solApp.noBackupFilesDir, uid)
-                add(File(File(webHome, ".codex"), "auth.json"))
-            }
-            runCatching {
-                add(File(ai.sol.next.bridge.SolCodexExtensions(solApp).runtimeHome(), "auth.json"))
-            }
-        }
+    internal fun readCodexOfficialAuthJson(ownerId: String = backend.currentOwnerId()): JSONObject? {
+        val candidates = backend.resolveCodexHomes(ownerId).homes.map { File(it, "auth.json") }
         for (file in candidates) {
             if (!file.isFile || file.length() <= 0L || file.length() > 131_072L) continue
             val parsed = runCatching { JSONObject(file.readText(Charsets.UTF_8)) }.getOrNull() ?: continue
@@ -174,76 +548,148 @@ class SolOpenAiPkceLogin(context: Context) {
     private fun decodeJwtExpiryMs(jwt: String): Long? = runCatching {
         val parts = jwt.split('.')
         if (parts.size < 2) return null
-        val payload = String(Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING), Charsets.UTF_8)
+        val payload = String(java.util.Base64.getUrlDecoder().decode(parts[1]), Charsets.UTF_8)
         val expSec = JSONObject(payload).optLong("exp", 0L)
         if (expSec > 0L) expSec * 1000L else null
     }.getOrNull()
 
-    fun currentWorkspaceId(): String? = runCatching {
-        SolChatCredentials.stored(readSession()).accountId
+    fun currentWorkspaceId(): String? = currentWorkspaceIdForOwner(backend.currentOwnerId())
+
+    private fun currentWorkspaceIdForOwner(ownerId: String): String? = runCatching {
+        SolChatCredentials.stored(readSessionForOwner(ownerId)).accountId
     }.getOrNull()
 
-    private fun key(): Key {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        return ks.getKey(KEY_ALIAS, null) ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
-            init(
-                KeyGenParameterSpec.Builder(
-                    KEY_ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .build(),
-            )
-            generateKey()
+    internal fun captureCommitScope(): Pair<String, Long> = synchronized(authCommitLock) {
+        backend.currentOwnerId() to loginGeneration.get()
+    }
+
+    private fun isCommitScopeCurrentLocked(capturedOwner: String, capturedGen: Long): Boolean =
+        backend.currentOwnerId() == capturedOwner && loginGeneration.get() == capturedGen
+
+    fun signOut(codexHomesToClear: List<File> = emptyList()) {
+        synchronized(authCommitLock) {
+            val owner = backend.currentOwnerId()
+            loginGeneration.incrementAndGet()
+            backend.clearEncryptedSession(owner)
+            val homes = if (codexHomesToClear.isNotEmpty()) {
+                codexHomesToClear
+            } else {
+                backend.resolveCodexHomes(owner).homes
+            }
+            dedupeHomes(homes).forEach { home ->
+                runCatching { clearChatGptAuthJson(home) }
+            }
+            _lastAuthSyncResult.value = null
+            _authRevision.value += 1L
         }
     }
 
-    fun signOut() {
-        store.edit().clear().apply()
-        runCatching {
-            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(KEY_ALIAS)
+    /**
+     * Re-syncs the authoritative session stored in [capturedOwner]'s owner-scoped encrypted store to
+     * all expected Codex homes. Never falls back to comparing expiry across on-disk `auth.json` files
+     * so an older stale home token can never overwrite a newer workspace switch.
+     */
+    internal fun retrySyncSavedSession(
+        capturedOwner: String = backend.currentOwnerId(),
+        capturedGen: Long = loginGeneration.get(),
+    ): AuthHomeSyncResult = synchronized(authCommitLock) {
+        if (!isCommitScopeCurrentLocked(capturedOwner, capturedGen)) {
+            return@synchronized AuthHomeSyncResult(
+                succeededHomes = emptyList(),
+                failedHomes = mapOf(File("codex_home_aborted") to "Account changed before retry sync"),
+                ownerId = capturedOwner,
+            )
         }
-        _authRevision.value += 1L
+        val resolved = backend.resolveCodexHomes(capturedOwner)
+        val session = backend.readEncryptedSession(capturedOwner)
+        if (session == null) {
+            val msg = "未找到已保存的官方会话，请重新登录"
+            val failedMap = LinkedHashMap<File, String>().apply {
+                putAll(resolved.resolutionFailures)
+                resolved.homes.forEach { put(it, msg) }
+                if (isEmpty()) put(File("codex_home_no_session"), msg)
+            }
+            val result = AuthHomeSyncResult(
+                succeededHomes = emptyList(),
+                failedHomes = failedMap,
+                ownerId = capturedOwner,
+            )
+            _lastAuthSyncResult.value = result
+            return@synchronized result
+        }
+        val creds = runCatching { SolChatCredentials.stored(session) }.getOrElse { err ->
+            val msg = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+            val failedMap = LinkedHashMap<File, String>().apply {
+                putAll(resolved.resolutionFailures)
+                resolved.homes.forEach { put(it, msg) }
+                if (isEmpty()) put(File("codex_home_invalid_session"), msg)
+            }
+            val result = AuthHomeSyncResult(
+                succeededHomes = emptyList(),
+                failedHomes = failedMap,
+                ownerId = capturedOwner,
+            )
+            _lastAuthSyncResult.value = result
+            return@synchronized result
+        }
+        syncTokensToHomesLocked(
+            resolved = resolved,
+            credentials = creds,
+            idToken = session.optString("id_token"),
+            refreshToken = session.optString("refresh_token"),
+            ownerId = capturedOwner,
+        )
     }
 
     private fun randomToken(): String {
         val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
     }
 
     suspend fun login(
         switching: Boolean = false,
         codexHomeToSync: File? = null,
+        codexHomesToSync: List<File> = emptyList(),
         openBrowser: suspend (Uri, cancel: () -> Unit) -> Boolean,
         awaitReturn: suspend () -> Unit = {},
     ): SolChatCredentials {
-        val state = randomToken()
-        val verifier = randomToken()
-        val challenge = generateCodeChallenge(verifier)
-        val workspace = if (switching) currentWorkspaceId() else null
-        val authUrl = Uri.parse(buildAuthorizeUrl(state, challenge, switching, workspace))
-        SolSignInKeepAliveService.start(appContext)
+        val start = withContext(Dispatchers.IO) {
+            val (owner, gen) = captureCommitScope()
+            val st = randomToken()
+            val ver = randomToken()
+            val ch = generateCodeChallenge(ver)
+            val ws = if (switching) currentWorkspaceIdForOwner(owner) else null
+            val url = Uri.parse(buildAuthorizeUrl(st, ch, switching, ws))
+            val explicit = buildList {
+                if (codexHomeToSync != null) add(codexHomeToSync)
+                addAll(codexHomesToSync)
+            }
+            LoginStartBundle(owner, gen, st, ver, url, explicit)
+        }
+        val ctx = appContext
+        if (ctx != null) SolSignInKeepAliveService.start(ctx)
         try {
             val code = withContext(Dispatchers.IO) {
-                receiveCode(authUrl, state, openBrowser)
+                receiveCode(start.authUrl, start.state, openBrowser)
             }
             // Close the loopback socket before awaiting app foreground so DNS resumes cleanly.
             awaitReturn()
             return withContext(Dispatchers.IO) {
-                exchange(
+                exchangeAndCommit(
+                    capturedOwner = start.capturedOwner,
+                    capturedGen = start.capturedGen,
                     fields = mapOf(
                         "grant_type" to "authorization_code",
                         "code" to code,
                         "redirect_uri" to CALLBACK_URI,
-                        "code_verifier" to verifier,
+                        "code_verifier" to start.verifier,
                     ),
                     refreshing = null,
-                    codexHomeToSync = codexHomeToSync,
+                    explicitCodexHomes = start.explicitTargets,
                 )
             }
         } finally {
-            SolSignInKeepAliveService.stop(appContext)
+            if (ctx != null) SolSignInKeepAliveService.stop(ctx)
         }
     }
 
@@ -313,46 +759,70 @@ class SolOpenAiPkceLogin(context: Context) {
         }
     }
 
-    private fun readSession(): JSONObject {
-        val storedObj = runCatching {
-            val encoded = store.getString("session", null) ?: return@runCatching null
-            val data = Base64.decode(encoded, Base64.NO_WRAP)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data.copyOf(12)))
-            JSONObject(String(cipher.doFinal(data, 12, data.size - 12), Charsets.UTF_8))
-        }.getOrNull()
-        val codexObj = readCodexOfficialAuthJson()
-        if (storedObj != null && codexObj != null) {
-            val storedExp = storedObj.optLong("expires", 0L)
-            val codexExp = codexObj.optLong("expires", 0L)
-            return if (codexExp > storedExp + 60_000L) codexObj else storedObj
-        }
-        return storedObj ?: codexObj ?: throw IllegalStateException("请先登录官方账号")
+    /**
+     * Reads the authoritative session for [ownerId]. When the owner-scoped encrypted store has a
+     * saved session, it is always authoritative (never overridden by an older or longer-expiry token
+     * lingering in an un-synced Codex home). Falls back to reading this owner's Codex `auth.json`
+     * only when no PKCE-saved session exists yet.
+     */
+    private fun readSessionForOwner(ownerId: String): JSONObject {
+        val storedObj = backend.readEncryptedSession(ownerId)
+        if (storedObj != null) return storedObj
+        return readCodexOfficialAuthJson(ownerId) ?: throw IllegalStateException("请先登录官方账号")
     }
 
-    fun access(refresh: Boolean = false, codexHomeToSync: File? = null): SolChatCredentials {
-        val auth = readSession()
-        val credentials = SolChatCredentials.stored(auth)
-        if (!refresh && auth.optLong("expires", 0L) > System.currentTimeMillis() + 60_000L) {
-            return credentials
+    fun access(
+        refresh: Boolean = false,
+        codexHomeToSync: File? = null,
+        codexHomesToSync: List<File> = emptyList(),
+    ): SolChatCredentials {
+        val (capturedOwner, capturedGen, credentials, refreshToken) = synchronized(authCommitLock) {
+            val owner = backend.currentOwnerId()
+            val gen = loginGeneration.get()
+            val auth = readSessionForOwner(owner)
+            val creds = SolChatCredentials.stored(auth)
+            if (!refresh && auth.optLong("expires", 0L) > System.currentTimeMillis() + 60_000L) {
+                return creds
+            }
+            val rtok = auth.optString("refresh_token").ifBlank {
+                throw IllegalStateException("会话已过期，请重新登录官方账号")
+            }
+            AccessRefreshBundle(owner, gen, creds, rtok)
         }
-        val refreshToken = auth.optString("refresh_token").ifBlank {
-            throw IllegalStateException("会话已过期，请重新登录官方账号")
+        val explicitTargets = buildList {
+            if (codexHomeToSync != null) add(codexHomeToSync)
+            addAll(codexHomesToSync)
         }
-        return exchange(
+        return exchangeAndCommit(
+            capturedOwner = capturedOwner,
+            capturedGen = capturedGen,
             fields = mapOf("grant_type" to "refresh_token", "refresh_token" to refreshToken),
             refreshing = credentials,
-            codexHomeToSync = codexHomeToSync,
+            explicitCodexHomes = explicitTargets,
         )
     }
 
-    private fun exchange(
+    private data class AccessRefreshBundle(
+        val capturedOwner: String,
+        val capturedGen: Long,
+        val credentials: SolChatCredentials,
+        val refreshToken: String,
+    )
+
+    private fun exchangeAndCommit(
+        capturedOwner: String,
+        capturedGen: Long,
         fields: Map<String, String>,
         refreshing: SolChatCredentials?,
-        codexHomeToSync: File?,
+        explicitCodexHomes: List<File>,
     ): SolChatCredentials {
+        synchronized(authCommitLock) {
+            if (!isCommitScopeCurrentLocked(capturedOwner, capturedGen)) {
+                throw AccountChangedException()
+            }
+        }
         val request = URL("$ISSUER/oauth/token").openConnection() as HttpsURLConnection
-        try {
+        val result = try {
             request.instanceFollowRedirects = false
             request.connectTimeout = 10_000
             request.readTimeout = 15_000
@@ -365,57 +835,65 @@ class SolOpenAiPkceLogin(context: Context) {
             request.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val status = request.responseCode
             if (status != 200) throw ExchangeFailed(status)
-            val result = request.inputStream.use {
+            request.inputStream.use {
                 JSONObject(it.readSkydiveUtf8(131_072))
             }
-            val access = SolChatCredentials.exchanged(result, refreshing)
-            val idToken = result.optString("id_token")
-            val refreshToken = result.optString("refresh_token").ifEmpty { fields["refresh_token"].orEmpty() }
-            val expiresAt = System.currentTimeMillis() + result.optLong("expires_in", 3600L) * 1000L
+        } finally {
+            request.disconnect()
+        }
+        return commitExchangedSession(
+            capturedOwner = capturedOwner,
+            capturedGen = capturedGen,
+            tokenResponse = result,
+            refreshing = refreshing,
+            fallbackRefreshToken = fields["refresh_token"].orEmpty(),
+            explicitCodexHomes = explicitCodexHomes,
+        )
+    }
+
+    internal fun commitExchangedSession(
+        capturedOwner: String,
+        capturedGen: Long,
+        tokenResponse: JSONObject,
+        refreshing: SolChatCredentials? = null,
+        fallbackRefreshToken: String = "",
+        explicitCodexHomes: List<File> = emptyList(),
+    ): SolChatCredentials {
+        val access = SolChatCredentials.exchanged(tokenResponse, refreshing)
+        val idToken = tokenResponse.optString("id_token")
+        val refreshToken = tokenResponse.optString("refresh_token").ifEmpty { fallbackRefreshToken }
+        val expiresAt = System.currentTimeMillis() + tokenResponse.optLong("expires_in", 3600L) * 1000L
+        synchronized(authCommitLock) {
+            if (!isCommitScopeCurrentLocked(capturedOwner, capturedGen)) {
+                throw AccountChangedException()
+            }
+            val prevGen = backend.readEncryptedSession(capturedOwner)?.optLong("session_generation", 0L) ?: 0L
             val auth = JSONObject()
+                .put("owner_id", capturedOwner)
+                .put("session_generation", prevGen + 1L)
+                .put("saved_at_ms", System.currentTimeMillis())
                 .put("access_token", access.token)
                 .put("account_id", access.accountId)
                 .put("id_token", idToken)
                 .put("refresh_token", refreshToken)
                 .put("expires", expiresAt)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, key())
-            val encrypted = cipher.iv + cipher.doFinal(auth.toString().toByteArray(Charsets.UTF_8))
-            check(store.edit().putString("session", Base64.encodeToString(encrypted, Base64.NO_WRAP)).commit())
-            if (codexHomeToSync != null) {
-                runCatching { writeCodexAuthJson(codexHomeToSync, access, idToken, refreshToken) }
+            check(backend.writeEncryptedSession(capturedOwner, auth)) {
+                "Failed to persist official ChatGPT session"
             }
+            val resolvedHomes = if (explicitCodexHomes.isNotEmpty()) {
+                ResolvedCodexHomes(homes = dedupeHomes(explicitCodexHomes))
+            } else {
+                backend.resolveCodexHomes(capturedOwner)
+            }
+            syncTokensToHomesLocked(
+                resolved = resolvedHomes,
+                credentials = access,
+                idToken = idToken,
+                refreshToken = refreshToken,
+                ownerId = capturedOwner,
+            )
             _authRevision.value += 1L
             return access
-        } finally {
-            request.disconnect()
-        }
-    }
-
-    /** Mirrors the official PKCE token into Codex CLI's standard `auth.json` format so CLI tools reuse it seamlessly. */
-    private fun writeCodexAuthJson(
-        codexHome: File,
-        credentials: SolChatCredentials,
-        idToken: String,
-        refreshToken: String,
-    ) {
-        codexHome.mkdirs()
-        val tokens = JSONObject()
-            .put("access_token", credentials.token)
-            .put("refresh_token", refreshToken)
-        if (idToken.isNotBlank()) tokens.put("id_token", idToken)
-        if (!credentials.accountId.isNullOrBlank()) tokens.put("account_id", credentials.accountId)
-        val root = JSONObject()
-            .put("auth_mode", "chatgpt")
-            .put("tokens", tokens)
-            .put("last_refresh", java.time.Instant.now().toString())
-        val target = File(codexHome, "auth.json")
-        target.writeText(root.toString(2))
-        runCatching {
-            target.setReadable(false, false)
-            target.setReadable(true, true)
-            target.setWritable(false, false)
-            target.setWritable(true, true)
         }
     }
 }

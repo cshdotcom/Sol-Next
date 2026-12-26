@@ -75,22 +75,21 @@ internal object CodexTerminalRouter {
         return CodexTerminalAction.AskCodex(trimmed)
     }
 
-    fun formatWelcomeBanner(modelLabel: String, cwdLabel: String, english: Boolean): String = if (english) {
-        """
-        |codex go · Codex CLI Terminal
-        |Model: $modelLabel · Dir: $cwdLabel
-        |Type directly to chat with Codex CLI.
-        |Use !cmd for shell (e.g. !ls -la).
-        |Keys: /sh  /codex  /new  /clear  /help
-        """.trimMargin()
-    } else {
-        """
-        |codex go · Codex CLI 终端
-        |模型：$modelLabel · 目录：$cwdLabel
-        |直接输入即可与 Codex CLI 对话执行。
-        |输入 !命令 可运行终端（如 !ls -la）。
-        |指令：/sh 切终端 · /codex 切对话 · /new · /clear
-        """.trimMargin()
+    fun formatWelcomeBanner(
+        modelLabel: String,
+        cwdLabel: String,
+        english: Boolean,
+        language: ai.sol.next.i18n.SolLanguage? = null,
+    ): String {
+        val lang = language ?: if (english) ai.sol.next.i18n.SolLanguage.EN else ai.sol.next.i18n.SolLanguage.ZH_CN
+        fun l(zh: String, en: String) = ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(lang, zh, en)
+        return listOf(
+            l("codex go · Codex CLI 终端", "codex go · Codex CLI Terminal"),
+            "${l("模型：", "Model: ")}$modelLabel · ${l("目录：", "Dir: ")}$cwdLabel",
+            l("直接输入即可与 Codex CLI 对话执行。", "Type directly to chat with Codex CLI."),
+            l("输入 !命令 可运行终端（如 !ls -la）。", "Use !cmd for shell (e.g. !ls -la)."),
+            l("指令：/sh 切终端 · /codex 切对话 · /new · /clear", "Keys: /sh  /codex  /new  /clear  /help"),
+        ).joinToString("\n")
     }
 }
 
@@ -114,8 +113,9 @@ internal fun MobileCodexTerminalScreen(
     onDismiss: () -> Unit,
     onOpenModels: () -> Unit,
 ) {
-    val english = solTr("zh", "en") == "en"
-    fun t(zh: String, en: String) = if (english) en else zh
+    val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
+    val english = activeLang != ai.sol.next.i18n.SolLanguage.ZH_CN && activeLang != ai.sol.next.i18n.SolLanguage.ZH_TW && activeLang != ai.sol.next.i18n.SolLanguage.ZH_HK
+    fun t(zh: String, en: String) = ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(activeLang, zh, en)
 
     val scope = rememberCoroutineScope()
     val session = app.termuxSession
@@ -191,7 +191,7 @@ internal fun MobileCodexTerminalScreen(
         if (entries.isEmpty()) {
             appendEntry(
                 TermEntryKind.SYSTEM,
-                CodexTerminalRouter.formatWelcomeBanner(resolvedModel, ptyState.cwdLabel, english),
+                CodexTerminalRouter.formatWelcomeBanner(resolvedModel, ptyState.cwdLabel, english, activeLang),
             )
         }
     }
@@ -417,7 +417,7 @@ internal fun MobileCodexTerminalScreen(
                 mode = CodexTerminalMode.CODEX
                 appendEntry(
                     TermEntryKind.SYSTEM,
-                    CodexTerminalRouter.formatWelcomeBanner(modelLabel, ptyState.cwdLabel, english),
+                    CodexTerminalRouter.formatWelcomeBanner(modelLabel, ptyState.cwdLabel, english, activeLang),
                 )
             }
             CodexTerminalAction.ShowModel -> {

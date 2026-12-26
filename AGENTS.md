@@ -2,7 +2,7 @@
 
 ## Project Metadata
 - **Author**: `codex go` (`chongyangzhang92@gmail.com`)
-- **Official Release**: `v0.3.8` (ARM64 Build 1101). Only ARM64 receives OTA updates. Universal Build 1059 remains available for manual installation. The public Android source remains at Build 1101. The official APK includes separately licensed components.
+- **Official Release**: `v0.3.8` (ARM64 Build 1104). Only ARM64 receives OTA updates. Universal Build 1059 remains available for manual installation. The public Android source remains at Build 1104. The official APK includes separately licensed components.
 - **Platform Scope**: Full virtual-screen phone automation on **Android 10–17 (API 29–37)**, plus native **iOS (SwiftUI, iOS 17+, prebuilt ARM64 `.ipa` in Release & source in `ios/`)** and **HarmonyOS (HarmonyOS 2/3/4 via ARM64 `.apk`, HarmonyOS NEXT 5.0+ native ArkTS source in `harmonyos/`)**. **Important**: iOS and HarmonyOS versions do not support virtual-screen tasks yet (`iOS 和鸿蒙版本暂不支持虚拟屏任务`).
 - **Model access and performance**. Use your account or configure your own provider with CC Switch. Available credit and rate limits depend on the provider and account. The phone gateway limits concurrent work to keep controls responsive.
 - **License**: **Apache License 2.0** (see `LICENSE` and `NOTICE`). Copyright (c) 2026 codex go.

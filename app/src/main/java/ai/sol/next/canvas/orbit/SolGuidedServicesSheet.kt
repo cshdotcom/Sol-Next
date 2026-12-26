@@ -844,8 +844,8 @@ internal fun SolGuidedServicesSheet(
                                                                     protocol = SolProviderGateway.PROTO_OPENAI,
                                                                     apiKey = cleanToken,
                                                                     chatModel = modelToUse,
-                                                                    imageModel = "",
-                                                                    videoModel = "",
+                                                                    imageModel = null,
+                                                                    videoModel = null,
                                                                     activateFor = "chat",
                                                                 )
                                                                 profile

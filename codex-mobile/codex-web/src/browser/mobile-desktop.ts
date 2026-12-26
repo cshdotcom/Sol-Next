@@ -55,6 +55,56 @@ export function adaptMobileClipboard<T extends object>(services: T): T {
   });
 }
 
+// Notify phone.js whenever the desktop settings service writes or receives a
+// localeOverride change (including Auto <-> explicit transitions where <html lang> stays identical).
+export function adaptMobileSettings<T extends object>(services: T): T {
+  if (!sessionStorage.getItem("codex.mobile")) return services;
+  const original = Reflect.get(services, "settings");
+  if (!original || typeof original !== "object") return services;
+  const notify = () => {
+    try {
+      window.dispatchEvent(new CustomEvent("solnext-language-preference-changed"));
+    } catch {}
+  };
+  const settings = new Proxy(original, {
+    get(target, key) {
+      const value = Reflect.get(target, key);
+      if (key === "write" && typeof value === "function") {
+        return (...args: unknown[]) => {
+          const result = value.apply(target, args);
+          if (args[0] === "localeOverride") {
+            Promise.resolve(result).then(notify, () => {});
+          }
+          return result;
+        };
+      }
+      if (key === "subscribe" && typeof value === "function") {
+        return (settingKey: unknown, cb: unknown, ...rest: unknown[]) => {
+          if (settingKey === "localeOverride" && typeof cb === "function") {
+            const wrapped = (...cbArgs: unknown[]) => {
+              notify();
+              return (cb as (...a: unknown[]) => unknown)(...cbArgs);
+            };
+            return value.call(target, settingKey, wrapped, ...rest);
+          }
+          return value.call(target, settingKey, cb, ...rest);
+        };
+      }
+      if (key === "readAll" && typeof value === "function") {
+        return (...args: unknown[]) => {
+          const result = value.apply(target, args);
+          Promise.resolve(result).then(notify, () => {});
+          return result;
+        };
+      }
+      return value;
+    },
+  });
+  return new Proxy(services, {
+    get: (target, key) => key === "settings" ? settings : Reflect.get(target, key),
+  });
+}
+
 type MenuRow = {
   label?: string;
   enabled?: boolean;
@@ -76,8 +126,12 @@ export function showMobileMenu(id: string, payload: unknown): Promise<number | n
   if (!Array.isArray(options?.rows) || !options.rows.length || document.hidden ||
       document.querySelector("dialog[open]:not(#solnext-menu)")) return Promise.resolve(null);
   closeMobileMenu();
-  const zh = /^zh(?:[-_]|$)/i.test(document.documentElement.lang || "zh");
-  const levels: MenuLevel[] = [{ rows: options.rows, label: zh ? "操作" : "Actions" }];
+  const tr = (cn: string, en: string) => {
+    const fn = (window as unknown as { __codexMobileI18n?: { t?: (k: string, l?: string) => string } }).__codexMobileI18n?.t;
+    if (typeof fn === "function") return fn(cn, document.documentElement.lang);
+    return /^zh(?:[-_]|$)/i.test(document.documentElement.lang || "zh") ? cn : en;
+  };
+  const levels: MenuLevel[] = [{ rows: options.rows, label: tr("操作", "Actions") }];
   return new Promise(resolve => {
     const dialog = document.createElement("dialog");
     const controller = new AbortController();
@@ -128,7 +182,7 @@ export function showMobileMenu(id: string, payload: unknown): Promise<number | n
       };
       if (levels.length > 1) {
         const previous = rowButton("‹  " + level.label);
-        previous.setAttribute("aria-label", zh ? "返回上一级" : "Back");
+        previous.setAttribute("aria-label", tr("返回上一级", "Back"));
         previous.onclick = event => { if (event.isTrusted) back(); };
       }
       for (const row of level.rows) {

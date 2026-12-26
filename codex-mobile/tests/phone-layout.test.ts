@@ -1089,3 +1089,400 @@ test("voice tap protects drafts, opens the current chat once, and can always end
   expect(events().at(-1)).toEqual({type:"chat-voice-end"});
   expect(f.editor.innerText).toBe("new draft");
 });
+
+test("mobile composer footer fits leading and trailing controls in both chat and task modes across 320-680px viewports with translations and RTL (R3-P2-08)",()=>{
+  const phoneCss=readFileSync(new URL("../android/phone.css",import.meta.url),"utf8");
+  const mobileCss=readFileSync(new URL("../android/mobile.css",import.meta.url),"utf8");
+  const i18n=require(new URL("../android/i18n.js",import.meta.url).pathname);
+
+  // mobile.css must not bloat composer footer controls to 44px horizontal min-width.
+  const mobileBlock44=mobileCss.match(/#app-shell-sidebar\s+\[data-sidebar-primary-navigation\]\s+button[\s\S]*?\{[^}]*\}/)?.[0]??"";
+  expect(mobileBlock44).toContain("min-width: 44px");
+  expect(mobileBlock44).not.toContain('data-composer-navigation-target="permissions"');
+  expect(mobileBlock44).not.toContain('data-composer-navigation-target="reasoning"');
+  expect(mobileBlock44).not.toContain('data-composer-navigation-target="add-context"');
+  expect(mobileBlock44).not.toContain("data-composer-trailing-controls");
+
+  // phone.css must drop the overflowing viewport-minus-constant calc() formulas and use true flex shrinking.
+  expect(phoneCss).not.toContain("calc(100vw - 216px)");
+  expect(phoneCss).not.toContain("calc(100vw - 280px)");
+  expect(phoneCss).not.toContain("calc(100vw - 196px)");
+  expect(phoneCss).not.toContain("calc(100vw - 252px)");
+
+  const media768=phoneCss.match(/@media\s*\(max-width:\s*768px\)\s*\{([\s\S]*?)\n\}/)?.[1]??"";
+  const media431To560=phoneCss.match(/@media\s*\(min-width:\s*431px\)\s*and\s*\(max-width:\s*560px\)\s*\{([\s\S]*?)\n\}/)?.[1]??"";
+  const media430=phoneCss.match(/@media\s*\(max-width:\s*430px\)\s*\{([\s\S]*?)\n\}/)?.[1]??"";
+  const media365=phoneCss.match(/@media\s*\(max-width:\s*365px\)\s*\{([\s\S]*?)\n\}/)?.[1]??"";
+  expect(media768.length).toBeGreaterThan(200);
+  expect(media431To560.length).toBeGreaterThan(40);
+  expect(media430.length).toBeGreaterThan(120);
+  expect(media365.length).toBeGreaterThan(80);
+
+  // 1. Fitted .contents wrappers MUST stay display: contents !important and NEVER be turned into width: 100% flex boxes or inline-flex bricks.
+  expect(media768).toMatch(/\[data-composer-leading-controls\]\.contents,\s*\[data-phone-client\]\s*\[data-composer-leading-controls\]\.contents\s*>\s*div\.contents,\s*\[data-phone-client\]\s*\[data-composer-trailing-controls\]\.contents,\s*\[data-phone-client\]\s*\[data-composer-trailing-controls\]\.contents\s*>\s*div\.contents\s*\{\s*display:\s*contents\s*!important;\s*\}/s);
+  expect(media768).not.toMatch(/\[data-composer-leading-controls\]\s*\{/);
+  expect(media768).not.toMatch(/\[data-composer-leading-controls\]\s*>\s*div\s*\{/);
+  expect(media768).not.toMatch(/\[data-composer-trailing-controls\]\s*[,{]/);
+  expect(media768).not.toMatch(/\[data-composer-trailing-controls\]\s*>\s*div\s*\{/);
+  expect(media768).toMatch(/\[data-composer-leading-controls\]:not\(\.contents\)\s*\{[^}]*flex:\s*1\s+1\s+0%\s*!important[^}]*min-width:\s*0\s*!important[^}]*overflow:\s*hidden\s*!important/s);
+  expect(media768).toMatch(/\[data-composer-leading-controls\]:not\(\.contents\)\s*>\s*div:not\(\.contents\)\s*\{[^}]*display:\s*flex\s*!important[^}]*width:\s*100%\s*!important/s);
+  expect(media768).toMatch(/\[data-composer-trailing-controls\]:not\(\.contents\)\s*\{[^}]*margin-inline-start:\s*4px\s*!important/s);
+
+  // Toolbar row itself is a single-line flex row with 2px gap, while NEVER flattening non-fitted CSS Grid containers that hold FooterInput.
+  expect(media768).toMatch(/:has\(>\s*\[data-composer-leading-controls\]\):has\(>\s*\[data-composer-trailing-controls\]\):not\(:has\(>\s*\[class\*="FooterInput"\]\)\)\s*\{[^}]*display:\s*flex\s*!important[^}]*flex-wrap:\s*nowrap\s*!important[^}]*align-items:\s*center\s*!important[^}]*gap:\s*2px\s*!important[^}]*overflow-x:\s*hidden\s*!important/s);
+
+  // 2. Permissions wrapper overrides grow-2 to flex: 0 0 auto and min-width: 34px so unfolded foldable (520-768px)
+  // never strands 完全访问 in the middle and folded (320-520px) never clips the shield button below 34px.
+  expect(media768).toMatch(/\[data-composer-leading-controls\]\.contents\s+div:has\(\[data-composer-navigation-target="permissions"\]\):not\(\.contents\)[\s\S]*?\[data-composer-leading-controls\]\s*>\s*div\s*>\s*div:has\(\[data-composer-navigation-target="permissions"\]\):not\(\.contents\)[\s\S]*?\[data-composer-leading-controls\]\s*:has\(>\s*\[data-composer-navigation-target="permissions"\]\):not\(\.contents\)[^\{]*\{[^}]*flex:\s*0\s+0\s+auto\s*!important[^}]*width:\s*auto\s*!important[^}]*min-width:\s*34px\s*!important[^}]*max-width:\s*max-content\s*!important[^}]*overflow:\s*visible\s*!important/s);
+  expect(media768).toMatch(/\[data-composer-leading-controls\]\s*:has\(>\s*\[data-composer-navigation-target="add-context"\]\):not\(\.contents\)[^\{]*\{[^}]*flex:\s*0\s+0\s+auto\s*!important[^}]*min-width:\s*34px\s*!important[^}]*overflow:\s*visible\s*!important/s);
+  expect(media768).toMatch(/\[data-composer-navigation-target="add-context"\],\s*\[data-phone-client\]\s*\[data-composer-navigation-target="permissions"\]\s*\{[^}]*flex:\s*0\s+0\s+auto\s*!important[^}]*min-width:\s*34px\s*!important[^}]*min-height:\s*36px\s*!important[^}]*margin:\s*0\s*!important[^}]*padding-inline:\s*5px\s*!important/s);
+
+  // 3. Model + Reasoning picker: outer wrapper takes remaining flex space, invisible sizer is hidden so @container/composer-control
+  // never collapses <1px, exact class token [class~="@container/composer-control"] avoids colliding with @container/composer-control-slot
+  // (keeping optional hidden context-usage indicator untouched!), destructive broad span / max-width: 45% rules are GONE,
+  // and targeted ModelPickerTrigger* rules keep model name cleanly ellipsized while effort label stays flex: 0 0 auto.
+  expect(phoneCss).not.toContain('[class*="composer-control"]');
+  expect(media768).toMatch(/\[data-composer-trailing-controls\]\s+span:has\(>\s*\[class~="@container\/composer-control"\]\s+\[data-composer-navigation-target="reasoning"\]\):not\(\.contents\)\s*\{[^}]*flex:\s*1\s+1\s+0%\s*!important[^}]*min-width:\s*0\s*!important[^}]*max-width:\s*100%\s*!important[^}]*overflow:\s*hidden\s*!important/s);
+  expect(media768).toMatch(/\[data-composer-trailing-controls\]\s+span:has\(>\s*\[class~="@container\/composer-control"\]\s+\[data-composer-navigation-target="reasoning"\]\):not\(\.contents\)\s*>\s*span\[aria-hidden="true"\]\.invisible\s*\{\s*display:\s*none\s*!important;\s*\}/s);
+  expect(media768).toMatch(/\[class~="@container\/composer-control"\]:has\(\[data-composer-navigation-target="reasoning"\]\)\s*\{[^}]*flex:\s*1\s+1\s+0%\s*!important[^}]*width:\s*100%\s*!important[^}]*min-width:\s*0\s*!important/s);
+  expect(media768).toMatch(/\[class~="@container\/composer-control"\]:has\(\[data-composer-navigation-target="reasoning"\]\)\s*>\s*span\s*\{[^}]*display:\s*flex\s*!important[^}]*justify-content:\s*flex-end\s*!important[^}]*min-width:\s*0\s*!important/s);
+  // Token-match verification: "@container/composer-control-slot" MUST NOT match [class~="@container/composer-control"]!
+  const tokenMatches=(classList:string,token:string)=>classList.trim().split(/\s+/).includes(token);
+  expect(tokenMatches("@container/composer-control h-token-button-composer w-px min-w-0 grow","@container/composer-control")).toBe(true);
+  expect(tokenMatches("pointer-events-none absolute inset-0 flex items-center justify-end @container/composer-control-slot","@container/composer-control")).toBe(false);
+  expect(media768).toMatch(/\[data-composer-navigation-target="reasoning"\]\s*\{[^}]*display:\s*inline-flex\s*!important[^}]*flex:\s*0\s+1\s+auto\s*!important[^}]*width:\s*auto\s*!important[^}]*min-width:\s*0\s*!important[^}]*max-width:\s*100%\s*!important[^}]*height:\s*36px\s*!important[^}]*overflow:\s*hidden\s*!important/s);
+  expect(media768).not.toMatch(/\[data-composer-navigation-target="reasoning"\]\s+span\s*\{/);
+  expect(media768).not.toMatch(/\[data-composer-navigation-target="reasoning"\]\s*>\s*span:not\(:first-of-type\)/);
+  expect(media768).not.toContain("max-width: 45%");
+  expect(media768).not.toMatch(/EffortViewport|EffortLayers|EffortText|FittedEffortLayers|FittedEffort-/);
+  expect(media768).toMatch(/ComposerDropdownLabelText[\s\S]*?ComposerDropdownLabelValue"\]\s*\{[^}]*flex:\s*0\s+1\s+auto\s*!important[^}]*min-width:\s*0\s*!important[^}]*max-width:\s*100%\s*!important/s);
+  expect(media768).toMatch(/ComposerDropdownLabelValueContent[\s\S]*?ModelPickerTriggerContent[\s\S]*?ModelPickerTriggerLabel"\]\s*\{[^}]*display:\s*inline-flex\s*!important[^}]*flex:\s*0\s+1\s+auto\s*!important[^}]*min-width:\s*0\s*!important/s);
+  expect(media768).toMatch(/ModelPickerTriggerModelGroup[\s\S]*?ModelPickerTriggerModelLabel[\s\S]*?ModelPickerTriggerModelText[\s\S]*?ModelPickerTriggerPlaceholder[\s\S]*?data-model-selection-label\]\s*\{[^}]*flex:\s*0\s+1\s+auto\s*!important[^}]*min-width:\s*0\s*!important[^}]*overflow:\s*hidden\s*!important[^}]*text-overflow:\s*ellipsis\s*!important[^}]*white-space:\s*nowrap\s*!important/s);
+  expect(media768).toMatch(/ModelPickerTriggerEffortLabel[\s\S]*?FittedEffortLabel"\]\s*\{[^}]*flex:\s*0\s+0\s+auto\s*!important[^}]*flex-shrink:\s*0\s*!important[^}]*white-space:\s*nowrap\s*!important/s);
+
+  // 4. FooterActions stays unshrinkable at inline-end AND [data-composer-navigation-target="reasoning"]
+  // is explicitly excluded from the 36px fixed-width trailing button rule!
+  expect(media768).toMatch(/\[data-composer-trailing-controls\]\s+\[class\*="FooterActions"\]\s*\{[^}]*flex:\s*0\s+0\s+auto\s*!important[^}]*flex-shrink:\s*0\s*!important[^}]*display:\s*inline-flex\s*!important[^}]*gap:\s*4px\s*!important[^}]*margin-inline-start:\s*4px\s*!important/s);
+  expect(media768).toMatch(/\[data-composer-trailing-controls\]\.contents:not\(:has\(\[data-composer-navigation-target="reasoning"\]:not\(\[hidden\]\):not\(\[hidden\]\s+\*\)\)\)\s+\[class\*="FooterActions"\]\s*\{\s*margin-inline-start:\s*auto\s*!important;\s*\}/s);
+  expect(media768).toMatch(/\[data-composer-trailing-controls\]\s+\[class\*="FooterActions"\]\s*>\s*div:not\(:empty\)\s*\{[^}]*display:\s*inline-flex\s*!important[^}]*gap:\s*4px\s*!important[^}]*margin-inline-start:\s*0\s*!important/s);
+  expect(media768).toMatch(/\[data-composer-trailing-controls\]\s+button:not\(#codex-phone-voice\):not\(#codex-chat-voice\):not\(#codex-phone-send\):not\(\[data-composer-navigation-target="reasoning"\]\)\s*\{[^}]*min-width:\s*36px\s*!important[^}]*width:\s*36px;/s);
+
+  // R3-P2-08: On <= 430px in task mode, #codex-phone-toggle collapses to a 34px compact icon-only pill
+  // (hiding <span>, preserving <svg> and aria-label) so German/Russian/French/Tamil labels never overflow!
+  expect(media430).toMatch(/\[data-phone-client\]\[data-codex-task\]\s+#codex-phone-toggle\s*\{[^}]*width:\s*34px\s*!important[^}]*min-width:\s*34px\s*!important/s);
+  expect(media430).toMatch(/\[data-phone-client\]\[data-codex-task\]\s+#codex-phone-toggle\s*>\s*span\s*\{[^}]*display:\s*none\s*!important/s);
+  expect(media430).toMatch(/\[data-phone-client\]\[data-codex-task\]\s+#codex-phone-toggle\s*>\s*svg\s*\{[^}]*display:\s*block\s*!important/s);
+  expect(media365).not.toMatch(/#codex-phone-toggle\s+svg\s*\{[^}]*display:\s*none/s);
+
+  // RTL safety: use logical inline properties on toggle & indicators instead of physical left/right.
+  expect(phoneCss).toContain("inset-inline-end:1px");
+  expect(phoneCss).toContain("inset-inline-end:5px");
+  expect(phoneCss).toContain("padding-inline:7px 10px");
+  expect(media768).toContain("margin-inline-start: 4px !important");
+
+  // Translated long labels & RTL locales (German, Russian, French, Tamil, Arabic, Hebrew):
+  const testLocales=["de-DE","ru-RU","fr-FR","ta-IN","ar","he"];
+  for(const locale of testLocales){
+    const translatedToggle=i18n.t("虚拟屏",locale);
+    const translatedAria=i18n.t("虚拟屏任务",locale);
+    expect(translatedToggle.length).toBeGreaterThan(0);
+    expect(translatedAria.length).toBeGreaterThan(0);
+  }
+
+  // Real CSS cascade evaluator across top-level + @media rules in stylesheet order (P3-1):
+  // parses declarations with !important, CSS specificity, and matching media queries (min-width / max-width).
+  type CssRuleEntry={selector:string;decls:Array<{prop:string;val:string;important:boolean}>;order:number};
+  const parseStylesheetRules=(css:string,viewport:number):CssRuleEntry[]=>{
+    const clean=css.replace(/\/\*[\s\S]*?\*\//g,"");
+    const out:CssRuleEntry[]=[];
+    let order=0;
+    const mediaMatches=(cond:string)=>{
+      const parts=cond.split(/\band\b/i).map(p=>p.trim());
+      for(const part of parts){
+        const maxM=part.match(/\(\s*max-width:\s*(\d+(?:\.\d+)?)px\s*\)/i);
+        if(maxM && !(viewport<=Number(maxM[1])))return false;
+        const minM=part.match(/\(\s*min-width:\s*(\d+(?:\.\d+)?)px\s*\)/i);
+        if(minM && !(viewport>=Number(minM[1])))return false;
+        if(!maxM && !minM && /prefers-reduced-motion/i.test(part))return false;
+      }
+      return true;
+    };
+    const parseBody=(src:string)=>{
+      let i=0;
+      while(i<src.length){
+        while(i<src.length && /\s/.test(src[i]))i++;
+        if(i>=src.length)break;
+        const brace=src.indexOf("{",i);
+        if(brace<0)break;
+        const header=src.slice(i,brace).trim();
+        let depth=1, j=brace+1;
+        while(j<src.length && depth>0){
+          if(src[j]==="{")depth++;
+          else if(src[j]==="}")depth--;
+          j++;
+        }
+        const body=src.slice(brace+1,j-1);
+        if(header.startsWith("@media")){
+          if(mediaMatches(header.slice(6).trim()))parseBody(body);
+        }else if(!header.startsWith("@")){
+          const decls:Array<{prop:string;val:string;important:boolean}>=[];
+          for(const item of body.split(";")){
+            const colon=item.indexOf(":");
+            if(colon<0)continue;
+            const prop=item.slice(0,colon).trim().toLowerCase();
+            let raw=item.slice(colon+1).trim();
+            const important=/!important$/i.test(raw);
+            if(important)raw=raw.replace(/!important$/i,"").trim();
+            if(prop && raw)decls.push({prop,val:raw,important});
+          }
+          // Split selector list at top-level commas (outside parentheses/brackets)
+          const selectors:string[]=[];
+          let start=0, pDepth=0, bDepth=0;
+          for(let k=0;k<header.length;k++){
+            const ch=header[k];
+            if(ch==="(")pDepth++;else if(ch===")")pDepth--;
+            else if(ch==="[")bDepth++;else if(ch==="]")bDepth--;
+            else if(ch==="," && pDepth===0 && bDepth===0){
+              selectors.push(header.slice(start,k).trim());
+              start=k+1;
+            }
+          }
+          selectors.push(header.slice(start).trim());
+          for(const selector of selectors){
+            if(selector)out.push({selector,decls,order:order++});
+          }
+        }
+        i=j;
+      }
+    };
+    parseBody(clean);
+    return out;
+  };
+  const splitSelectorList=(str:string):string[]=>{
+    const out:string[]=[];
+    let start=0,p=0,b=0;
+    for(let i=0;i<str.length;i++){
+      const ch=str[i];
+      if(ch==="(")p++;else if(ch===")")p--;
+      else if(ch==="[")b++;else if(ch==="]")b--;
+      else if(ch===","&&p===0&&b===0){out.push(str.slice(start,i).trim());start=i+1;}
+    }
+    const tail=str.slice(start).trim();
+    if(tail)out.push(tail);
+    return out;
+  };
+  const cmpSpec=(a:[number,number,number],b:[number,number,number])=>
+    (a[0]-b[0])||(a[1]-b[1])||(a[2]-b[2]);
+  // Full CSS Selectors Level 4 specificity: recursively adds max specificity of :has()/:not()/:is(), 0 for :where().
+  const specificityOf=(sel:string):[number,number,number]=>{
+    let a=0,b=0,c=0;
+    const trimmed=sel.trim().replace(/^[>+~]\s*/,"");
+    let stripped="";
+    for(let i=0;i<trimmed.length;){
+      const fnMatch=trimmed.slice(i).match(/^:(is|not|has|where)\(/i);
+      if(fnMatch){
+        const fnName=fnMatch[1].toLowerCase();
+        let j=i+fnMatch[0].length, depth=1;
+        while(j<trimmed.length && depth>0){
+          if(trimmed[j]==="(")depth++;
+          else if(trimmed[j]===")")depth--;
+          j++;
+        }
+        const inner=trimmed.slice(i+fnMatch[0].length,j-1);
+        if(fnName!=="where"){
+          let max:[number,number,number]=[0,0,0];
+          for(const branch of splitSelectorList(inner)){
+            const sp=specificityOf(branch);
+            if(cmpSpec(sp,max)>0)max=sp;
+          }
+          a+=max[0];b+=max[1];c+=max[2];
+        }
+        i=j;
+        continue;
+      }
+      stripped+=trimmed[i++];
+    }
+    const withoutAttrs=stripped.replace(/\[[^\]]*\]/g,()=>{b++;return "";});
+    const withoutPseudoEls=withoutAttrs.replace(/::[a-z-]+/gi,()=>{c++;return "";});
+    const withoutIdClass=withoutPseudoEls
+      .replace(/#[A-Za-z_-][\w-]*/g,()=>{a++;return "";})
+      .replace(/\.[A-Za-z_-][\w-]*/g,()=>{b++;return "";})
+      .replace(/:[a-z-]+(?:\([^)]*\))?/gi,()=>{b++;return "";});
+    const tagMatches=withoutIdClass.match(/(?:^|[\s>+~])([a-z][a-z0-9-]*)/gi)||[];
+    c+=tagMatches.length;
+    return [a,b,c];
+  };
+  const rightmostCompound=(sel:string)=>{
+    let lastSep=-1,p=0,b=0;
+    for(let i=0;i<sel.length;i++){
+      const ch=sel[i];
+      if(ch==="(")p++;else if(ch===")")p--;
+      else if(ch==="[")b++;else if(ch==="]")b--;
+      else if(p===0&&b===0&&/[\s>+~]/.test(ch))lastSep=i;
+    }
+    return sel.slice(lastSep+1).trim();
+  };
+  const matchesIdTarget=(sel:string,id:string,allowedStates:Set<string>=new Set())=>{
+    const compound=rightmostCompound(sel);
+    if(!new RegExp(`#${id}(?![\\w-])`).test(compound))return false;
+    if(/::/.test(compound))return false;
+    const attrs=compound.match(/\[[^\]]+\]/g)||[];
+    for(const attr of attrs){
+      const name=attr.slice(1,-1).split(/[=~|^$*]/)[0].trim();
+      if(!allowedStates.has(name))return false;
+    }
+    return true;
+  };
+  // Sanity-check Level-4 specificity computation
+  expect(specificityOf('[data-phone-client]:has([data-composer-navigation-target="reasoning"]) #codex-phone-send')).toEqual([1,2,0]);
+  expect(specificityOf('[data-phone-client] #codex-phone-send')).toEqual([1,1,0]);
+  expect(specificityOf(':where(#ignored) .cls')).toEqual([0,1,0]);
+  expect(specificityOf('[data-phone-client][data-codex-task] #codex-phone-toggle[data-running]')).toEqual([1,3,0]);
+
+  const resolveDecl=(rules:CssRuleEntry[],match:(sel:string)=>boolean,prop:string):string|undefined=>{
+    let winner:{val:string;important:boolean;spec:[number,number,number];order:number}|undefined;
+    for(const r of rules){
+      if(!match(r.selector))continue;
+      const spec=specificityOf(r.selector);
+      for(const d of r.decls){
+        if(d.prop!==prop)continue;
+        if(!winner || (d.important!==winner.important ? d.important : (cmpSpec(spec,winner.spec)>0 || (cmpSpec(spec,winner.spec)===0 && r.order>=winner.order)))){
+          winner={val:d.val,important:d.important,spec,order:r.order};
+        }
+      }
+    }
+    return winner?.val;
+  };
+  const parsePxOrThrow=(raw:string|undefined,label:string):number=>{
+    if(raw===undefined)throw new Error(`Missing CSS declaration for ${label}`);
+    const m=raw.match(/^(\d+(?:\.\d+)?)px$/);
+    if(!m)throw new Error(`Non-px CSS value "${raw}" for ${label}`);
+    const px=Number(m[1]);
+    if(!Number.isFinite(px))throw new Error(`Non-finite CSS value "${raw}" for ${label}`);
+    return px;
+  };
+  const resolveRequiredPx=(rules:CssRuleEntry[],match:(sel:string)=>boolean,prop:string,label:string)=>
+    parsePxOrThrow(resolveDecl(rules,match,prop),label);
+  const resolveEffectiveWidthPx=(
+    rules:CssRuleEntry[],
+    match:(sel:string)=>boolean,
+    label:string,
+    allowAutoWithMax=false,
+  ):number=>{
+    const rawW=resolveDecl(rules,match,"width");
+    const rawMaxW=resolveDecl(rules,match,"max-width");
+    const rawMinW=resolveDecl(rules,match,"min-width");
+    const maxW=rawMaxW!==undefined ? parsePxOrThrow(rawMaxW,`${label} max-width`) : undefined;
+    const minW=rawMinW!==undefined ? parsePxOrThrow(rawMinW,`${label} min-width`) : undefined;
+    let widthPx:number|undefined;
+    if(rawW!==undefined){
+      if(allowAutoWithMax && rawW.toLowerCase()==="auto" && maxW!==undefined){
+        widthPx=undefined;
+      }else{
+        widthPx=parsePxOrThrow(rawW,`${label} width`);
+      }
+    }
+    if(widthPx===undefined && maxW===undefined){
+      throw new Error(`Missing bounded width/max-width for ${label}`);
+    }
+    const baseW=widthPx!==undefined && maxW!==undefined ? Math.min(widthPx,maxW) : (widthPx ?? maxW)!;
+    // CSS box-sizing precedence: min-width overrides max-width and width.
+    return Math.max(minW ?? 0, baseW);
+  };
+  const expectedToggleW:Record<number,number>={
+    320:34, 360:34, 390:34, 412:34, 430:34,
+    431:100, 520:100, 521:100, 560:100,
+    561:120, 680:120, 768:120,
+  };
+  const expectedTaskSendW:Record<number,number>={
+    320:36, 360:36,
+    390:38, 412:38, 430:38, 431:38, 520:38, 521:38, 560:38, 561:38, 680:38, 768:38,
+  };
+  const evaluateComposerBudgets=(css:string)=>{
+    for(const viewport of [320,360,390,412,430,431,520,521,560,561,680,768]){
+      const rules=parseStylesheetRules(css,viewport);
+      const innerCard=viewport-48;
+      const iconLeadW=resolveRequiredPx(rules,s=>s.endsWith('[data-composer-navigation-target="permissions"]'),"min-width",`permissions min-width @ ${viewport}px`);
+      const rowGap=resolveRequiredPx(rules,s=>s.includes(':has(> [data-composer-leading-controls]):has(> [data-composer-trailing-controls])'),"gap",`row gap @ ${viewport}px`);
+      const trailGap=resolveRequiredPx(rules,s=>s.includes('[class*="FooterActions"] > div:not(:empty)'),"gap",`trailing gap @ ${viewport}px`);
+      const trailStart=resolveRequiredPx(rules,s=>s.endsWith('[data-composer-trailing-controls] [class*="FooterActions"]'),"margin-inline-start",`FooterActions margin-inline-start @ ${viewport}px`);
+      const voiceW=resolveEffectiveWidthPx(rules,s=>matchesIdTarget(s,"codex-chat-voice"),`voice @ ${viewport}px`);
+      const chatSendW=resolveEffectiveWidthPx(rules,s=>s.includes('button:not(#codex-phone-voice):not(#codex-chat-voice):not(#codex-phone-send):not([data-composer-navigation-target="reasoning"])'),`chat send @ ${viewport}px`);
+      const taskSendW=resolveEffectiveWidthPx(rules,s=>matchesIdTarget(s,"codex-phone-send",new Set(["data-pending"])),`task send @ ${viewport}px`);
+
+      expect(taskSendW,`task send width @ ${viewport}px`).toBe(expectedTaskSendW[viewport]);
+      expect(chatSendW,`chat send width @ ${viewport}px`).toBe(36);
+
+      const permissionsW=viewport>520?100:iconLeadW; // <=520px shield icon (34px); >520px expanded label (完全访问 / Full access)
+
+      // 1. Chat mode (4 direct flex items via display:contents -> 3 row gaps + FooterActions margin-inline-start):
+      const chatTrailing=trailStart+voiceW+trailGap+voiceW+trailGap+chatSendW;
+      const chatFixedLeading=iconLeadW+rowGap+permissionsW+rowGap+rowGap;
+      const chatRemainingForReasoning=innerCard-chatTrailing-chatFixedLeading;
+      expect(chatFixedLeading+chatTrailing,`chat fit @ ${viewport}px`).toBeLessThan(innerCard);
+      expect(chatRemainingForReasoning,`chat reasoning budget @ ${viewport}px`).toBeGreaterThanOrEqual(viewport<=320?80:viewport>=680?300:120);
+
+      // 2. Task mode in BOTH idle state and running state ([data-running]):
+      for(const [stateName,allowedStates] of [
+        ["idle",new Set(["aria-pressed"])],
+        ["running",new Set(["aria-pressed","data-running"])],
+      ] as const){
+        const toggleW=resolveEffectiveWidthPx(
+          rules,
+          s=>matchesIdTarget(s,"codex-phone-toggle",allowedStates),
+          `toggle (${stateName}) @ ${viewport}px`,
+          true,
+        );
+        expect(toggleW,`toggle width (${stateName}) @ ${viewport}px`).toBe(expectedToggleW[viewport]);
+
+        const taskTrailing=trailStart+voiceW+trailGap+voiceW+trailGap+taskSendW;
+        const taskFixedLeading=iconLeadW+rowGap+toggleW+rowGap+permissionsW+rowGap+rowGap;
+        const taskRemainingForReasoning=innerCard-taskTrailing-taskFixedLeading;
+        expect(taskFixedLeading+taskTrailing,`task fit (${stateName}) @ ${viewport}px`).toBeLessThan(innerCard);
+        expect(taskRemainingForReasoning,`task reasoning budget (${stateName}) @ ${viewport}px`).toBeGreaterThanOrEqual(
+          viewport<=320?50:viewport===431?85:viewport===521?110:viewport===560?150:viewport===561?130:viewport>=680?220:90,
+        );
+      }
+    }
+  };
+  evaluateComposerBudgets(phoneCss);
+
+  // Negative mutation self-tests: conflicting cascade overrides (including [data-running], Level-4 :has() specificity,
+  // non-px percentages/keywords, and min-width overriding max-width) MUST fail!
+  expect(()=>evaluateComposerBudgets(
+    phoneCss+"\n@media (min-width: 561px) { [data-phone-client][data-codex-task] #codex-phone-toggle { max-width: 999px !important; } }\n",
+  )).toThrow();
+  expect(()=>evaluateComposerBudgets(
+    phoneCss+"\n@media (min-width: 561px) { [data-phone-client][data-codex-task] #codex-phone-toggle[data-running] { max-width: 999px !important; } }\n",
+  )).toThrow();
+  expect(()=>evaluateComposerBudgets(
+    phoneCss+"\n@media (min-width: 561px) { [data-phone-client][data-codex-task] #codex-phone-toggle { max-width: none !important; } }\n",
+  )).toThrow();
+  expect(()=>evaluateComposerBudgets(
+    phoneCss+"\n@media (min-width: 561px) { [data-phone-client][data-codex-task] #codex-phone-toggle { width: 50% !important; } }\n",
+  )).toThrow();
+  expect(()=>evaluateComposerBudgets(
+    phoneCss+"\n@media (min-width: 561px) { [data-phone-client][data-codex-task] #codex-phone-toggle { min-width: 200px !important; } }\n",
+  )).toThrow();
+  expect(()=>evaluateComposerBudgets(
+    phoneCss+"\n@media (max-width: 768px) { [data-phone-client] #codex-phone-send { width: 999px !important; } }\n",
+  )).toThrow();
+  expect(()=>evaluateComposerBudgets(
+    phoneCss+"\n@media (max-width: 768px) { [data-phone-client] #codex-phone-send { width: 50% !important; } }\n",
+  )).toThrow();
+  expect(()=>evaluateComposerBudgets(
+    phoneCss+"\n@media (max-width: 768px) { [data-phone-client]:has([data-composer-navigation-target=\"reasoning\"]) #codex-phone-send { width: 999px !important; } }\n",
+  )).toThrow();
+
+  // Verify phone.js keeps localized aria-label & title intact on #codex-phone-toggle across translated & RTL locales.
+  const f=fixture();
+  f.window.__codexMobileI18n=i18n;
+  const toggleBtn=f.created.find((el:any)=>el.id==="codex-phone-toggle");
+  expect(toggleBtn).toBeDefined();
+  for(const locale of testLocales){
+    f.document.documentElement.lang=locale;
+    f.state({task:true});
+    expect(toggleBtn.getAttribute("aria-label")).toBe(i18n.t("虚拟屏任务",locale));
+    expect(toggleBtn.title).toBe(i18n.t("虚拟屏任务",locale));
+  }
+});

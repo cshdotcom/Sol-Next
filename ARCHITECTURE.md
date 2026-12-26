@@ -1,6 +1,6 @@
 # codex go — 项目概览与模块目录导览（Project Overview & Directory Guide）
 
-> 作者：**codex go** · 正式版本：**`v0.3.8`（Build 1101，Android 公开源码基线至 Build 1101，原生 iOS/鸿蒙源码见 `ios/`、`harmonyos/`）** · 协议：**Apache License 2.0** · 平台：**Android 10–17（完整含虚拟屏）+ 原生 iOS（iOS 17+）与鸿蒙（2/3/4 & NEXT 5.0+），注：iOS 和鸿蒙版本暂不支持虚拟屏任务**
+> 作者：**codex go** · 正式版本：**`v0.3.8`（Build 1104，Android 公开源码基线至 Build 1104，原生 iOS/鸿蒙源码见 `ios/`、`harmonyos/`）** · 协议：**Apache License 2.0** · 平台：**Android 10–17（完整含虚拟屏）+ 原生 iOS（iOS 17+）与鸿蒙（2/3/4 & NEXT 5.0+），注：iOS 和鸿蒙版本暂不支持虚拟屏任务**
 
 **codex go** 是面向 **Android 10–17** 的端侧自主 AI 手机智能体与后台独立虚拟屏操作平台，坚持**「用户至上 · 用户隐私至上」**与**「尊重世界各国法律法规」**，提供 1–4 块 1080p 独立虚拟屏并发办事、全品类手游实时 60FPS / 5 指 120Hz 接管共驾、AI 自动接打电话、实时伴随语音、端侧加密隐私保护与自有模型接入（BYOK）体验。
 
@@ -23,4 +23,4 @@
 
 ## 许可协议与安全审计说明
 
-© 2026 codex go。codex go 公开源码（Android 至 Build 1101）采用 Apache License 2.0，可依据协议使用、修改、分发和商用。请保留适用的版权与 NOTICE 声明。第三方组件和配套论文适用各自许可。 [LICENSE](LICENSE) · [NOTICE](NOTICE)
+© 2026 codex go。codex go 公开源码（Android 至 Build 1104）采用 Apache License 2.0，可依据协议使用、修改、分发和商用。请保留适用的版权与 NOTICE 声明。第三方组件和配套论文适用各自许可。 [LICENSE](LICENSE) · [NOTICE](NOTICE)

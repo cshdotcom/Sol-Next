@@ -109,7 +109,12 @@ function WorkspaceRootDialog({
   }, [onClose]);
 
   const mobile = !!sessionStorage.getItem("codex.mobile");
-  const zh = mobile && /^zh(?:[-_]|$)/i.test(document.documentElement.lang || "zh");
+  const tr = (cn: string, en: string) => {
+    if (!mobile) return en;
+    const fn = (window as unknown as { __codexMobileI18n?: { t?: (k: string, l?: string) => string } }).__codexMobileI18n?.t;
+    if (typeof fn === "function") return fn(cn, document.documentElement.lang);
+    return /^zh(?:[-_]|$)/i.test(document.documentElement.lang || "zh") ? cn : en;
+  };
   const roots = directoryQuery.data?.roots;
   const selectedPath = mobile
     ? directoryQuery.data?.directoryPath
@@ -217,13 +222,13 @@ function WorkspaceRootDialog({
                     ].join(" ")}
                     id={TITLE_ID}
                   >
-                    {browsing ? (zh ? "浏览文件" : "Browse files") :
-                      zh ? (mode === "pick" ? "选择文件夹" : "添加项目") :
-                      (mode === "pick" ? "Select folder" : mobile ? "Add project" : "Add remote project")}
+                    {browsing ? tr("浏览文件", "Browse files") :
+                      mode === "pick" ? tr("选择文件夹", "Select folder") :
+                      mobile ? tr("添加项目", "Add project") : "Add remote project"}
                   </div>
                   <div className={["sr-only"].join(" ")} id={DESCRIPTION_ID}>
-                    {browsing ? (zh ? "选择文件后可导出副本。" : "Select a file to export a copy.") :
-                      zh ? "选择有权访问的文件夹作为工作目录。" : "Choose an accessible folder for your project."}
+                    {browsing ? tr("选择文件后可导出副本。", "Select a file to export a copy.") :
+                      tr("选择有权访问的文件夹作为工作目录。", "Choose an accessible folder for your project.")}
                   </div>
                 </div>
               </div>
@@ -243,18 +248,18 @@ function WorkspaceRootDialog({
                 <div className="flex flex-wrap items-center gap-2">
                   <button type="button" className="px-3 py-2 rounded-lg bg-token-input-background"
                     disabled={isBusy} onClick={() => { setDirectoryPath(null); setUserSelectedPath(null); }}>
-                    {zh ? "手机工作区" : "Workspace"}</button>
+                    {tr("手机工作区", "Workspace")}</button>
                   <button type="button" className="px-3 py-2 rounded-lg bg-token-input-background disabled:opacity-40"
                     disabled={isBusy || !roots?.shared}
-                    onClick={() => { if (roots?.shared) navigateTo(roots.shared); }}>{zh ? "共享存储" : "Shared storage"}</button>
+                    onClick={() => { if (roots?.shared) navigateTo(roots.shared); }}>{tr("共享存储", "Shared storage")}</button>
                   <button type="button" className="px-3 py-2 rounded-lg bg-token-input-background"
                     disabled={isBusy}
-                    onClick={() => navigateTo(roots?.device || "/")}>{zh ? "设备根目录 (/)" : "Device root (/)"}</button>
+                    onClick={() => navigateTo(roots?.device || "/")}>{tr("设备根目录 (/)", "Device root (/)")}</button>
                 </div>
                 {roots && !roots.shared &&
                   <div className="text-sm text-token-description-foreground" role="status">
-                    {zh ? "共享存储暂不可用，请在系统设置中检查文件访问权限。" :
-                      "Shared storage is unavailable. Check file access in system settings."}
+                    {tr("共享存储暂不可用，请在系统设置中检查文件访问权限。",
+                      "Shared storage is unavailable. Check file access in system settings.")}
                   </div>}
               </>}
               <div className={["flex", "flex-col", "gap-0.5"].join(" ")}>
@@ -263,8 +268,8 @@ function WorkspaceRootDialog({
                     " ",
                   )}
                 >
-                  {browsing ? (zh ? "选择文件后可导出副本" : "Select a file to export a copy") :
-                    zh ? "点按文件夹进入，确认后使用当前目录" : "Select folder"}
+                  {browsing ? tr("选择文件后可导出副本", "Select a file to export a copy") :
+                    tr("点按文件夹进入，确认后使用当前目录", "Select folder")}
                 </span>
                 <div
                   className={[
@@ -295,7 +300,7 @@ function WorkspaceRootDialog({
                       ].join(" ")}
                     >
                       <button
-                        aria-label={zh ? "上一级目录" : "Enclosing folder"}
+                        aria-label={tr("上一级目录", "Enclosing folder")}
                         className={[
                           "border-token-border",
                           "user-select-none",
@@ -336,7 +341,7 @@ function WorkspaceRootDialog({
                         <UpIcon />
                       </button>
                       <input
-                        aria-label={zh ? "当前目录" : "Selected folder path"}
+                        aria-label={tr("当前目录", "Selected folder path")}
                         className={[
                           "w-full",
                           "min-w-0",
@@ -388,7 +393,7 @@ function WorkspaceRootDialog({
                               "text-token-description-foreground",
                             ].join(" ")}
                           >
-                            {zh ? "正在读取…" : "Loading..."}
+                            {tr("正在读取…", "Loading...")}
                           </div>
                         ) : queryError ? (
                           <div
@@ -399,8 +404,10 @@ function WorkspaceRootDialog({
                               "text-token-text-error",
                             ].join(" ")}
                           >
-                            {zh ? "此目录不可用，请返回手机工作区，或检查系统文件访问权限。" :
-                              mobile ? "Folder unavailable. Return to the workspace or check storage permissions." : queryError}
+                            {mobile
+                              ? tr("此目录不可用，请返回手机工作区，或检查系统文件访问权限。",
+                                "Folder unavailable. Return to the workspace or check storage permissions.")
+                              : queryError}
                           </div>
                         ) : entries.length === 0 ? (
                           <div
@@ -411,7 +418,7 @@ function WorkspaceRootDialog({
                               "text-token-description-foreground",
                             ].join(" ")}
                           >
-                            {browsing ? (zh ? "文件夹为空" : "Empty folder") : zh ? "没有子文件夹" : "No folders"}
+                            {browsing ? tr("文件夹为空", "Empty folder") : tr("没有子文件夹", "No folders")}
                           </div>
                         ) : (
                           entries.map((entry) => {
@@ -516,7 +523,7 @@ function WorkspaceRootDialog({
                   onClick={() => onClose(null)}
                   type="button"
                 >
-                  {zh ? "取消" : "Cancel"}
+                  {tr("取消", "Cancel")}
                 </button>
                 <button
                   className={[
@@ -548,9 +555,9 @@ function WorkspaceRootDialog({
                     if (event.isTrusted && selectedFile && !isBusy && !queryError) onClose(selectedFile.path);
                   } : undefined}
                 >
-                  {browsing ? (zh ? "导出文件" : "Export file") :
-                    zh ? (mode === "pick" ? "选择此目录" : "添加项目") :
-                    (mode === "pick" ? "Select folder" : "Add project")}
+                  {browsing ? tr("导出文件", "Export file") :
+                    mode === "pick" ? tr("选择此目录", "Select folder") :
+                    tr("添加项目", "Add project")}
                 </button>
               </div>
             </div>
@@ -558,7 +565,7 @@ function WorkspaceRootDialog({
         </form>
 
         <button
-          aria-label={zh ? "关闭" : "Close"}
+          aria-label={tr("关闭", "Close")}
           className={[
             "no-drag",
             "absolute",

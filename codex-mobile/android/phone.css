@@ -112,27 +112,30 @@ html[data-phone-client][data-theme="dark"] {
 #codex-phone-mode svg {width:16px;height:16px}
 #codex-phone-mode:active {background:var(--phone-soft)}
 [data-phone-running]:not([data-codex-task]) [data-composer-navigation-target=add-context]::after {
-  content:"";position:absolute;right:5px;top:5px;width:6px;height:6px;background:var(--phone-blue);border-radius:50%;
+  content:"";position:absolute;inset-inline-end:5px;top:5px;width:6px;height:6px;background:var(--phone-blue);border-radius:50%;
 }
 [data-phone-running]:not([data-codex-task]) [data-composer-navigation-target=add-context] {position:relative}
 [data-codex-task] [data-codex-composer-root] {margin-top:68px}
 #codex-phone-toggle {
   gap:4px;
   height:35px;
-  padding:0 10px 0 7px;
+  padding-inline:7px 10px;
   white-space:nowrap;
   font:500 13px/1 system-ui,sans-serif;
   border-radius:18px;
   background:var(--phone-soft);
   position:relative;
+  max-width:120px;
+  overflow:hidden;
 }
 #codex-phone-toggle::before {content:"";position:absolute;inset:-4px 0}
-#codex-phone-toggle svg {width:17px;height:17px}
+#codex-phone-toggle svg {width:17px;height:17px;flex:0 0 auto}
+#codex-phone-toggle > span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 #codex-phone-toggle[aria-pressed=true] {color:var(--phone-blue);background:var(--phone-tint)}
 #codex-phone-toggle[data-running] i {
   position:absolute;
   top:0;
-  right:1px;
+  inset-inline-end:1px;
   width:7px;
   height:7px;
   background:var(--phone-blue);
@@ -146,59 +149,279 @@ html[data-phone-client][data-theme="dark"] {
 #codex-phone-send[data-pending] svg {display:none}
 #codex-phone-send[data-pending]::before {content:"";width:18px;height:18px;border:2px solid #fff;border-right-color:transparent;border-radius:50%;animation:codexPhoneSpin .8s linear infinite}
 @keyframes codexPhoneSpin {to {transform:rotate(360deg)}}
-@media(max-width:768px) {
-  /* Protect trailing voice + send buttons in BOTH normal chat mode and task mode,
-     including narrow OPPO ColorOS floating windows (小窗) and split-screen panes. */
-  [data-phone-client] [data-composer-leading-controls] {
-    min-width:0!important;
-    flex:1 1 auto!important;
-    overflow:hidden!important;
+@media (max-width: 768px) {
+  /* Protect leading + reasoning + trailing controls in BOTH normal chat mode and task mode,
+     including narrow 320-412px phones, unfolded 520-768px foldables, OPPO ColorOS floating windows (小窗), and split-screen panes. */
+  [data-phone-client] [data-codex-composer-root],
+  [data-phone-client] [data-codex-composer-root] :has(> [data-composer-leading-controls] + [data-composer-trailing-controls]),
+  [data-phone-client] [data-codex-composer-root] :has(> [data-composer-leading-controls]):has(> [data-composer-trailing-controls]) {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
   }
-  [data-phone-client] [data-composer-leading-controls]>div {
-    min-width:0!important;
-    max-width:100%!important;
-    flex-wrap:nowrap!important;
-    align-items:center;
+  [data-phone-client] [data-codex-composer-root] :has(> [data-composer-leading-controls] + [data-composer-trailing-controls]):not(:has(> [class*="FooterInput"])),
+  [data-phone-client] [data-codex-composer-root] :has(> [data-composer-leading-controls]):has(> [data-composer-trailing-controls]):not(:has(> [class*="FooterInput"])) {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    gap: 2px !important;
+    overflow-x: hidden !important;
+  }
+  /* Never break display: contents on Codex Desktop fitted toolbar wrappers. */
+  [data-phone-client] [data-composer-leading-controls].contents,
+  [data-phone-client] [data-composer-leading-controls].contents > div.contents,
+  [data-phone-client] [data-composer-trailing-controls].contents,
+  [data-phone-client] [data-composer-trailing-controls].contents > div.contents {
+    display: contents !important;
+  }
+  /* Non-fitted layout fallback when leading/trailing controls are real containers. */
+  [data-phone-client] [data-composer-leading-controls]:not(.contents) {
+    flex: 1 1 0% !important;
+    min-width: 0 !important;
+    overflow: hidden !important;
+  }
+  [data-phone-client] [data-composer-leading-controls]:not(.contents) > div:not(.contents) {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    gap: 2px !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
+  }
+  [data-phone-client] [data-composer-trailing-controls]:not(.contents),
+  [data-phone-client] [data-composer-trailing-controls]:not(.contents) > div:not(.contents) {
+    flex: 0 0 auto !important;
+    flex-shrink: 0 !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 4px !important;
+    min-width: 0 !important;
+  }
+  [data-phone-client] [data-composer-trailing-controls]:not(.contents) {
+    margin-inline-start: 4px !important;
+  }
+  /* Add-context (+) and Permissions (shield / 完全访问): override grow-2 so permissions
+     stays unclipped (>=34px) on folded phones and sits cleanly beside + on unfolded foldables. */
+  [data-phone-client] [data-composer-leading-controls] :has(> [data-composer-navigation-target="add-context"]):not(.contents):not(:has([data-composer-navigation-target="permissions"])) {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 34px !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+  [data-phone-client] [data-composer-leading-controls].contents div:has([data-composer-navigation-target="permissions"]):not(.contents),
+  [data-phone-client] [data-composer-leading-controls] > div > div:has([data-composer-navigation-target="permissions"]):not(.contents),
+  [data-phone-client] [data-composer-leading-controls] :has(> [data-composer-navigation-target="permissions"]):not(.contents):not(:has([data-composer-navigation-target="add-context"])) {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 34px !important;
+    max-width: max-content !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+  [data-phone-client] [data-composer-navigation-target="add-context"],
+  [data-phone-client] [data-composer-navigation-target="permissions"] {
+    flex: 0 0 auto !important;
+    min-width: 34px !important;
+    min-height: 36px !important;
+    width: auto !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding-inline: 5px !important;
+    box-sizing: border-box !important;
+  }
+  /* Model + Reasoning picker: fill remaining slot, hide the invisible sizer so
+     @container/composer-control never collapses <1px, truncate only the model name,
+     and leave effort label blur-mask / CSS Grid 1/1 layers untouched. */
+  [data-phone-client] [data-composer-leading-controls] :has(> [data-composer-navigation-target="reasoning"]):not(.contents):not(:has([data-composer-navigation-target="add-context"])) {
+    flex: 0 1 auto !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
+  }
+  [data-phone-client] [data-composer-trailing-controls] span:has(> [class~="@container/composer-control"] [data-composer-navigation-target="reasoning"]):not(.contents) {
+    flex: 1 1 0% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
+  }
+  [data-phone-client] [data-composer-trailing-controls] span:has(> [class~="@container/composer-control"] [data-composer-navigation-target="reasoning"]):not(.contents) > span[aria-hidden="true"].invisible {
+    display: none !important;
+  }
+  [data-phone-client] [class~="@container/composer-control"]:has([data-composer-navigation-target="reasoning"]) {
+    flex: 1 1 0% !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    min-height: 36px !important;
+  }
+  [data-phone-client] [class~="@container/composer-control"]:has([data-composer-navigation-target="reasoning"]) > span {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: flex-end !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
   }
   [data-phone-client] [data-composer-navigation-target="reasoning"] {
-    min-width:0!important;
-    max-width:clamp(44px, calc(100vw - 216px), 210px);
-    overflow:hidden;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: flex-end !important;
+    flex: 0 1 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    min-height: 36px !important;
+    height: 36px !important;
+    overflow: hidden !important;
+    margin: 0 !important;
+    padding-inline: 6px !important;
+    gap: 3px !important;
+    box-sizing: border-box !important;
   }
-  [data-phone-client] [data-composer-navigation-target="reasoning"] span {
-    min-width:0;
-    white-space:nowrap;
-    overflow:hidden;
-    text-overflow:ellipsis;
+  [data-phone-client] [data-composer-navigation-target="reasoning"] > svg {
+    flex: 0 0 auto !important;
   }
-  [data-phone-client] [data-composer-trailing-controls] {
-    flex:0 0 auto!important;
-    flex-shrink:0!important;
-    display:inline-flex!important;
-    align-items:center!important;
-    margin-inline-start:4px;
+  [data-phone-client] [data-composer-navigation-target="reasoning"] > span:has([class*="ModelPickerTriggerContent"]):not(.contents) {
+    align-items: center !important;
+    justify-content: flex-start !important;
+    flex: 0 1 auto !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
   }
-  [data-phone-client][data-codex-task] [data-composer-leading-controls]>div {gap:1px!important;align-items:center}
-  [data-phone-client][data-codex-task] [data-composer-navigation-target="add-context"] {
-    width:38px!important;min-width:38px!important;padding-inline:0!important;
+  [data-phone-client] [data-composer-navigation-target="reasoning"] [class*="ComposerDropdownLabelText"],
+  [data-phone-client] [data-composer-navigation-target="reasoning"] [class*="ComposerDropdownLabelValue"] {
+    flex: 0 1 auto !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
   }
-  /* The renderer switches this control between a hand icon and a full label.
-     Keep the icon's touch target and let the label use its intrinsic width. */
+  [data-phone-client] [data-composer-navigation-target="reasoning"] [class*="ComposerDropdownLabelValueContent"],
+  [data-phone-client] [data-composer-navigation-target="reasoning"] [class*="ModelPickerTriggerContent"],
+  [data-phone-client] [data-composer-navigation-target="reasoning"] [class*="ModelPickerTriggerLabel"] {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    flex: 0 1 auto !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+  }
+  [data-phone-client] [data-composer-navigation-target="reasoning"] [class*="ModelPickerTriggerModelGroup"],
+  [data-phone-client] [data-composer-navigation-target="reasoning"] [class*="ModelPickerTriggerModelLabel"],
+  [data-phone-client] [data-composer-navigation-target="reasoning"] [class*="ModelPickerTriggerModelText"],
+  [data-phone-client] [data-composer-navigation-target="reasoning"] [class*="ModelPickerTriggerPlaceholder"],
+  [data-phone-client] [data-composer-navigation-target="reasoning"] [data-model-selection-label] {
+    flex: 0 1 auto !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+  }
+  [data-phone-client] [data-composer-navigation-target="reasoning"] [class*="ModelPickerTriggerEffortLabel"],
+  [data-phone-client] [data-composer-navigation-target="reasoning"] [class*="FittedEffortLabel"] {
+    flex: 0 0 auto !important;
+    flex-shrink: 0 !important;
+    white-space: nowrap !important;
+  }
+  /* Trailing FooterActions (Skydive + Voice + Send/Stop). */
+  [data-phone-client] [data-composer-trailing-controls] [class*="FooterActions"] {
+    flex: 0 0 auto !important;
+    flex-shrink: 0 !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 4px !important;
+    margin-inline-start: 4px !important;
+    min-width: 0 !important;
+  }
+  [data-phone-client] [data-composer-trailing-controls].contents:not(:has([data-composer-navigation-target="reasoning"]:not([hidden]):not([hidden] *))) [class*="FooterActions"] {
+    margin-inline-start: auto !important;
+  }
+  [data-phone-client] [data-composer-trailing-controls] [class*="FooterActions"] > div:not(:empty) {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 4px !important;
+    margin-inline-start: 0 !important;
+  }
+  [data-phone-client] #codex-phone-voice,
+  [data-phone-client] #codex-chat-voice {
+    min-width: 34px !important;
+    min-height: 34px !important;
+    width: 34px !important;
+    height: 34px !important;
+    margin-inline-end: 0 !important;
+  }
+  [data-phone-client] [data-composer-trailing-controls] button:not(#codex-phone-voice):not(#codex-chat-voice):not(#codex-phone-send):not([data-composer-navigation-target="reasoning"]) {
+    min-width: 36px !important;
+    min-height: 36px !important;
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0 !important;
+  }
+  [data-phone-client] #codex-phone-send {
+    min-width: 36px !important;
+    min-height: 36px !important;
+    width: 38px !important;
+    height: 38px !important;
+    flex-shrink: 0 !important;
+  }
+  [data-phone-client][data-codex-task] [data-composer-leading-controls]:not(.contents) > div:not(.contents) {
+    gap: 2px !important;
+    align-items: center !important;
+  }
+  /* The renderer switches this control between a hand/shield icon and a full label.
+     Keep the icon's compact touch target and let the label use its intrinsic width. */
   [data-phone-client][data-codex-task] [data-composer-navigation-target="permissions"] {
-    width:max-content!important;min-width:38px!important;padding-inline:0!important;
-  }
-  [data-phone-client][data-codex-task] [data-composer-navigation-target="reasoning"] {
-    max-width:clamp(44px, calc(100vw - 280px), 190px);
-    overflow:hidden;
-    padding-inline:4px!important;
+    width: max-content !important;
+    min-width: 34px !important;
+    padding-inline: 5px !important;
   }
 }
-@media(max-width:365px) {
-  #codex-phone-voice {width:32px;height:32px;margin-inline-end:2px}
-  #codex-phone-toggle {padding-inline:9px}
-  #codex-phone-toggle svg {display:none}
-  [data-phone-client] [data-composer-navigation-target="reasoning"] {max-width:clamp(36px, calc(100vw - 196px), 150px)}
-  [data-phone-client][data-codex-task] [data-composer-navigation-target="reasoning"] {max-width:calc(100vw - 252px)}
+@media (min-width: 431px) and (max-width: 560px) {
+  /* Keep task-mode toggle compact enough on 431-560px narrow panes / large phones
+     so the model+effort picker retains comfortable space even when permissions expands. */
+  [data-phone-client][data-codex-task] #codex-phone-toggle {
+    max-width: 100px !important;
+  }
+}
+@media (max-width: 430px) {
+  /* Compact 34px icon-only pill in task mode so long translated labels
+     (German/Russian/French/Tamil) never clip controls or crush the model selector. */
+  [data-phone-client][data-codex-task] #codex-phone-toggle {
+    width: 34px !important;
+    min-width: 34px !important;
+    max-width: 34px !important;
+    height: 34px !important;
+    padding: 0 !important;
+    gap: 0 !important;
+    border-radius: 17px !important;
+    justify-content: center !important;
+    flex: 0 0 34px !important;
+  }
+  [data-phone-client][data-codex-task] #codex-phone-toggle > span {
+    display: none !important;
+  }
+  [data-phone-client][data-codex-task] #codex-phone-toggle > svg {
+    display: block !important;
+    flex: 0 0 auto !important;
+  }
+  [data-phone-client][data-codex-task] #codex-phone-toggle[data-running] i {
+    top: 1px;
+    inset-inline-end: 1px;
+  }
+}
+@media (max-width: 365px) {
+  [data-phone-client] #codex-phone-voice,
+  [data-phone-client] #codex-chat-voice {
+    min-width: 32px !important;
+    min-height: 32px !important;
+    width: 32px !important;
+    height: 32px !important;
+    margin-inline-end: 0 !important;
+  }
+  [data-phone-client] #codex-phone-send {
+    width: 36px !important;
+    height: 36px !important;
+  }
 }
 [data-phone-client] #app-shell-sidebar button[data-sidebar-destination] {min-height:42px}
 [data-phone-shortcuts] {
@@ -240,7 +463,7 @@ html[data-phone-client][data-theme="dark"] {
 }
 
 /* Touch screens cannot hover to reveal the renderer's remove button. */
-[data-phone-client] [data-composer-attachments] [class~="group/composer-attachment"] > button:is([aria-label^="移除"],[aria-label^="Remove"]) {
+[data-phone-client] [data-composer-attachments] [class~="group/composer-attachment"] > button:is([class~="group-hover/composer-attachment:opacity-100"],[aria-label^="移除"],[aria-label^="Remove"]) {
   pointer-events:auto!important;
   opacity:1!important;
   min-width:24px;
@@ -250,7 +473,7 @@ html[data-phone-client][data-theme="dark"] {
   z-index:1;
   touch-action:manipulation;
 }
-[data-phone-client] [data-composer-attachments] [class~="group/composer-attachment"] > button:is([aria-label^="移除"],[aria-label^="Remove"])::before {
+[data-phone-client] [data-composer-attachments] [class~="group/composer-attachment"] > button:is([class~="group-hover/composer-attachment:opacity-100"],[aria-label^="移除"],[aria-label^="Remove"])::before {
   content:"";position:absolute;inset:-7px;
 }
 
@@ -262,9 +485,6 @@ html[data-phone-client][data-theme="dark"] {
 #codex-chat-voice[aria-pressed=true]:has(canvas) > svg,
 #codex-chat-voice[aria-pressed=true]:has([data-fallback]) > svg {visibility:hidden}
 #codex-chat-voice:focus-visible,#codex-phone-voice:focus-visible {outline:2px solid var(--phone-blue);outline-offset:2px}
-@media (max-width:380px) {
-  #codex-chat-voice,#codex-phone-voice {width:32px;height:34px;margin-inline-end:1px}
-}
 :root {--phone-orb-blue:#339cff}
 #codex-chat-voice-orb {
   position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);

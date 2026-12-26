@@ -6,18 +6,24 @@
 package ai.sol.next.bg
 
 import android.content.Context
+import android.net.LocalSocket
+import android.net.LocalSocketAddress
 import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Process-wide hub for the Android 16 Background Shell Helper (`ISolBgShell`).
@@ -95,6 +101,39 @@ class SolBgHelperHub(context: Context) {
         }
         if (!alive && !sh.asBinder().isBinderAlive) clearShellIfSame(sh)
         return alive && _shell.value === sh && _connected.value
+    }
+
+    /**
+     * Zero-Wi-Fi local IPC wakeup: pings a surviving `uid=2000` [SolBgHelperMain] daemon over its
+     * kernel-authenticated (`SO_PEERCRED`) abstract Unix domain socket so it immediately re-attaches
+     * via Binder without needing Wi-Fi or ADB. Fails fast (<5ms) when no helper daemon is listening.
+     */
+    suspend fun tryWakeHelperAndAwait(timeoutMs: Long = 1_800L): Boolean = withContext(Dispatchers.IO) {
+        if (_connected.value && ping()) return@withContext true
+        val socketName = SolBgHandoff.wakeupSocketName(app.packageName)
+        val pinged = try {
+            LocalSocket().use { socket ->
+                socket.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
+                socket.soTimeout = 500
+                socket.outputStream.write(1)
+                socket.outputStream.flush()
+                runCatching { socket.inputStream.read() }
+                true
+            }
+        } catch (_: IOException) {
+            // No helper daemon listening (ECONNREFUSED / ENOENT) or blocked — fail fast without waiting.
+            false
+        } catch (t: Throwable) {
+            Log.w(TAG, "Local wakeup socket ping failed: ${t.message}")
+            false
+        }
+        if (!pinged) return@withContext _connected.value && ping()
+        if (_connected.value && ping()) return@withContext true
+        val clampedTimeout = timeoutMs.coerceAtLeast(100L)
+        val online = withTimeoutOrNull(clampedTimeout) {
+            connected.first { it }
+        } == true
+        online && ping()
     }
 
     fun probeCallAudio(mode: Int): Bundle? {

@@ -5,6 +5,7 @@ import {spawn, spawnSync} from "node:child_process";
 import {existsSync, readFileSync, readdirSync, realpathSync, statSync} from "node:fs";
 import {homedir} from "node:os";
 import {dirname, join, resolve} from "node:path";
+import {createInterface} from "node:readline";
 import {fileURLToPath} from "node:url";
 import {parseArgs} from "node:util";
 
@@ -43,12 +44,238 @@ function buildTools(path) {
     return existsSync(dir) ? readdirSync(dir).filter(v => /^\d+\.\d+\.\d+$/.test(v))
       .sort((a,b) => b.localeCompare(a, "en", {numeric:true})).map(v => join(dir, v)) : [];
   });
-  const tools = candidates.find(dir => ["aapt", "apksigner"].every(name => existsSync(join(dir, name))));
-  check(tools, "Missing Android SDK aapt/apksigner. Specify --build-tools.");
+  const tools = candidates.find(dir => ["aapt", "apksigner", "dexdump"].every(name => existsSync(join(dir, name))));
+  check(tools, "Missing Android SDK aapt/apksigner/dexdump. Specify --build-tools.");
   return tools;
 }
 
-export function inspectApk(tools, role, apk) {
+const dexClassRe = /^\s*Class descriptor\s*:\s*'([^']+)'/;
+const dexMemberStartRe = /^\s*#\d+\s*:/;
+const dexNameRe = /^\s*name\s*:\s*'([^']+)'/;
+const dexTypeRe = /^\s*type\s*:\s*'([^']+)'/;
+const dexValueRe = /^\s*value\s*:\s*(.+)$/;
+const dexIntConstRe = /\|[0-9a-f]+:\s+const(?:\/(?:4|16|high16))?\s+v\d+,\s*#int\s+(-?\d+)(?:\s|$)/;
+const dexStrConstRe = /\|[0-9a-f]+:\s+const-string(?:\/jumbo)?\s+v\d+,\s*"((?:\\.|[^"\\])*)"/;
+const uiBuildStringRes = [
+  /\bBuild\s+(\d{4,})\b/g,
+  /\bcodex go\s+(\d{4,})\b/g,
+  /\bv\d+\.\d+\.\d+\s*\((\d{4,})\)/g,
+];
+
+export function createDexVersionAuditor(role, code, version) {
+  check(Number.isSafeInteger(code) && code > 0, role + ": invalid expected versionCode " + code);
+  let curClass = null;
+  let section = null;
+  let fieldName = null;
+  let fieldType = null;
+  let curMethod = null;
+
+  let seenBuildConfig = false;
+  let buildConfigCode = null;
+  let buildConfigVersion = null;
+  let seenHelperHubOffer = false;
+  let helperHubHasCode = false;
+  let seenShellIdentity = false;
+  let shellIdentityHasCode = false;
+  let seenShizukuInvoke = false;
+  let shizukuHasCode = false;
+
+  let seenOtaManager = false;
+  let seenOtaResolveVersion = false;
+  let otaResolveVersionHasCode = false;
+  const legacyOtaMethods = new Set(["checkMobileFeed", "hydratePersistedReadyUpdate", "tryReconstruction"]);
+  const seenLegacyOtaMethods = new Set();
+  const legacyOtaMethodsWithCode = new Set();
+
+  let seenUpdateSheet = false;
+  let seenUpdateSheetEntry = false;
+  let updateSheetHasCode = false;
+  let seenUpdateSheetLegacyLambda = false;
+  let updateSheetLegacyLambdaHasCode = false;
+  let seenMobileOtaUi = false;
+  let seenMobileStartupDetails = false;
+  let mobileStartupHasCode = false;
+  const uiStaleStrings = new Set();
+
+  function feedLine(line) {
+    const cls = line.match(dexClassRe);
+    if (cls) {
+      curClass = cls[1];
+      section = null;
+      fieldName = null;
+      fieldType = null;
+      curMethod = null;
+      if (curClass === "Lai/sol/next/BuildConfig;") seenBuildConfig = true;
+      else if (curClass === "Lai/sol/next/os/SolOtaManager;") seenOtaManager = true;
+      else if (curClass === "Lai/sol/next/canvas/orbit/SolOtaUpdateSheetKt;") seenUpdateSheet = true;
+      else if (curClass === "Lai/sol/next/canvas/orbit/MobileOtaUiKt;") seenMobileOtaUi = true;
+      return;
+    }
+    if (!curClass) return;
+
+    const isBuildConfig = curClass === "Lai/sol/next/BuildConfig;";
+    const isHelperHub = curClass === "Lai/sol/next/bg/SolBgHelperHub;";
+    const isShellService = curClass === "Lai/sol/next/bg/SolBgShellService;";
+    const isShizukuLaunch = curClass.startsWith("Lai/sol/next/bg/SolShizukuBridge$launchHelperViaShizuku$");
+    const isOtaManager = curClass === "Lai/sol/next/os/SolOtaManager;";
+    const isUpdateSheetMain = curClass === "Lai/sol/next/canvas/orbit/SolOtaUpdateSheetKt;";
+    const isUpdateSheetLegacy = curClass === "Lai/sol/next/canvas/orbit/SolOtaUpdateSheetKt$SolOtaUpdateSheet$2;";
+    const isMobileOtaUiMain = curClass === "Lai/sol/next/canvas/orbit/MobileOtaUiKt;";
+    const isUiTarget = isUpdateSheetMain ||
+      curClass.startsWith("Lai/sol/next/canvas/orbit/SolOtaUpdateSheetKt$") ||
+      isMobileOtaUiMain ||
+      curClass.startsWith("Lai/sol/next/canvas/orbit/MobileOtaUiKt$");
+    if (!isBuildConfig && !isHelperHub && !isShellService && !isShizukuLaunch && !isOtaManager && !isUiTarget) return;
+
+    if (/^\s*Static fields\s*-/.test(line)) { section = "static_fields"; fieldName = null; fieldType = null; return; }
+    if (/^\s*Instance fields\s*-/.test(line)) { section = "instance_fields"; fieldName = null; fieldType = null; return; }
+    if (/^\s*(?:Direct|Virtual) methods\s*-/.test(line)) { section = "methods"; curMethod = null; return; }
+
+    if (isBuildConfig && section === "static_fields") {
+      if (dexMemberStartRe.test(line)) { fieldName = null; fieldType = null; return; }
+      const nm = line.match(dexNameRe);
+      if (nm) { fieldName = nm[1]; return; }
+      const tp = line.match(dexTypeRe);
+      if (tp) { fieldType = tp[1]; return; }
+      const val = line.match(dexValueRe);
+      if (val) {
+        const raw = val[1].trim();
+        if (fieldName === "VERSION_CODE" && fieldType === "I") buildConfigCode = Number(raw);
+        if (fieldName === "VERSION_NAME" && fieldType === "Ljava/lang/String;" && raw.startsWith('"') && raw.endsWith('"')) {
+          buildConfigVersion = raw.slice(1, -1);
+        }
+      }
+      return;
+    }
+
+    if (section !== "methods") return;
+    if (dexMemberStartRe.test(line)) { curMethod = null; return; }
+    const nm = line.match(dexNameRe);
+    if (nm) {
+      curMethod = nm[1];
+      if (isHelperHub && curMethod === "offer") seenHelperHubOffer = true;
+      if (isShellService && curMethod === "identity") seenShellIdentity = true;
+      if (isShizukuLaunch && curMethod === "invokeSuspend") seenShizukuInvoke = true;
+      if (isOtaManager) {
+        if (/^resolveInstalledVersionCode(?:\$|$)/.test(curMethod)) seenOtaResolveVersion = true;
+        if (legacyOtaMethods.has(curMethod)) seenLegacyOtaMethods.add(curMethod);
+      }
+      if (isUpdateSheetMain && (curMethod === "SolOtaUpdateSheet" || curMethod === "SolOtaUpdateSheet$default")) {
+        seenUpdateSheetEntry = true;
+      }
+      if (isUpdateSheetLegacy && curMethod === "invoke") seenUpdateSheetLegacyLambda = true;
+      if (isMobileOtaUiMain && curMethod === "MobileStartupDetails") seenMobileStartupDetails = true;
+      return;
+    }
+    if (!curMethod) return;
+
+    const intMatch = line.match(dexIntConstRe);
+    if (intMatch) {
+      const value = Number(intMatch[1]);
+      if (value !== code) return;
+      if (isHelperHub && curMethod === "offer") helperHubHasCode = true;
+      if (isShellService && curMethod === "identity") shellIdentityHasCode = true;
+      if (isShizukuLaunch && curMethod === "invokeSuspend") shizukuHasCode = true;
+      if (isOtaManager) {
+        if (/^resolveInstalledVersionCode(?:\$|$)/.test(curMethod)) otaResolveVersionHasCode = true;
+        if (legacyOtaMethods.has(curMethod)) legacyOtaMethodsWithCode.add(curMethod);
+      }
+      if (isUpdateSheetMain && (curMethod === "SolOtaUpdateSheet" || curMethod === "SolOtaUpdateSheet$default")) {
+        updateSheetHasCode = true;
+      }
+      if (isUpdateSheetLegacy && curMethod === "invoke") updateSheetLegacyLambdaHasCode = true;
+      if (isMobileOtaUiMain && curMethod === "MobileStartupDetails") mobileStartupHasCode = true;
+      return;
+    }
+
+    if (isUiTarget) {
+      const strMatch = line.match(dexStrConstRe);
+      if (!strMatch) return;
+      const text = strMatch[1];
+      if (isMobileOtaUiMain && curMethod === "MobileStartupDetails" && text.includes("codex go " + code + " ")) {
+        mobileStartupHasCode = true;
+      }
+      for (const pattern of uiBuildStringRes) {
+        pattern.lastIndex = 0;
+        for (const hit of text.matchAll(pattern)) {
+          if (Number(hit[1]) !== code) {
+            uiStaleStrings.add(curClass + "::" + curMethod + ' ("' + text + '")');
+          }
+        }
+      }
+    }
+  }
+
+  function finish() {
+    const issues = [];
+    if (!seenBuildConfig || buildConfigCode !== code) {
+      issues.push("BuildConfig.VERSION_CODE=" + buildConfigCode + " (expected " + code + ")");
+    }
+    if (version !== undefined && buildConfigVersion !== version) {
+      issues.push("BuildConfig.VERSION_NAME=" + JSON.stringify(buildConfigVersion) + " (expected " + JSON.stringify(version) + ")");
+    }
+    if (!seenHelperHubOffer || !helperHubHasCode) {
+      issues.push("SolBgHelperHub.offer missing #int " + code);
+    }
+    if (!seenShellIdentity || !shellIdentityHasCode) {
+      issues.push("SolBgShellService.identity missing #int " + code);
+    }
+    if (!seenShizukuInvoke || !shizukuHasCode) {
+      issues.push("SolShizukuBridge.launchHelperViaShizuku.invokeSuspend missing #int " + code);
+    }
+    if (!seenOtaManager) {
+      issues.push("SolOtaManager missing");
+    } else if (seenOtaResolveVersion) {
+      if (!otaResolveVersionHasCode) {
+        issues.push("SolOtaManager.resolveInstalledVersionCode missing #int " + code);
+      }
+    } else {
+      const missing = Array.from(legacyOtaMethods).filter(m => !seenLegacyOtaMethods.has(m) || !legacyOtaMethodsWithCode.has(m));
+      if (missing.length > 0) {
+        issues.push("SolOtaManager missing #int " + code + " in " + missing.join(", "));
+      }
+    }
+    if (!seenUpdateSheet || (!updateSheetHasCode && !(seenUpdateSheetLegacyLambda && updateSheetLegacyLambdaHasCode))) {
+      issues.push("SolOtaUpdateSheetKt" + (seenUpdateSheetEntry ? ".SolOtaUpdateSheet" : "") + " missing #int " + code);
+    }
+    if (!seenMobileOtaUi || !seenMobileStartupDetails || !mobileStartupHasCode) {
+      issues.push("MobileOtaUiKt.MobileStartupDetails missing version " + code);
+    }
+    if (uiStaleStrings.size > 0) {
+      issues.push("OTA UI stale build string in " + Array.from(uiStaleStrings).join(", "));
+    }
+    check(issues.length === 0, role + ": stale or mismatched DEX versionCode bytecode (manifest " + code + "): " + issues.join("; "));
+  }
+
+  return {feedLine, finish};
+}
+
+export function checkDexVersionDisassembly(text, role, code, version) {
+  const auditor = createDexVersionAuditor(role, code, version);
+  for (const line of text.split(/\r?\n/)) auditor.feedLine(line);
+  auditor.finish();
+}
+
+export async function verifyDexBytecode(tools, role, apk, code, version) {
+  const auditor = createDexVersionAuditor(role, code, version);
+  const proc = spawn(join(tools, "dexdump"), ["-n", "-d", apk], {env, stdio: ["ignore", "pipe", "pipe"]});
+  let stderr = "";
+  let spawnError = null;
+  proc.stderr.setEncoding("utf8");
+  proc.stderr.on("data", chunk => { if (stderr.length < 4096) stderr += chunk; });
+  const exited = new Promise(resolveDone => {
+    proc.once("error", err => { spawnError = err; resolveDone(-1); });
+    proc.once("close", status => resolveDone(status));
+  });
+  const rl = createInterface({input: proc.stdout, crlfDelay: Infinity});
+  for await (const line of rl) auditor.feedLine(line);
+  const status = await exited;
+  check(!spawnError && status === 0, role + ": dexdump failed" +
+    (spawnError ? ": " + spawnError.message : stderr.trim() ? ": " + stderr.trim() : ""));
+  auditor.finish();
+}
+
+export async function inspectApk(tools, role, apk) {
   check(statSync(apk).isFile(), role + ": missing APK");
   const aapt = join(tools, "aapt");
   const badging = run(aapt, ["dump", "badging", apk], role + ": cannot parse APK");
@@ -63,13 +290,16 @@ export function inspectApk(tools, role, apk) {
   const architectures = Array.from(abiLine[1].matchAll(/'([^']+)'/g), m => m[1]).sort();
   check(architectures.length && architectures.every(x => abis.universal.includes(x)),
     role + ": unsupported or dropped ABI");
+  const code = Number(pkg[2]);
+  const version = pkg[3];
   if (role !== "previous") {
     check(architectures.join() === abis[role].join(), role + ": requires " + abis[role].join());
     check(badging.includes("sdkVersion:'29'") && badging.includes("android.permission.REQUEST_INSTALL_PACKAGES")
       && xml.includes('"ai.sol.next.updatefiles"'), role + ": missing Android 10 support or OTA installer");
-    check(!/debug|private|aurora|alpha|beta|dev|test|snapshot/i.test(pkg[3]), role + ": non-production version name");
+    check(!/debug|private|aurora|alpha|beta|dev|test|snapshot/i.test(version), role + ": non-production version name");
+    await verifyDexBytecode(tools, role, apk, code, version);
   }
-  return {code: Number(pkg[2]), version: pkg[3]};
+  return {code, version};
 }
 
 // Build Tools 34 often prints *both* SDK ranges even when verifying SDK 33+
@@ -298,12 +528,14 @@ async function main() {
   const tools = buildTools(args["build-tools"]);
   const apks = {arm64: resolve(args.arm64)};
   if (args.universal) apks.universal = resolve(args.universal);
-  const [arm, all] = Object.entries(apks).map(([role, apk]) => inspectApk(tools, role, apk));
+  const inspected = [];
+  for (const [role, apk] of Object.entries(apks)) inspected.push(await inspectApk(tools, role, apk));
+  const [arm, all] = inspected;
   check(!all || (arm.code === all.code && arm.version === all.version), "Release APK versions differ");
   const data = parseMetadata(readFileSync(args.metadata || join(root,"docs/ota/latest.json"), "utf8"));
   const previousCodes = new Set();
   for (const old of args.previous) {
-    const {code} = inspectApk(tools, "previous", resolve(old));
+    const {code} = await inspectApk(tools, "previous", resolve(old));
     check(arm.code > code, "versionCode must increase over every previous build");
     previousCodes.add(code);
     verifySigners(tools, "previous", resolve(old));

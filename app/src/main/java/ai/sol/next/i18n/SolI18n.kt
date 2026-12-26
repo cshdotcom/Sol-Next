@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 codex go (codex go Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -17,16 +17,20 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import org.json.JSONObject
 
 /**
- * Global 36-language unified localization & voice engine for Sol Next (`v9.5.2`).
+ * Global 67-language unified localization & voice engine for Sol Next / codex go.
+ * Matches every single language offered in Codex Desktop's native Language Settings (66 locales) plus Hebrew.
  *
  * Design contract:
  *  - Auto-detection (`AUTO_CODE = "auto"`) strictly follows the phone's **system UI language**
- *    (`Configuration.locales` / `Resources.getSystem().configuration.locales` / `Locale.getDefault()`).
- *  - NEVER inspects geographic region, country code, SIM MCC/MNC, timezone, or IP location.
- *  - Synchronizes ALL layers from one single setting: UI strings + RTL layout mirroring (`AR`/`HE`/`FA`/`UR`),
- *    LLM conversation & task language directive, Android/Cloud ASR speech recognition locale, and TTS voice synthesis!
+ *    (`LocaleManager.systemLocales` on Android 13+ / `Resources.getSystem().configuration.locales` on older APIs).
+ *  - NEVER inspects geographic region, country code, SIM MCC/MNC, timezone, or IP location (except standard
+ *    regional language variants such as `es-419`, `fr-CA`, `pt-PT`, `zh-HK`, `zh-TW` when declared in the locale tag).
+ *  - Synchronizes ALL layers from one single setting: Codex WebView + Android UI strings + RTL layout mirroring
+ *    (`AR`/`HE`/`FA`/`UR`), LLM conversation & task language directive, Android/Cloud ASR speech recognition locale, and TTS!
  */
 enum class SolLanguage(
     val code: String,
@@ -36,43 +40,75 @@ enum class SolLanguage(
     val llmName: String,
     val isRtl: Boolean = false,
     val speechLocaleTag: String = bcp47Tag,
+    val codexLocaleTag: String = speechLocaleTag,
 ) {
-    ZH_CN("zh-CN", "简体中文", "Chinese (Simplified)", "zh-Hans", "Simplified Chinese", speechLocaleTag = "zh-CN"),
-    ZH_TW("zh-TW", "繁體中文", "Chinese (Traditional)", "zh-Hant", "Traditional Chinese", speechLocaleTag = "zh-TW"),
-    EN("en", "English", "English", "en", "English", speechLocaleTag = "en-US"),
-    JA("ja", "日本語", "Japanese", "ja", "Japanese", speechLocaleTag = "ja-JP"),
-    KO("ko", "한국어", "Korean", "ko", "Korean", speechLocaleTag = "ko-KR"),
-    ES("es", "Español", "Spanish", "es", "Spanish", speechLocaleTag = "es-ES"),
-    FR("fr", "Français", "French", "fr", "French", speechLocaleTag = "fr-FR"),
-    DE("de", "Deutsch", "German", "de", "German", speechLocaleTag = "de-DE"),
-    PT("pt", "Português", "Portuguese", "pt", "Portuguese", speechLocaleTag = "pt-BR"),
-    RU("ru", "Русский", "Russian", "ru", "Russian", speechLocaleTag = "ru-RU"),
-    AR("ar", "العربية", "Arabic", "ar", "Arabic", isRtl = true, speechLocaleTag = "ar-SA"),
-    HI("hi", "हिन्दी", "Hindi", "hi", "Hindi", speechLocaleTag = "hi-IN"),
-    ID("id", "Bahasa Indonesia", "Indonesian", "id", "Indonesian", speechLocaleTag = "id-ID"),
-    VI("vi", "Tiếng Việt", "Vietnamese", "vi", "Vietnamese", speechLocaleTag = "vi-VN"),
-    TH("th", "ภาษาไทย", "Thai", "th", "Thai", speechLocaleTag = "th-TH"),
-    TR("tr", "Türkçe", "Turkish", "tr", "Turkish", speechLocaleTag = "tr-TR"),
-    IT("it", "Italiano", "Italian", "it", "Italian", speechLocaleTag = "it-IT"),
-    NL("nl", "Nederlands", "Dutch", "nl", "Dutch", speechLocaleTag = "nl-NL"),
-    PL("pl", "Polski", "Polish", "pl", "Polish", speechLocaleTag = "pl-PL"),
-    MS("ms", "Bahasa Melayu", "Malay", "ms", "Malay", speechLocaleTag = "ms-MY"),
-    UK("uk", "Українська", "Ukrainian", "uk", "Ukrainian", speechLocaleTag = "uk-UA"),
-    SV("sv", "Svenska", "Swedish", "sv", "Swedish", speechLocaleTag = "sv-SE"),
-    NB("nb", "Norsk", "Norwegian", "nb", "Norwegian", speechLocaleTag = "nb-NO"),
-    DA("da", "Dansk", "Danish", "da", "Danish", speechLocaleTag = "da-DK"),
-    FI("fi", "Suomi", "Finnish", "fi", "Finnish", speechLocaleTag = "fi-FI"),
-    CS("cs", "Čeština", "Czech", "cs", "Czech", speechLocaleTag = "cs-CZ"),
-    HU("hu", "Magyar", "Hungarian", "hu", "Hungarian", speechLocaleTag = "hu-HU"),
-    RO("ro", "Română", "Romanian", "ro", "Romanian", speechLocaleTag = "ro-RO"),
-    EL("el", "Ελληνικά", "Greek", "el", "Greek", speechLocaleTag = "el-GR"),
-    HE("he", "עברית", "Hebrew", "he", "Hebrew", isRtl = true, speechLocaleTag = "he-IL"),
-    FA("fa", "فارسی", "Persian", "fa", "Persian", isRtl = true, speechLocaleTag = "fa-IR"),
-    UR("ur", "اردو", "Urdu", "ur", "Urdu", isRtl = true, speechLocaleTag = "ur-PK"),
-    BN("bn", "বাংলা", "Bengali", "bn", "Bengali", speechLocaleTag = "bn-BD"),
-    TA("ta", "தமிழ்", "Tamil", "ta", "Tamil", speechLocaleTag = "ta-IN"),
-    TL("tl", "Filipino", "Filipino", "fil", "Filipino", speechLocaleTag = "fil-PH"),
-    SW("sw", "Kiswahili", "Swahili", "sw", "Swahili", speechLocaleTag = "sw-KE"),
+    ZH_CN("zh-CN", "简体中文", "Chinese (Simplified)", "zh-Hans", "Simplified Chinese", speechLocaleTag = "zh-CN", codexLocaleTag = "zh-CN"),
+    ZH_TW("zh-TW", "繁體中文（台灣）", "Chinese (Traditional, Taiwan)", "zh-Hant", "Traditional Chinese", speechLocaleTag = "zh-TW", codexLocaleTag = "zh-TW"),
+    ZH_HK("zh-HK", "繁體中文（香港）", "Chinese (Traditional, Hong Kong)", "zh-Hant-HK", "Traditional Chinese (Hong Kong)", speechLocaleTag = "zh-HK", codexLocaleTag = "zh-HK"),
+    EN("en", "English", "English", "en", "English", speechLocaleTag = "en-US", codexLocaleTag = "en-US"),
+    JA("ja", "日本語", "Japanese", "ja", "Japanese", speechLocaleTag = "ja-JP", codexLocaleTag = "ja-JP"),
+    KO("ko", "한국어", "Korean", "ko", "Korean", speechLocaleTag = "ko-KR", codexLocaleTag = "ko-KR"),
+    ES("es", "Español (España)", "Spanish (Spain)", "es-ES", "Spanish", speechLocaleTag = "es-ES", codexLocaleTag = "es-ES"),
+    ES_419("es-419", "Español (Latinoamérica)", "Spanish (Latin America)", "es-419", "Latin American Spanish", speechLocaleTag = "es-MX", codexLocaleTag = "es-419"),
+    FR("fr", "Français (France)", "French (France)", "fr-FR", "French", speechLocaleTag = "fr-FR", codexLocaleTag = "fr-FR"),
+    FR_CA("fr-CA", "Français (Canada)", "French (Canada)", "fr-CA", "Canadian French", speechLocaleTag = "fr-CA", codexLocaleTag = "fr-CA"),
+    DE("de", "Deutsch", "German", "de", "German", speechLocaleTag = "de-DE", codexLocaleTag = "de-DE"),
+    PT("pt", "Português (Brasil)", "Portuguese (Brazil)", "pt-BR", "Brazilian Portuguese", speechLocaleTag = "pt-BR", codexLocaleTag = "pt-BR"),
+    PT_PT("pt-PT", "Português (Portugal)", "Portuguese (Portugal)", "pt-PT", "European Portuguese", speechLocaleTag = "pt-PT", codexLocaleTag = "pt-PT"),
+    RU("ru", "Русский", "Russian", "ru", "Russian", speechLocaleTag = "ru-RU", codexLocaleTag = "ru-RU"),
+    AR("ar", "العربية", "Arabic", "ar", "Arabic", isRtl = true, speechLocaleTag = "ar-SA", codexLocaleTag = "ar"),
+    HI("hi", "हिन्दी", "Hindi", "hi", "Hindi", speechLocaleTag = "hi-IN", codexLocaleTag = "hi-IN"),
+    HI_LATN("hi-Latn", "Hinglish", "Hinglish", "hi-Latn", "Hinglish", speechLocaleTag = "en-IN", codexLocaleTag = "hi-Latn"),
+    ID("id", "Bahasa Indonesia", "Indonesian", "id", "Indonesian", speechLocaleTag = "id-ID", codexLocaleTag = "id-ID"),
+    VI("vi", "Tiếng Việt", "Vietnamese", "vi", "Vietnamese", speechLocaleTag = "vi-VN", codexLocaleTag = "vi-VN"),
+    TH("th", "ภาษาไทย", "Thai", "th", "Thai", speechLocaleTag = "th-TH", codexLocaleTag = "th-TH"),
+    TR("tr", "Türkçe", "Turkish", "tr", "Turkish", speechLocaleTag = "tr-TR", codexLocaleTag = "tr-TR"),
+    IT("it", "Italiano", "Italian", "it", "Italian", speechLocaleTag = "it-IT", codexLocaleTag = "it-IT"),
+    NL("nl", "Nederlands", "Dutch", "nl", "Dutch", speechLocaleTag = "nl-NL", codexLocaleTag = "nl-NL"),
+    PL("pl", "Polski", "Polish", "pl", "Polish", speechLocaleTag = "pl-PL", codexLocaleTag = "pl-PL"),
+    MS("ms", "Bahasa Melayu", "Malay", "ms", "Malay", speechLocaleTag = "ms-MY", codexLocaleTag = "ms-MY"),
+    UK("uk", "Українська", "Ukrainian", "uk", "Ukrainian", speechLocaleTag = "uk-UA", codexLocaleTag = "uk-UA"),
+    SV("sv", "Svenska", "Swedish", "sv", "Swedish", speechLocaleTag = "sv-SE", codexLocaleTag = "sv-SE"),
+    NB("nb", "Norsk bokmål", "Norwegian Bokmål", "nb", "Norwegian", speechLocaleTag = "nb-NO", codexLocaleTag = "nb-NO"),
+    DA("da", "Dansk", "Danish", "da", "Danish", speechLocaleTag = "da-DK", codexLocaleTag = "da-DK"),
+    FI("fi", "Suomi", "Finnish", "fi", "Finnish", speechLocaleTag = "fi-FI", codexLocaleTag = "fi-FI"),
+    CS("cs", "Čeština", "Czech", "cs", "Czech", speechLocaleTag = "cs-CZ", codexLocaleTag = "cs-CZ"),
+    HU("hu", "Magyar", "Hungarian", "hu", "Hungarian", speechLocaleTag = "hu-HU", codexLocaleTag = "hu-HU"),
+    RO("ro", "Română", "Romanian", "ro", "Romanian", speechLocaleTag = "ro-RO", codexLocaleTag = "ro-RO"),
+    EL("el", "Ελληνικά", "Greek", "el", "Greek", speechLocaleTag = "el-GR", codexLocaleTag = "el-GR"),
+    HE("he", "עברית", "Hebrew", "he", "Hebrew", isRtl = true, speechLocaleTag = "he-IL", codexLocaleTag = "he"),
+    FA("fa", "فارسی", "Persian", "fa", "Persian", isRtl = true, speechLocaleTag = "fa-IR", codexLocaleTag = "fa"),
+    UR("ur", "اردو", "Urdu", "ur", "Urdu", isRtl = true, speechLocaleTag = "ur-PK", codexLocaleTag = "ur"),
+    BN("bn", "বাংলা", "Bengali", "bn", "Bengali", speechLocaleTag = "bn-BD", codexLocaleTag = "bn-BD"),
+    TA("ta", "தமிழ்", "Tamil", "ta", "Tamil", speechLocaleTag = "ta-IN", codexLocaleTag = "ta-IN"),
+    TL("tl", "Filipino", "Filipino", "fil", "Filipino", speechLocaleTag = "fil-PH", codexLocaleTag = "tl"),
+    SW("sw", "Kiswahili", "Swahili", "sw", "Swahili", speechLocaleTag = "sw-KE", codexLocaleTag = "sw-TZ"),
+    AM("am", "አማርኛ", "Amharic", "am", "Amharic", speechLocaleTag = "am-ET", codexLocaleTag = "am"),
+    BG("bg", "Български", "Bulgarian", "bg", "Bulgarian", speechLocaleTag = "bg-BG", codexLocaleTag = "bg-BG"),
+    BS("bs", "Bosanski", "Bosnian", "bs", "Bosnian", speechLocaleTag = "bs-BA", codexLocaleTag = "bs-BA"),
+    CA("ca", "Català", "Catalan", "ca", "Catalan", speechLocaleTag = "ca-ES", codexLocaleTag = "ca-ES"),
+    ET("et", "Eesti", "Estonian", "et", "Estonian", speechLocaleTag = "et-EE", codexLocaleTag = "et-EE"),
+    GU("gu", "ગુજરાતી", "Gujarati", "gu", "Gujarati", speechLocaleTag = "gu-IN", codexLocaleTag = "gu-IN"),
+    HR("hr", "Hrvatski", "Croatian", "hr", "Croatian", speechLocaleTag = "hr-HR", codexLocaleTag = "hr-HR"),
+    HY("hy", "Հայերեն", "Armenian", "hy", "Armenian", speechLocaleTag = "hy-AM", codexLocaleTag = "hy-AM"),
+    IS("is", "Íslenska", "Icelandic", "is", "Icelandic", speechLocaleTag = "is-IS", codexLocaleTag = "is-IS"),
+    KA("ka", "ქართული", "Georgian", "ka", "Georgian", speechLocaleTag = "ka-GE", codexLocaleTag = "ka-GE"),
+    KK("kk", "Қазақ тілі", "Kazakh", "kk", "Kazakh", speechLocaleTag = "kk-KZ", codexLocaleTag = "kk"),
+    KN("kn", "ಕನ್ನಡ", "Kannada", "kn", "Kannada", speechLocaleTag = "kn-IN", codexLocaleTag = "kn-IN"),
+    LT("lt", "Lietuvių", "Lithuanian", "lt", "Lithuanian", speechLocaleTag = "lt-LT", codexLocaleTag = "lt"),
+    LV("lv", "Latviešu", "Latvian", "lv", "Latvian", speechLocaleTag = "lv-LV", codexLocaleTag = "lv-LV"),
+    MK("mk", "Македонски", "Macedonian", "mk", "Macedonian", speechLocaleTag = "mk-MK", codexLocaleTag = "mk-MK"),
+    ML("ml", "മലയാളം", "Malayalam", "ml", "Malayalam", speechLocaleTag = "ml-IN", codexLocaleTag = "ml"),
+    MN("mn", "Монгол", "Mongolian", "mn", "Mongolian", speechLocaleTag = "mn-MN", codexLocaleTag = "mn"),
+    MR("mr", "मराठी", "Marathi", "mr", "Marathi", speechLocaleTag = "mr-IN", codexLocaleTag = "mr-IN"),
+    MY("my", "မြန်မာ", "Burmese", "my", "Burmese", speechLocaleTag = "my-MM", codexLocaleTag = "my-MM"),
+    PA("pa", "ਪੰਜਾਬੀ", "Punjabi", "pa", "Punjabi", speechLocaleTag = "pa-IN", codexLocaleTag = "pa"),
+    SK("sk", "Slovenčina", "Slovak", "sk", "Slovak", speechLocaleTag = "sk-SK", codexLocaleTag = "sk-SK"),
+    SL("sl", "Slovenščina", "Slovenian", "sl", "Slovenian", speechLocaleTag = "sl-SI", codexLocaleTag = "sl-SI"),
+    SO("so", "Soomaali", "Somali", "so", "Somali", speechLocaleTag = "so-SO", codexLocaleTag = "so-SO"),
+    SQ("sq", "Shqip", "Albanian", "sq", "Albanian", speechLocaleTag = "sq-AL", codexLocaleTag = "sq-AL"),
+    SR("sr", "Српски", "Serbian", "sr", "Serbian", speechLocaleTag = "sr-RS", codexLocaleTag = "sr-RS"),
+    TE("te", "తెలుగు", "Telugu", "te", "Telugu", speechLocaleTag = "te-IN", codexLocaleTag = "te-IN"),
     ;
 
     fun toLocale(): Locale = Locale.forLanguageTag(bcp47Tag)
@@ -80,20 +116,53 @@ enum class SolLanguage(
     /** Full BCP-47 speech/TTS locale (e.g. `ja-JP`, `es-ES`, `ar-SA`) for ASR & TextToSpeech engines. */
     fun toSpeechLocale(): Locale = Locale.forLanguageTag(speechLocaleTag)
 
+    /** Canonical resource key matching `sol_i18n/{core,ui}_<resourceKey>.json` (lowercase, hyphenated). */
+    fun resourceKey(): String = code.lowercase(Locale.ROOT)
+
     companion object {
         const val AUTO_CODE = "auto"
+
+        private val LATAM_SPANISH_REGIONS = setOf(
+            "419", "AR", "BO", "CL", "CO", "CR", "CU", "DO", "EC", "SV",
+            "GT", "HN", "MX", "NI", "PA", "PY", "PE", "PR", "UY", "VE",
+        )
+        private val EURO_PORTUGUESE_REGIONS = setOf(
+            "PT", "AO", "CH", "CV", "FR", "GQ", "GW", "LU", "MO", "MZ", "ST", "TL",
+        )
+
+        @Volatile private var boundAppContext: Context? = null
+        private val systemLocaleGenerationState = androidx.compose.runtime.mutableLongStateOf(0L)
+
+        internal val systemLocaleGeneration: Long
+            get() = systemLocaleGenerationState.longValue
+
+        /** Registers an application [Context] so API 33+ `LocaleManager.systemLocales` is used everywhere. */
+        fun bindContext(context: Context) {
+            val appCtx = runCatching { context.applicationContext }.getOrNull() ?: context
+            boundAppContext = appCtx
+        }
+
+        /** Bumps an observable tick so Compose recomposes when OS system locales change in the background. */
+        fun notifySystemLocaleChanged() {
+            systemLocaleGenerationState.longValue += 1L
+        }
 
         fun fromCodeOrNull(raw: String?): SolLanguage? {
             val clean = raw?.trim()?.replace('_', '-')?.lowercase(Locale.ROOT) ?: return null
             if (clean.isEmpty() || clean == AUTO_CODE) return null
+            if (clean == "hi-latn" || clean.startsWith("hi-latn-")) return HI_LATN
             entries.firstOrNull {
-                it.code.equals(clean, ignoreCase = true) || it.bcp47Tag.equals(clean, ignoreCase = true)
+                it.code.equals(clean, ignoreCase = true) ||
+                    it.bcp47Tag.equals(clean, ignoreCase = true) ||
+                    it.codexLocaleTag.equals(clean, ignoreCase = true)
             }?.let { return it }
-            // Handle full regional/script/legacy BCP-47 tags (e.g. zh-Hant-HK, in-ID, iw-IL, nn-NO, fil-PH, es-419)
+            // Handle full regional/script/legacy BCP-47 tags (e.g. zh-Hans-HK, zh-Hant-HK, pt-Latn-PT, fr-Latn-CA, es-Latn-MX, in-ID, iw-IL, nn-NO, fil-PH)
             val normalized = when {
                 clean == "in" || clean.startsWith("in-") -> "id" + clean.removePrefix("in")
                 clean == "iw" || clean.startsWith("iw-") -> "he" + clean.removePrefix("iw")
                 clean == "no" || clean.startsWith("no-") -> "nb" + clean.removePrefix("no")
+                clean == "nn" || clean.startsWith("nn-") -> "nb" + clean.removePrefix("nn")
+                clean == "fil" || clean.startsWith("fil-") -> "tl" + clean.removePrefix("fil")
                 else -> clean
             }
             val parsed = Locale.forLanguageTag(normalized)
@@ -106,40 +175,43 @@ enum class SolLanguage(
         }
 
         /**
-         * Strictly matches by **language** (and Chinese script Hans/Hant when language == `zh`),
-         * NEVER by geographic region/country for any other language!
+         * Strictly matches by **language**, giving explicit BCP-47 script subtags precedence over region
+         * guesses (e.g. `zh-Hans-HK` / `zh-Hans-TW` -> `ZH_CN`, `zh-Hant-HK` / `zh-Hant-MO` -> `ZH_HK`,
+         * `zh-Hant` / `zh-Hant-TW` -> `ZH_TW`) and preserving region after script subtags
+         * (`pt-Latn-PT` / `pt-CH` -> `PT_PT`, `fr-Latn-CA` -> `FR_CA`, `es-Latn-MX` -> `ES_419`).
          */
         fun resolveFromLocale(locale: Locale): SolLanguage? {
             val rawLang = locale.language.lowercase(Locale.ROOT)
             val lang = when (rawLang) {
                 "in" -> "id" // Java legacy code for Indonesian
                 "iw" -> "he" // Java legacy code for Hebrew
-                "no" -> "nb"
+                "no", "nn" -> "nb"
                 "fil" -> "tl"
                 else -> rawLang
             }
+            val script = locale.script.lowercase(Locale.ROOT)
+            val country = locale.country.uppercase(Locale.ROOT)
             return when (lang) {
-                "zh" -> {
-                    val script = locale.script.lowercase(Locale.ROOT)
-                    val tag = locale.toLanguageTag().lowercase(Locale.ROOT)
-                    when {
-                        script == "hant" || tag.contains("-hant") -> ZH_TW
-                        script == "hans" || tag.contains("-hans") -> ZH_CN
-                        // Android ROMs that omit `Hant` script represent Traditional Chinese language as zh-TW/HK/MO
-                        tag == "zh-tw" || tag == "zh-hk" || tag == "zh-mo" -> ZH_TW
-                        else -> ZH_CN
+                "zh" -> when {
+                    script == "hans" -> ZH_CN
+                    script == "hant" -> when (country) {
+                        "HK", "MO" -> ZH_HK
+                        else -> ZH_TW
                     }
+                    country == "HK" || country == "MO" -> ZH_HK
+                    country == "TW" -> ZH_TW
+                    else -> ZH_CN
                 }
                 "en" -> EN
                 "ja" -> JA
                 "ko" -> KO
-                "es" -> ES
-                "fr" -> FR
+                "es" -> if (country in LATAM_SPANISH_REGIONS) ES_419 else ES
+                "fr" -> if (country == "CA") FR_CA else FR
                 "de" -> DE
-                "pt" -> PT
+                "pt" -> if (country in EURO_PORTUGUESE_REGIONS) PT_PT else PT
                 "ru" -> RU
                 "ar" -> AR
-                "hi" -> HI
+                "hi" -> if (script == "latn") HI_LATN else HI
                 "id" -> ID
                 "vi" -> VI
                 "th" -> TH
@@ -150,7 +222,7 @@ enum class SolLanguage(
                 "ms" -> MS
                 "uk" -> UK
                 "sv" -> SV
-                "nb", "nn" -> NB
+                "nb" -> NB
                 "da" -> DA
                 "fi" -> FI
                 "cs" -> CS
@@ -164,6 +236,32 @@ enum class SolLanguage(
                 "ta" -> TA
                 "tl" -> TL
                 "sw" -> SW
+                "am" -> AM
+                "bg" -> BG
+                "bs" -> BS
+                "ca" -> CA
+                "et" -> ET
+                "gu" -> GU
+                "hr" -> HR
+                "hy" -> HY
+                "is" -> IS
+                "ka" -> KA
+                "kk" -> KK
+                "kn" -> KN
+                "lt" -> LT
+                "lv" -> LV
+                "mk" -> MK
+                "ml" -> ML
+                "mn" -> MN
+                "mr" -> MR
+                "my" -> MY
+                "pa" -> PA
+                "sk" -> SK
+                "sl" -> SL
+                "so" -> SO
+                "sq" -> SQ
+                "sr" -> SR
+                "te" -> TE
                 else -> null
             }
         }
@@ -176,27 +274,111 @@ enum class SolLanguage(
             return EN
         }
 
-        fun resolveSystemLanguage(configuration: Configuration? = null): SolLanguage {
+        /**
+         * Reads the phone's genuine OS system locale list:
+         *  - Android 13+ (API 33+): `LocaleManager.systemLocales` (authoritative OS system list,
+         *    completely unaffected by per-app `LocaleManager.applicationLocales` overrides).
+         *  - Older Android / when no Context is bound: `Resources.getSystem().configuration.locales`.
+         *  - Pure JVM test fallback: `Locale.getDefault()`.
+         */
+        @JvmOverloads
+        fun resolveTrueSystemLocales(context: Context? = null): List<Locale> {
             val locales = mutableListOf<Locale>()
-            val cfg = configuration ?: runCatching { Resources.getSystem().configuration }.getOrNull()
-            if (cfg != null) {
-                val list = cfg.locales
-                for (i in 0 until list.size()) {
-                    list.get(i)?.let { locales += it }
+            val ctx = context?.let { runCatching { it.applicationContext }.getOrNull() ?: it } ?: boundAppContext
+            if (ctx != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                val sysList = runCatching {
+                    ctx.getSystemService(android.app.LocaleManager::class.java)?.systemLocales
+                }.getOrNull()
+                if (sysList != null && !sysList.isEmpty) {
+                    for (i in 0 until sysList.size()) {
+                        sysList.get(i)?.let { locales += it }
+                    }
+                }
+            }
+            if (locales.isEmpty()) {
+                val cfg = runCatching { Resources.getSystem().configuration }.getOrNull()
+                if (cfg != null) {
+                    val list = cfg.locales
+                    for (i in 0 until list.size()) {
+                        list.get(i)?.let { locales += it }
+                    }
                 }
             }
             if (locales.isEmpty()) {
                 locales += Locale.getDefault()
             }
-            return resolveFromLocales(locales)
+            return locales
         }
 
-        fun resolve(savedCode: String?, configuration: Configuration? = null): SolLanguage {
+        /** Stable comma-separated tag key for Compose observation of the OS system locale list. */
+        @JvmOverloads
+        fun systemLocaleTagsKey(context: Context? = null): String =
+            resolveTrueSystemLocales(context).joinToString(",") { it.toLanguageTag() }
+
+        /**
+         * Single canonical effective Codex BCP-47 locale tag resolved from the ordered OS system locale list.
+         * Guarantees native Android UI and Codex WebView agree even when the first OS language is unsupported
+         * (e.g. `[Locale("eo", "001"), Locale("ja", "JP")]` -> `"ja-JP"`).
+         */
+        @JvmOverloads
+        fun resolveEffectiveSystemCodexLocale(locales: List<Locale> = resolveTrueSystemLocales()): String =
+            resolveFromLocales(locales).codexLocaleTag
+
+        /**
+         * Full ordered OS BCP-47 locale tags preserving the exact OS preference order (normalizing
+         * supported locales to their Codex tag while retaining unsupported raw OS tags in place).
+         */
+        @JvmOverloads
+        fun rawSystemLocaleTags(locales: List<Locale> = resolveTrueSystemLocales()): List<String> {
+            val tags = LinkedHashSet<String>()
+            for (loc in locales) {
+                val resolved = resolveFromLocale(loc)
+                if (resolved != null) {
+                    tags += resolved.codexLocaleTag
+                } else {
+                    val raw = loc.toLanguageTag().trim()
+                    if (raw.isNotEmpty() && raw != "und") tags += raw
+                }
+            }
+            if (tags.isEmpty()) tags += "en-US"
+            return tags.toList()
+        }
+
+        /**
+         * Ordered Codex-compatible BCP-47 tags for the phone's true OS system languages, with
+         * [resolveEffectiveSystemCodexLocale] guaranteed as the primary first element followed by
+         * the full ordered OS list (used for `CODEX_WEB_LOCALE` and `CODEX_WEB_PREFERRED_LANGUAGES`).
+         */
+        @JvmOverloads
+        fun systemCodexLocaleTags(locales: List<Locale> = resolveTrueSystemLocales()): List<String> {
+            val tags = LinkedHashSet<String>()
+            tags += resolveEffectiveSystemCodexLocale(locales)
+            tags.addAll(rawSystemLocaleTags(locales))
+            return tags.toList()
+        }
+
+        @JvmOverloads
+        fun resolveSystemLanguage(configuration: Configuration? = null, context: Context? = null): SolLanguage {
+            if (configuration != null) {
+                val locales = mutableListOf<Locale>()
+                val list = runCatching { configuration.locales }.getOrNull()
+                if (list != null) {
+                    for (i in 0 until list.size()) {
+                        list.get(i)?.let { locales += it }
+                    }
+                }
+                if (locales.isNotEmpty()) return resolveFromLocales(locales)
+            }
+            return resolveFromLocales(resolveTrueSystemLocales(context))
+        }
+
+        @JvmOverloads
+        fun resolve(savedCode: String?, configuration: Configuration? = null, context: Context? = null): SolLanguage {
             val clean = savedCode?.trim().orEmpty()
             if (clean.isEmpty() || clean.equals(AUTO_CODE, ignoreCase = true)) {
-                return resolveSystemLanguage(configuration)
+                return resolveSystemLanguage(configuration, context)
             }
-            return fromCodeOrNull(clean) ?: resolveSystemLanguage(configuration)
+            return fromCodeOrNull(clean) ?: resolveSystemLanguage(configuration, context)
         }
     }
 }
@@ -383,16 +565,22 @@ data class SolStrings(
 )
 
 object SolI18n {
+    private val extendedStringsCache = ConcurrentHashMap<SolLanguage, SolStrings>()
+
     fun stringsFor(language: SolLanguage): SolStrings = when (language) {
         SolLanguage.ZH_CN -> ZH_CN_STRINGS
         SolLanguage.ZH_TW -> ZH_TW_STRINGS
+        SolLanguage.ZH_HK -> extendedStringsCache.computeIfAbsent(language) { loadResourceStrings(it, ZH_TW_STRINGS) }
         SolLanguage.EN -> EN_STRINGS
         SolLanguage.JA -> JA_STRINGS
         SolLanguage.KO -> KO_STRINGS
         SolLanguage.ES -> ES_STRINGS
+        SolLanguage.ES_419 -> extendedStringsCache.computeIfAbsent(language) { loadResourceStrings(it, ES_STRINGS) }
         SolLanguage.FR -> FR_STRINGS
+        SolLanguage.FR_CA -> extendedStringsCache.computeIfAbsent(language) { loadResourceStrings(it, FR_STRINGS) }
         SolLanguage.DE -> DE_STRINGS
         SolLanguage.PT -> PT_STRINGS
+        SolLanguage.PT_PT -> extendedStringsCache.computeIfAbsent(language) { loadResourceStrings(it, PT_STRINGS) }
         SolLanguage.RU -> RU_STRINGS
         SolLanguage.AR -> AR_STRINGS
         SolLanguage.HI -> HI_STRINGS
@@ -420,14 +608,211 @@ object SolI18n {
         SolLanguage.TA -> TA_STRINGS
         SolLanguage.TL -> TL_STRINGS
         SolLanguage.SW -> SW_STRINGS
+        else -> extendedStringsCache.computeIfAbsent(language) { loadResourceStrings(it, EN_STRINGS) }
     }
 
-    fun resolveForContext(context: Context, savedCode: String?): SolLanguage =
-        SolLanguage.resolve(savedCode, context.resources?.configuration)
+    private fun loadResourceStrings(language: SolLanguage, base: SolStrings): SolStrings {
+        val raw = runCatching {
+            SolI18n::class.java.classLoader
+                ?.getResourceAsStream("sol_i18n/core_${language.resourceKey()}.json")
+                ?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText() }
+        }.getOrNull() ?: return base
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return base
+        val obj = root.optJSONObject("strings") ?: return base
+        fun s(key: String, fallback: String): String =
+            obj.optString(key, "").takeIf { it.isNotBlank() } ?: fallback
+        val starters = obj.optJSONArray("quickStarters")?.let { arr ->
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i, "").trim()
+                    if (v.isNotEmpty()) add(v)
+                }
+            }
+        }?.takeIf { it.isNotEmpty() } ?: base.quickStarters
+        return base.copy(
+            close = s("close", base.close),
+            cancel = s("cancel", base.cancel),
+            save = s("save", base.save),
+            confirm = s("confirm", base.confirm),
+            delete = s("delete", base.delete),
+            keep = s("keep", base.keep),
+            copy = s("copy", base.copy),
+            speak = s("speak", base.speak),
+            stop = s("stop", base.stop),
+            copiedToast = s("copiedToast", base.copiedToast),
+            collapse = s("collapse", base.collapse),
+            heroTagline = s("heroTagline", base.heroTagline),
+            authorBadge = s("authorBadge", base.authorBadge),
+            contactBadge = s("contactBadge", base.contactBadge),
+            contactCopiedToast = s("contactCopiedToast", base.contactCopiedToast),
+            inCallChip = s("inCallChip", base.inCallChip),
+            virtualScreenActiveChip = s("virtualScreenActiveChip", base.virtualScreenActiveChip),
+            taskRunningPill = s("taskRunningPill", base.taskRunningPill),
+            taskReadyPill = s("taskReadyPill", base.taskReadyPill),
+            voicePromptIdle = s("voicePromptIdle", base.voicePromptIdle),
+            inputPlaceholder = s("inputPlaceholder", base.inputPlaceholder),
+            stopVoice = s("stopVoice", base.stopVoice),
+            switchToText = s("switchToText", base.switchToText),
+            bargeIn = s("bargeIn", base.bargeIn),
+            liveTranscribing = s("liveTranscribing", base.liveTranscribing),
+            solSpeaking = s("solSpeaking", base.solSpeaking),
+            solThinking = s("solThinking", base.solThinking),
+            chatReply = s("chatReply", base.chatReply),
+            youBadge = s("youBadge", base.youBadge),
+            quickStarters = starters,
+            voiceErrorTitle = s("voiceErrorTitle", base.voiceErrorTitle),
+            voiceNeedApiTitle = s("voiceNeedApiTitle", base.voiceNeedApiTitle),
+            configureApiBtn = s("configureApiBtn", base.configureApiBtn),
+            retryBtn = s("retryBtn", base.retryBtn),
+            newChat = s("newChat", base.newChat),
+            tabHome = s("tabHome", base.tabHome),
+            tabHomeSub = s("tabHomeSub", base.tabHomeSub),
+            tabTasks = s("tabTasks", base.tabTasks),
+            tabTasksSub = s("tabTasksSub", base.tabTasksSub),
+            tabTasksLive = s("tabTasksLive", base.tabTasksLive),
+            tabCall = s("tabCall", base.tabCall),
+            tabCallSub = s("tabCallSub", base.tabCallSub),
+            tabCallLive = s("tabCallLive", base.tabCallLive),
+            tabSettings = s("tabSettings", base.tabSettings),
+            tabSettingsSub = s("tabSettingsSub", base.tabSettingsSub),
+            floatingCapsule = s("floatingCapsule", base.floatingCapsule),
+            floatingCapsuleSub = s("floatingCapsuleSub", base.floatingCapsuleSub),
+            floatingCapsuleNeedA11y = s("floatingCapsuleNeedA11y", base.floatingCapsuleNeedA11y),
+            keepScreenOn = s("keepScreenOn", base.keepScreenOn),
+            keepScreenOnSub = s("keepScreenOnSub", base.keepScreenOnSub),
+            touchGuard = s("touchGuard", base.touchGuard),
+            touchGuardSub = s("touchGuardSub", base.touchGuardSub),
+            recentTasks = s("recentTasks", base.recentTasks),
+            deleteTaskTitle = s("deleteTaskTitle", base.deleteTaskTitle),
+            deleteTaskSub = s("deleteTaskSub", base.deleteTaskSub),
+            tasksTitle = s("tasksTitle", base.tasksTitle),
+            noTasksTitle = s("noTasksTitle", base.noTasksTitle),
+            noTasksDesc = s("noTasksDesc", base.noTasksDesc),
+            goSpeakBtn = s("goSpeakBtn", base.goSpeakBtn),
+            statusRunning = s("statusRunning", base.statusRunning),
+            statusStopped = s("statusStopped", base.statusStopped),
+            statusPending = s("statusPending", base.statusPending),
+            statusPartial = s("statusPartial", base.statusPartial),
+            statusDone = s("statusDone", base.statusDone),
+            execProgress = s("execProgress", base.execProgress),
+            taskReport = s("taskReport", base.taskReport),
+            taskStoppedTitle = s("taskStoppedTitle", base.taskStoppedTitle),
+            taskErrorTitle = s("taskErrorTitle", base.taskErrorTitle),
+            copyReport = s("copyReport", base.copyReport),
+            speakReport = s("speakReport", base.speakReport),
+            pinShortcut = s("pinShortcut", base.pinShortcut),
+            pinnedShortcut = s("pinnedShortcut", base.pinnedShortcut),
+            resumeTask = s("resumeTask", base.resumeTask),
+            rerunTask = s("rerunTask", base.rerunTask),
+            stopCurrentTask = s("stopCurrentTask", base.stopCurrentTask),
+            backHome = s("backHome", base.backHome),
+            callTitle = s("callTitle", base.callTitle),
+            callHistorySettings = s("callHistorySettings", base.callHistorySettings),
+            callHeadlineIdle = s("callHeadlineIdle", base.callHeadlineIdle),
+            callHeadlineAiActive = s("callHeadlineAiActive", base.callHeadlineAiActive),
+            callHeadlineRinging = s("callHeadlineRinging", base.callHeadlineRinging),
+            callHeadlineDialing = s("callHeadlineDialing", base.callHeadlineDialing),
+            callHeadlineActive = s("callHeadlineActive", base.callHeadlineActive),
+            callSubtitleIdle = s("callSubtitleIdle", base.callSubtitleIdle),
+            callBubbleIdle = s("callBubbleIdle", base.callBubbleIdle),
+            callAttachAi = s("callAttachAi", base.callAttachAi),
+            callAnswerAi = s("callAnswerAi", base.callAnswerAi),
+            callDecline = s("callDecline", base.callDecline),
+            callHangupNow = s("callHangupNow", base.callHangupNow),
+            settingsTitle = s("settingsTitle", base.settingsTitle),
+            sectionModel = s("sectionModel", base.sectionModel),
+            providerLabel = s("providerLabel", base.providerLabel),
+            apiLabel = s("apiLabel", base.apiLabel),
+            modelLabel = s("modelLabel", base.modelLabel),
+            providerFreeDeepSeek = s("providerFreeDeepSeek", base.providerFreeDeepSeek),
+            providerBuiltIn = s("providerBuiltIn", base.providerBuiltIn),
+            apiFreeBuiltIn = s("apiFreeBuiltIn", base.apiFreeBuiltIn),
+            apiBuiltIn = s("apiBuiltIn", base.apiBuiltIn),
+            apiNotConfigured = s("apiNotConfigured", base.apiNotConfigured),
+            sectionLanguage = s("sectionLanguage", base.sectionLanguage),
+            languageRowLabel = s("languageRowLabel", base.languageRowLabel),
+            languageAutoLabel = s("languageAutoLabel", base.languageAutoLabel),
+            languageAutoSub = s("languageAutoSub", base.languageAutoSub),
+            languagePickerTitle = s("languagePickerTitle", base.languagePickerTitle),
+            languagePickerSub = s("languagePickerSub", base.languagePickerSub),
+            sectionProtection = s("sectionProtection", base.sectionProtection),
+            keepScreenOnLabel = s("keepScreenOnLabel", base.keepScreenOnLabel),
+            keepScreenOnDesc = s("keepScreenOnDesc", base.keepScreenOnDesc),
+            touchGuardLabel = s("touchGuardLabel", base.touchGuardLabel),
+            touchGuardDesc = s("touchGuardDesc", base.touchGuardDesc),
+            allowPaymentLabel = s("allowPaymentLabel", base.allowPaymentLabel),
+            allowPaymentDesc = s("allowPaymentDesc", base.allowPaymentDesc),
+            allowWechatLabel = s("allowWechatLabel", base.allowWechatLabel),
+            allowWechatDesc = s("allowWechatDesc", base.allowWechatDesc),
+            allowSensitiveLabel = s("allowSensitiveLabel", base.allowSensitiveLabel),
+            allowSensitiveDesc = s("allowSensitiveDesc", base.allowSensitiveDesc),
+            sectionPrivacy = s("sectionPrivacy", base.sectionPrivacy),
+            localStorageLabel = s("localStorageLabel", base.localStorageLabel),
+            shareUsageLabel = s("shareUsageLabel", base.shareUsageLabel),
+            personalMemoryLabel = s("personalMemoryLabel", base.personalMemoryLabel),
+            encryptedOnDevice = s("encryptedOnDevice", base.encryptedOnDevice),
+            permissionsLabel = s("permissionsLabel", base.permissionsLabel),
+            sectionOther = s("sectionOther", base.sectionOther),
+            aboutSolNext = s("aboutSolNext", base.aboutSolNext),
+            newVersionBadgePrefix = s("newVersionBadgePrefix", base.newVersionBadgePrefix),
+            quickHubTitle = s("quickHubTitle", base.quickHubTitle),
+            quickHubSub = s("quickHubSub", base.quickHubSub),
+            screenTranslate = s("screenTranslate", base.screenTranslate),
+            screenTranslateSub = s("screenTranslateSub", base.screenTranslateSub),
+            scheduledTasks = s("scheduledTasks", base.scheduledTasks),
+            scheduledTasksSub = s("scheduledTasksSub", base.scheduledTasksSub),
+            gameHub = s("gameHub", base.gameHub),
+            trySaying = s("trySaying", base.trySaying),
+            welcomeTitle = s("welcomeTitle", base.welcomeTitle),
+            onboardingSubtitle = s("onboardingSubtitle", base.onboardingSubtitle),
+            stepMicTitle = s("stepMicTitle", base.stepMicTitle),
+            stepA11yTitle = s("stepA11yTitle", base.stepA11yTitle),
+            stepKeepAliveTitle = s("stepKeepAliveTitle", base.stepKeepAliveTitle),
+            stepWirelessTitle = s("stepWirelessTitle", base.stepWirelessTitle),
+            grantedLabel = s("grantedLabel", base.grantedLabel),
+            enableAction = s("enableAction", base.enableAction),
+            onboardingReadyCta = s("onboardingReadyCta", base.onboardingReadyCta),
+            onboardingSkipLater = s("onboardingSkipLater", base.onboardingSkipLater),
+            permissionsTitle = s("permissionsTitle", base.permissionsTitle),
+            corePermissionsHeader = s("corePermissionsHeader", base.corePermissionsHeader),
+            micPermTitle = s("micPermTitle", base.micPermTitle),
+            a11yPermTitle = s("a11yPermTitle", base.a11yPermTitle),
+            wirelessSectionHeader = s("wirelessSectionHeader", base.wirelessSectionHeader),
+            otaPopupTitlePrefix = s("otaPopupTitlePrefix", base.otaPopupTitlePrefix),
+            otaCurrentToLatest = s("otaCurrentToLatest", base.otaCurrentToLatest),
+            otaWhatsNew = s("otaWhatsNew", base.otaWhatsNew),
+            otaDefaultNotes = s("otaDefaultNotes", base.otaDefaultNotes),
+            otaLater = s("otaLater", base.otaLater),
+            otaUpdateNow = s("otaUpdateNow", base.otaUpdateNow),
+            otaInstallNow = s("otaInstallNow", base.otaInstallNow),
+            otaDownloadingBtn = s("otaDownloadingBtn", base.otaDownloadingBtn),
+            otaCheckUpdate = s("otaCheckUpdate", base.otaCheckUpdate),
+            otaChecking = s("otaChecking", base.otaChecking),
+            otaDownloadingPrefix = s("otaDownloadingPrefix", base.otaDownloadingPrefix),
+            otaReadyToInstall = s("otaReadyToInstall", base.otaReadyToInstall),
+            otaUpToDatePrefix = s("otaUpToDatePrefix", base.otaUpToDatePrefix),
+            otaAutoWifi = s("otaAutoWifi", base.otaAutoWifi),
+            otaStatusLabel = s("otaStatusLabel", base.otaStatusLabel),
+            otaBannerAvailable = s("otaBannerAvailable", base.otaBannerAvailable),
+            otaBannerDownloading = s("otaBannerDownloading", base.otaBannerDownloading),
+            otaBannerReady = s("otaBannerReady", base.otaBannerReady),
+            otaAcceleratedPrefix = s("otaAcceleratedPrefix", base.otaAcceleratedPrefix),
+        )
+    }
+
+    fun resolveForContext(context: Context, savedCode: String?): SolLanguage {
+        SolLanguage.bindContext(context)
+        val clean = savedCode?.trim().orEmpty()
+        if (clean.isEmpty() || clean.equals(SolLanguage.AUTO_CODE, ignoreCase = true)) {
+            return SolLanguage.resolveSystemLanguage(context = context)
+        }
+        return SolLanguage.fromCodeOrNull(clean) ?: SolLanguage.resolveSystemLanguage(context = context)
+    }
 
     fun llmLanguageDirective(language: SolLanguage): String = when (language) {
         SolLanguage.ZH_CN -> "用户界面语言为简体中文；请默认使用自然、简洁的简体中文回复（若用户用其他语言提问则顺应用户语言）。"
-        SolLanguage.ZH_TW -> "使用者介面語言為繁體中文；請預設使用自然、簡潔的繁體中文回覆（若使用者以其他語言提問則順應其語言）。"
+        SolLanguage.ZH_TW, SolLanguage.ZH_HK -> "使用者介面語言為繁體中文；請預設使用自然、簡潔的繁體中文回覆（若使用者以其他語言提問則順應其語言）。"
         else -> "The user's interface language is ${language.llmName} (${language.bcp47Tag}). Always reply, explain steps, and write final reports in natural ${language.llmName}, unless the user explicitly writes in another language."
     }
 
@@ -460,13 +845,20 @@ fun ProvideSolI18n(
     savedLanguageCode: String,
     content: @Composable () -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val appContext = context.applicationContext ?: context
+    SolLanguage.bindContext(appContext)
     val configuration = LocalConfiguration.current
+    val sysLocaleTick = SolLanguage.systemLocaleGeneration
     val localeTagsKey = runCatching { configuration.locales.toLanguageTags() }.getOrDefault("")
-    val resolved = remember(savedLanguageCode, localeTagsKey) {
-        SolLanguage.resolve(savedLanguageCode, configuration)
+    val sysLocaleTagsKey = SolLanguage.systemLocaleTagsKey(appContext)
+    val resolved = remember(savedLanguageCode, localeTagsKey, sysLocaleTagsKey, sysLocaleTick) {
+        SolI18n.resolveForContext(appContext, savedLanguageCode)
     }
-    val strings = remember(resolved) { SolI18n.stringsFor(resolved) }
-    val appContext=androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val strings = remember(resolved) {
+        SolLabels.select(resolved)
+        SolI18n.stringsFor(resolved)
+    }
     androidx.compose.runtime.LaunchedEffect(resolved) { SolLanguagePacks.activate(appContext,resolved) }
     val layoutDir = if (resolved.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
     CompositionLocalProvider(
@@ -494,7 +886,7 @@ private fun loadZhCnStrings(): SolStrings = SolStrings(
     heroTagline = "你的  AI  行动伙伴",
     authorBadge = "codex go 开源项目",
     contactBadge = "chongyangzhang92@gmail.com · GitHub · 微信/小红书 · 联系作者",
-    contactCopiedToast = "已复制邮箱 chongyangzhang92@gmail.com（小红书 871348474）",
+    contactCopiedToast = "已复制邮箱：chongyangzhang92@gmail.com",
     inCallChip = "通话中",
     virtualScreenActiveChip = "虚拟屏运行中",
     taskRunningPill = "任务执行中 · 查看进度 ›",
@@ -665,7 +1057,7 @@ private fun loadZhTwStrings(): SolStrings = ZH_CN_STRINGS.copy(
     heroTagline = "你的  AI  行動夥伴",
     authorBadge = "codex go 開源專案",
     contactBadge = "chongyangzhang92@gmail.com · GitHub · 微信/小紅書 · 聯絡作者",
-    contactCopiedToast = "已複製郵箱 chongyangzhang92@gmail.com（小紅書 871348474）",
+    contactCopiedToast = "已複製信箱：chongyangzhang92@gmail.com",
     inCallChip = "通話中",
     virtualScreenActiveChip = "虛擬螢幕執行中",
     taskRunningPill = "任務執行中 · 查看進度 ›",
@@ -987,6 +1379,7 @@ private fun loadJaStrings(): SolStrings = EN_STRINGS.copy(
     heroTagline = "あなたの AI アクションパートナー",
     authorBadge = "codex go",
     contactBadge = "chongyangzhang92@gmail.com · GitHub · お問い合わせ",
+    contactCopiedToast = "メールアドレスをコピーしました：chongyangzhang92@gmail.com",
     inCallChip = "通話中", virtualScreenActiveChip = "仮想画面稼働中",
     taskRunningPill = "タスク実行中 · 進捗を見る ›", taskReadyPill = "タスク完了 · レポートを見る ›",
     voicePromptIdle = "話しかけて指示してください", inputPlaceholder = "コマンドや質問を入力…",
@@ -1005,11 +1398,12 @@ private fun loadJaStrings(): SolStrings = EN_STRINGS.copy(
     callTitle = "AI 通話", callHistorySettings = "履歴 / 設定", callHeadlineIdle = "AI 通話待機中",
     callHeadlineAiActive = "AI が通話中", callAttachAi = "AI に任せる", callAnswerAi = "AI 応答", callDecline = "拒否", callHangupNow = "すぐ切る",
     settingsTitle = "設定", sectionModel = "モデル設定", providerLabel = "プロバイダー", modelLabel = "モデル",
+    apiNotConfigured = "未設定（タップして設定）",
     sectionLanguage = "言語 / Language", languageRowLabel = "アプリ言語", languageAutoLabel = "スマホの言語に合わせる（自動）",
     languageAutoSub = "地域ではなく端末のシステム言語のみに連動します", languagePickerTitle = "言語を選択",
     languagePickerSub = "端末の言語に自動追従、または手動で固定できます",
     sectionProtection = "安全保護と重要操作の確認", sectionPrivacy = "プライバシーとセキュリティ",
-    personalMemoryLabel = "パーソナル AI メモリ", permissionsLabel = "権限管理", sectionOther = "その他",
+    personalMemoryLabel = "パーソナル AI メモリ", encryptedOnDevice = "端末内暗号化", permissionsLabel = "権限管理", sectionOther = "その他",
     aboutSolNext = "Sol Next について", newVersionBadgePrefix = "新版 v",
     quickHubTitle = "クイックハブ", screenTranslate = "画面翻訳 · 要約", scheduledTasks = "スケジュール実行",
     welcomeTitle = "Sol Next へようこそ", permissionsTitle = "権限管理",
@@ -1277,7 +1671,7 @@ private fun loadArStrings(): SolStrings = EN_STRINGS.copy(
     authorBadge = "المؤلف: codex go · Sol Next",
     contactBadge = "chongyangzhang92@gmail.com · GitHub · تواصل",
     inCallChip = "في مكالمة", virtualScreenActiveChip = "الشاشة الافتراضية",
-    taskRunningPill = "المهمة قيد التنفيذ · عرض التقدم ‹", taskReadyPill = "التقرير جاهز · عرض ‹",
+    taskRunningPill = "المهمة قيد التنفيذ · عرض التقدم ›", taskReadyPill = "التقرير جاهز · عرض ›",
     voicePromptIdle = "تحدث بأمرك", inputPlaceholder = "اكتب أمراً أو سؤالاً…",
     stopVoice = "إيقاف الصوت", switchToText = "استخدام النص", bargeIn = "مقاطعة",
     liveTranscribing = "نسخ صوتي مباشر", solSpeaking = "Sol يتحدث", solThinking = "Sol يفكر…",
@@ -1301,7 +1695,7 @@ private fun loadArStrings(): SolStrings = EN_STRINGS.copy(
     aboutSolNext = "حول Sol Next", newVersionBadgePrefix = "جديد v",
     quickHubTitle = "المركز السريع", screenTranslate = "ترجمة الشاشة", scheduledTasks = "المهام المجدولة",
     welcomeTitle = "مرحباً بك في Sol Next", permissionsTitle = "الأذونات",
-    onboardingSkipLater = "تخطَّ الآن وادخل إلى الرئيسية ‹",
+    onboardingSkipLater = "تخطَّ الآن وادخل إلى الرئيسية ›",
     otaPopupTitlePrefix = "إصدار جديد v", otaCurrentToLatest = "الحالي v%s ← الجديد v%s",
     otaWhatsNew = "ما الجديد في هذا الإصدار", otaLater = "لاحقاً", otaUpdateNow = "تحديث الآن", otaInstallNow = "تثبيت الآن",
     otaDownloadingBtn = "جارٍ التنزيل…", otaCheckUpdate = "التحقق من التحديثات", otaChecking = "جارٍ البحث عن تحديثات…",
@@ -3135,8 +3529,8 @@ private fun loadHeStrings(): SolStrings = EN_STRINGS.copy(
     heroTagline = "שותף הפעולה החכם שלך",
     inCallChip = "בשיחה",
     virtualScreenActiveChip = "מסך וירטואלי פעיל",
-    taskRunningPill = "המשימה רצה · הצג התקדמות ‹",
-    taskReadyPill = "הדוח מוכן · הקש לצפייה ‹",
+    taskRunningPill = "המשימה רצה · הצג התקדמות ›",
+    taskReadyPill = "הדוח מוכן · הקש לצפייה ›",
     voicePromptIdle = "אמור את הפקודה שלך",
     inputPlaceholder = "הקלד פקודה או שאלה…",
     stopVoice = "עצור קול",
@@ -3203,7 +3597,7 @@ private fun loadHeStrings(): SolStrings = EN_STRINGS.copy(
     scheduledTasks = "משימות מתוזמנות",
     welcomeTitle = "ברוכים הבאים ל-Sol Next",
     permissionsTitle = "הרשאות",
-    onboardingSkipLater = "דלג לעת עתה והיכנס למסך הבית ‹",
+    onboardingSkipLater = "דלג לעת עתה והיכנס למסך הבית ›",
     otaPopupTitlePrefix = "גרסה חדשה v",
     otaCurrentToLatest = "נוכחי v%s ← חדש v%s",
     otaWhatsNew = "מה חדש בגרסה זו",
@@ -3240,8 +3634,8 @@ private fun loadFaStrings(): SolStrings = EN_STRINGS.copy(
     heroTagline = "همراه هوشمند اجرای کارها",
     inCallChip = "در تماس",
     virtualScreenActiveChip = "صفحه مجازی فعال",
-    taskRunningPill = "وظیفه در حال اجراست · مشاهده پیشرفت ‹",
-    taskReadyPill = "گزارش آماده است · مشاهده ‹",
+    taskRunningPill = "وظیفه در حال اجراست · مشاهده پیشرفت ›",
+    taskReadyPill = "گزارش آماده است · مشاهده ›",
     voicePromptIdle = "فرمان خود را بگویید",
     inputPlaceholder = "فرمان یا پرسش خود را بنویسید…",
     stopVoice = "توقف صدا",
@@ -3308,7 +3702,7 @@ private fun loadFaStrings(): SolStrings = EN_STRINGS.copy(
     scheduledTasks = "وظایف زمان‌بندی‌شده",
     welcomeTitle = "به Sol Next خوش آمدید",
     permissionsTitle = "مجوزها",
-    onboardingSkipLater = "فعلاً رد شود و به صفحه اصلی برو ‹",
+    onboardingSkipLater = "فعلاً رد شود و به صفحه اصلی برو ›",
     otaPopupTitlePrefix = "نسخه جدید v",
     otaCurrentToLatest = "فعلی v%s ← جدید v%s",
     otaWhatsNew = "تغییرات جدید",
@@ -3345,8 +3739,8 @@ private fun loadUrStrings(): SolStrings = EN_STRINGS.copy(
     heroTagline = "آپ کا AI عملی ساتھی",
     inCallChip = "کال جاری",
     virtualScreenActiveChip = "ورچوئل اسکرین فعال",
-    taskRunningPill = "کام جاری ہے · پیشرفت دیکھیں ‹",
-    taskReadyPill = "رپورٹ تیار ہے · دیکھیں ‹",
+    taskRunningPill = "کام جاری ہے · پیشرفت دیکھیں ›",
+    taskReadyPill = "رپورٹ تیار ہے · دیکھیں ›",
     voicePromptIdle = "اپنا حکم بولیں",
     inputPlaceholder = "حکم یا سوال لکھیں…",
     stopVoice = "آواز روکیں",
@@ -3413,7 +3807,7 @@ private fun loadUrStrings(): SolStrings = EN_STRINGS.copy(
     scheduledTasks = "شیڈول کردہ کام",
     welcomeTitle = "Sol Next میں خوش آمدید",
     permissionsTitle = "اجازتیں",
-    onboardingSkipLater = "ابھی چھوڑیں اور ہوم پر جائیں ‹",
+    onboardingSkipLater = "ابھی چھوڑیں اور ہوم پر جائیں ›",
     otaPopupTitlePrefix = "نیا ورژن v",
     otaCurrentToLatest = "موجودہ v%s ← نیا v%s",
     otaWhatsNew = "نیا کیا ہے",

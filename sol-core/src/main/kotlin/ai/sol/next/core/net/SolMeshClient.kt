@@ -96,6 +96,7 @@ class SolMeshClient(
     private val primaryRouteSnapshotProvider: (() -> PrimaryRouteSnapshot)? = null,
     private val onCharityUsageRecorded: ((inputTokens: Long, outputTokens: Long) -> Unit)? = null,
     private val hybridRouteChainProvider: ((modelAlias: String, effort: String) -> List<PrimaryRouteSnapshot>)? = null,
+    private val systemPromptDecorator: ((String) -> String)? = null,
 ) {
     data class PrimaryRouteSnapshot(
         val baseUrl: String,
@@ -1518,9 +1519,11 @@ class SolMeshClient(
         val caps = capsFor(cand.baseUrl, cand.model)
         // Byte-for-byte prefix alignment with TriSystemOrchestrator (single immutable system prompt + coreToolDefinitions)
         // and reasoning_effort="none" so KV warmup finishes in ~250ms with 100% server-side prefix match!
-        val messages = listOf(
-            ChatMessage("system", systemPrompt),
-            ChatMessage("user", "待命"),
+        val messages = applyActiveSystemPrompt(
+            listOf(
+                ChatMessage("system", systemPrompt),
+                ChatMessage("user", "待命"),
+            ),
         )
         val body = buildJsonObject {
             put("model", cand.model)
@@ -1931,6 +1934,33 @@ class SolMeshClient(
     }
 
     /**
+     * Applies [systemPromptDecorator] (e.g. active CC-Switch system prompt preset) to outgoing chat
+     * messages without mutating the caller's list. When no decorator is configured or no prompt is
+     * active, returns [messages] verbatim.
+     */
+    fun applyActiveSystemPrompt(messages: List<ChatMessage>): List<ChatMessage> {
+        val decorator = systemPromptDecorator ?: return messages
+        val sysIdx = messages.indexOfFirst {
+            it.role.equals("system", ignoreCase = true) || it.role.equals("developer", ignoreCase = true)
+        }
+        if (sysIdx >= 0) {
+            val cur = messages[sysIdx]
+            val decorated = decorator(cur.content)
+            if (decorated == cur.content) return messages
+            val out = ArrayList<ChatMessage>(messages.size)
+            out.addAll(messages)
+            out[sysIdx] = cur.copy(content = decorated)
+            return out
+        }
+        val decorated = decorator("").trim()
+        if (decorated.isEmpty()) return messages
+        val out = ArrayList<ChatMessage>(messages.size + 1)
+        out.add(ChatMessage(role = "system", content = decorated))
+        out.addAll(messages)
+        return out
+    }
+
+    /**
      * Stream ChatCompletions:
      *   1. Primary: `deepseek-flash` (`reasoning_effort = "low"`, 1M ctx, OpenAI tool_calls + SSE + vision)
      *   2. Failover 1: `Sol-RouteX 2.3.3` (`sol-auto`)
@@ -1950,6 +1980,7 @@ class SolMeshClient(
         routeOverride: PrimaryRouteSnapshot? = null,
         effortAlreadyRouted: Boolean = false,
     ): StreamCompletion = withContext(Dispatchers.IO) {
+        val effectiveMessages = applyActiveSystemPrompt(messages)
         val routes = buildChatCandidates(
             modelAlias, reasoningEffort, routeOverride,
             failOnBlocked = true, effortAlreadyRouted = effortAlreadyRouted,
@@ -2003,7 +2034,7 @@ class SolMeshClient(
             if (raceSet.size >= 2) {
                 val raced = runHedgedConcurrentRace(
                     raceSet = raceSet,
-                    messages = messages,
+                    messages = effectiveMessages,
                     toolsJson = toolsJson,
                     taskHint = taskHint,
                     toolChoice = toolChoice,
@@ -2037,7 +2068,7 @@ class SolMeshClient(
                 try {
                     val res = executeStreamCandidate(
                         cand = cand,
-                        messages = messages,
+                        messages = effectiveMessages,
                         toolsJson = toolsJson,
                         taskHint = taskHint,
                         toolChoice = toolChoice,
@@ -2090,7 +2121,7 @@ class SolMeshClient(
                         // and breaks immediately if a pass changes zero capability bits.
                         val caps = capsFor(cand.baseUrl, cand.model)
                         var curCand = cand
-                        var curMsgs = messages
+                        var curMsgs = effectiveMessages
                         var curToolChoice = toolChoice
                         var lastHealErr: Throwable = t
                         var anyPassHealed = false
@@ -2385,7 +2416,7 @@ class SolMeshClient(
             try {
                 val res = executeStreamCandidate(
                     cand = primary,
-                    messages = messages,
+                    messages = effectiveMessages,
                     toolsJson = toolsJson,
                     taskHint = taskHint,
                     toolChoice = toolChoice,

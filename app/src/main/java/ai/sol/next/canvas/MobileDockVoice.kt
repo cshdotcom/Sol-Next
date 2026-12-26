@@ -233,9 +233,13 @@ internal class MobileDockVoiceService : Service() {
                 ticket = id
                 mic.service = this
                 try {
+                    val activeLang = (applicationContext as? SolNextApp)?.let {
+                        ai.sol.next.i18n.SolI18n.resolveForContext(it, it.settings.appLanguage.value)
+                    } ?: ai.sol.next.i18n.SolI18n.resolveForContext(this, null)
+                    fun tr(zh: String, en: String) = ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(activeLang, zh, en)
                     val channel = "solnext-dock-mic"
                     getSystemService(NotificationManager::class.java)?.createNotificationChannel(
-                        NotificationChannel(channel, "语音输入", NotificationManager.IMPORTANCE_LOW),
+                        NotificationChannel(channel, tr("语音输入", "Voice input"), NotificationManager.IMPORTANCE_LOW),
                     )
                     val stop = PendingIntent.getService(
                         this, id.hashCode(), Intent(this, MobileDockVoiceService::class.java)
@@ -243,10 +247,16 @@ internal class MobileDockVoiceService : Service() {
                         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT,
                     )
                     val builder = Notification.Builder(this, channel).setSmallIcon(R.drawable.ic_sol_next)
-                        .setContentTitle(if (mic.continuous) "codex go · 实时语音" else "codex go 正在听写")
-                        .setContentText(if (mic.continuous) "点按结束语音，任务保留" else "点按取消本次录音")
+                        .setContentTitle(
+                            if (mic.continuous) tr("codex go · 实时语音", "codex go · Live Voice")
+                            else tr("codex go 正在听写", "codex go is dictating"),
+                        )
+                        .setContentText(
+                            if (mic.continuous) tr("点按结束语音，任务保留", "Tap to end voice; task kept")
+                            else tr("点按取消本次录音", "Tap to cancel recording"),
+                        )
                         .setContentIntent(stop).setDeleteIntent(stop).setOngoing(true)
-                        .addAction(Notification.Action.Builder(null, "取消录音", stop).build())
+                        .addAction(Notification.Action.Builder(null, tr("取消录音", "Cancel recording"), stop).build())
                     if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
                     val notification = builder.build()
                     if (Build.VERSION.SDK_INT >= 30) {
@@ -390,7 +400,8 @@ internal class MobileDockVoice(
                 if (live(turn)) stop()
             }
             if (!turn.policy.current()) return finish(null, ERROR_SETTINGS)
-            recognizer.start(Locale.getDefault().toLanguageTag(), offline, { text ->
+            val speechLang = ai.sol.next.i18n.SolI18n.resolveForContext(app, app.settings.appLanguage.value).speechLocaleTag
+            recognizer.start(speechLang, offline, { text ->
                 if (live(turn) && turn.policy.current() && !turn.stop.get()) onPartial(text)
             }, { text, code ->
                 when {
@@ -668,8 +679,7 @@ internal class MobileDockVoice(
         val route = if (turn.policy.localOnly || sponsored != null) null else route()?.takeUnless { it.recognizes }
         fun speakLocally() {
             if (!turn.policy.current()) return finish(false)
-            val locale = Locale.getDefault()
-            val language = if (locale.language != "ja" && text.any { it in '\u4e00'..'\u9fff' }) Locale.CHINA else locale
+            val language = ai.sol.next.i18n.SolI18n.resolveForContext(app, app.settings.appLanguage.value).toSpeechLocale()
             turn.scope.launch {
                 delay(12_000L + text.length * 750L)
                 finish(false)

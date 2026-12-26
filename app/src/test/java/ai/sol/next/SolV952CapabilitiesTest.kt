@@ -17,19 +17,28 @@ import org.junit.Test
 class SolV952CapabilitiesTest {
 
     @Test
-    fun i18nSupportsAll36GlobalLanguagesWithSpeechLocalesRtlAndLlmDirectives() {
+    fun i18nSupportsAll67GlobalLanguagesWithSpeechLocalesRtlAndLlmDirectives() {
         val langs = SolLanguage.entries
-        assertEquals("Sol Next must ship all 36 unified global languages", 36, langs.size)
+        assertEquals("Sol Next must ship all 67 unified global languages (66 Codex locales + Hebrew)", 67, langs.size)
         val rtlCodes = langs.filter { it.isRtl }.map { it.code }.toSet()
         assertTrue(rtlCodes.containsAll(setOf("ar", "he", "fa", "ur")))
         for (lang in langs) {
             assertTrue("Missing speech locale tag for ${lang.code}", lang.speechLocaleTag.isNotBlank())
             assertTrue("Missing native name for ${lang.code}", lang.nativeName.isNotBlank())
+            assertTrue("Missing native equality copy for ${lang.code}", ai.sol.next.i18n.SolGlobalEqualityCopy.hasNativeEqualityCopy(lang))
             val strings = SolI18n.stringsFor(lang)
             assertTrue("Blank save label for ${lang.code}", strings.save.isNotBlank())
+            if (lang != SolLanguage.ZH_CN) {
+                val perms = ai.sol.next.i18n.SolCodexLocalePacks.lookup(lang, "权限与设备")
+                assertTrue("Missing offline UI pack entry '权限与设备' for ${lang.code}", !perms.isNullOrBlank())
+            }
             val llmDir = SolI18n.llmLanguageDirective(lang)
             assertTrue("Missing LLM directive for ${lang.code}", llmDir.isNotBlank())
         }
+        assertEquals(
+            "ja-JP",
+            SolLanguage.resolveEffectiveSystemCodexLocale(listOf(java.util.Locale("eo", "001"), java.util.Locale("ja", "JP"))),
+        )
     }
 
     @Test

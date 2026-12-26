@@ -1,6 +1,7 @@
 // Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
 package ai.sol.next.bg
 
+import ai.sol.next.i18n.SolLabels
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -194,6 +195,7 @@ internal class SolWirelessPairingOverlay(
         }
         val closeBtn = TextView(app).apply {
             text = "✕"
+            contentDescription = SolLabels.show("关闭")
             setTextColor(Color.parseColor("#FF9BA3AF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setPadding(dp(8), dp(2), dp(4), dp(2))
@@ -206,7 +208,7 @@ internal class SolWirelessPairingOverlay(
         header.addView(closeBtn)
 
         val status = TextView(app).apply {
-            text = initialStatus
+            text = SolLabels.show(initialStatus)
             setTextColor(Color.parseColor("#FFD0D7DE"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setPadding(0, dp(4), 0, dp(6))
@@ -219,7 +221,7 @@ internal class SolWirelessPairingOverlay(
             gravity = Gravity.CENTER_VERTICAL
         }
         val edit = EditText(app).apply {
-            hint = "输入6位配对码"
+            hint = SolLabels.show("输入6位配对码")
             setHintTextColor(Color.parseColor("#FF8B949E"))
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -253,7 +255,7 @@ internal class SolWirelessPairingOverlay(
             }
         }
         val pairButton = Button(app).apply {
-            text = "配对"
+            text = SolLabels.show("配对")
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             background = primaryBtnBg
@@ -274,7 +276,7 @@ internal class SolWirelessPairingOverlay(
             setPadding(0, dp(7), 0, 0)
         }
         val autoButton = Button(app).apply {
-            text = "自动识别配对码"
+            text = SolLabels.show("自动识别配对码")
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             background = autoBtnBg
@@ -287,7 +289,7 @@ internal class SolWirelessPairingOverlay(
         actionRow.addView(autoButton)
 
         val a11yJump = TextView(app).apply {
-            text = "开启无障碍自动读码 ›"
+            text = SolLabels.show("开启无障碍自动读码 ›").trimEnd(' ', '›', '‹') + " ›"
             setTextColor(Color.parseColor("#FF58A6FF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setPadding(0, dp(6), 0, 0)
@@ -389,11 +391,12 @@ internal class SolWirelessPairingOverlay(
     }
 
     private fun formatHeader(port: Int?): String =
-        if (port != null && port in 1..65535) "无线调试配对 · 端口 $port" else "无线调试配对悬浮窗"
+        if (port != null && port in 1..65535) "${SolLabels.show("无线调试配对")} · ${SolLabels.show("端口")} $port"
+        else SolLabels.show("无线调试配对悬浮窗")
 
     private fun updateUi(statusText: String, port: Int?, busy: Boolean) {
         titleView?.text = formatHeader(port)
-        statusView?.text = statusText
+        statusView?.text = SolLabels.show(statusText)
         pairBtn?.isEnabled = !busy
         autoBtn?.isEnabled = !busy
         a11yHintBtn?.visibility = if (ai.sol.next.os.SolOsAccessibilityService.instance == null) View.VISIBLE else View.GONE
@@ -419,7 +422,7 @@ internal class SolWirelessPairingOverlay(
         val raw = codeInput?.text?.toString().orEmpty().trim()
         if (VirtualWirelessInput.reply(raw) == null) {
             setFocusableOverlay(false)
-            statusView?.text = "请输入 6 位数字配对码（或「配对码 端口」，如 123456 37891）"
+            statusView?.text = SolLabels.show("请输入 6 位数字配对码（或「配对码 端口」，如 123456 37891）")
             return
         }
         setFocusableOverlay(false)
@@ -446,7 +449,7 @@ internal class SolWirelessPairingOverlay(
         val a11y = ai.sol.next.os.SolOsAccessibilityService.instance
         if (a11y == null) {
             a11yHintBtn?.visibility = View.VISIBLE
-            statusView?.text = "无障碍服务未开启：请先点下方开启，或直接输入 6 位配对码"
+            statusView?.text = SolLabels.show("无障碍服务未开启：请先点下方开启，或直接输入 6 位配对码")
             return
         }
         updateUi("正在自动识别当前配对码弹窗…", currentPort, busy = true)

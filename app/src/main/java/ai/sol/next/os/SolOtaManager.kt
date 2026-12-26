@@ -473,6 +473,36 @@ class SolOtaManager(private val app: SolNextApp) {
 
     @Volatile private var patchFeed: String? = null
 
+    @Volatile private var cachedInstalledVersionCode: Int? = null
+
+    /**
+     * Resolves the running package's actual `versionCode` from [PackageManager] (`longVersionCode`),
+     * falling back to [BuildConfig.VERSION_CODE] only if PackageManager lookup fails or returns `<= 0`.
+     * Prevents stale compile-time inlined `BuildConfig.VERSION_CODE` constants from triggering false
+     * update detection or self-update loops.
+     */
+    internal fun resolveInstalledVersionCode(): Int {
+        cachedInstalledVersionCode?.let { return it }
+        val runtimeCode = runCatching {
+            val pm = app.packageManager
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(app.packageName, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(app.packageName, 0)
+            }
+            info.longVersionCode
+        }.getOrNull()
+        val resolved = resolveInstalledVersionCode(
+            packageVersionProvider = { runtimeCode },
+            buildConfigVersionCode = BuildConfig.VERSION_CODE,
+        )
+        if (runtimeCode != null && runtimeCode > 0L) {
+            cachedInstalledVersionCode = resolved
+        }
+        return resolved
+    }
+
     private data class OfficialSlotStatus(
         val installedOfficialVersionCode: Long,
         val hasForeignSignedOfficialSlot: Boolean,
@@ -510,7 +540,7 @@ class SolOtaManager(private val app: SolNextApp) {
         val baseCode = if (isSourceBuild) {
             inspectOfficialSlot().installedOfficialVersionCode.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
         } else {
-            BuildConfig.VERSION_CODE
+            resolveInstalledVersionCode()
         }
         val request = Request.Builder().url(feedUrl)
             .header("Cache-Control", "no-cache").build()
@@ -593,7 +623,7 @@ class SolOtaManager(private val app: SolNextApp) {
                     latestVersion = ver,
                     currentVersion = BuildConfig.VERSION_NAME,
                     latestVersionCode = vc,
-                    currentVersionCode = BuildConfig.VERSION_CODE,
+                    currentVersionCode = resolveInstalledVersionCode(),
                 )
             }
             if (!isNewer) {
@@ -934,7 +964,7 @@ class SolOtaManager(private val app: SolNextApp) {
             val ghToken = runCatching { app.githubHub.currentTokenForPrivateOta() }.getOrDefault("")
             SolReleaseUpdater.checkLatestUnified(
                 currentVersion = BuildConfig.VERSION_NAME,
-                currentVersionCode = BuildConfig.VERSION_CODE,
+                currentVersionCode = resolveInstalledVersionCode(),
                 vpsMirrorPrefix = BuildConfig.SOL_UPDATE_VPS_MIRROR,
                 repo = BuildConfig.SOL_UPDATE_REPO,
                 editionHint = BuildConfig.SOL_EDITION,
@@ -1226,7 +1256,7 @@ class SolOtaManager(private val app: SolNextApp) {
         }
         try {
             val built = SolPatchTransfer.fetchPinned(
-                File(app.applicationInfo.sourceDir), BuildConfig.VERSION_CODE, File(app.cacheDir, "ota-patch"),
+                File(app.applicationInfo.sourceDir), resolveInstalledVersionCode(), File(app.cacheDir, "ota-patch"),
                 listener, feed, offer.latestVersionCode, offer.arm64Sha256, offer.arm64SizeBytes, offer.arm64DownloadUrl,
             )
             if (listener.cancelled()) {
@@ -2185,6 +2215,18 @@ class SolOtaManager(private val app: SolNextApp) {
             mirrors.map { it.trim() }
                 .filter { isDirectApkDownloadUrl(it, releasePageUrl) }
                 .distinct()
+
+        internal fun resolveInstalledVersionCode(
+            packageVersionProvider: () -> Long?,
+            buildConfigVersionCode: Int = BuildConfig.VERSION_CODE,
+        ): Int {
+            val runtimeCode = runCatching { packageVersionProvider() }.getOrNull()
+            return runtimeCode
+                ?.takeIf { it > 0L }
+                ?.coerceAtMost(Int.MAX_VALUE.toLong())
+                ?.toInt()
+                ?: buildConfigVersionCode
+        }
 
         internal fun releaseKey(version: String, versionCode: Int): String =
             if (versionCode > 0) "$version#$versionCode" else version

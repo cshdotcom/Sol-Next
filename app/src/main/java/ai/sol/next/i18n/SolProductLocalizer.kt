@@ -605,12 +605,16 @@ object SolProductLocalizer {
     private fun translated(lang:SolLanguage,c:Copy):String? = when(lang) {
         SolLanguage.EN -> c.en
         SolLanguage.RU -> c.ru
-        else -> SolLanguagePacks.lookup(lang.code,c.zh)?.takeIf { validTemplate(c.zh,it) }
+        else -> SolCodexLocalePacks.lookup(lang, c.zh)?.takeIf { validTemplate(c.zh, it) }
+            ?: SolLanguagePacks.lookup(lang.code,c.zh)?.takeIf { validTemplate(c.zh,it) }
     }
     fun tr(lang:SolLanguage,zh:String):String? {
         if(lang==SolLanguage.ZH_CN || zh.isEmpty() || zh.length>4096) return null
-        if(lang!=SolLanguage.EN && lang!=SolLanguage.RU) SolLanguagePacks.lookup(lang.code,zh)?.let { return it }
         val clean=zh.trim()
+        if(lang!=SolLanguage.EN && lang!=SolLanguage.RU) {
+            SolCodexLocalePacks.lookup(lang, clean)?.let { return preserveWhitespace(zh, it) }
+            SolLanguagePacks.lookup(lang.code,zh)?.let { return it }
+        }
         val item=exact[clean] ?: english[clean]
         if(item!=null) return translated(lang,item)?.let { preserveWhitespace(zh,it) }
         // Most values, URLs and user data have no product prefix and avoid regex scanning entirely.
@@ -631,8 +635,8 @@ object SolProductLocalizer {
     fun format(lang:SolLanguage,template:String,vararg values:String):String {
         val copy=exact[template] ?: patterns.firstOrNull { it.copy.zh==template }?.copy
         val target=if(lang==SolLanguage.EN || lang==SolLanguage.RU) {
-            copy?.let { translated(lang,it) } ?: SolLanguagePacks.lookup(lang.code,template) ?: template
-        } else SolLanguagePacks.lookup(lang.code,template) ?: template
+            copy?.let { translated(lang,it) } ?: SolCodexLocalePacks.lookup(lang, template) ?: SolLanguagePacks.lookup(lang.code,template) ?: template
+        } else SolCodexLocalePacks.lookup(lang, template) ?: SolLanguagePacks.lookup(lang.code,template) ?: template
         return render(if(validTemplate(template,target)) target else template,values.toList())
     }
     private fun validTemplate(source:String,target:String)=

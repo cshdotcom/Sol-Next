@@ -11,7 +11,13 @@ import {
 } from "./files";
 import type { WorkspaceDirectoryEntries } from "./workspace-root-dialog";
 import { closeMobileConfirm, mobileConfirm } from "./mobile-confirm";
-import { adaptMobileClipboard, closeMobileMenu, showMobileMenu } from "./mobile-desktop";
+import { adaptMobileClipboard, adaptMobileSettings, closeMobileMenu, showMobileMenu } from "./mobile-desktop";
+
+const shimLabel = (cn: string, en: string) => {
+  const tr = (window as unknown as { __codexMobileI18n?: { t?: (k: string, l?: string) => string } }).__codexMobileI18n?.t;
+  if (typeof tr === "function") return tr(cn, document.documentElement.lang);
+  return /^zh(?:[-_]|$)/i.test(document.documentElement.lang || "zh") ? cn : en;
+};
 
 // The directory picker has its own React runtime. Load it only when requested,
 // so normal chat startup does not parse a second UI runtime before opening IPC.
@@ -422,9 +428,10 @@ function handleIncomingMessage(message: MainToRendererMessage): void {
         if (owner === socket && owner.readyState === WebSocket.OPEN && !document.hidden)
           window.location.href = url;
       }).catch(() => window.dispatchEvent(new CustomEvent("solnext-file-transfer-error", {
-        detail: /^zh(?:[-_]|$)/i.test(document.documentElement.lang || "zh")
-          ? "文件不可用，请检查文件或存储权限"
-          : "File unavailable. Check the file or storage permissions.",
+        detail: shimLabel(
+          "文件不可用，请检查文件或存储权限",
+          "File unavailable. Check the file or storage permissions.",
+        ),
       })));
       return;
     }
@@ -988,7 +995,7 @@ export const webUtils = {
 };
 
 Reflect.set(window, "__OPENBLUE_NATIVE_COMPAT__", (services: object) =>
-  adaptMobileClipboard(adaptNativeFileServices(services)));
+  adaptMobileSettings(adaptMobileClipboard(adaptNativeFileServices(services))));
 installNativeFileTransfer();
 
 // Preserve Codex's link policy (including changes made under Browser settings).
@@ -1000,9 +1007,10 @@ window.addEventListener("codex-follow-link", (event) => {
   void ipcRenderer.invoke("codex_desktop:message-from-view", {
     type: "open-in-browser", url, initiator: "open_in_browser_bridge", source: "manual",
   }).catch(() => window.dispatchEvent(new CustomEvent("solnext-file-transfer-error", {
-    detail: /^zh(?:[-_]|$)/i.test(document.documentElement.lang || "zh")
-      ? "无法打开网页，请检查连接后重试"
-      : "Unable to open the page. Check your connection and try again.",
+    detail: shimLabel(
+      "无法打开网页，请检查连接后重试",
+      "Unable to open the page. Check your connection and try again.",
+    ),
   })));
 });
 

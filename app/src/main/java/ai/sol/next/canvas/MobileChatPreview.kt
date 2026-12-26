@@ -6,6 +6,8 @@ import ai.sol.next.os.MobilePermissionEntry
 import ai.sol.next.os.MobilePermissionInventory
 import ai.sol.next.os.SolPermissionGuardian.AccessibilityHealth
 import ai.sol.next.canvas.orbit.mobilePermissionLabel
+import ai.sol.next.i18n.LocalSolLanguage
+import ai.sol.next.i18n.SolLabels
 import ai.sol.next.i18n.solTr
 import ai.sol.next.bg.SolDualDisplayDriver.PreviewSource
 import ai.sol.next.bg.SolMultiVirtualScreenPool.PoolSnapshot
@@ -214,15 +216,17 @@ internal fun MobileChatFrame(
                     "Connect the local helper to sync Accessibility and other permissions",
                 )
                 isCodexMobile && helperConnected && !failed && total > 0 -> solTr(
-                    "本机助手在线 · 还有 ${total} 项权限待同步",
-                    "Local helper online · $total permissions pending sync",
-                )
+                    "本机助手在线 · 还有 %d 项权限待同步",
+                    "Local helper online · %d permissions pending sync",
+                ).replace("%d", total.toString())
                 access && health == AccessibilityHealth.DISCONNECTED ->
                     solTr("无障碍服务已断开，请重新连接", "Accessibility disconnected. Reconnect in Settings.")
                 access -> solTr("开启无障碍服务，可自动配对并极速驱动虚拟屏", "Enable Accessibility for auto-pairing and fast virtual-screen control")
                 failed -> solTr("请核对手机权限", "Review device permissions")
-                total == 1 -> solTr("还有 1 项权限待授权 · $label", "1 permission pending · $label")
-                else -> solTr("还有 ${total} 项权限待授权 · $label 等", "$total permissions pending, including $label")
+                total == 1 -> solTr("还有 1 项权限待授权 · %s", "1 permission pending · %s").replace("%s", label)
+                else -> solTr("还有 %d 项权限待授权 · %s 等", "%d permissions pending, including %s")
+                    .replace("%d", total.toString())
+                    .replace("%s", label)
             }
             val bannerBg = when {
                 isCodexMobile && !helperConnected -> palette.blueContainer
@@ -255,23 +259,25 @@ internal fun MobileScreenStops(
     app: SolNextApp, palette: OrbitPalette, targets: List<SlotView>, modifier: Modifier = Modifier,
 ) {
     if (targets.isEmpty()) return
+    val activeLang = LocalSolLanguage.current
     val single = targets.size == 1
-    val hint = "停止回复不会停止虚拟屏任务"
+    val hint = solTr("停止回复不会停止虚拟屏任务", "Stopping the reply will not stop virtual-screen tasks")
     Column(modifier.fillMaxWidth().testTag("mobile-screen-stops")) {
         if (!single) Row(verticalAlignment = Alignment.CenterVertically) {
             Text(hint, Modifier.weight(1f), color = palette.ink2, fontSize = 12.sp, lineHeight = 16.sp)
-            MobileVoiceControls(app,palette,targets,header=true)
+            MobileVoiceControls(app, palette, targets, header = true, language = activeLang)
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (single) Text(hint, Modifier.weight(1f), color = palette.ink2, fontSize = 12.sp, lineHeight = 16.sp)
-            if (single) MobileVoiceControls(app,palette,targets,header=true)
+            if (single) MobileVoiceControls(app, palette, targets, header = true, language = activeLang)
             // Drop a gesture that spans two jobs, even for repeated identical instructions.
+            val stopSlotDesc = solTr("停止虚拟屏任务", "Stop virtual-screen task")
             for (slot in targets) key(slot.id, slot.displayId, slot.previewEpoch, slot.controlEpoch, slot.task, slot.status) {
                 val width = if (single) Modifier else Modifier.weight(1f)
                 val shape = RoundedCornerShape(10.dp)
                 Box(width.heightIn(min = 44.dp).testTag("sol-stop-screen-${slot.index}")
-                    .semantics { contentDescription = "停止虚拟屏 ${slot.index} 的任务" }
+                    .semantics { contentDescription = "$stopSlotDesc ${slot.index}" }
                     .clip(shape).clickable(role = Role.Button) {
                         // The pool checks display, job and takeover generations again under its lock.
                         app.appScope.launch(Dispatchers.IO) {
@@ -281,7 +287,7 @@ internal fun MobileScreenStops(
                             }
                         }
                     }, contentAlignment = Alignment.Center) {
-                    Text(if (single) "停止 ${slot.index} 号屏" else "停 ${slot.index} 屏",
+                    Text(if (single) "${solTr("停止", "Stop")} #${slot.index}" else "${solTr("停", "Stop")} #${slot.index}",
                         Modifier.background(palette.redSoft, shape)
                             .padding(horizontal = if (single) 10.dp else 3.dp, vertical = 7.dp),
                         color = palette.red, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 17.sp)
@@ -459,19 +465,24 @@ private fun ChatScreenPicker(
     app: SolNextApp, screens: List<MobileScreen>, current: MobileScreen,
     select: (MobileScreen) -> Unit, dismiss: () -> Unit,
 ) {
+    val activeLang = LocalSolLanguage.current
+    val screenWord = solTr("屏", "Screen")
+    val mainScreenLabel = solTr("主虚拟屏", "Main virtual screen")
+    val runningLabel = solTr("运行中", "Running")
+    val idleLabel = solTr("待命", "Idle")
     AlertDialog(
-        onDismissRequest = dismiss, title = { Text("切换虚拟屏") },
+        onDismissRequest = dismiss, title = { Text(solTr("切换虚拟屏", "Switch virtual screen")) },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).selectableGroup()) {
                 for (screen in screens) key(screen.key) {
                     val label = if (screen.slotId == null) {
-                        "主虚拟屏" to if (screen.busy) "运行中" else "待命"
+                        mainScreenLabel to if (screen.busy) runningLabel else idleLabel
                     } else {
                         fun describe(snapshot: PoolSnapshot) = screen.chatSlot(snapshot)?.let {
-                            "屏 ${it.index} · ${it.overviewStatus()}" to it.overviewTitle()
+                            "$screenWord ${it.index} · ${SolLabels.show(it.overviewStatus())}" to it.overviewTitle()
                         }
-                        val state = remember(app) { app.vscreenPool.snapshot.map(::describe).distinctUntilChanged() }
-                        val initial = remember(app) { describe(app.vscreenPool.snapshot.value) }
+                        val state = remember(app, activeLang) { app.vscreenPool.snapshot.map(::describe).distinctUntilChanged() }
+                        val initial = remember(app, activeLang) { describe(app.vscreenPool.snapshot.value) }
                         state.collectAsState(initial).value
                     }
                     if (label != null) {
@@ -494,6 +505,6 @@ private fun ChatScreenPicker(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = dismiss) { Text("取消") } },
+        confirmButton = { TextButton(onClick = dismiss) { Text(solTr("取消", "Cancel")) } },
     )
 }

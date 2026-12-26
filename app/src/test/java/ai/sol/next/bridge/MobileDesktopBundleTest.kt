@@ -27,7 +27,7 @@ class MobileDesktopBundleTest {
                 "src/server/main.ts", "src/server/mobile-config.ts", "src/server/electron/index.ts",
                 "node_modules/electron/index.js", "skills.sha256", "skills/local/SKILL.md",
                 "marketplace/.agents/plugins/marketplace.json") +
-                listOf("index.html", "assets/preload.js", "session.js", "boot-connection.js", "mobile.js",
+                listOf("index.html", "assets/preload.js", "session.js", "i18n.js", "boot-connection.js", "mobile.js",
                     "identity.js", "phone.js", "personal.js", "native-browser.js", "phone.css", "identity.css",
                     "mobile.css").map { "scratch/asar/webview/$it" } + extra
             for (name in files.filterNot { it == omit }) {

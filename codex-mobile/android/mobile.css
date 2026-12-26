@@ -108,19 +108,31 @@ html[data-codex-zero-vh] [data-radix-popper-content-wrapper] > [role="dialog"] {
   #app-shell-sidebar nav {
     overscroll-behavior-y: contain;
   }
-  #app-shell-sidebar button[aria-label="搜索"],
-  #app-shell-sidebar button[aria-label="新聊天"],
-  #app-shell-sidebar button[aria-label="打开个人资料菜单"],
+  #app-shell-sidebar [data-sidebar-primary-navigation] button,
+  #app-shell-sidebar button[aria-haspopup="menu"],
+  #app-shell-sidebar button[data-sidebar-destination],
   [data-app-shell-workspace] button[data-app-shell-workspace-layout-toggle],
-  [data-composer-navigation-target="permissions"],
-  [data-composer-navigation-target="reasoning"],
-  [data-composer-navigation-target="add-context"],
-  button[aria-label="显示侧边栏"],
-  button[aria-label="新建标签页"],
-  button[aria-label="添加文件等内容"],
-  button[aria-label="发送"] {
+  [data-app-shell-workspace] button[data-app-shell-sidebar-trigger],
+  [data-app-shell-workspace] button[data-app-shell-sidebar-toggle],
+  [data-app-shell-tab-row] button:not([data-app-shell-tab-close-button]) {
     min-height: 44px;
     min-width: 44px;
+    touch-action: manipulation;
+  }
+  [data-composer-navigation-target="permissions"],
+  [data-composer-navigation-target="add-context"] {
+    min-height: 36px;
+    min-width: 34px;
+    touch-action: manipulation;
+  }
+  [data-composer-navigation-target="reasoning"] {
+    min-height: 36px;
+    min-width: 0;
+    touch-action: manipulation;
+  }
+  [data-composer-trailing-controls] button {
+    min-height: 36px;
+    min-width: 36px;
     touch-action: manipulation;
   }
   [data-composer-navigation-target="workspace-project"],
@@ -229,7 +241,7 @@ html[data-codex-zero-vh] [data-radix-popper-content-wrapper] > [role="dialog"] {
     padding-inline-end: 32px !important;
   }
   [data-codex-right-panel] [data-app-shell-tab-row] button:not([data-app-shell-tab-close-button]),
-  [data-codex-right-panel] nav[aria-label="文件路径"] ~ button {
+  [data-codex-right-panel] nav[aria-label] ~ button {
     min-width: 44px;
     min-height: 44px;
     touch-action: manipulation;
@@ -346,9 +358,10 @@ html[data-codex-zero-vh] [data-radix-popper-content-wrapper] > [role="dialog"] {
     translate: none !important;
     transform: translateY(-50%) !important;
   }
-  [data-codex-right-panel] button[aria-label="文件操作"],
-  [data-codex-right-panel] button[aria-label="File actions"],
-  [data-codex-right-panel] button[aria-label="显示更改"] {
+  [data-codex-right-panel] nav[aria-label] ~ button,
+  [data-codex-right-panel] [role="toolbar"] button,
+  [data-codex-right-panel] header button:not([data-app-shell-tab-close-button]),
+  [data-codex-right-panel] button[aria-haspopup="menu"] {
     min-width: 44px !important;
     min-height: 44px !important;
   }

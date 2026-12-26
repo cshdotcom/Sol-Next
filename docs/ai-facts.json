@@ -6,10 +6,10 @@
   "identity": "codex go is independently published. The Android package ID (ai.sol.next), signing identity and domain (solnext.app) remain unchanged.",
   "version": "0.3.8",
   "softwareVersion": "0.3.8",
-  "versionCode": 1101,
-  "releaseStage": "v0.3.8 Official Release (Build 1101)",
+  "versionCode": 1104,
+  "releaseStage": "v0.3.8 Official Release (Build 1104)",
   "applicationCategory": "ProductivityApplication",
-  "description": "In codex go Build 1101, tap Talk with Codex to start voice in the current chat. If prompted, allow microphone access to continue. Root assistant shows the device model and bootloader lock status.",
+  "description": "In codex go Build 1104, tap Talk with Codex to start voice in the current chat. If prompted, allow microphone access to continue. Root assistant shows the device model and bootloader lock status.",
   "minSdk": 29,
   "operatingSystem": [
     "Android 10",
@@ -28,13 +28,13 @@
     "iOS",
     "HarmonyOS"
   ],
-  "releaseNotes": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1101",
+  "releaseNotes": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1104",
   "privacyPolicy": "https://solnext.app/privacy.html",
   "obtainiumConfig": "https://solnext.app/obtainium/codex-go.json",
   "downloadUrl": [
     "https://dl.solnext.app/fast/",
-    "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk",
-    "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/Sol-Next-v0.3.8-build.1101-arm64.apk",
+    "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1104-arm64.apk",
+    "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/Sol-Next-v0.3.8-build.1104-arm64.apk",
     "https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa",
     "https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk"
   ],
@@ -52,7 +52,7 @@
     "paymentGuard": "Ordinary app tasks finish without interruption. The 36-language payment-only guard pauses strictly before a real payment, money transfer, or checkout for your manual slide-to-confirm. CAPTCHAs automatically return control to you, and the in-game recharge lock blocks top-ups during gameplay.",
     "accessibilityDisclosure": "Optional Android Accessibility Service is strictly user-initiated for cross-app assistance with zero silent background collection.",
     "accountDeletion": "Sign in to use the Android app. Accounts can be deleted in the app or via DELETE /v1/auth/account.",
-    "globalInclusion": "Full 36-language interface with right-to-left (RTL) mirroring for Arabic and RTL locales, plus an 8-language auto-detecting web storefront."
+    "globalInclusion": "Full 67-language localization with automatic OS system-language follow and right-to-left (RTL) mirroring for Arabic and RTL locales, plus an 8-language auto-detecting web storefront."
   },
   "v032Highlights": [
     "Up to 144Hz ultra-responsive touch control and direct virtual-screen live preview across up to four isolated 1080p background displays with ultra-low-power standby.",
@@ -75,7 +75,7 @@
     "/recall finds saved reports, sources and verification status across conversations.",
     "/handoff sends approved text to a selected app and lets you review supported replies."
   ],
-  "platformFeatures": "Android 10–16+ (minSdk 29) with 16 KB native page-size readiness, high-refresh virtual-display rendering up to 144Hz, thermal pacing, and full 36-language RTL UI.",
+  "platformFeatures": "Android 10–16+ (minSdk 29) with 16 KB native page-size readiness, high-refresh virtual-display rendering up to 144Hz, thermal pacing, and full 67-language RTL UI.",
   "modelOptions": [
     "Bring your own key (BYOK) encrypted on-device in Android Keystore",
     "Private local or LAN inference server",
@@ -96,19 +96,19 @@
   "apk": {
     "package": "ai.sol.next",
     "versionName": "0.3.8",
-    "versionCode": 1101,
+    "versionCode": 1104,
     "minSdk": 29,
     "signingCertAlias": "solnova",
     "signingCertRotation": "v3/v3.1 rotated",
     "signingCertSha256": "0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4",
     "arm64": {
-      "versionCode": 1101,
-      "file": "Sol-Next-v0.3.8-build.1101-arm64.apk",
-      "url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1101-arm64.apk",
+      "versionCode": 1104,
+      "file": "Sol-Next-v0.3.8-build.1104-arm64.apk",
+      "url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1104-arm64.apk",
       "checksums": "https://dl.solnext.app/SHA256SUMS.txt",
-      "sha256": "c3722044a9b13486083ddf813d9bb8be24310748f2598fa7cf04b8ea4c6f8543",
-      "bytes": 589811121,
-      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/Sol-Next-v0.3.8-build.1101-arm64.apk",
+      "sha256": "d1caa5eacd3c45da5064579319ee880f82dfa4ec399b37e02ae5ba29ab3a8276",
+      "bytes": 601437953,
+      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/Sol-Next-v0.3.8-build.1104-arm64.apk",
       "fastUrl": "https://dl.solnext.app/fast/",
       "automaticUpdates": true
     },
@@ -133,13 +133,13 @@
         "file": "sol-bridge-darwin-arm64",
         "platform": "macOS Apple Silicon",
         "sha256": "059650388b85a24e2e7d31f97f13b47a35fa238a88044b6c6d27ad43dd3bacb3",
-        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/sol-bridge-darwin-arm64"
+        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/sol-bridge-darwin-arm64"
       },
       "linux_x86_64": {
         "file": "sol-bridge-linux-x86_64",
         "platform": "Linux x86_64",
         "sha256": "00de08a706e9ce1e20666b14cc1273fecd5262c39c907f35a14454d8e04ad824",
-        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/sol-bridge-linux-x86_64"
+        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/sol-bridge-linux-x86_64"
       }
     }
   },
@@ -273,8 +273,8 @@
     "恢复「对话 | 任务」一键切换与单屏默认执行（按需开启最多四块虚拟屏），历史旧屏表自动折叠省约 55% 输入 Token，确保任务总结报告必出并归档至 /recall。",
     "支持 /hub 插件预览、/handoff 跨应用交接、/assist 17 项个人助手工具与升级后自动完整权限巡检。"
   ],
-  "descriptionZh": "codex go Build 1101 支持在普通对话中点「Codex 实时语音」直接开始，首次允许使用麦克风后即可继续。「Root 助手」可查看本机型号和引导加载程序的锁定状态。",
-  "dateModified": "2026-12-24",
+  "descriptionZh": "codex go Build 1104 支持在普通对话中点「Codex 实时语音」直接开始，首次允许使用麦克风后即可继续。「Root 助手」可查看本机型号和引导加载程序的锁定状态。",
+  "dateModified": "2026-12-26",
   "discussionUrl": "https://github.com/chongyangzhang92-hub/codex-go/discussions/19",
   "sourceScope": "Public Android, Kotlin core, Rust, mobile workspace, iOS and HarmonyOS sources. Release signing material and separately licensed runtime assets are excluded.",
   "v038Highlights": [
@@ -341,14 +341,14 @@
       "bytes": 338699,
       "sha256": "15e8ee81ef056d008135285f2622a1f8742f277cb75866ab43d300c02f190d38",
       "url": "https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa",
-      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1101/CodexGo-v0.3.8-build.1085-iOS.ipa",
+      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/CodexGo-v0.3.8-build.1085-iOS.ipa",
       "installGuide": "https://github.com/chongyangzhang92-hub/codex-go/blob/main/ios/README.md"
     },
     "harmonyos": {
       "version": "0.3.8",
       "build": 1085,
-      "harmonyos234": "Download and install Sol-Next-v0.3.8-build.1101-arm64.apk directly.",
-      "harmonyosNext5": "Open harmonyos/ (ArkTS Stage Model API 12+) in DevEco Studio 5.0+ with Automatic Signing to build/install .hap, or open Sol-Next-v0.3.8-build.1101-arm64.apk via Huawei EasyAbroad (卓易通).",
+      "harmonyos234": "Download and install Sol-Next-v0.3.8-build.1104-arm64.apk directly.",
+      "harmonyosNext5": "Open harmonyos/ (ArkTS Stage Model API 12+) in DevEco Studio 5.0+ with Automatic Signing to build/install .hap, or open Sol-Next-v0.3.8-build.1104-arm64.apk via Huawei EasyAbroad (卓易通).",
       "installGuide": "https://github.com/chongyangzhang92-hub/codex-go/blob/main/harmonyos/README.md"
     }
   },

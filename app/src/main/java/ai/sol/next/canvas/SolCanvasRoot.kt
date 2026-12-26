@@ -231,6 +231,13 @@ fun SolCanvasRoot(
             onRequestGoogleLogin, pendingDeepLinkConfirm, onConsumePendingDeepLink)
         return
     }
+    LaunchedEffect(accountId) {
+        if (accountId.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                ai.sol.next.bridge.SolEmbeddedAgentRuntime.reconcileWebDesktopLocaleOnBind(app, accountId)
+            }
+        }
+    }
     if (BuildConfig.SOL_CODEX_MOBILE) {
         val ready = androidx.compose.runtime.key(accountId, userAccount?.loggedInAtMs) {
             mobileReadReady(app.mobileModelRead, isThemeDark)
@@ -564,7 +571,11 @@ private fun StartupLoginGate(
             android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_SHORT).show()
         },
         savedLanguageCode = appLanguageCode,
-        onSelectAppLanguage = { code -> app.settings.setAppLanguage(code) },
+        onSelectAppLanguage = { code ->
+            val capturedUid = app.auth.account.value?.uid?.takeIf { it.isNotBlank() }
+            app.settings.setAppLanguage(code)
+            ai.sol.next.bridge.SolEmbeddedAgentRuntime.enqueueAppLanguageSync(app, code, capturedUid)
+        },
     )
     if (pendingDeepLinkConfirm != null) {
         SolPendingDeepLinkConfirmDialog(
@@ -2352,7 +2363,11 @@ private fun SolCanvasWorkspaceRoot(
                         onFeedPet = { app.starPet.feedStardust() },
                         onOpenSuperHub = { superHubSheetOpen = true },
                         savedLanguageCode = appLanguageCode,
-                        onSelectAppLanguage = { code -> app.settings.setAppLanguage(code) },
+                        onSelectAppLanguage = { code ->
+                            val capturedUid = app.auth.account.value?.uid?.takeIf { it.isNotBlank() }
+                            app.settings.setAppLanguage(code)
+                            ai.sol.next.bridge.SolEmbeddedAgentRuntime.enqueueAppLanguageSync(app, code, capturedUid)
+                        },
                         onOpenFlashMiniApps = { flashMiniAppSheetOpen = true },
                         runningParallelCount = runningParallelCount,
                         onOpenParallelTasks = { parallelTasksSheetOpen = true },
@@ -3058,8 +3073,8 @@ private fun SolCanvasWorkspaceRoot(
                                     protocol = saved.protocol,
                                     apiKey = saved.apiKey,
                                     chatModel = saved.modelId,
-                                    imageModel = "",
-                                    videoModel = "",
+                                    imageModel = null,
+                                    videoModel = null,
                                     activateFor = "",
                                 )
                             }
@@ -3242,7 +3257,11 @@ private fun SolCanvasWorkspaceRoot(
                     "workspace" -> ai.sol.next.canvas.orbit.SolOrbitWorkspace(app,isThemeDark,closeCenter,::navigateWorkspace)
                     "language" -> ai.sol.next.canvas.orbit.OrbitGlobalLanguagePickerDialog(
                         palette=orbitPalette,savedLanguageCode=appLanguageCode,
-                        onSelectLanguage={code->app.settings.setAppLanguage(code)},onDismiss=closeCenter)
+                        onSelectLanguage={code->
+                            val capturedUid = app.auth.account.value?.uid?.takeIf { it.isNotBlank() }
+                            app.settings.setAppLanguage(code)
+                            ai.sol.next.bridge.SolEmbeddedAgentRuntime.enqueueAppLanguageSync(app, code, capturedUid)
+                        },onDismiss=closeCenter)
                     "capabilities" -> ai.sol.next.superapp.SolCapabilitySheet(app,planDraft,closeCenter,
                         onPlan={planDraft=it;planning=true;centerPanel="codex"},
                         onDevice=runCenter,
@@ -3739,6 +3758,7 @@ private fun SolCanvasWorkspaceRoot(
                     onDismiss = { app.otaManager.dismissPopupForCurrentUpdate() },
                     onStartOrInstall = { scope.launch { app.otaManager.downloadAndInstallNow(otaHostContext) } },
                     isSourceBuild = app.otaManager.isSourceBuild,
+                    currentVersionCode = app.otaManager.resolveInstalledVersionCode(),
                 )
             }
 
@@ -4201,8 +4221,15 @@ private fun SolPendingDeepLinkConfirmDialog(
         is SolPendingDeepLinkConfirm.PluginImport -> ai.sol.next.i18n.solTr("确认安装外部开源插件？", "Install External Plugin?")
         is SolPendingDeepLinkConfirm.FriendAdd -> ai.sol.next.i18n.solTr("确认添加碰一碰好友？", "Add Friend from Deep Link?")
     }
+    val isUnkeyedRemoteImport = payload is SolPendingDeepLinkConfirm.ModelProviderImport &&
+        payload.apiKey.isBlank() &&
+        !ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(payload.baseUrl)
     val confirmLabel = when (payload) {
-        is SolPendingDeepLinkConfirm.ModelProviderImport -> ai.sol.next.i18n.solTr("确认导入并切换", "Import & Activate")
+        is SolPendingDeepLinkConfirm.ModelProviderImport -> if (isUnkeyedRemoteImport) {
+            ai.sol.next.i18n.solTr("确认导入（待填密钥）", "Import (Add Key Later)")
+        } else {
+            ai.sol.next.i18n.solTr("确认导入并切换", "Import & Activate")
+        }
         is SolPendingDeepLinkConfirm.DesktopBridgePair -> ai.sol.next.i18n.solTr("确认配对电脑", "Pair Desktop")
         is SolPendingDeepLinkConfirm.SkillRecipeImport -> ai.sol.next.i18n.solTr("确认导入技能", "Import Skill")
         is SolPendingDeepLinkConfirm.PluginImport -> ai.sol.next.i18n.solTr("确认安装插件", "Install Plugin")
@@ -4231,8 +4258,10 @@ private fun SolPendingDeepLinkConfirmDialog(
                 when (payload) {
                     is SolPendingDeepLinkConfirm.ModelProviderImport -> {
                         val parsedHost = runCatching { java.net.URI(payload.baseUrl).host.orEmpty() }.getOrDefault("")
+                        val isLocalEndpoint = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(payload.baseUrl)
                         val maskedKey = when {
-                            payload.apiKey.isBlank() -> ai.sol.next.i18n.solTr("（无密钥 / 本地免密）", "(No key / Local)")
+                            payload.apiKey.isBlank() && isLocalEndpoint -> ai.sol.next.i18n.solTr("（无密钥 / 本地免密）", "(No key / Local)")
+                            payload.apiKey.isBlank() -> ai.sol.next.i18n.solTr("（未包含密钥 · 导入后请补充 API Key）", "(No API key · Add API key before activation)")
                             payload.apiKey.length <= 8 -> "***"
                             else -> "${payload.apiKey.take(4)}****${payload.apiKey.takeLast(4)}"
                         }
@@ -4242,12 +4271,19 @@ private fun SolPendingDeepLinkConfirmDialog(
                         Text("${ai.sol.next.i18n.solTr("默认模型：", "Model:")} ${payload.modelId}  ·  ${payload.protocol}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink2)
                         Text("API Key: $maskedKey", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink3)
                         Text(
-                            ai.sol.next.i18n.solTr(
-                                "确认后，后续对话、记忆上下文与截图将发送至上述接口地址。",
-                                "After confirming, future chats, memory context, and screenshots will be sent to this endpoint.",
-                            ),
+                            if (isUnkeyedRemoteImport) {
+                                ai.sol.next.i18n.solTr(
+                                    "此分享链接不含 API Key，将先保存为未配置线路，请在模型设置中补充 API Key 后再启用。",
+                                    "This shared link does not include an API key. It will be saved as unconfigured until you add your API key in Model Settings.",
+                                )
+                            } else {
+                                ai.sol.next.i18n.solTr(
+                                    "确认后，后续对话、记忆上下文与截图将发送至上述接口地址。",
+                                    "After confirming, future chats, memory context, and screenshots will be sent to this endpoint.",
+                                )
+                            },
                             style = SolType.Micro.copy(fontSize = 11.5.sp),
-                            color = pal.red,
+                            color = if (isUnkeyedRemoteImport) pal.amber else pal.red,
                         )
                     }
                     is SolPendingDeepLinkConfirm.DesktopBridgePair -> {
@@ -4316,47 +4352,95 @@ private fun SolPendingDeepLinkConfirmDialog(
                 onClick = {
                     when (payload) {
                         is SolPendingDeepLinkConfirm.ModelProviderImport -> {
-                            if (BuildConfig.SOL_CODEX_MOBILE) {
-                                val imported = runCatching {
-                                    require(!ai.sol.next.superapp.SolCcSwitchStore.isPlaceholderEndpoint(payload.baseUrl))
-                                    require(payload.apiKey.isNotBlank() || ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(payload.baseUrl))
-                                    val previous = app.activeManagedModel()
-                                    val route = app.ccSwitch.upsertProfile(
-                                        id = null, name = payload.displayName, kind = payload.protocol, category = "chat",
-                                        baseUrl = payload.baseUrl, protocol = payload.protocol, apiKey = payload.apiKey,
-                                        chatModel = payload.modelId, imageModel = "", videoModel = "", activateFor = "chat",
+                            val rawUri = payload.rawUri
+                            val capturedUid = app.auth.account.value?.uid.orEmpty()
+                            app.appScope.launch(Dispatchers.IO) {
+                                val previousManaged = app.activeManagedModel()
+                                val previousActiveChatId = app.ccSwitch.state.value.activeChatProfileId
+                                val importRes = app.ccSwitch.importDeepLinkDetailed(rawUri)
+                                if (!importRes.ok) {
+                                    val errText = importRes.message.trim().takeIf { it.isNotEmpty() }?.let {
+                                        ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(activeLang, it)
+                                    } ?: ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(
+                                        activeLang,
+                                        "无法保存线路，请检查服务地址与链接格式",
+                                        "Could not import profile. Check the endpoint and link format.",
                                     )
-                                    require(route.chatModel.isNotBlank() && app.ccSwitch.isProfileConfigured(route))
-                                    previous?.let(app::clearManagedModel)
+                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                        onToast(errText)
+                                    }
+                                    return@launch
                                 }
-                                onToast(if (imported.isSuccess) "已导入 CC Switch 并切换对话模型" else "无法保存线路，请检查服务地址与密钥")
-                            } else {
-                                val saved = app.settings.addCustomModelProfile(
-                                    displayName = payload.displayName,
-                                    baseUrl = payload.baseUrl,
-                                    modelId = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(payload.modelId.ifBlank { "deepseek-flash" }, payload.baseUrl),
-                                    apiKey = payload.apiKey,
-                                    effort = ai.sol.next.settings.defaultChatEffort,
-                                    activateNow = true,
-                                    authMode = "api_key",
-                                    protocol = payload.protocol,
-                                )
-                                runCatching {
-                                    app.ccSwitch.upsertProfile(
-                                        id = "settings_${saved.id}",
-                                        name = saved.displayName,
-                                        kind = saved.protocol,
-                                        category = "all",
-                                        baseUrl = saved.baseUrl,
-                                        protocol = saved.protocol,
-                                        apiKey = saved.apiKey,
-                                        chatModel = saved.modelId,
-                                        imageModel = "",
-                                        videoModel = "",
-                                        activateFor = "",
-                                    )
+                                val committedProfileId = importRes.profileId?.trim().orEmpty()
+                                val importedProfile = committedProfileId.takeIf { it.isNotEmpty() }?.let { pid ->
+                                    app.ccSwitch.state.value.profiles.firstOrNull { it.id == pid }
                                 }
-                                onToast("✓ ${ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(activeLang, "已导入并切换", "Imported & activated")}: ${payload.displayName}")
+                                val readyToActivate = importedProfile != null &&
+                                    importedProfile.chatModel.isNotBlank() &&
+                                    app.ccSwitch.isProfileConfigured(importedProfile)
+                                val currentUidNow = app.auth.account.value?.uid.orEmpty()
+                                val currentManagedNow = app.activeManagedModel()
+                                val currentActiveChatNow = app.ccSwitch.state.value.activeChatProfileId
+                                val selectionMatches = currentUidNow == capturedUid &&
+                                    currentManagedNow == previousManaged &&
+                                    (currentActiveChatNow == previousActiveChatId || currentActiveChatNow == committedProfileId)
+                                if (readyToActivate && importedProfile != null && selectionMatches) {
+                                    val activated = app.ccSwitch.activateProfile(importedProfile.id, "chat")
+                                    val activateErr = app.ccSwitch.lastPersistError.value?.trim().orEmpty()
+                                    if (activated != null && activateErr.isEmpty()) {
+                                        if (!BuildConfig.SOL_CODEX_MOBILE) {
+                                            app.settings.addCustomModelProfile(
+                                                displayName = importedProfile.name,
+                                                baseUrl = importedProfile.baseUrl,
+                                                modelId = importedProfile.chatModel,
+                                                apiKey = importedProfile.apiKey,
+                                                effort = ai.sol.next.settings.defaultChatEffort,
+                                                activateNow = true,
+                                                authMode = "api_key",
+                                                protocol = importedProfile.protocol,
+                                            )
+                                        }
+                                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                            previousManaged?.let(app::clearManagedModel)
+                                            onToast(
+                                                ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(
+                                                    activeLang,
+                                                    "已导入并切换对话模型",
+                                                    "Imported and activated chat model",
+                                                ) + " · " + importedProfile.name,
+                                            )
+                                        }
+                                    } else {
+                                        val failMsg = ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(
+                                            activeLang,
+                                            "线路已导入但启用失败，请在模型设置中重试",
+                                            "Profile imported, but activation failed. Retry in Model Settings.",
+                                        ) + if (activateErr.isNotEmpty()) " ($activateErr)" else ""
+                                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                            onToast(failMsg)
+                                        }
+                                    }
+                                } else if (readyToActivate && importedProfile != null) {
+                                    val suffix = importedProfile.name.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                    val msg = ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(
+                                        activeLang,
+                                        "线路已导入，可在模型设置中手动启用",
+                                        "Profile imported. Activate it manually in Model Settings.",
+                                    ) + suffix
+                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                        onToast(msg)
+                                    }
+                                } else {
+                                    val suffix = importedProfile?.name?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                    val msg = ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(
+                                        activeLang,
+                                        "已保存为未配置线路，请在模型设置中补充 API Key 后再启用",
+                                        "Saved as unconfigured profile. Add your API key in Model Settings before activation.",
+                                    ) + suffix
+                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                        onToast(msg)
+                                    }
+                                }
                             }
                         }
                         is SolPendingDeepLinkConfirm.DesktopBridgePair -> {

@@ -58,7 +58,7 @@ import androidx.compose.ui.unit.sp
 
 /**
  * Compact 1-tap Global Language Switcher Pill shown on both Login and Home screens
- * so users from any country can switch among all 36 languages immediately.
+ * so users from any country can switch among all 67 languages immediately.
  */
 @Composable
 internal fun OrbitLanguageQuickPill(
@@ -173,8 +173,9 @@ internal fun OrbitEqualityHarmonyCard(
                 color = palette.ink2,
             )
             if (onApplyWelfareEmail != null) {
-                val chevron = if (activeLang.isRtl) "‹" else "›"
-                val useFullWidthParens = activeLang == SolLanguage.ZH_CN || activeLang == SolLanguage.ZH_TW || activeLang == SolLanguage.JA
+                // U+203A ('›') is Unicode Bidi_Mirrored=Yes; Compose/Android RTL BiDi mirrors it ONCE to visual '‹'.
+                val chevron = "›"
+                val useFullWidthParens = activeLang == SolLanguage.ZH_CN || activeLang == SolLanguage.ZH_TW || activeLang == SolLanguage.ZH_HK || activeLang == SolLanguage.JA
                 val openParen = if (useFullWidthParens) "（" else " ("
                 val closeParen = if (useFullWidthParens) "）" else ")"
                 Surface(
@@ -210,8 +211,8 @@ internal fun OrbitUnicefChildCareCard(
     onOpenWelfareQuota: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val activeLang = LocalSolLanguage.current
-    val chevron = if (activeLang.isRtl) "‹" else "›"
+    // U+203A ('›') is Unicode Bidi_Mirrored=Yes; Compose/Android RTL BiDi mirrors it ONCE to visual '‹'.
+    val chevron = "›"
     val unicefCyan = if (palette.isDark) Color(0xFF5FD0FF) else Color(0xFF006EA3)
     val unicefOnCyan = if (palette.isDark) Color(0xFF041B29) else Color.White
     val unicefSoft = if (palette.isDark) Color(0xFF173342) else Color(0xFFE7F7FD)
@@ -310,7 +311,7 @@ internal fun OrbitUnicefChildCareCard(
 }
 
 /**
- * Searchable 36-Language Global Picker Dialog accessible directly from Login & Home.
+ * Searchable 67-Language Global Picker Dialog accessible directly from Login & Home.
  */
 @Composable
 internal fun OrbitGlobalLanguagePickerDialog(
@@ -319,6 +320,7 @@ internal fun OrbitGlobalLanguagePickerDialog(
     onSelectLanguage: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     val activeLang = LocalSolLanguage.current
     val globalCopy = remember(activeLang) { SolGlobalEqualityCopy.forLanguage(activeLang) }
     var query by remember { mutableStateOf("") }
@@ -370,7 +372,7 @@ internal fun OrbitGlobalLanguagePickerDialog(
                             LanguageOptionRow(
                                 palette = palette,
                                 title = globalCopy.followSystemLang,
-                                subtitle = "Auto · ${SolLanguage.resolveSystemLanguage().nativeName}",
+                                subtitle = "Auto · ${SolLanguage.resolveSystemLanguage(context = context).nativeName}",
                                 selected = isAuto,
                                 onClick = {
                                     onSelectLanguage(SolLanguage.AUTO_CODE)

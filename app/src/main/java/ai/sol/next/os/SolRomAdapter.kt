@@ -395,33 +395,33 @@ object SolRomAdapter {
         language: String = "zh-CN",
     ): String {
         val m = "$manufacturer $brand".lowercase()
-        if (language != "zh-CN" && language != "zh-TW") {
-            return when {
-                "xiaomi" in m || "redmi" in m || "poco" in m ->
-                    "Xiaomi/HyperOS: About phone -> Detailed info & specs -> tap OS version 7 times, then Additional settings -> Developer options -> Wireless debugging."
-                "oppo" in m || "oneplus" in m || "realme" in m ->
-                    "OPPO/OnePlus: About device -> Version -> tap Version number 7 times, then System settings -> Developer options -> Wireless debugging."
-                "vivo" in m || "iqoo" in m ->
-                    "vivo/iQOO: About phone -> Software information -> tap Software version 7 times, then System management -> Developer options -> Wireless debugging."
-                "samsung" in m ->
-                    "Samsung: About phone -> Software information -> tap Build number 7 times, then Developer options -> Wireless debugging."
-                else ->
-                    "Settings -> About phone -> tap Build number 7 times, then Developer options -> Wireless debugging (tick Always allow on this network)."
-            }
-        }
+        val resolved = ai.sol.next.i18n.SolLanguage.fromCodeOrNull(language) ?: ai.sol.next.i18n.SolLanguage.EN
+        fun l(zh: String, en: String) = ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(resolved, zh, en)
         return when {
-            "xiaomi" in m || "redmi" in m || "poco" in m ->
-                "小米/红米/澎湃：我的设备 → 全部参数与信息 → 连点 7 次「OS 版本」；返回「更多设置 → 开发者选项」打开「无线调试」（建议同时打开 USB 调试及安全设置）。"
-            "oppo" in m || "oneplus" in m || "realme" in m ->
-                "OPPO/一加/真我：关于本机 → 版本信息 → 连点 7 次「版本号」；返回「系统设置 → 开发者选项」打开「无线调试」。"
-            "vivo" in m || "iqoo" in m ->
-                "vivo/iQOO：关于手机 → 版本信息 → 连点 7 次「软件版本号」；返回「系统管理 → 开发者选项」打开「无线调试」。"
-            "huawei" in m || "honor" in m ->
-                "华为/荣耀：关于手机 → 连点 7 次「版本号」；返回「系统和更新 → 开发人员选项」打开「无线调试」或「USB 调试」。"
-            "samsung" in m ->
-                "三星：关于手机 → 软件信息 → 连点 7 次「版本号」；返回「开发者选项」打开「无线调试」。"
-            else ->
-                "设置 → 关于手机 → 连点 7 次「版本号」开启开发者选项，再进入「开发者选项」打开「无线调试」并勾选「始终允许」。"
+            "xiaomi" in m || "redmi" in m || "poco" in m -> l(
+                "小米/红米/澎湃：我的设备 → 全部参数与信息 → 连点 7 次「OS 版本」；返回「更多设置 → 开发者选项」打开「无线调试」（建议同时打开 USB 调试及安全设置）。",
+                "Xiaomi/HyperOS: About phone -> Detailed info & specs -> tap OS version 7 times, then Additional settings -> Developer options -> Wireless debugging.",
+            )
+            "oppo" in m || "oneplus" in m || "realme" in m -> l(
+                "OPPO/一加/真我：关于本机 → 版本信息 → 连点 7 次「版本号」；返回「系统设置 → 开发者选项」打开「无线调试」。",
+                "OPPO/OnePlus: About device -> Version -> tap Version number 7 times, then System settings -> Developer options -> Wireless debugging.",
+            )
+            "vivo" in m || "iqoo" in m -> l(
+                "vivo/iQOO：关于手机 → 版本信息 → 连点 7 次「软件版本号」；返回「系统管理 → 开发者选项」打开「无线调试」。",
+                "vivo/iQOO: About phone -> Software information -> tap Software version 7 times, then System management -> Developer options -> Wireless debugging.",
+            )
+            "huawei" in m || "honor" in m -> l(
+                "华为/荣耀：关于手机 → 连点 7 次「版本号」；返回「系统和更新 → 开发人员选项」打开「无线调试」或「USB 调试」。",
+                "Huawei/Honor: About phone -> tap Build number 7 times, then System & updates -> Developer options -> Wireless or USB debugging.",
+            )
+            "samsung" in m -> l(
+                "三星：关于手机 → 软件信息 → 连点 7 次「版本号」；返回「开发者选项」打开「无线调试」。",
+                "Samsung: About phone -> Software information -> tap Build number 7 times, then Developer options -> Wireless debugging.",
+            )
+            else -> l(
+                "设置 → 关于手机 → 连点 7 次「版本号」开启开发者选项，再进入「开发者选项」打开「无线调试」并勾选「始终允许」。",
+                "Settings -> About phone -> tap Build number 7 times, then Developer options -> Wireless debugging (tick Always allow on this network).",
+            )
         }
     }
 
@@ -578,10 +578,13 @@ object SolRomAdapter {
         if (!force && lastAutoSetupHadSuccess && (now - lastAutoSetupCompletedAtMs) in 0L..10_000L) {
             return@synchronized _lastAutoSetupSummary.value
         }
+        val savedLang = (context.applicationContext as? ai.sol.next.SolNextApp)?.settings?.appLanguage?.value
+        val activeLang = ai.sol.next.i18n.SolI18n.resolveForContext(context, savedLang)
         val report = applyCodexMobileAutoAllShellSetupReportForPackage(
             pkg = context.packageName,
             sdkInt = Build.VERSION.SDK_INT,
             shellRunner = shellRunner,
+            language = activeLang,
         )
         _lastAutoSetupSecurityBlocked.value = report.securityBlocked
         _lastAutoSetupSummary.value = report.summary
@@ -594,16 +597,24 @@ object SolRomAdapter {
     internal fun applyCodexMobileAutoAllShellSetupForPackage(
         pkg: String,
         sdkInt: Int,
+        language: ai.sol.next.i18n.SolLanguage = ai.sol.next.i18n.SolLanguage.ZH_CN,
         shellRunner: (String) -> Pair<Int, String>?,
-    ): String = applyCodexMobileAutoAllShellSetupReportForPackage(pkg, sdkInt, shellRunner).summary
+    ): String = applyCodexMobileAutoAllShellSetupReportForPackage(
+        pkg = pkg,
+        sdkInt = sdkInt,
+        language = language,
+        shellRunner = shellRunner,
+    ).summary
 
     internal fun applyCodexMobileAutoAllShellSetupReportForPackage(
         pkg: String,
         sdkInt: Int,
+        language: ai.sol.next.i18n.SolLanguage = ai.sol.next.i18n.SolLanguage.ZH_CN,
         shellRunner: (String) -> Pair<Int, String>?,
     ): AutoShellSetupReport {
+        fun l(zh: String, en: String) = ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(language, zh, en)
         if (!SAFE_PKG_REGEX.matches(pkg)) {
-            return AutoShellSetupReport("无效的应用包名", emptyList(), false)
+            return AutoShellSetupReport(l("无效的应用包名", "Invalid package name"), emptyList(), false)
         }
         val configured = mutableListOf<String>()
         var securityBlocked = false
@@ -687,13 +698,27 @@ object SolRomAdapter {
 
         val summary = when {
             configured.isEmpty() && securityBlocked ->
-                "系统拦截了自动授权：请到「开发者选项」开启「USB 调试（安全设置）」后点重试"
+                l(
+                    "系统拦截了自动授权：请到「开发者选项」开启「USB 调试（安全设置）」后点重试",
+                    "Auto-grant was blocked by system security policy. Enable USB debugging (Security settings) in Developer options and retry.",
+                )
             configured.isEmpty() ->
-                "自动配置暂未生效，请确认无线调试助手在线"
+                l(
+                    "自动配置暂未生效，请确认无线调试助手在线",
+                    "Auto-setup did not apply yet. Make sure the Wireless debugging helper is online.",
+                )
             securityBlocked ->
-                "已配齐 ${configured.size} 类权限（部分被系统安全设置拦截，建议在开发者选项打开「USB 调试（安全设置）」后复检）"
+                l(
+                    "已配齐 %d 类权限（部分被系统安全设置拦截，建议在开发者选项打开「USB 调试（安全设置）」后复检）",
+                    "Configured %d permission groups (some blocked by OEM security policy; enable USB debugging (Security settings) in Developer options and recheck).",
+                ).replace("%d", configured.size.toString())
             else ->
-                "⚡ 已全自动配齐 ${configured.size} 类权限：${configured.joinToString(" · ")}"
+                l(
+                    "⚡ 已全自动配齐 %1\$d 类权限：%2\$s",
+                    "⚡ Automatically configured %1\$d permission groups: %2\$s",
+                )
+                    .replace("%1\$d", configured.size.toString())
+                    .replace("%2\$s", configured.joinToString(" · ") { l(it, it) })
         }
         return AutoShellSetupReport(
             summary = summary,

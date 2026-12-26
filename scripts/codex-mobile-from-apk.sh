@@ -32,6 +32,35 @@ if [[ "$prepare" == true && $# -gt 0 ]]; then usage >&2; exit 2; fi
 cd "$(dirname "$0")/.."
 unset UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT ZIP ZIPOPT
 node scripts/solnext-verify-apk.mjs "$apk"
+if [[ "$mode" == import ]]; then
+    if ! node -e '
+      const { execFileSync } = require("node:child_process");
+      const fs = require("node:fs");
+      const os = require("node:os");
+      const path = require("node:path");
+      const apk = process.argv[1];
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sol-apk-check-"));
+      let ok = false;
+      try {
+        execFileSync("unzip", ["-qq", apk, "assets/codex-mobile/desktop.zip", "-d", tmp]);
+        const dz = path.join(tmp, "assets/codex-mobile/desktop.zip");
+        const list = execFileSync("unzip", ["-Z1", dz], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }).split(/\r?\n/);
+        if (list.includes("scratch/asar/webview/i18n.js")) {
+          const html = execFileSync("unzip", ["-p", dz, "scratch/asar/webview/index.html"], { encoding: "utf8" });
+          const i18nTags = html.match(/<script\b[^>]*\bsrc=["'\'']\/i18n\.js(?:\?[^"'\'']*)?["'\''][^>]*>\s*<\/script>/gi) || [];
+          ok = i18nTags.length === 1;
+        }
+      } catch {
+        ok = false;
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+      if (!ok) process.exitCode = 1;
+    ' "$apk"; then
+        echo "Cached desktop.zip in APK lacks scratch/asar/webview/i18n.js; rebuilding Web assets (--rebuild-web)" >&2
+        mode=rebuild
+    fi
+fi
 if [[ "$mode" != import ]]; then
     if [[ -z "${CODEX_WEB_MODULES:-}" ]]; then
         export CODEX_WEB_MODULES="$PWD/codex-mobile/codex-web/node_modules"

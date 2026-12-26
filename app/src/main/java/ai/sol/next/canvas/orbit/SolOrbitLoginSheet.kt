@@ -344,6 +344,10 @@ fun SolOrbitLoginGateScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Column(Modifier.fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                    val googleUnavailableText = solTr(
+                        "暂时无法打开 Google 登录，请使用上方其他登录方式",
+                        "Google sign-in is unavailable. Please choose another sign-in method above.",
+                    )
                     OrbitPasswordAuthForm(
                         palette = palette,
                         authManager = authManager,
@@ -352,11 +356,7 @@ fun SolOrbitLoginGateScreen(
                         onRequestGooglePicker = {
                             googleFallbackNotice = null
                             onRequestGooglePicker {
-                                googleFallbackNotice = if (activeLang == ai.sol.next.i18n.SolLanguage.ZH_CN || activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW) {
-                                    "暂时无法打开 Google 登录，请使用上方其他登录方式"
-                                } else {
-                                    "Google sign-in is unavailable. Please choose another sign-in method above."
-                                }
+                                googleFallbackNotice = googleUnavailableText
                             }
                         },
                         onSignedIn = { msg -> onSignedInToast(msg) },
@@ -461,7 +461,7 @@ internal fun OrbitLoginBottomSheet(
 
             if (currentAccount != null) {
                 Text(
-                    text = solTr("${ai.sol.next.clientDisplayName} 账号中心", "${ai.sol.next.clientDisplayName} Account Center"),
+                    text = solTr("%s 账号中心", "%s Account Center").replace("%s", ai.sol.next.clientDisplayName),
                     style = SolType.Title.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.ink,
                 )
@@ -511,7 +511,7 @@ internal fun OrbitLoginBottomSheet(
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
                                     Text(
-                                        text = solTr(currentAccount.provider.label, currentAccount.provider.label),
+                                        text = solTr(currentAccount.provider.label, currentAccount.provider.enLabel),
                                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                         color = palette.onBlueContainer,
                                         modifier = Modifier
@@ -582,13 +582,15 @@ internal fun OrbitLoginBottomSheet(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     AccountActionOutlinePill(
                         palette = palette,
-                        label = solTr("模型与订阅 ›", "Models & Subscriptions ›"),
+                        label = solTr("模型与订阅 ›", "Models & Subscriptions").trimEnd(' ', '›', '‹'),
+                        showChevron = true,
                         onClick = { onDismiss(); onOpenModelSettings() },
                         modifier = Modifier.weight(1f),
                     )
                     AccountActionOutlinePill(
                         palette = palette,
-                        label = solTr("应用设置 ›", "App Settings ›"),
+                        label = solTr("应用设置 ›", "App Settings").trimEnd(' ', '›', '‹'),
+                        showChevron = true,
                         onClick = { onDismiss(); onOpenSettings() },
                         modifier = Modifier.weight(1f),
                     )
@@ -649,7 +651,7 @@ internal fun OrbitLoginBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = solTr("登录或注册 ${ai.sol.next.clientDisplayName}", "Sign in or Register ${ai.sol.next.clientDisplayName}"),
+                        text = solTr("登录或注册 %s", "Sign in or Register %s").replace("%s", ai.sol.next.clientDisplayName),
                         style = SolType.Title.copy(fontSize = 21.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.ink,
                     )
@@ -744,6 +746,7 @@ private fun AccountActionOutlinePill(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    showChevron: Boolean = false,
 ) {
     Surface(
         onClick = onClick,
@@ -755,13 +758,24 @@ private fun AccountActionOutlinePill(
         ),
         modifier = modifier,
     ) {
-        Text(
-            text = label,
-            style = SolType.Micro.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
-            color = palette.ink,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(vertical = 11.dp),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 11.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = SolType.Micro.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                color = palette.ink,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (showChevron) {
+                Spacer(Modifier.width(4.dp))
+                OrbitIcon(OrbitIconKind.CHEVRON_RIGHT, palette.ink2, 13.dp)
+            }
+        }
     }
 }
 
@@ -784,6 +798,10 @@ private enum class AuthFormTab { OTP, PASSWORD_LOGIN, REGISTER }
 
 // Read text in the field's restart scope. The parent owns each input across tab
 // changes and reads its latest value only in callbacks, never on each keystroke.
+/** Complete dialing-code list exposed by the login picker covering all 67 supported locales. */
+internal fun selectableLoginCountryCodes(): List<Pair<String, String>> =
+    SolAccountAuthManager.COUNTRY_CODES
+
 @Composable
 private fun LoginIdentifierField(
     palette: OrbitPalette,
@@ -797,7 +815,6 @@ private fun LoginIdentifierField(
 ) {
     val emailOnly = otp?.emailOtpReady == true && !otp.phoneOtpReady
     val phoneOnly = otp?.phoneOtpReady == true && !otp.emailOtpReady
-    val japanese = ai.sol.next.i18n.LocalSolLanguage.current == ai.sol.next.i18n.SolLanguage.JA
     val focusManager = LocalFocusManager.current
     var ccMenuOpen by remember { mutableStateOf(false) }
     Row(
@@ -827,12 +844,15 @@ private fun LoginIdentifierField(
                         OrbitIcon(OrbitIconKind.CHEVRON_DOWN, palette.ink2, 12.dp)
                     }
                 }
+                val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
                 DropdownMenu(
                     expanded = ccMenuOpen,
                     onDismissRequest = { ccMenuOpen = false },
                     containerColor = if (palette.isDark) palette.surfaceHigh else Color.White,
+                    modifier = Modifier.heightIn(max = 360.dp),
                 ) {
-                    SolAccountAuthManager.COUNTRY_CODES.forEach { (cc, region) ->
+                    selectableLoginCountryCodes().forEach { (cc, _) ->
+                        val region = SolAccountAuthManager.localizedCountryName(cc, activeLang)
                         DropdownMenuItem(
                             text = { Text("$cc  $region", fontSize = 14.sp, color = palette.ink) },
                             onClick = {
@@ -852,13 +872,13 @@ private fun LoginIdentifierField(
                 onEdit()
             },
             label = { Text(when {
-                emailOnly -> if (japanese) "メールアドレス" else solTr("邮箱地址", "Email address")
-                phoneOnly -> if (japanese) "電話番号" else solTr("手机号", "Phone number")
+                emailOnly -> solTr("邮箱地址", "Email address")
+                phoneOnly -> solTr("手机号", "Phone number")
                 else -> globalCopy.identifierLabel
             }) },
             placeholder = { Text(when {
                 emailOnly -> "name@example.com"
-                phoneOnly -> if (japanese) "電話番号を入力" else solTr("输入手机号", "Enter phone number")
+                phoneOnly -> solTr("输入手机号", "Enter phone number")
                 else -> globalCopy.identifierPlaceholder
             }) },
             singleLine = true,
@@ -931,8 +951,6 @@ private fun LoginCodeField(
     palette: OrbitPalette,
     input: MutableState<String>,
     otpHintLabel: String,
-    isZh: Boolean,
-    isZhTw: Boolean,
     busy: Boolean,
     onEdit: () -> Unit,
     submitAuth: () -> Unit,
@@ -945,7 +963,7 @@ private fun LoginCodeField(
             onEdit()
         },
         label = { Text(otpHintLabel) },
-        placeholder = { Text(if (ai.sol.next.i18n.LocalSolLanguage.current == ai.sol.next.i18n.SolLanguage.JA) "6 桁の数字を入力" else if (isZhTw) "輸入或貼上 6 位數字" else if (isZh) "输入或粘贴 6 位数字" else "Enter or paste 6 digits") },
+        placeholder = { Text(solTr("输入或粘贴 6 位数字", "Enter or paste 6 digits")) },
         singleLine = true,
         enabled = !busy,
         keyboardOptions = KeyboardOptions(
@@ -977,16 +995,18 @@ private fun OrbitPasswordAuthForm(
     val keyboard = LocalSoftwareKeyboardController.current
 
     val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
-    val isZh = activeLang == ai.sol.next.i18n.SolLanguage.ZH_CN || activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW
-    val isZhTw = activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW
     val globalCopy = remember(activeLang) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(activeLang) }
-    val mustAgreeLegalMsg = if (isZhTw) {
-        "請先閱讀並勾選同意${globalCopy.legalTerms}${globalCopy.legalAnd}${globalCopy.legalPrivacy}"
-    } else if (isZh) {
-        "请先阅读并勾选同意${globalCopy.legalTerms}${globalCopy.legalAnd}${globalCopy.legalPrivacy}"
-    } else {
-        "Please read and agree to the ${globalCopy.legalTerms}${globalCopy.legalAnd}${globalCopy.legalPrivacy}"
+    val mustAgreeLegalPrefix = solTr("请先阅读并勾选同意", "Please read and agree to the")
+    val legalPrefixSep = when {
+        mustAgreeLegalPrefix.endsWith(' ') || mustAgreeLegalPrefix.endsWith('：') -> ""
+        globalCopy.legalTerms.startsWith(' ') || globalCopy.legalTerms.startsWith('《') -> ""
+        activeLang == ai.sol.next.i18n.SolLanguage.ZH_CN ||
+            activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW ||
+            activeLang == ai.sol.next.i18n.SolLanguage.ZH_HK -> ""
+        activeLang == ai.sol.next.i18n.SolLanguage.JA -> "："
+        else -> " "
     }
+    val mustAgreeLegalMsg = "$mustAgreeLegalPrefix$legalPrefixSep${globalCopy.legalTerms}${globalCopy.legalAnd}${globalCopy.legalPrivacy}"
 
     var activeTab by remember { mutableStateOf(AuthFormTab.PASSWORD_LOGIN) }
     var countryCode by remember { mutableStateOf(globalCopy.defaultDialCode) }
@@ -1024,14 +1044,13 @@ private fun OrbitPasswordAuthForm(
 
     val isRegisterMode = activeTab == AuthFormTab.REGISTER
     val isOtpMode = activeTab == AuthFormTab.OTP
-    val japanese = activeLang == ai.sol.next.i18n.SolLanguage.JA
     var authCaps by remember(authManager) { mutableStateOf(SolAccountAuthManager.AuthCapabilities()) }
     val codeIdentifierHint = when {
         authCaps.emailOtpReady && !authCaps.phoneOtpReady ->
-            if (japanese) "有効なメールアドレスを入力してください。" else solTr("验证码仅支持邮箱，请输入有效的邮箱地址。", "Enter a valid email address to receive a code.")
+            solTr("验证码仅支持邮箱，请输入有效的邮箱地址。", "Enter a valid email address to receive a code.")
         authCaps.phoneOtpReady && !authCaps.emailOtpReady ->
-            if (japanese) "有効な電話番号を入力してください。" else solTr("验证码仅支持短信，请输入有效的手机号。", "Enter a valid phone number to receive a text code.")
-        else -> if (japanese) "メールアドレスまたは電話番号を確認してください。" else solTr("请检查手机号或邮箱。", "Check your phone number or email address.")
+            solTr("验证码仅支持短信，请输入有效的手机号。", "Enter a valid phone number to receive a text code.")
+        else -> solTr("请检查手机号或邮箱。", "Check your phone number or email address.")
     }
     fun checkCodeChannel(): Boolean {
         if (authCaps.acceptsCodeFor(identifier, countryCode)) return true
@@ -1233,15 +1252,9 @@ private fun OrbitPasswordAuthForm(
     // 3a. Self-Written 6-Digit OTP Verification Section (auto-activates when SMS/Email OTP gateway is live!)
     if (isOtpMode) {
         val otpHintLabel = when {
-            japanese && authCaps.phoneOtpReady && authCaps.emailOtpReady -> "6 桁の認証コード"
-            japanese && authCaps.emailOtpReady -> "メール認証コード（6 桁）"
-            japanese -> "SMS 認証コード（6 桁）"
-            isZh && authCaps.phoneOtpReady && authCaps.emailOtpReady -> if (isZhTw) "6 位簡訊 / 電子郵件驗證碼" else "6 位短信 / 邮箱验证码"
-            isZh && authCaps.emailOtpReady -> if (isZhTw) "6 位電子郵件驗證碼" else "6 位邮箱验证码"
-            isZh -> if (isZhTw) "6 位簡訊驗證碼" else "6 位短信验证码"
-            authCaps.phoneOtpReady && authCaps.emailOtpReady -> "6-digit SMS / Email Code"
-            authCaps.emailOtpReady -> "6-digit Email Code"
-            else -> "6-digit SMS Code"
+            authCaps.phoneOtpReady && authCaps.emailOtpReady -> solTr("6 位短信 / 邮箱验证码", "6-digit SMS / Email Code")
+            authCaps.emailOtpReady -> solTr("6 位邮箱验证码", "6-digit Email Code")
+            else -> solTr("6 位短信验证码", "6-digit SMS Code")
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1249,7 +1262,7 @@ private fun OrbitPasswordAuthForm(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             LoginCodeField(
-                palette, otpCodeInput, otpHintLabel, isZh, isZhTw, busy, clearFeedback,
+                palette, otpCodeInput, otpHintLabel, busy, clearFeedback,
                 ::submitAuth, Modifier.weight(1f),
             )
 
@@ -1272,11 +1285,9 @@ private fun OrbitPasswordAuthForm(
                 ) {
                     Text(
                         text = when {
-                            japanese && sendingCode -> "送信中…"
-                            sendingCode -> if (isZhTw) "傳送中…" else if (isZh) "发送中…" else "Sending…"
+                            sendingCode -> solTr("发送中…", "Sending…")
                             otpCooldownSec > 0 -> "${otpCooldownSec}s"
-                            japanese -> "コード送信"
-                            else -> if (isZhTw) "取得驗證碼" else if (isZh) "获取验证码" else "Get Code"
+                            else -> solTr("获取验证码", "Get Code")
                         },
                         style = SolType.Micro.copy(
                             fontSize = 12.5.sp,
@@ -1291,15 +1302,16 @@ private fun OrbitPasswordAuthForm(
             }
         }
         Text(
-            text = when {
-                japanese -> "初回認証でアカウントを作成します。ログイン後にモデルを選択できます。"
-                ai.sol.next.BuildConfig.SOL_CODEX_MOBILE -> solTr(
+            text = if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) {
+                solTr(
                     "首次验证后自动注册。登录后可选择模型服务，或使用自己的模型。",
-                    "Verification creates your account. You can then choose our model service or use your own model."
+                    "Verification creates your account. You can then choose our model service or use your own model.",
                 )
-                isZhTw -> "未註冊帳號通過驗證碼驗證後將自動建立，後續可在設定中接入自有模型或本地模型"
-                isZh -> "未注册账号通过验证码验证后将自动创建，后续可在设置中接入自有模型或本地模型"
-                else -> "New accounts are created automatically upon verification; enable public-welfare quota or BYOK models anytime"
+            } else {
+                solTr(
+                    "未注册账号通过验证码验证后将自动创建，后续可在设置中接入自有模型或本地模型",
+                    "New accounts are created automatically upon verification; enable public-welfare quota or BYOK models anytime",
+                )
             },
             style = SolType.Micro.copy(fontSize = 13.sp),
             color = palette.ink2,
@@ -1315,7 +1327,7 @@ private fun OrbitPasswordAuthForm(
                 horizontalArrangement = Arrangement.End,
             ) {
                 Text(
-                    text = if (isZhTw) "忘記密碼？用電子郵件驗證碼重設" else if (isZh) "忘记密码？用邮箱验证码重置" else "Forgot password? Reset via email",
+                    text = solTr("忘记密码？用邮箱验证码重置", "Forgot password? Reset via email"),
                     style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
                     color = palette.blue,
                     modifier = Modifier
@@ -1334,13 +1346,10 @@ private fun OrbitPasswordAuthForm(
         }
         if (isRegisterMode && authCaps.usernamePasswordReady) {
             Text(
-                text = if (isZhTw) {
-                    "支援手機號碼、電子郵件或自訂英文字母使用者名稱（3–24 位），免收簡訊即可註冊。"
-                } else if (isZh) {
-                    "支持手机号、邮箱或自定义英文字母用户名（3–24 位），免收短信即可注册。"
-                } else {
-                    "Register with phone, email, or a custom username (3–24 chars starting with a letter)."
-                },
+                text = solTr(
+                    "支持手机号、邮箱或自定义英文字母用户名（3–24 位），免收短信即可注册。",
+                    "Register with phone, email, or a custom username (3–24 chars starting with a letter).",
+                ),
                 style = SolType.Micro.copy(fontSize = 12.sp),
                 color = palette.ink2,
                 modifier = Modifier.fillMaxWidth(),
@@ -1384,9 +1393,9 @@ private fun OrbitPasswordAuthForm(
                     {
                         Text(
                             text = if (confirmMismatch) {
-                                if (isZhTw) "兩次輸入的密碼不一致" else if (isZh) "两次输入的密码不一致" else "Passwords do not match"
+                                solTr("两次输入的密码不一致", "Passwords do not match")
                             } else {
-                                if (isZhTw) "✓ 兩次輸入的密碼一致" else if (isZh) "✓ 两次输入的密码一致" else "✓ Passwords match"
+                                solTr("✓ 两次输入的密码一致", "✓ Passwords match")
                             },
                             style = SolType.Micro.copy(fontSize = 13.sp),
                             color = if (confirmMismatch) palette.red else palette.green,
@@ -1416,9 +1425,7 @@ private fun OrbitPasswordAuthForm(
                 label = { Text(globalCopy.nicknameLabel) },
                 placeholder = {
                     Text(
-                        if (isZhTw) "希望助手如何稱呼你（1–24 字）"
-                        else if (isZh) "希望助手如何称呼你（1–24 字）"
-                        else "How should Sol address you (1–24 chars)",
+                        solTr("希望助手如何称呼你（1–24 字）", "How should Sol address you (1–24 chars)"),
                     )
                 },
                 singleLine = true,
@@ -1544,12 +1551,12 @@ private fun OrbitPasswordAuthForm(
         }
         Text(
             text = when {
-                busy && isRegisterMode -> if (isZhTw) "正在建立帳號…" else if (isZh) "正在创建账号…" else "Creating account…"
-                busy && isOtpMode -> if (isZhTw) "正在驗證驗證碼…" else if (isZh) "正在校验验证码…" else "Verifying code…"
-                busy -> if (isZhTw) "正在驗證登入…" else if (isZh) "正在验证登录…" else "Signing in…"
-                isOtpMode -> if (isZhTw) "驗證並登入" else if (isZh) "验证并登录" else globalCopy.tabOtp
-                isRegisterMode -> if (isZhTw) "立即註冊並登入" else if (isZh) "立即注册并登录" else globalCopy.tabRegister
-                else -> if (isZhTw) "立即登入" else if (isZh) "立即登录" else globalCopy.stepLogin
+                busy && isRegisterMode -> solTr("正在创建账号…", "Creating account…")
+                busy && isOtpMode -> solTr("正在校验验证码…", "Verifying code…")
+                busy -> solTr("正在验证登录…", "Signing in…")
+                isOtpMode -> solTr("验证并登录", "Verify & Sign In")
+                isRegisterMode -> solTr("立即注册并登录", "Sign Up & Sign In")
+                else -> solTr("立即登录", "Sign In")
             },
             style = SolType.BodyStrong.copy(fontSize = 16.sp, lineHeight = 22.sp),
             textAlign = TextAlign.Center,
@@ -1575,7 +1582,7 @@ private fun OrbitPasswordAuthForm(
         ) {
             HorizontalDivider(Modifier.weight(1f), thickness = 0.5.dp, color = palette.hairline)
             Text(
-                text = if (japanese) "その他の登録・ログイン方法" else if (isZhTw) "其他註冊與登入方式" else if (isZh) "其他注册与登录方式" else if (activeLang == ai.sol.next.i18n.SolLanguage.RU) "Другие способы входа" else "More Sign-In & Sign-Up Options",
+                text = solTr("其他注册与登录方式", "More Sign-In & Sign-Up Options"),
                 style = SolType.Micro.copy(fontSize = 13.sp),
                 color = palette.ink2,
             )
@@ -1625,12 +1632,8 @@ private fun OrbitPasswordAuthForm(
                         Text(
                             text = if (quickStartBusy) {
                                 solTr("生成账号中…", "Creating…")
-                            } else if (isZhTw) {
-                                "⚡ 免信箱一鍵註冊"
-                            } else if (isZh) {
-                                "⚡ 免邮箱一键注册"
                             } else {
-                                "⚡ Instant Passcode"
+                                solTr("⚡ 免邮箱一键注册", "⚡ Instant Passcode")
                             },
                             style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.onBlueContainer,
@@ -1666,7 +1669,7 @@ private fun OrbitPasswordAuthForm(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = if (isZhTw) "🔑 通行碼登入" else if (isZh) "🔑 通行码登录" else "🔑 Passcode Sign-In",
+                            text = solTr("🔑 通行码登录", "🔑 Passcode Sign-In"),
                             style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
                             color = palette.ink,
                             maxLines = 1,
@@ -1726,7 +1729,7 @@ private fun OrbitPasswordAuthForm(
                         }
                         Spacer(Modifier.width(7.dp))
                         Text(
-                            text = if (prov == SolAccountAuthManager.AuthProvider.GITHUB) "GitHub" else prov.label,
+                            text = solTr(prov.label, prov.enLabel),
                             style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
                             color = palette.ink,
                             maxLines = 1,
@@ -1747,9 +1750,9 @@ private fun OrbitPasswordAuthForm(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = solTr(
-                            "登录时，令牌将发送给 GitHub 和 ${ai.sol.next.clientDisplayName} 的账号服务进行验证。登录成功后还会在此设备上连接 GitHub 仓库。",
-                            "Your token will be sent to GitHub and the account service for verification. Signing in also connects GitHub repositories on this device.",
-                        ),
+                            "登录时，令牌将发送给 GitHub 和 %s 的账号服务进行验证。登录成功后还会在此设备上连接 GitHub 仓库。",
+                            "Your token will be sent to GitHub and the %s account service for verification. Signing in also connects GitHub repositories on this device.",
+                        ).replace("%s", ai.sol.next.clientDisplayName),
                         style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
                         color = palette.ink2,
                     )
@@ -1820,7 +1823,7 @@ private fun OrbitPasswordAuthForm(
             containerColor = palette.sheetBg,
             title = {
                 Text(
-                    if (isZhTw) "電子郵件驗證碼重設密碼" else if (isZh) "邮箱验证码重置密码" else "Reset Password via Email",
+                    solTr("邮箱验证码重置密码", "Reset Password via Email"),
                     style = SolType.Title.copy(fontSize = 17.sp),
                     color = palette.ink,
                 )
@@ -1940,7 +1943,7 @@ private fun OrbitPasswordAuthForm(
             containerColor = palette.sheetBg,
             title = {
                 Text(
-                    if (isZhTw) "通行碼快速登入" else if (isZh) "通行码快速登录" else "Sign In with Passcode",
+                    solTr("通行码快速登录", "Sign In with Passcode"),
                     style = SolType.Title.copy(fontSize = 17.sp),
                     color = palette.ink,
                 )
@@ -2113,85 +2116,90 @@ private fun LegalDocumentDialog(
     onAgree: () -> Unit,
 ) {
     val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
-    val isZh = activeLang == ai.sol.next.i18n.SolLanguage.ZH_CN || activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW
+    val appName = ai.sol.next.clientDisplayName
+    fun l(zh: String, en: String): String =
+        ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(activeLang, zh, en).replace("%s", appName)
     val title = if (kind == LegalDocKind.TERMS) {
-        solTr("${ai.sol.next.clientDisplayName} 用户服务协议", "${ai.sol.next.clientDisplayName} Terms of Service")
+        l("%s 用户服务协议", "%s Terms of Service")
     } else {
-        solTr("${ai.sol.next.clientDisplayName} 隐私保护政策", "${ai.sol.next.clientDisplayName} Privacy Policy")
+        l("%s 隐私保护政策", "%s Privacy Policy")
     }
-    val rawContent = if (kind == LegalDocKind.TERMS) {
-        if (isZh) {
-            """
-            欢迎使用 ${ai.sol.next.clientDisplayName} 智能个人助理与跨应用自动化服务。为保障您的合法权益，请在注册或登录前仔细阅读本协议：
-
-            一、账号注册与安全规范
-            1. 您可使用本人合法持有的手机号码、电子邮箱或系统授权的 Google 账号完成注册与登录。
-            2. 请妥善保管您的账号密码。云端仅保存加盐 PBKDF2-HMAC-SHA256 密码摘要，任何工作人员均无法获知您的明文密码。
-
-            二、自有模型与自动化服务
-            1. 您可在模型设置中自由接入第三方大模型 API Key、套餐服务或本地模型，随时切换与管理。
-            2. 跨应用自动化、AI 电话代接与定时任务功能均在您明确下达指令或手动开启开关后执行，涉及支付、转账、删除等敏感动作默认受安全护盾保护并需您本人确认。
-
-            三、合规使用承诺
-            1. 请勿利用本服务从事违反法律法规、侵害他人隐私、批量恶意骚扰或破坏计算机信息系统的行为。
-            2. 您可随时在「账号中心」修改昵称、修改登录密码、退出登录或一键永久注销账号。
-            """.trimIndent()
+    val content = remember(kind, activeLang, appName) {
+        if (kind == LegalDocKind.TERMS) {
+            listOf(
+                l(
+                    "欢迎使用 %s 智能个人助理与跨应用自动化服务。为保障您的合法权益，请在注册或登录前仔细阅读本协议：",
+                    "Welcome to %s AI Assistant and cross-app automation. Please review these Terms before signing in:",
+                ),
+                "",
+                l("一、账号注册与安全规范", "1. Account & Security"),
+                l(
+                    "1. 您可使用本人合法持有的手机号码、电子邮箱或系统授权的 Google 账号完成注册与登录。",
+                    "• You may register or sign in with your phone number, email address, or authorized OAuth provider.",
+                ),
+                l(
+                    "2. 请妥善保管您的账号密码。云端仅保存加盐 PBKDF2-HMAC-SHA256 密码摘要，任何工作人员均无法获知您的明文密码。",
+                    "• Passwords are stored exclusively as salted PBKDF2-HMAC-SHA256 hashes; plain-text passwords are never stored.",
+                ),
+                "",
+                l("二、自有模型与自动化服务", "2. Custom Models & Automation"),
+                l(
+                    "1. 您可在模型设置中自由接入第三方大模型 API Key、套餐服务或本地模型，随时切换与管理。",
+                    "• You may connect your own third-party API keys, subscriptions, or local models anytime in Model Settings.",
+                ),
+                l(
+                    "2. 跨应用自动化、AI 电话代接与定时任务功能均在您明确下达指令或手动开启开关后执行，涉及支付、转账、删除等敏感动作默认受安全护盾保护并需您本人确认。",
+                    "• Cross-app automation, AI calls, and scheduled routines run only at your explicit instruction or toggle; payments, transfers, and destructive actions are guarded by confirmation shields.",
+                ),
+                "",
+                l("三、合规使用承诺", "3. Acceptable Use & Account Control"),
+                l(
+                    "1. 请勿利用 %s 从事违反法律法规、侵害他人隐私、批量恶意骚扰或破坏计算机信息系统的行为。",
+                    "• Do not use %s for illegal activity, privacy violations, or abusive automation.",
+                ),
+                l(
+                    "2. 您可随时在「账号中心」修改昵称、修改登录密码、退出登录或一键永久注销账号。",
+                    "• You may update your display name, change your password, sign out, or permanently delete your account anytime in Account Center.",
+                ),
+            ).joinToString("\n")
         } else {
-            """
-            Welcome to ${ai.sol.next.clientDisplayName} AI Assistant and cross-app automation. Please review these Terms before signing in:
-
-            1. Account & Security
-            • You may register or sign in with your phone number, email address, or authorized OAuth provider.
-            • Passwords are stored exclusively as salted PBKDF2-HMAC-SHA256 hashes; plain-text passwords are never stored.
-
-            2. Custom Models & Automation
-            • You may connect your own third-party API keys, subscriptions, or local models anytime in Model Settings.
-            • Cross-app automation, AI calls, and scheduled routines run only at your explicit instruction or toggle; payments, transfers, and destructive actions are guarded by confirmation shields.
-
-            3. Acceptable Use & Account Control
-            • Do not use ${ai.sol.next.clientDisplayName} for illegal activity, privacy violations, or abusive automation.
-            • You may update your display name, change your password, sign out, or permanently delete your account anytime in Account Center.
-            """.trimIndent()
+            listOf(
+                l(
+                    "%s 始终将用户隐私与端侧数据安全置于首位。我们严格遵循「最小必要、端侧优先、硬件加密、透明可控」原则：",
+                    "%s prioritizes your privacy and on-device data security under data-minimization and hardware-encryption principles:",
+                ),
+                "",
+                l("一、我们收集与加密存储的信息", "1. Encrypted Data Storage"),
+                l(
+                    "1. 账号基础凭证：仅保存您主动提供的手机号或邮箱标识、昵称及高强度单向哈希摘要；本机登录令牌采用 Android Keystore AES-256-GCM 硬件密钥加密保存。",
+                    "• Account credentials store only your chosen identifier, display name, and salted hash; local tokens are hardware-encrypted with Android Keystore AES-256-GCM.",
+                ),
+                l(
+                    "2. 个人记忆与对话记录：对话历史、任务报告与个人偏好记忆默认保存在您的手机本地沙盒中（核心隐私库经 AES-256-GCM 加密），并在外发云端模型前经过本机隐私防火墙自动脱敏身份证号、银行卡号及密钥信息。",
+                    "• Chat history, reports, and personal memory stay in your local app sandbox by default, and sensitive identifiers/keys are redacted before outbound model requests.",
+                ),
+                "",
+                l("二、系统权限用途说明", "2. Permission Usage"),
+                l(
+                    "1. 麦克风与语音：用于 24kHz 端侧神经网络语音识别与实时对话交互。",
+                    "• Microphone: Used strictly for live voice dialogue and on-device speech recognition when activated.",
+                ),
+                l(
+                    "2. 无障碍服务与悬浮窗：仅在您发起跨应用任务时用于理解界面结构并完成操作，绝不采集密码输入框内容。",
+                    "• Accessibility & Overlay: Used only when you launch cross-app tasks; password fields are never captured.",
+                ),
+                l(
+                    "3. 通知与通话权限：仅在您主动开启通知播报或 AI 电话代接时在端侧工作，验证码数字播报时默认自动隐藏。",
+                    "• Notifications & Calls: Optional on-device features enabled only by your explicit toggle; OTP codes are masked during readout.",
+                ),
+                "",
+                l("三、您的权利与账号注销", "3. Your Rights"),
+                l(
+                    "您可随时在「设置」或「账号中心」清空本地记忆、修改个人资料、修改密码，或点击「永久注销此账号」立即删除云端账号记录及全部会话。",
+                    "• You can clear local memory, edit profile details, change your password, or permanently delete your account and sessions anytime in Settings or Account Center.",
+                ),
+            ).joinToString("\n")
         }
-    } else {
-        if (isZh) {
-            """
-            ${ai.sol.next.clientDisplayName} 始终将用户隐私与端侧数据安全置于首位。我们严格遵循「最小必要、端侧优先、硬件加密、透明可控」原则：
-
-            一、我们收集与加密存储的信息
-            1. 账号基础凭证：仅保存您主动提供的手机号或邮箱标识、昵称及高强度单向哈希摘要；本机登录令牌采用 Android Keystore AES-256-GCM 硬件密钥加密保存。
-            2. 个人记忆与对话记录：对话历史、任务报告与个人偏好记忆默认保存在您的手机本地沙盒中（核心隐私库经 AES-256-GCM 加密），并在外发云端模型前经过本机隐私防火墙自动脱敏身份证号、银行卡号及密钥信息。
-
-            二、系统权限用途说明
-            1. 麦克风与语音：用于 24kHz 端侧神经网络语音识别与实时对话交互。
-            2. 无障碍服务与悬浮窗：仅在您发起跨应用任务时用于理解界面结构并完成操作，绝不采集密码输入框内容。
-            3. 通知与通话权限：仅在您主动开启通知播报或 AI 电话代接时在端侧工作，验证码数字播报时默认自动隐藏。
-
-            三、您的权利与账号注销
-            您可随时在「设置」或「账号中心」清空本地记忆、修改个人资料、修改密码，或点击「永久注销此账号」立即删除云端账号记录及全部会话。
-            """.trimIndent()
-        } else {
-            """
-            ${ai.sol.next.clientDisplayName} prioritizes your privacy and on-device data security under data-minimization and hardware-encryption principles:
-
-            1. Encrypted Data Storage
-            • Account credentials store only your chosen identifier, display name, and salted hash; local tokens are hardware-encrypted with Android Keystore AES-256-GCM.
-            • Chat history, reports, and personal memory stay in your local app sandbox by default, and sensitive identifiers/keys are redacted before outbound model requests.
-
-            2. Permission Usage
-            • Microphone: Used strictly for live voice dialogue and on-device speech recognition when activated.
-            • Accessibility & Overlay: Used only when you launch cross-app tasks; password fields are never captured.
-            • Notifications & Calls: Optional on-device features enabled only by your explicit toggle; OTP codes are masked during readout.
-
-            3. Your Rights
-            • You can clear local memory, edit profile details, change your password, or permanently delete your account and sessions anytime in Settings or Account Center.
-            """.trimIndent()
-        }
-    }
-    val content = if (activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW) {
-        ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(activeLang, rawContent, rawContent)
-    } else {
-        rawContent
     }
 
     AlertDialog(

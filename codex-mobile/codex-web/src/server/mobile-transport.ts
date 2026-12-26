@@ -288,6 +288,301 @@ function downloadFile(req: Request, target: string, file: Blob, stat: fs.BigIntS
   return new Response(file.slice(start, end + 1), {status: 206, headers});
 }
 
+const localeConfigLimit = 512 * 1024;
+const TRANSPORT_LOCK_TIMEOUT_MS = 5_000;
+const TRANSPORT_LOCK_BACKOFF_INITIAL_MS = 15;
+const TRANSPORT_LOCK_BACKOFF_MAX_MS = 80;
+const TRANSPORT_STALE_LOCK_MS = 15_000;
+const TRANSPORT_DEAD_PID_GRACE_MS = 250;
+const TRANSPORT_MAX_LOCK_PREFIX_BYTES = 4_096;
+const TRANSPORT_LEGACY_LOCK_LINE_RE = /^(\d+):(\d+):([^\r\n]+)$/;
+
+type TransportLockHandle = { lockPath: string; ino: number; token: string };
+
+function transportTomlLockPath(file: string): string {
+  const dir = path.dirname(file);
+  let canonicalDir = dir;
+  try { canonicalDir = fs.realpathSync(dir); } catch {}
+  return path.join(canonicalDir, "." + path.basename(file) + ".sollock");
+}
+
+export function parseTransportLockMeta(raw: string): { pid: number; ts: number; token: string } {
+  const lines = raw.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (lines.length > 0) {
+    const legacy = TRANSPORT_LEGACY_LOCK_LINE_RE.exec(lines[0]!);
+    if (legacy) {
+      const p = Number(legacy[1]);
+      if (Number.isSafeInteger(p) && p > 0) {
+        const t = Number(legacy[2]);
+        const ts = Number.isSafeInteger(t) && t > 0 ? t : 0;
+        const token = legacy[3]!.trim();
+        return { pid: p, ts, token };
+      }
+    }
+  }
+  let pid = 0;
+  let ts = 0;
+  let token = "";
+  for (const line of lines) {
+    if (line.startsWith("pid=")) {
+      if (pid === 0) {
+        const n = Number(line.slice(4).trim());
+        pid = Number.isSafeInteger(n) && n > 0 ? n : 0;
+      }
+    } else if (line.startsWith("ts=")) {
+      if (ts === 0) {
+        const n = Number(line.slice(3).trim());
+        ts = Number.isSafeInteger(n) && n > 0 ? n : 0;
+      }
+    } else if (line.startsWith("token=")) {
+      if (!token) {
+        token = line.slice(6).trim();
+      }
+    }
+  }
+  return { pid, ts, token };
+}
+
+export function readTransportLockBytes(lockPath: string, expectedIno?: number): Buffer | null {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(lockPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return null;
+    if (expectedIno !== undefined && stat.ino !== expectedIno) return null;
+    const toRead = stat.size > 0 ? Math.min(stat.size, TRANSPORT_MAX_LOCK_PREFIX_BYTES) : TRANSPORT_MAX_LOCK_PREFIX_BYTES;
+    const buf = Buffer.allocUnsafe(toRead);
+    let offset = 0;
+    while (offset < toRead) {
+      const bytesRead = fs.readSync(fd, buf, offset, toRead - offset, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+    }
+    return buf.subarray(0, offset);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function isTransportProcessAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // ESRCH confirms the process is dead; EPERM (or any other error) means it exists or cannot be proven dead.
+    return (err as NodeJS.ErrnoException)?.code !== "ESRCH";
+  }
+}
+
+function tryCleanupTransportStaleLock(lockPath: string): boolean {
+  try {
+    const stat = fs.lstatSync(lockPath);
+    if (!stat.isFile()) throw Error("Invalid lock file");
+    const ageMs = Date.now() - stat.mtimeMs;
+    if (ageMs < TRANSPORT_DEAD_PID_GRACE_MS) {
+      return false;
+    }
+    // Always read and parse a bounded raw-byte prefix of the lockfile payload BEFORE deciding whether to reap,
+    // even for oversized lockfiles (> 512 bytes).
+    const initialBytes = readTransportLockBytes(lockPath, stat.ino);
+    if (initialBytes === null) return false;
+    const meta = parseTransportLockMeta(initialBytes.toString("utf8"));
+    const shouldReap = meta.pid > 0
+      // Never reap a lock owned by a live PID (including EPERM), regardless of age or file size.
+      ? !isTransportProcessAlive(meta.pid)
+      // Empty, corrupt, or unparseable payload (no valid PID): reap only once aged >= TRANSPORT_STALE_LOCK_MS.
+      : ageMs >= TRANSPORT_STALE_LOCK_MS;
+    if (!shouldReap) return false;
+
+    // Re-verify inode, mtime, size, and bounded raw byte prefix/metadata immediately before unlinking.
+    const after = fs.lstatSync(lockPath);
+    if (!after.isFile()) throw Error("Invalid lock file");
+    if (after.ino !== stat.ino || after.mtimeMs !== stat.mtimeMs || after.size !== stat.size) {
+      return false;
+    }
+    const recheckBytes = readTransportLockBytes(lockPath, stat.ino);
+    if (recheckBytes === null || !recheckBytes.equals(initialBytes)) return false;
+    const recheckMeta = parseTransportLockMeta(recheckBytes.toString("utf8"));
+    if (recheckMeta.pid !== meta.pid || recheckMeta.ts !== meta.ts || recheckMeta.token !== meta.token) {
+      return false;
+    }
+    const finalStat = fs.lstatSync(lockPath);
+    if (!finalStat.isFile() || finalStat.ino !== stat.ino || finalStat.mtimeMs !== stat.mtimeMs || finalStat.size !== stat.size) {
+      return false;
+    }
+    fs.unlinkSync(lockPath);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return true;
+    throw err;
+  }
+}
+
+function tryAcquireTransportLockOnce(lockPath: string): TransportLockHandle | null {
+  try {
+    const fd = fs.openSync(
+      lockPath,
+      fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW,
+      0o600,
+    );
+    const token = randomUUID();
+    try {
+      const stat = fs.fstatSync(fd);
+      fs.writeFileSync(fd, `pid=${process.pid}\nts=${Date.now()}\ntoken=${token}\n`, "utf8");
+      return { lockPath, ino: stat.ino, token };
+    } catch (writeErr) {
+      try { fs.unlinkSync(lockPath); } catch {}
+      throw writeErr;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "EEXIST") return null;
+    throw err;
+  }
+}
+
+function releaseTransportLockHandle(handle: TransportLockHandle): void {
+  try {
+    const rawBytes = readTransportLockBytes(handle.lockPath, handle.ino);
+    if (rawBytes === null || parseTransportLockMeta(rawBytes.toString("utf8")).token !== handle.token) return;
+    const stat = fs.lstatSync(handle.lockPath);
+    if (stat.isFile() && stat.ino === handle.ino) {
+      fs.unlinkSync(handle.lockPath);
+    }
+  } catch {}
+}
+
+async function withTransportTomlLockAsync<T>(file: string, fn: () => T): Promise<T> {
+  const lockPath = transportTomlLockPath(file);
+  const deadline = Date.now() + TRANSPORT_LOCK_TIMEOUT_MS;
+  let backoff = TRANSPORT_LOCK_BACKOFF_INITIAL_MS;
+  let handle: TransportLockHandle | null = null;
+  while (!handle) {
+    handle = tryAcquireTransportLockOnce(lockPath);
+    if (handle) break;
+    if (tryCleanupTransportStaleLock(lockPath)) continue;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw Error("TOML lock timeout");
+    await new Promise(resolve => setTimeout(resolve, Math.min(backoff, remaining)));
+    backoff = Math.min(backoff * 2, TRANSPORT_LOCK_BACKOFF_MAX_MS);
+  }
+  try {
+    return fn();
+  } finally {
+    releaseTransportLockHandle(handle);
+  }
+}
+
+type LocaleOverrideReadResult =
+  | { ok: true; status: "auto"; override: null; locale: null; configRevision: string }
+  | { ok: true; status: "explicit"; override: string; locale: string; configRevision: string }
+  | { ok: false; status: "unavailable"; override: null; locale: null; configRevision: ""; error: string };
+
+async function readLocaleOverrideFromHome(): Promise<LocaleOverrideReadResult> {
+  const home = process.env.CODEX_HOME;
+  if (!home || !path.isAbsolute(home)) {
+    return { ok: false, status: "unavailable", override: null, locale: null, configRevision: "", error: "missing_codex_home" };
+  }
+  const file = path.join(home, "config.toml");
+  let text = "";
+  let exists = false;
+  try {
+    if (!fs.lstatSync(home).isDirectory()) {
+      return { ok: false, status: "unavailable", override: null, locale: null, configRevision: "", error: "invalid_codex_home" };
+    }
+    const readOutcome = await withTransportTomlLockAsync(file, (): { ok: true; text: string; exists: boolean } | { ok: false; error: string } => {
+      try {
+        const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+        try {
+          const stat = fs.fstatSync(fd);
+          if (!stat.isFile() || stat.nlink !== 1 || stat.size > localeConfigLimit) {
+            return { ok: false, error: "invalid_config_file" };
+          }
+          const bytes = fs.readFileSync(fd);
+          if (bytes.length > localeConfigLimit) {
+            return { ok: false, error: "config_too_large" };
+          }
+          return {
+            ok: true,
+            text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
+            exists: true,
+          };
+        } finally { fs.closeSync(fd); }
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== "ENOENT") {
+          return { ok: false, error: code || "read_error" };
+        }
+        return { ok: true, text: "", exists: false };
+      }
+    });
+    if (!readOutcome.ok) {
+      return { ok: false, status: "unavailable", override: null, locale: null, configRevision: "", error: readOutcome.error };
+    }
+    text = readOutcome.text;
+    exists = readOutcome.exists;
+    const configRevision = createHash("sha256").update(file).update(exists ? "\x01" : "\x00").update(text).digest("hex");
+    let override: string | null = null;
+    if (text.trim()) {
+      const parser = (globalThis as any).Bun?.TOML;
+      if (typeof parser?.parse !== "function") {
+        return { ok: false, status: "unavailable", override: null, locale: null, configRevision: "", error: "toml_parser_unavailable" };
+      }
+      const parsed = parser.parse(text);
+      const desktop = parsed?.desktop;
+      if (desktop !== undefined) {
+        if (!desktop || typeof desktop !== "object" || Array.isArray(desktop)) {
+          return {
+            ok: false,
+            status: "unavailable",
+            override: null,
+            locale: null,
+            configRevision: "",
+            error: "Invalid localeOverride type",
+          };
+        }
+        if (Object.prototype.hasOwnProperty.call(desktop, "localeOverride")) {
+          const raw = desktop.localeOverride;
+          const trimmed = typeof raw === "string" ? raw.trim() : "";
+          if (typeof raw !== "string" || !trimmed || !/^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8}){0,3}$/.test(trimmed)) {
+            return {
+              ok: false,
+              status: "unavailable",
+              override: null,
+              locale: null,
+              configRevision: "",
+              error: "Invalid localeOverride type",
+            };
+          }
+          override = trimmed;
+        }
+      }
+    }
+    if (override) {
+      return { ok: true, status: "explicit", override, locale: override, configRevision };
+    }
+    return { ok: true, status: "auto", override: null, locale: null, configRevision };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    const message = err instanceof Error ? err.message : "parse_error";
+    return {
+      ok: false,
+      status: "unavailable",
+      override: null,
+      locale: null,
+      configRevision: "",
+      error: code || message || "unavailable",
+    };
+  }
+}
+
 export function openMobileTransport() {
   const bun = (globalThis as any).Bun;
   const secret = process.env.SOL_WEB_SESSION;
@@ -330,7 +625,7 @@ export function openMobileTransport() {
   };
   preloadLocal("/index.html", true);
   for (const rel of [
-    "/session.js", "/boot-connection.js", "/mobile.css", "/mobile.js",
+    "/session.js", "/i18n.js", "/boot-connection.js", "/mobile.css", "/mobile.js",
     "/personal.js", "/native-browser.js", "/identity.js", "/identity.css",
     "/phone.js", "/phone.css", "/assets/preload.js", "/manifest.json",
   ]) preloadLocal(rel, false);
@@ -367,6 +662,46 @@ export function openMobileTransport() {
   const listen = async () => {
     const uploads = mobileUploads(uploadDir);
     let legacyUploads = 0;
+    const langPrefState = { key: "", revision: 0 };
+    const readLanguagePreference = async () => {
+      const read = await readLocaleOverrideFromHome();
+      const getter = (globalThis as Record<string, unknown>).__codexMobileGetSystemLocale;
+      const sys = typeof getter === "function"
+        ? (getter() as { effective?: string; revision?: number })
+        : { effective: (process.env.CODEX_WEB_LOCALE || "en-US").trim() || "en-US", revision: 0 };
+      const sysEffective = typeof sys?.effective === "string" && sys.effective.trim() ? sys.effective.trim() : "en-US";
+      if (!read.ok) {
+        return {
+          httpStatus: 503,
+          body: {
+            ok: false,
+            status: "unavailable" as const,
+            locale: null,
+            override: null,
+            effective: sysEffective,
+            revision: langPrefState.revision,
+            error: read.error,
+          },
+        };
+      }
+      const effective = read.override ?? sysEffective;
+      const key = JSON.stringify([read.override, effective, read.configRevision, sys?.revision ?? 0]);
+      if (key !== langPrefState.key) {
+        langPrefState.key = key;
+        langPrefState.revision += 1;
+      }
+      return {
+        httpStatus: 200,
+        body: {
+          ok: true,
+          status: read.status,
+          locale: read.locale,
+          override: read.override,
+          effective,
+          revision: langPrefState.revision,
+        },
+      };
+    };
     const pack = await fs.promises.open(path.join(base,"web.pack"),"r");
     let server;
     try {
@@ -389,6 +724,25 @@ export function openMobileTransport() {
           }
           if(name.startsWith("/__backend/") || name.startsWith("/@fs/")){
             if(req.headers.get("x-sol-session")!==secret)return error(403);
+            if(name==="/__backend/language-preference" && req.method==="GET"){
+              const pref = await readLanguagePreference();
+              return Response.json(pref.body, { status: pref.httpStatus, headers: { "Cache-Control": "no-store" } });
+            }
+            if(name==="/__backend/system-locale" && req.method==="POST"){
+              const len = Number(req.headers.get("content-length") || 0);
+              if (!Number.isSafeInteger(len) || len < 2 || len > 4096) return error(413);
+              const payload = await req.json().catch(() => null);
+              const setter = (globalThis as Record<string, unknown>).__codexMobileSetSystemLocale;
+              const preferredList = payload && typeof payload === "object"
+                ? ((payload as Record<string, unknown>).preferredLanguages ?? (payload as Record<string, unknown>).preferred)
+                : undefined;
+              const ok = typeof setter === "function" && payload && typeof payload === "object"
+                ? Boolean(setter((payload as Record<string, unknown>).locale, preferredList))
+                : false;
+              if (!ok) return error(400);
+              const pref = await readLanguagePreference();
+              return Response.json(pref.body, { status: 200, headers: { "Cache-Control": "no-store" } });
+            }
             if (name.startsWith("/__backend/uploads/"))
               return uploads.handle(req, url, name.slice("/__backend/uploads/".length)).catch(uploadFailure);
             if(name==="/__backend/upload" && req.method==="POST"){

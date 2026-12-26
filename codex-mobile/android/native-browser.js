@@ -3,6 +3,11 @@
 (() => {
   "use strict";
   if (window.solnextBrowser) return;
+  const tr = (zh, en) => {
+    const fn = window.__codexMobileI18n?.t;
+    if (typeof fn === "function") return fn(zh, document.documentElement?.lang);
+    return /^zh(?:[-_]|$)/i.test(document.documentElement?.lang || "zh") ? zh : (en || zh);
+  };
   const tabs = new Map();
   // All entry points create real renderer tabs. Only Android's page surface
   // replaces Electron webContents. Never use the legacy browser controller.
@@ -18,17 +23,17 @@
     const url = value ? safeURL(value) : "";
     if (!post || (value && (!url || url.length > 8192)) ||
         (requestId && (!url || !url.startsWith("https:")))) {
-      if (requestId) post?.({type:"codex-tab-result",requestId,ok:false,error:"需要有效的 HTTPS 网址"});
+      if (requestId) post?.({type:"codex-tab-result",requestId,ok:false,error:tr("需要有效的 HTTPS 网址","A valid HTTPS URL is required.")});
       return false;
     }
     if (requestId && (document.hidden || document.querySelector("#settings-search,dialog[open],#codex-phone-sheet"))) {
-      post({type:"codex-tab-result",requestId,ok:false,error:"请先返回对话，再打开浏览器"});
+      post({type:"codex-tab-result",requestId,ok:false,error:tr("请先返回对话，再打开浏览器","Return to chat before opening the browser.")});
       return false;
     }
     const key = "manual:" + crypto.randomUUID();
     if (requestId) {
       const state = { requestId, key };
-      state.timeout = setTimeout(() => finish(state.key, {ok:false,error:"未能确认页面加载，请查看标签页"}), 24000);
+      state.timeout = setTimeout(() => finish(state.key, {ok:false,error:tr("未能确认页面加载，请查看标签页","Could not confirm page load. Check the tab.")}), 24000);
       openings.set(key, state);
     }
     // Codex Desktop 26.1218's windowMessageListener requires source === window
@@ -93,7 +98,7 @@
   function dispose(tab) {
     if (!tab || tabs.get(tab.key) !== tab) return;
     tabs.delete(tab.key);
-    finish(tab.key,{ok:false,error:"标签页已关闭"});
+    finish(tab.key,{ok:false,error:tr("标签页已关闭","Tab closed.")});
     if (tab.state) send(tab, "close");
     schedule();
   }
@@ -165,14 +170,14 @@
         document.getElementById("codex-phone-notice")?.remove();
         notice.id = "codex-phone-notice";
         notice.setAttribute("role", "status");
-        notice.textContent = "网址过长，请缩短后重试";
+        notice.textContent = tr("网址过长，请缩短后重试","URL is too long. Shorten it and try again.");
         document.body.append(notice);
         setTimeout(() => notice.remove(), 3200);
         publish(tab);
         return true;
       }
       const pending = openings.get(tab.key);
-      if (pending && tab.state) finish(tab.key,{ok:false,error:"标签页已切换导航"});
+      if (pending && tab.state) finish(tab.key,{ok:false,error:tr("标签页已切换导航","Tab navigated elsewhere.")});
       tab.state = { ...tab.state, url, title: "", loading: true };
       send(tab, action, { url });
       publish(tab);
@@ -180,7 +185,7 @@
       return true;
     }
     if (!tab.state) return false;
-    if (action === "stop") finish(tab.key,{ok:false,error:"已停止加载"});
+    if (action === "stop") finish(tab.key,{ok:false,error:tr("已停止加载","Loading stopped.")});
     send(tab, action);
     return true;
   }
@@ -321,7 +326,7 @@
   window.addEventListener("pagehide", (event) => {
     if (event.persisted) return;
     for (const tab of tabs.values()) if (tab.state) send(tab, "close");
-    for (const key of openings.keys()) finish(key,{ok:false,error:"会话已关闭"});
+    for (const key of openings.keys()) finish(key,{ok:false,error:tr("会话已关闭","Session closed.")});
     tabs.clear();
     resize.disconnect();
   });
@@ -380,7 +385,7 @@
     merge,
     receive,
     connect(fn) {
-      for (const key of openings.keys()) finish(key, {ok:false,error:"会话已断开"});
+      for (const key of openings.keys()) finish(key, {ok:false,error:tr("会话已断开","Session disconnected.")});
       post = typeof fn === "function" ? fn : null;
       for (const tab of tabs.values()) tab.layout = "";
       schedule();

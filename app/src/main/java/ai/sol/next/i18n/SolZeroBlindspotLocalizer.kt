@@ -6,17 +6,75 @@
 package ai.sol.next.i18n
 
 import androidx.compose.runtime.Composable
+import java.util.concurrent.ConcurrentHashMap
+import org.json.JSONObject
 
 /**
- * **Zero-Blindspot Full-App 36-Language Localization Engine (`全应用 36 语种无死角切换引擎`)**.
+ * Zero-network offline 67-language UI dictionary loader backed by classpath JSON packs
+ * (`sol_i18n/ui_<resourceKey>.json`). Loads each active language lazily once (~2 ms) and
+ * works identically in Android runtime, Jetpack Compose, Views, notifications, and JVM unit tests.
+ */
+object SolCodexLocalePacks {
+    private val cache = ConcurrentHashMap<String, Map<String, String>>()
+
+    private fun parentResourceKey(lang: SolLanguage): String? = when (lang) {
+        SolLanguage.ZH_HK -> SolLanguage.ZH_TW.resourceKey()
+        SolLanguage.ES_419 -> SolLanguage.ES.resourceKey()
+        SolLanguage.FR_CA -> SolLanguage.FR.resourceKey()
+        SolLanguage.PT_PT -> SolLanguage.PT.resourceKey()
+        else -> null
+    }
+
+    private fun loadPack(resourceKey: String): Map<String, String> = cache.computeIfAbsent(resourceKey) { key ->
+        val raw = runCatching {
+            SolCodexLocalePacks::class.java.classLoader
+                ?.getResourceAsStream("sol_i18n/ui_$key.json")
+                ?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText() }
+        }.getOrNull() ?: return@computeIfAbsent emptyMap()
+        runCatching {
+            val obj = JSONObject(raw)
+            val out = HashMap<String, String>(obj.length() * 2)
+            val it = obj.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                val v = obj.optString(k, "")
+                if (v.isNotEmpty()) out[k] = v
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    fun lookup(lang: SolLanguage, zhKey: String): String? {
+        if (lang == SolLanguage.ZH_CN || zhKey.isEmpty() || zhKey.length > 4096) return null
+        loadPack(lang.resourceKey())[zhKey]?.let { return it }
+        parentResourceKey(lang)?.let { parent ->
+            loadPack(parent)[zhKey]?.let { return it }
+        }
+        return null
+    }
+
+    internal fun loadedKeysFor(lang: SolLanguage): Map<String, String> {
+        val parent = parentResourceKey(lang)?.let(::loadPack).orEmpty()
+        val own = loadPack(lang.resourceKey())
+        if (parent.isEmpty()) return own
+        if (own.isEmpty()) return parent
+        return LinkedHashMap<String, String>(parent.size + own.size).apply {
+            putAll(parent)
+            putAll(own)
+        }
+    }
+}
+
+/**
+ * **Zero-Blindspot Full-App 67-Language Localization Engine (`全应用 67 语种无死角切换引擎`)**.
  *
  * Bridges every screen, modal sheet, drawer, pet interaction, plugin plaza, social square, model studio,
  * account center, appearance sheet, and toolbox label reactively to [LocalSolLanguage] + [LocalSolStrings]:
- *  1. Leverages [SolStrings] (hand-translated across all 36 languages) for core action terms.
- *  2. Curated [PHRASE_MAP] covering major world languages + Traditional Chinese (`zh-tw`) + clean English fallback.
- *  3. Strictly anchored full-string regex translators (`^...$`) for dynamic counters/metrics — NEVER performs
- *     blind partial substring `.replace()` (completely eliminating Chinglish corruption like `"已Off"` or `"可随时Off"`).
- *  4. Clean Simplified->Traditional converter for `ZH_TW` when a dynamic string isn't explicitly listed.
+ *  1. Exact 67-language offline packs ([SolCodexLocalePacks]) with regional variants taking precedence.
+ *  2. Native (non-English-inherited) [SolStrings] core action terms + curated [PHRASE_MAP].
+ *  3. Strictly anchored full-string regex translators (`^...$`) backed by localized templates across all 67 locales.
+ *  4. Clean Simplified->Traditional converter for `ZH_TW` / `ZH_HK` when a dynamic string isn't explicitly listed.
  */
 object SolZeroBlindspotLocalizer {
 
@@ -665,14 +723,14 @@ object SolZeroBlindspotLocalizer {
 
     private fun langKey(lang: SolLanguage): String = when (lang) {
         SolLanguage.ZH_CN -> "zh-cn"
-        SolLanguage.ZH_TW -> "zh-tw"
+        SolLanguage.ZH_TW, SolLanguage.ZH_HK -> "zh-tw"
         SolLanguage.EN -> "en"
         SolLanguage.JA -> "ja"
         SolLanguage.KO -> "ko"
-        SolLanguage.ES -> "es"
-        SolLanguage.FR -> "fr"
+        SolLanguage.ES, SolLanguage.ES_419 -> "es"
+        SolLanguage.FR, SolLanguage.FR_CA -> "fr"
         SolLanguage.DE -> "de"
-        SolLanguage.PT -> "pt"
+        SolLanguage.PT, SolLanguage.PT_PT -> "pt"
         SolLanguage.RU -> "ru"
         SolLanguage.AR -> "ar"
         SolLanguage.HI -> "hi"
@@ -684,7 +742,7 @@ object SolZeroBlindspotLocalizer {
         else -> lang.code
     }
 
-    /** Maps common core labels directly to [SolStrings] so ALL 36 languages get native UI strings. */
+    /** Maps common core labels directly to [SolStrings] so ALL 67 languages get native UI strings. */
     private fun lookupFromSolStrings(zh: String, strings: SolStrings): String? = when (zh) {
         "关闭" -> strings.close
         "取消" -> strings.cancel
@@ -705,7 +763,19 @@ object SolZeroBlindspotLocalizer {
     }
 
     /**
-     * Translates any UI label to the active [SolLanguage] cleanly across all 36 languages
+     * Returns a [SolStrings] match ONLY when it is genuinely native for [lang] (never letting an
+     * inherited English default in `EN_STRINGS.copy(...)` shadow a native pack or phrase entry).
+     */
+    private fun lookupNativeFromSolStrings(lang: SolLanguage, zh: String, strings: SolStrings): String? {
+        val candidate = lookupFromSolStrings(zh, strings)?.takeIf { it.isNotBlank() } ?: return null
+        if (lang == SolLanguage.EN) return candidate
+        val enDefault = lookupFromSolStrings(zh, SolI18n.stringsFor(SolLanguage.EN))
+        if (enDefault != null && candidate == enDefault) return null
+        return candidate
+    }
+
+    /**
+     * Translates any UI label to the active [SolLanguage] cleanly across all 67 languages
      * without ever corrupting Chinese into mixed Chinglish substrings.
      */
     fun tr(
@@ -721,27 +791,31 @@ object SolZeroBlindspotLocalizer {
         val productFirst = lang == SolLanguage.EN || lang == SolLanguage.RU
         if (productFirst) SolProductLocalizer.tr(lang, zh)?.let { return it }
 
-        // 1. Native 36-language match from SolStrings (covers all 36 languages including SV/NB/DA/FI/CS/HU/RO/EL/HE/FA/UR/BN/TA/TL/SW)
-        val resolvedStrings = strings ?: SolI18n.stringsFor(lang)
-        lookupFromSolStrings(trimmed, resolvedStrings)?.let { if (it.isNotBlank()) return it }
+        // 1. Exact 67-language Codex offline UI packs FIRST so regional packs (pt-PT, zh-HK, es-419, fr-CA)
+        //    and all 67 locales are NEVER shadowed by collapsed parent-language PHRASE_MAP or inherited defaults.
+        SolCodexLocalePacks.lookup(lang, trimmed)?.let { return it }
 
-        // 2. Curated exact phrase table
+        // 2. Native (non-English-inherited) match from SolStrings
+        val resolvedStrings = strings ?: SolI18n.stringsFor(lang)
+        lookupNativeFromSolStrings(lang, trimmed, resolvedStrings)?.let { return it }
+
+        // 3. Curated exact phrase table (exact language entry only — defer English fallback!)
         val key = langKey(lang)
         val table = PHRASE_MAP[trimmed]
         if (table != null) {
             table[key]?.let { return it }
         }
         if (!productFirst) SolProductLocalizer.tr(lang, zh)?.let { return it }
-        SolLanguagePacks.lookup(lang.code,zh)?.let { return it }
-        table?.get("en")?.let { return it }
+        SolLanguagePacks.lookup(lang.code, zh)?.let { return it }
 
-        // 3. Strictly anchored full-string dynamic pattern translation (zero partial Chinglish mangling!)
+        // 4. Strictly anchored full-string dynamic pattern translation (zero partial Chinglish mangling!)
         translateDynamicUiTextOrNull(trimmed, lang)?.let { return it }
 
-        // 4. Traditional Chinese clean character conversion
-        if (lang == SolLanguage.ZH_TW) return toTraditionalChinese(zh)
+        // 5. Traditional Chinese clean character conversion (before English fallbacks)
+        if (lang == SolLanguage.ZH_TW || lang == SolLanguage.ZH_HK) return toTraditionalChinese(zh)
 
-        // 5. Caller-supplied natural English fallback, or original string untouched (never Chinglish!)
+        // 6. Curated English fallback, caller-supplied natural English fallback, or original string untouched
+        table?.get("en")?.let { return it }
         if (enFallback.isNotBlank()) return enFallback
         return zh
     }
@@ -751,30 +825,57 @@ object SolZeroBlindspotLocalizer {
      * Preserves public `String` return signature and NEVER mutates partial Chinese substrings into Chinglish.
      */
     fun translateDynamicUiText(raw: String, lang: SolLanguage): String =
-        SolProductLocalizer.tr(lang,raw) ?: translateDynamicUiTextOrNull(raw, lang) ?: if (lang == SolLanguage.ZH_TW) toTraditionalChinese(raw) else raw
+        SolCodexLocalePacks.lookup(lang, raw.trim())
+            ?: SolProductLocalizer.tr(lang, raw)
+            ?: translateDynamicUiTextOrNull(raw, lang)
+            ?: if (lang == SolLanguage.ZH_TW || lang == SolLanguage.ZH_HK) toTraditionalChinese(raw) else raw
 
-    private fun translateDynamicUiTextOrNull(raw: String, lang: SolLanguage): String? {
-        if (lang == SolLanguage.ZH_CN) return raw
-        if (lang == SolLanguage.ZH_TW) return null
+    private fun formatPackTemplate(lang: SolLanguage, zhTemplateKey: String, vararg args: Any?): String? {
+        val tpl = SolCodexLocalePacks.lookup(lang, zhTemplateKey) ?: return null
+        return SolI18n.safeFormat(tpl, *args)
+    }
+
+    private fun packWord(lang: SolLanguage, zhKey: String, fallback: String): String =
+        SolCodexLocalePacks.lookup(lang, zhKey)?.takeIf { it.isNotBlank() }
+            ?: SolLanguagePacks.lookup(lang.code, zhKey)?.takeIf { it.isNotBlank() }
+            ?: fallback
+
+    private fun localizedStep(lang: SolLanguage, n: String, st: SolStrings): String = when (lang) {
+        SolLanguage.EN -> "Step $n"
+        SolLanguage.JA -> "ステップ $n"
+        SolLanguage.KO -> "${n}단계"
+        SolLanguage.ES, SolLanguage.ES_419 -> "Paso $n"
+        SolLanguage.FR, SolLanguage.FR_CA -> "Étape $n"
+        SolLanguage.DE -> "Schritt $n"
+        SolLanguage.RU -> "Шаг $n"
+        SolLanguage.AR -> "الخطوة $n"
+        else -> "${SolLanguagePacks.lookup(lang.code, "步骤") ?: st.execProgress} $n"
+    }
+
+    private fun translateDynamicUiTextOrNull(raw: String, rawLang: SolLanguage): String? {
+        if (rawLang == SolLanguage.ZH_CN) return raw
+        val isTradZh = rawLang == SolLanguage.ZH_TW || rawLang == SolLanguage.ZH_HK
         val s = raw.trim()
-        if(s.length>4096 || s.none { it in '\u3400'..'\u9fff' }) return null
+        if (s.length > 4096 || s.none { it in '\u3400'..'\u9fff' }) return null
+        val st by lazy { SolI18n.stringsFor(rawLang) }
+        val gc by lazy { SolGlobalEqualityCopy.forLanguage(rawLang) }
 
         RX_RUNNING_PORT.matchEntire(s)?.let { m ->
             val port = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "运行中 :%s", port)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
                 SolLanguage.JA -> "稼働中 :$port"
-                SolLanguage.KO -> "실행 중 :$port"
-                SolLanguage.ES -> "Activo :$port"
-                SolLanguage.FR -> "Actif :$port"
-                SolLanguage.DE -> "Aktiv :$port"
-                SolLanguage.RU -> "Активен :$port"
-                SolLanguage.AR -> "يعمل :$port"
-                else -> "Running :$port"
+                SolLanguage.EN -> "Running :$port"
+                else -> "${st.statusRunning} :$port"
             }
         }
         RX_NEW_VERSION_BADGE.matchEntire(s)?.let { m ->
             val ver = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "新版本 v%s", ver)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Update v$ver"
                 SolLanguage.JA -> "新バージョン v$ver"
                 SolLanguage.KO -> "새 버전 v$ver"
                 SolLanguage.ES -> "Nueva v$ver"
@@ -782,25 +883,24 @@ object SolZeroBlindspotLocalizer {
                 SolLanguage.DE -> "Neu v$ver"
                 SolLanguage.RU -> "Новая v$ver"
                 SolLanguage.AR -> "تحديث v$ver"
-                else -> "Update v$ver"
+                else -> {
+                    val word = SolCodexLocalePacks.lookup(rawLang, "新版本")
+                    if (!word.isNullOrBlank()) "$word v$ver" else "${st.newVersionBadgePrefix}$ver"
+                }
             }
         }
         RX_UPDATE_NOW_VER.matchEntire(s)?.let { m ->
             val ver = m.groupValues[1]
-            return when (lang) {
-                SolLanguage.JA -> "今すぐ更新 v$ver"
-                SolLanguage.KO -> "지금 업데이트 v$ver"
-                SolLanguage.ES -> "Actualizar v$ver"
-                SolLanguage.FR -> "Mettre à jour v$ver"
-                SolLanguage.DE -> "Aktualisieren v$ver"
-                SolLanguage.RU -> "Обновить v$ver"
-                SolLanguage.AR -> "تحديث الآن v$ver"
-                else -> "Update Now v$ver"
-            }
+            formatPackTemplate(rawLang, "立即更新 v%s", ver)?.let { return it }
+            if (isTradZh) return null
+            return "${st.otaUpdateNow} v$ver"
         }
         RX_OTA_READY_BANNER.matchEntire(s)?.let { m ->
             val ver = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "新版本 v%s 已就绪 · 点击极速更新", ver)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Version v$ver ready · Tap to update"
                 SolLanguage.JA -> "新バージョン v$ver 準備完了 · タップで更新"
                 SolLanguage.KO -> "새 버전 v$ver 준비됨 · 탭하여 업데이트"
                 SolLanguage.ES -> "Versión v$ver lista · Pulsa para actualizar"
@@ -808,12 +908,15 @@ object SolZeroBlindspotLocalizer {
                 SolLanguage.DE -> "Version v$ver bereit · Tippen zum Aktualisieren"
                 SolLanguage.RU -> "Версия v$ver готова · Нажмите для обновления"
                 SolLanguage.AR -> "الإصدار v$ver جاهز · انقر للتحديث"
-                else -> "Version v$ver ready · Tap to update"
+                else -> SolI18n.safeFormat(st.otaBannerReady, ver)
             }
         }
         RX_CONNECTED_COUNT.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "已接入 %s 项", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "$n Connected"
                 SolLanguage.JA -> "${n}件連携済"
                 SolLanguage.KO -> "${n}개 연결됨"
                 SolLanguage.ES -> "$n Conectados"
@@ -821,12 +924,15 @@ object SolZeroBlindspotLocalizer {
                 SolLanguage.DE -> "$n Verbunden"
                 SolLanguage.RU -> "Подключено: $n"
                 SolLanguage.AR -> "$n متصل"
-                else -> "$n Connected"
+                else -> "$n ${packWord(rawLang, "已连接", st.grantedLabel)}"
             }
         }
         RX_ENABLED_ROUTINES.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "%s 条启用", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "$n Active"
                 SolLanguage.JA -> "${n}件有効"
                 SolLanguage.KO -> "${n}개 활성"
                 SolLanguage.ES -> "$n Activos"
@@ -834,12 +940,15 @@ object SolZeroBlindspotLocalizer {
                 SolLanguage.DE -> "$n Aktiv"
                 SolLanguage.RU -> "Активно: $n"
                 SolLanguage.AR -> "$n نشط"
-                else -> "$n Active"
+                else -> "$n ${packWord(rawLang, "已开启", st.statusRunning)}"
             }
         }
         RX_REPORT_COUNT.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "%s 份", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "$n Reports"
                 SolLanguage.JA -> "${n}件"
                 SolLanguage.KO -> "${n}건"
                 SolLanguage.ES -> "$n Informes"
@@ -847,12 +956,15 @@ object SolZeroBlindspotLocalizer {
                 SolLanguage.DE -> "$n Berichte"
                 SolLanguage.RU -> "$n отчётов"
                 SolLanguage.AR -> "$n تقارير"
-                else -> "$n Reports"
+                else -> "$n ${st.taskReport}"
             }
         }
         RX_SKILL_COUNT.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "%s 项技能", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "$n Skills"
                 SolLanguage.JA -> "${n}スキル"
                 SolLanguage.KO -> "${n}개 스킬"
                 SolLanguage.ES -> "$n Skills"
@@ -860,600 +972,730 @@ object SolZeroBlindspotLocalizer {
                 SolLanguage.DE -> "$n Skills"
                 SolLanguage.RU -> "$n навыков"
                 SolLanguage.AR -> "$n مهارات"
-                else -> "$n Skills"
+                else -> "$n ${packWord(rawLang, "技能", packWord(rawLang, "插件与技能", gc.chipKnowledge))}"
             }
         }
         RX_FRIEND_COUNT.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "%s 位好友", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "$n Friends"
                 SolLanguage.JA -> "友達 ${n}人"
                 SolLanguage.KO -> "친구 ${n}명"
-                SolLanguage.ES -> "$n Amigos"
-                SolLanguage.FR -> "$n Amis"
+                SolLanguage.ES, SolLanguage.ES_419 -> "$n Amigos"
+                SolLanguage.FR, SolLanguage.FR_CA -> "$n Amis"
                 SolLanguage.DE -> "$n Freunde"
                 SolLanguage.RU -> "$n друзей"
                 SolLanguage.AR -> "$n أصدقاء"
-                else -> "$n Friends"
+                else -> "$n · ${packWord(rawLang, "全球社区", gc.equalityTitle)}"
             }
         }
         RX_BALANCE.matchEntire(s)?.let { m ->
             val v = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "余额 %s", v)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Balance $v"
                 SolLanguage.JA -> "残高 $v"
                 SolLanguage.KO -> "잔액 $v"
-                SolLanguage.ES -> "Saldo $v"
-                SolLanguage.FR -> "Solde $v"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Saldo $v"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Solde $v"
                 SolLanguage.DE -> "Guthaben $v"
                 SolLanguage.RU -> "Баланс $v"
                 SolLanguage.AR -> "الرصيد $v"
-                else -> "Balance $v"
+                else -> "${packWord(rawLang, "额度与优惠", st.execProgress)} $v"
             }
         }
         RX_REMAINING.matchEntire(s)?.let { m ->
             val v = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "剩余额度 %s", v)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Remaining $v"
                 SolLanguage.JA -> "残り $v"
                 SolLanguage.KO -> "잔여 $v"
-                SolLanguage.ES -> "Restante $v"
-                SolLanguage.FR -> "Restant $v"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Restante $v"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Restant $v"
                 SolLanguage.DE -> "Verbleibend $v"
                 SolLanguage.RU -> "Остаток $v"
                 SolLanguage.AR -> "المتبقي $v"
-                else -> "Remaining $v"
+                else -> "${packWord(rawLang, "额度可用", packWord(rawLang, "额度与优惠", st.execProgress))} $v"
             }
         }
         RX_QUOTA.matchEntire(s)?.let { m ->
             val v = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "总额度 %s", v)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Quota $v"
                 SolLanguage.JA -> "上限 $v"
                 SolLanguage.KO -> "총 한도 $v"
-                SolLanguage.ES -> "Cuota $v"
-                SolLanguage.FR -> "Quota $v"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Cuota $v"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Quota $v"
                 SolLanguage.DE -> "Limit $v"
                 SolLanguage.RU -> "Лимит $v"
                 SolLanguage.AR -> "الحصة $v"
-                else -> "Quota $v"
+                else -> "${packWord(rawLang, "额度与优惠", st.execProgress)} $v"
             }
         }
         RX_USED.matchEntire(s)?.let { m ->
             val v = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "已用 %s", v)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Used $v"
                 SolLanguage.JA -> "使用済 $v"
                 SolLanguage.KO -> "사용 $v"
-                SolLanguage.ES -> "Usado $v"
-                SolLanguage.FR -> "Utilisé $v"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Usado $v"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Utilisé $v"
                 SolLanguage.DE -> "Genutzt $v"
                 SolLanguage.RU -> "Использовано $v"
                 SolLanguage.AR -> "المستخدم $v"
-                else -> "Used $v"
+                else -> "${st.execProgress} $v"
             }
         }
         RX_VD_APP_PREVIEW.matchEntire(s)?.let { m ->
             val appName = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "独立虚拟屏运行中 · %s · 点击预览", appName)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Virtual Display · $appName · Tap to Preview"
                 SolLanguage.JA -> "仮想画面稼働中 · $appName · タップで表示"
                 SolLanguage.KO -> "가상 화면 실행 중 · $appName · 탭하여 미리보기"
-                SolLanguage.ES -> "Pantalla Virtual · $appName · Ver"
-                SolLanguage.FR -> "Écran Virtuel · $appName · Aperçu"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Pantalla Virtual · $appName · Ver"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Écran Virtuel · $appName · Aperçu"
                 SolLanguage.DE -> "Virtuelles Display · $appName · Vorschau"
                 SolLanguage.RU -> "Вирт. экран · $appName · Просмотр"
                 SolLanguage.AR -> "شاشة افتراضية · $appName · انقر للمعاينة"
-                else -> "Virtual Display · $appName · Tap to Preview"
+                else -> "${st.virtualScreenActiveChip} · $appName"
             }
         }
         RX_VD_APP.matchEntire(s)?.let { m ->
             val appName = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "独立虚拟屏 · %s", appName)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Virtual Display · $appName"
                 SolLanguage.JA -> "仮想画面 · $appName"
                 SolLanguage.KO -> "가상 화면 · $appName"
-                SolLanguage.ES -> "Pantalla Virtual · $appName"
-                SolLanguage.FR -> "Écran Virtuel · $appName"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Pantalla Virtual · $appName"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Écran Virtuel · $appName"
                 SolLanguage.DE -> "Virtuelles Display · $appName"
                 SolLanguage.RU -> "Вирт. экран · $appName"
                 SolLanguage.AR -> "شاشة افتراضية · $appName"
-                else -> "Virtual Display · $appName"
+                else -> "${packWord(rawLang, "独立虚拟屏", st.virtualScreenActiveChip)} · $appName"
             }
         }
         RX_BG_VD_APP.matchEntire(s)?.let { m ->
             val appName = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "后台独立虚拟屏 · %s", appName)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Background Virtual Display · $appName"
                 SolLanguage.JA -> "バックグラウンド仮想画面 · $appName"
                 SolLanguage.KO -> "백그라운드 가상 화면 · $appName"
-                SolLanguage.ES -> "Pantalla Virtual · $appName"
-                SolLanguage.FR -> "Écran Virtuel · $appName"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Pantalla Virtual · $appName"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Écran Virtuel · $appName"
                 SolLanguage.DE -> "Virtuelles Display · $appName"
                 SolLanguage.RU -> "Виртуальный экран · $appName"
                 SolLanguage.AR -> "الشاشة الافتراضية · $appName"
-                else -> "Background Virtual Display · $appName"
+                else -> "${packWord(rawLang, "独立虚拟屏", st.virtualScreenActiveChip)} · $appName"
             }
         }
         RX_MULTI_VSCREEN_COUNT.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return "${tr(lang, "多虚拟屏", "Multi-Screen")}·$n"
+            formatPackTemplate(rawLang, "多虚拟屏·%s", n)?.let { return it }
+            if (isTradZh) return null
+            val prefix = if (rawLang == SolLanguage.EN) "Multi-Screen" else packWord(rawLang, "多屏总览", packWord(rawLang, "虚拟屏", st.virtualScreenActiveChip))
+            return "$prefix·$n"
         }
         RX_PARALLEL_BANNER.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "%s 个任务正在并发运行 · 点击集中管理", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "$n parallel tasks running · Tap to manage"
                 SolLanguage.JA -> "${n}件のタスクを並列実行中 · タップで管理"
                 SolLanguage.KO -> "${n}개 작업 병렬 실행 중 · 탭하여 관리"
-                SolLanguage.ES -> "$n tareas paralelas activas · Gestionar"
-                SolLanguage.FR -> "$n tâches parallèles en cours · Gérer"
+                SolLanguage.ES, SolLanguage.ES_419 -> "$n tareas paralelas activas · Gestionar"
+                SolLanguage.FR, SolLanguage.FR_CA -> "$n tâches parallèles en cours · Gérer"
                 SolLanguage.DE -> "$n parallele Aufgaben aktiv · Verwalten"
                 SolLanguage.RU -> "Параллельно задач: $n · Управлять"
                 SolLanguage.AR -> "$n مهام متوازية قيد التشغيل · انقر للإدارة"
-                else -> "$n parallel tasks running · Tap to manage"
+                else -> "${gc.chipParallel} ($n) · ${packWord(rawLang, "管理", st.statusRunning)}"
             }
         }
         RX_NOW_PLAYING.matchEntire(s)?.let { m ->
             val title = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "正在播放 · %s", title)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Playing · $title"
                 SolLanguage.JA -> "再生中 · $title"
                 SolLanguage.KO -> "재생 중 · $title"
-                SolLanguage.ES -> "Reproduciendo · $title"
-                SolLanguage.FR -> "Lecture · $title"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Reproduciendo · $title"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Lecture · $title"
                 SolLanguage.DE -> "Läuft · $title"
                 SolLanguage.RU -> "Играет · $title"
                 SolLanguage.AR -> "قيد التشغيل · $title"
-                else -> "Playing · $title"
+                else -> "${st.statusRunning} · $title"
             }
         }
         RX_PAUSED_PLAYING.matchEntire(s)?.let { m ->
             val title = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "已暂停 · %s", title)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Paused · $title"
                 SolLanguage.JA -> "一時停止 · $title"
                 SolLanguage.KO -> "일시정지 · $title"
-                SolLanguage.ES -> "En pausa · $title"
-                SolLanguage.FR -> "En pause · $title"
+                SolLanguage.ES, SolLanguage.ES_419 -> "En pausa · $title"
+                SolLanguage.FR, SolLanguage.FR_CA -> "En pause · $title"
                 SolLanguage.DE -> "Pausiert · $title"
                 SolLanguage.RU -> "Пауза · $title"
                 SolLanguage.AR -> "متوقف مؤقتاً · $title"
-                else -> "Paused · $title"
+                else -> "${packWord(rawLang, "已暂停", st.statusStopped)} · $title"
             }
         }
         RX_APPEARANCE_SUB.matchEntire(s)?.let { m ->
-            val theme = tr(lang, m.groupValues[1], m.groupValues[1])
-            val lng = tr(lang, m.groupValues[2], m.groupValues[2])
+            val theme = tr(rawLang, m.groupValues[1], m.groupValues[1])
+            val lng = tr(rawLang, m.groupValues[2], m.groupValues[2])
             val ver = m.groupValues[3]
-            return when (lang) {
+            formatPackTemplate(rawLang, "主题：%s · 语言：%s · 当前版本 %s", theme, lng, ver)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Theme: $theme · Language: $lng · $ver"
                 SolLanguage.JA -> "テーマ：$theme · 言語：$lng · $ver"
                 SolLanguage.KO -> "테마: $theme · 언어: $lng · $ver"
-                SolLanguage.ES -> "Tema: $theme · Idioma: $lng · $ver"
-                SolLanguage.FR -> "Thème : $theme · Langue : $lng · $ver"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Tema: $theme · Idioma: $lng · $ver"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Thème : $theme · Langue : $lng · $ver"
                 SolLanguage.DE -> "Design: $theme · Sprache: $lng · $ver"
                 SolLanguage.RU -> "Тема: $theme · Язык: $lng · $ver"
                 SolLanguage.AR -> "السمة: $theme · اللغة: $lng · $ver"
-                else -> "Theme: $theme · Language: $lng · $ver"
+                else -> "${gc.chipTheme}: $theme · ${st.languageRowLabel}: $lng · $ver"
             }
         }
         RX_STEP_RUNNING.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "执行中 · 第 %s 步", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Running · Step $n"
                 SolLanguage.JA -> "実行中 · ステップ $n"
                 SolLanguage.KO -> "실행 중 · ${n}단계"
-                SolLanguage.ES -> "Ejecutando · Paso $n"
-                SolLanguage.FR -> "En cours · Étape $n"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Ejecutando · Paso $n"
+                SolLanguage.FR, SolLanguage.FR_CA -> "En cours · Étape $n"
                 SolLanguage.DE -> "Läuft · Schritt $n"
                 SolLanguage.RU -> "Выполняется · Шаг $n"
                 SolLanguage.AR -> "قيد التنفيذ · الخطوة $n"
-                else -> "Running · Step $n"
+                else -> "${st.statusRunning} · ${localizedStep(rawLang, n, st)}"
             }
         }
         RX_STEP_DONE.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "已完成 %s 步", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Completed $n steps"
                 SolLanguage.JA -> "${n}ステップ完了"
                 SolLanguage.KO -> "${n}단계 완료"
-                SolLanguage.ES -> "$n pasos completados"
-                SolLanguage.FR -> "$n étapes terminées"
+                SolLanguage.ES, SolLanguage.ES_419 -> "$n pasos completados"
+                SolLanguage.FR, SolLanguage.FR_CA -> "$n étapes terminées"
                 SolLanguage.DE -> "$n Schritte abgeschlossen"
                 SolLanguage.RU -> "Выполнено шагов: $n"
                 SolLanguage.AR -> "اكتملت $n خطوات"
-                else -> "Completed $n steps"
+                else -> "${st.statusDone} · ${localizedStep(rawLang, n, st)}"
             }
         }
         RX_STEP_STOPPED.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "已暂停 · 完成 %s 步", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Stopped · $n steps done"
                 SolLanguage.JA -> "一時停止 · ${n}ステップ完了"
                 SolLanguage.KO -> "중지됨 · ${n}단계 완료"
-                SolLanguage.ES -> "Detenido · $n pasos"
-                SolLanguage.FR -> "Arrêté · $n étapes"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Detenido · $n pasos"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Arrêté · $n étapes"
                 SolLanguage.DE -> "Gestoppt · $n Schritte"
                 SolLanguage.RU -> "Остановлено · шагов: $n"
                 SolLanguage.AR -> "متوقف · أُنجزت $n خطوات"
-                else -> "Stopped · $n steps done"
+                else -> "${packWord(rawLang, "已暂停", st.statusStopped)} · ${localizedStep(rawLang, n, st)}"
             }
         }
         RX_STEP_INDEX.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
-                SolLanguage.JA -> "ステップ $n"
-                SolLanguage.KO -> "${n}단계"
-                SolLanguage.ES -> "Paso $n"
-                SolLanguage.FR -> "Étape $n"
-                SolLanguage.DE -> "Schritt $n"
-                SolLanguage.RU -> "Шаг $n"
-                SolLanguage.AR -> "الخطوة $n"
-                else -> "Step $n"
-            }
+            formatPackTemplate(rawLang, "第 %s 步", n)?.let { return it }
+            if (isTradZh) return null
+            return localizedStep(rawLang, n, st)
         }
         RX_OLDER_STEPS.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "展开更早的 %s 步记录 ▴", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Show $n earlier steps ▴"
                 SolLanguage.JA -> "以前の${n}ステップを表示 ▴"
                 SolLanguage.KO -> "이전 ${n}단계 더 보기 ▴"
-                SolLanguage.ES -> "Mostrar $n pasos anteriores ▴"
-                SolLanguage.FR -> "Afficher $n étapes précédentes ▴"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Mostrar $n pasos anteriores ▴"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Afficher $n étapes précédentes ▴"
                 SolLanguage.DE -> "$n frühere Schritte anzeigen ▴"
                 SolLanguage.RU -> "Показать ещё $n шагов ▴"
                 SolLanguage.AR -> "عرض $n خطوات سابقة ▴"
-                else -> "Show $n earlier steps ▴"
+                else -> "${localizedStep(rawLang, n, st)} ▴"
             }
         }
         RX_STEER_COUNT.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "已实时调整 %s 次", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Steered ${n}×"
                 SolLanguage.JA -> "${n}回リアルタイム調整済"
                 SolLanguage.KO -> "실시간 조정 ${n}회"
-                SolLanguage.ES -> "Ajustado ${n}×"
-                SolLanguage.FR -> "Ajusté ${n}×"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Ajustado ${n}×"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Ajusté ${n}×"
                 SolLanguage.DE -> "${n}× angepasst"
                 SolLanguage.RU -> "Скорректировано: ${n}×"
                 SolLanguage.AR -> "تم التعديل ${n}×"
-                else -> "Steered ${n}×"
+                else -> "${st.execProgress} ${n}×"
             }
         }
         RX_REPLAY_STEP.matchEntire(s)?.let { m ->
             val a = m.groupValues[1]; val b = m.groupValues[2]
-            return when (lang) {
+            formatPackTemplate(rawLang, "回放第 %s/%s 步", a, b)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Replaying $a/$b"
                 SolLanguage.JA -> "再生中 $a/$b"
                 SolLanguage.KO -> "재생 중 $a/$b"
-                SolLanguage.ES -> "Reproduciendo $a/$b"
-                SolLanguage.FR -> "Lecture $a/$b"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Reproduciendo $a/$b"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Lecture $a/$b"
                 SolLanguage.DE -> "Wiedergabe $a/$b"
                 SolLanguage.RU -> "Повтор $a/$b"
                 SolLanguage.AR -> "إعادة العرض $a/$b"
-                else -> "Replaying $a/$b"
+                else -> "${st.statusRunning} $a/$b"
             }
         }
         RX_PAUSED_STEP.matchEntire(s)?.let { m ->
             val a = m.groupValues[1]; val b = m.groupValues[2]
-            return when (lang) {
+            formatPackTemplate(rawLang, "已暂停 · 第 %s/%s 步", a, b)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Paused · Step $a/$b"
                 SolLanguage.JA -> "一時停止 · $a/$b"
                 SolLanguage.KO -> "일시정지 · $a/$b"
-                SolLanguage.ES -> "Pausado · $a/$b"
-                SolLanguage.FR -> "En pause · $a/$b"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Pausado · $a/$b"
+                SolLanguage.FR, SolLanguage.FR_CA -> "En pause · $a/$b"
                 SolLanguage.DE -> "Pausiert · $a/$b"
                 SolLanguage.RU -> "Пауза · $a/$b"
                 SolLanguage.AR -> "متوقف · $a/$b"
-                else -> "Paused · Step $a/$b"
+                else -> "${packWord(rawLang, "已暂停", st.statusStopped)} · $a/$b"
             }
         }
         RX_REPLAY_ACTIVE.matchEntire(s)?.let { m ->
             val a = m.groupValues[1]; val b = m.groupValues[2]
-            return when (lang) {
+            formatPackTemplate(rawLang, "过程回放中 · %s/%s", a, b)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Replaying · $a/$b"
                 SolLanguage.JA -> "再生中 · $a/$b"
                 SolLanguage.KO -> "재생 중 · $a/$b"
-                SolLanguage.ES -> "Repetición · $a/$b"
-                SolLanguage.FR -> "Lecture · $a/$b"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Repetición · $a/$b"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Lecture · $a/$b"
                 SolLanguage.DE -> "Wiedergabe · $a/$b"
                 SolLanguage.RU -> "Повтор · $a/$b"
                 SolLanguage.AR -> "إعادة العرض · $a/$b"
-                else -> "Replaying · $a/$b"
+                else -> "${st.statusRunning} · $a/$b"
             }
         }
         RX_REPLAY_PAUSED.matchEntire(s)?.let { m ->
             val a = m.groupValues[1]; val b = m.groupValues[2]
-            return when (lang) {
+            formatPackTemplate(rawLang, "回放已暂停 · %s/%s", a, b)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Replay Paused · $a/$b"
                 SolLanguage.JA -> "再生一時停止 · $a/$b"
                 SolLanguage.KO -> "재생 일시정지 · $a/$b"
-                SolLanguage.ES -> "Repetición pausada · $a/$b"
-                SolLanguage.FR -> "Lecture en pause · $a/$b"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Repetición pausada · $a/$b"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Lecture en pause · $a/$b"
                 SolLanguage.DE -> "Wiedergabe pausiert · $a/$b"
                 SolLanguage.RU -> "Повтор на паузе · $a/$b"
                 SolLanguage.AR -> "إعادة العرض متوقفة · $a/$b"
-                else -> "Replay Paused · $a/$b"
+                else -> "${packWord(rawLang, "已暂停", st.statusStopped)} · $a/$b"
             }
         }
         RX_REPLAY_DONE.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "回放完成 · %s 步全览", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Replay Done · $n steps"
                 SolLanguage.JA -> "再生完了 · 全${n}ステップ"
                 SolLanguage.KO -> "재생 완료 · 총 ${n}단계"
-                SolLanguage.ES -> "Repetición completa · $n pasos"
-                SolLanguage.FR -> "Lecture terminée · $n étapes"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Repetición completa · $n pasos"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Lecture terminée · $n étapes"
                 SolLanguage.DE -> "Wiedergabe fertig · $n Schritte"
                 SolLanguage.RU -> "Повтор завершён · шагов: $n"
                 SolLanguage.AR -> "اكتملت إعادة العرض · $n خطوات"
-                else -> "Replay Done · $n steps"
+                else -> "${st.statusDone} · ${localizedStep(rawLang, n, st)}"
             }
         }
         RX_SAVINGS_COUNT.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "省流直达 %s 次", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Saved ${n}×"
                 SolLanguage.JA -> "${n}回節約"
                 SolLanguage.KO -> "${n}회 절약"
-                SolLanguage.ES -> "Ahorrado ${n}×"
-                SolLanguage.FR -> "Économisé ${n}×"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Ahorrado ${n}×"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Économisé ${n}×"
                 SolLanguage.DE -> "${n}× gespart"
                 SolLanguage.RU -> "Сэкономлено: $n"
                 SolLanguage.AR -> "توفير ${n}×"
-                else -> "Saved ${n}×"
+                else -> "${st.otaAcceleratedPrefix} ${n}×"
             }
         }
         RX_OTA_DOWNLOADING_PCT.matchEntire(s)?.let { m ->
             val pct = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "高速下载中 %s%%", pct)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Downloading $pct%"
                 SolLanguage.JA -> "ダウンロード中 $pct%"
                 SolLanguage.KO -> "다운로드 중 $pct%"
-                SolLanguage.ES -> "Descargando $pct%"
-                SolLanguage.FR -> "Téléchargement $pct%"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Descargando $pct%"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Téléchargement $pct%"
                 SolLanguage.DE -> "Lädt herunter $pct%"
                 SolLanguage.RU -> "Загрузка $pct%"
                 SolLanguage.AR -> "جارٍ التنزيل $pct%"
-                else -> "Downloading $pct%"
+                else -> "${st.otaDownloadingBtn.trimEnd('…', '.')} $pct%"
             }
         }
         RX_OTA_ETA_SEC.matchEntire(s)?.let { m ->
             val sec = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "预计剩余 %s 秒", sec)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "~${sec}s remaining"
                 SolLanguage.JA -> "残り約 ${sec}秒"
                 SolLanguage.KO -> "약 ${sec}초 남음"
-                SolLanguage.ES -> "Quedan ~${sec}s"
-                SolLanguage.FR -> "~${sec}s restantes"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Quedan ~${sec}s"
+                SolLanguage.FR, SolLanguage.FR_CA -> "~${sec}s restantes"
                 SolLanguage.DE -> "Noch ca. ${sec}s"
                 SolLanguage.RU -> "Осталось ~${sec} с"
                 SolLanguage.AR -> "المتبقي ~${sec} ث"
-                else -> "~${sec}s remaining"
+                else -> "~${sec}s"
             }
         }
         RX_OTA_ETA_MIN.matchEntire(s)?.let { m ->
             val min = m.groupValues[1]; val sec = m.groupValues[2]
-            return when (lang) {
+            formatPackTemplate(rawLang, "预计剩余 %s 分 %s 秒", min, sec)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "~${min}m ${sec}s remaining"
                 SolLanguage.JA -> "残り約 ${min}分${sec}秒"
                 SolLanguage.KO -> "약 ${min}분 ${sec}초 남음"
-                SolLanguage.ES -> "Quedan ~${min}m ${sec}s"
-                SolLanguage.FR -> "~${min}m ${sec}s restantes"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Quedan ~${min}m ${sec}s"
+                SolLanguage.FR, SolLanguage.FR_CA -> "~${min}m ${sec}s restantes"
                 SolLanguage.DE -> "Noch ca. ${min}m ${sec}s"
                 SolLanguage.RU -> "Осталось ~${min}м ${sec}с"
                 SolLanguage.AR -> "المتبقي ~${min}د ${sec}ث"
-                else -> "~${min}m ${sec}s remaining"
+                else -> "~${min}${packWord(rawLang, "分", "m")} ${sec}s"
             }
         }
         RX_OTA_ETA_HR.matchEntire(s)?.let { m ->
             val hr = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "预计剩余 %s 小时+", hr)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "~${hr}h+ remaining"
                 SolLanguage.JA -> "残り約 ${hr}時間+"
                 SolLanguage.KO -> "약 ${hr}시간+ 남음"
-                SolLanguage.ES -> "Quedan ~${hr}h+"
-                SolLanguage.FR -> "~${hr}h+ restantes"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Quedan ~${hr}h+"
+                SolLanguage.FR, SolLanguage.FR_CA -> "~${hr}h+ restantes"
                 SolLanguage.DE -> "Noch ca. ${hr}h+"
                 SolLanguage.RU -> "Осталось ~${hr}ч+"
                 SolLanguage.AR -> "المتبقي ~${hr} س+"
-                else -> "~${hr}h+ remaining"
+                else -> "~${hr}${packWord(rawLang, "时", "h")}+"
             }
         }
         RX_SCREEN_COUNT.matchEntire(s)?.let { m ->
             val a = m.groupValues[1]; val b = m.groupValues[2]
-            return when (lang) {
+            formatPackTemplate(rawLang, "%s / %s 屏", a, b)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "$a / $b Screens"
                 SolLanguage.JA -> "$a / $b 画面"
                 SolLanguage.KO -> "$a / $b 화면"
-                SolLanguage.ES -> "$a / $b Pantallas"
-                SolLanguage.FR -> "$a / $b Écrans"
+                SolLanguage.ES, SolLanguage.ES_419 -> "$a / $b Pantallas"
+                SolLanguage.FR, SolLanguage.FR_CA -> "$a / $b Écrans"
                 SolLanguage.DE -> "$a / $b Displays"
                 SolLanguage.RU -> "$a / $b экранов"
                 SolLanguage.AR -> "$a / $b شاشات"
-                else -> "$a / $b Screens"
+                else -> "$a / $b ${packWord(rawLang, "屏", st.virtualScreenActiveChip)}"
             }
         }
         RX_DISPLAY_SLOT.matchEntire(s)?.let { m ->
             val title = m.groupValues[1]; val n = m.groupValues[2]
-            return when (lang) {
+            formatPackTemplate(rawLang, "%s · %s号屏", title, n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "$title · #$n"
                 SolLanguage.JA -> "$title · 画面#$n"
                 SolLanguage.KO -> "$title · 화면#$n"
-                SolLanguage.ES -> "$title · #$n"
-                SolLanguage.FR -> "$title · #$n"
-                SolLanguage.DE -> "$title · #$n"
-                SolLanguage.RU -> "$title · #$n"
                 SolLanguage.AR -> "$title · شاشة $n"
-                else -> "$title · #$n"
+                else -> "$title · ${packWord(rawLang, "屏", "#")}#$n"
             }
         }
         RX_TOOLS_COUNT.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "已连接 · %s 工具", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Connected · $n Tools"
                 SolLanguage.JA -> "接続済 · ${n}ツール"
                 SolLanguage.KO -> "연결됨 · 도구 ${n}개"
-                SolLanguage.ES -> "Conectado · $n herramientas"
-                SolLanguage.FR -> "Connecté · $n outils"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Conectado · $n herramientas"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Connecté · $n outils"
                 SolLanguage.DE -> "Verbunden · $n Tools"
                 SolLanguage.RU -> "Подключено · $n инстр."
                 SolLanguage.AR -> "متصل · $n أدوات"
-                else -> "Connected · $n Tools"
+                else -> "${packWord(rawLang, "已连接", st.grantedLabel)} · $n ${packWord(rawLang, "手机工具", "")}".trim()
             }
         }
         RX_GKD_SKIPS.matchEntire(s)?.let { m ->
             val today = m.groupValues[1]; val total = m.groupValues[2]
-            return when (lang) {
+            formatPackTemplate(rawLang, "已开启 · 今日跳过 %s 次 / 累计 %s 次 · 支持导入 GKD 订阅", today, total)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "On · Skipped $today today / $total total · GKD subscriptions supported"
                 SolLanguage.JA -> "オン · 今日 ${today}回 / 累計 ${total}回スキップ"
                 SolLanguage.KO -> "켜짐 · 오늘 ${today}회 / 누적 ${total}회 건너뜀"
-                SolLanguage.ES -> "Activo · Hoy $today / Total $total anuncios omitidos"
-                SolLanguage.FR -> "Activé · $today aujourd'hui / $total au total"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Activo · Hoy $today / Total $total anuncios omitidos"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Activé · $today aujourd'hui / $total au total"
                 SolLanguage.DE -> "Ein · Heute $today / Gesamt $total übersprungen"
                 SolLanguage.RU -> "Вкл · Сегодня $today / Всего $total"
                 SolLanguage.AR -> "مفعّل · تخطي $today اليوم / $total إجمالاً"
-                else -> "On · Skipped $today today / $total total · GKD subscriptions supported"
+                else -> "${packWord(rawLang, "已开启", st.grantedLabel)} · $today / $total"
             }
         }
         RX_ARCHIVE_REPORTS.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "已永久归档 %s 份任务报告 · 支持 Markdown / HTML 导出", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "$n archived reports · Markdown / HTML export supported"
                 SolLanguage.JA -> "${n}件のレポートを保存済 · Markdown / HTML 出力対応"
                 SolLanguage.KO -> "${n}개 보고서 보관됨 · Markdown / HTML 내보내기 지원"
-                SolLanguage.ES -> "$n informes archivados · Exportación Markdown / HTML"
-                SolLanguage.FR -> "$n rapports archivés · Export Markdown / HTML"
+                SolLanguage.ES, SolLanguage.ES_419 -> "$n informes archivados · Exportación Markdown / HTML"
+                SolLanguage.FR, SolLanguage.FR_CA -> "$n rapports archivés · Export Markdown / HTML"
                 SolLanguage.DE -> "$n Berichte archiviert · Markdown / HTML Export"
                 SolLanguage.RU -> "Сохранено отчётов: $n · Экспорт Markdown / HTML"
                 SolLanguage.AR -> "تم حفظ $n تقارير · يدعم تصدير Markdown / HTML"
-                else -> "$n archived reports · Markdown / HTML export supported"
+                else -> "$n ${st.taskReport} · Markdown / HTML"
             }
         }
         RX_ENABLED_ROUTINES_SUB.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "已启用 %s 条自动化例程 · 到点静默执行并汇总推送", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "$n active routines · Runs silently on schedule with summaries"
                 SolLanguage.JA -> "${n}件の自動化ルーチン有効 · 定時実行して要約通知"
                 SolLanguage.KO -> "${n}개 자동화 루틴 활성 · 정시 실행 후 요약 알림"
-                SolLanguage.ES -> "$n rutinas activas · Ejecución programada automática"
-                SolLanguage.FR -> "$n routines actives · Exécution planifiée automatique"
+                SolLanguage.ES, SolLanguage.ES_419 -> "$n rutinas activas · Ejecución programada automática"
+                SolLanguage.FR, SolLanguage.FR_CA -> "$n routines actives · Exécution planifiée automatique"
                 SolLanguage.DE -> "$n Routinen aktiv · Geplante Ausführung mit Bericht"
                 SolLanguage.RU -> "Активно сценариев: $n · Автозапуск по расписанию"
                 SolLanguage.AR -> "$n مهام مجدولة نشطة · تنفيذ تلقائي مع ملخص"
-                else -> "$n active routines · Runs silently on schedule with summaries"
+                else -> "$n ${st.scheduledTasks} · ${packWord(rawLang, "已开启", st.statusRunning)}"
             }
         }
         RX_ONBOARDING_REM.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "开启以上推荐权限可解锁完整语音与跨应用自动化（还差 %s 项）", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Enable the recommended permissions above ($n remaining) for full voice & automation."
                 SolLanguage.JA -> "上記の推奨権限を有効にするとフル機能が利用できます（残り${n}件）"
                 SolLanguage.KO -> "위 추천 권한을 허용하면 전체 기능을 사용할 수 있습니다 (${n}개 남음)"
-                SolLanguage.ES -> "Activa los permisos recomendados arriba ($n restantes) para funciones completas."
-                SolLanguage.FR -> "Activez les permissions recommandées ci-dessus ($n restantes)."
+                SolLanguage.ES, SolLanguage.ES_419 -> "Activa los permisos recomendados arriba ($n restantes) para funciones completas."
+                SolLanguage.FR, SolLanguage.FR_CA -> "Activez les permissions recommandées ci-dessus ($n restantes)."
                 SolLanguage.DE -> "Aktiviere die empfohlenen Berechtigungen oben (noch $n)."
                 SolLanguage.RU -> "Включите рекомендуемые права выше (осталось $n)."
                 SolLanguage.AR -> "فعّل الأذونات الموصى بها أعلاه (متبقي $n) للحصول على جميع الميزات."
-                else -> "Enable the recommended permissions above ($n remaining) for full voice & automation."
+                else -> "${st.permissionsTitle} ($n)"
             }
         }
         RX_PET_TAIL.matchEntire(s)?.let { m ->
             val name = m.groupValues[1]; val pts = m.groupValues[2]
-            return when (lang) {
+            formatPackTemplate(rawLang, "%s轻晃光尾回应了你，默契值 +%s ✦", name, pts)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "$name wags happily! Affinity +$pts ✦"
                 SolLanguage.JA -> "${name}が尻尾を振って喜んだよ！親密度 +$pts ✦"
                 SolLanguage.KO -> "${name}가 꼬리를 흔들며 반겼어요! 친밀도 +$pts ✦"
-                SolLanguage.ES -> "¡$name movió su cola feliz! Afinidad +$pts ✦"
-                SolLanguage.FR -> "$name remue sa queue avec joie ! Affinité +$pts ✦"
+                SolLanguage.ES, SolLanguage.ES_419 -> "¡$name movió su cola feliz! Afinidad +$pts ✦"
+                SolLanguage.FR, SolLanguage.FR_CA -> "$name remue sa queue avec joie ! Affinité +$pts ✦"
                 SolLanguage.DE -> "$name wedelt fröhlich! Zuneigung +$pts ✦"
                 SolLanguage.RU -> "$name радостно виляет хвостом! Связь +$pts ✦"
                 SolLanguage.AR -> "يهز $name ذيله بسعادة! الألفة +$pts ✦"
-                else -> "$name wags happily! Affinity +$pts ✦"
+                else -> "$name +$pts ✦"
             }
         }
         RX_PET_ENCOURAGE.matchEntire(s)?.let { m ->
             val name = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "收到你的鼓励，%s随时准备投入下一项任务", name)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Thanks! $name is ready for the next task ✦"
                 SolLanguage.JA -> "応援ありがとう！${name}は次のタスク準備OK ✦"
                 SolLanguage.KO -> "응원 고마워요! ${name}는 다음 작업 준비 완료 ✦"
-                SolLanguage.ES -> "¡Gracias! $name está listo para la siguiente tarea ✦"
-                SolLanguage.FR -> "Merci ! $name est prêt pour la suite ✦"
+                SolLanguage.ES, SolLanguage.ES_419 -> "¡Gracias! $name está listo para la siguiente tarea ✦"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Merci ! $name est prêt pour la suite ✦"
                 SolLanguage.DE -> "Danke! $name ist bereit für die nächste Aufgabe ✦"
                 SolLanguage.RU -> "Спасибо! $name готов к следующей задаче ✦"
                 SolLanguage.AR -> "شكراً لتشجيعك! $name جاهز للمهمة التالية ✦"
-                else -> "Thanks! $name is ready for the next task ✦"
+                else -> "$name · ${st.taskReadyPill.trimEnd('›', ' ')} ✦"
             }
         }
         RX_PET_FULL.matchEntire(s)?.let { m ->
             val name = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "状态满格！今天有什么想交给%s分担的？", name)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Full energy! What can $name help with today?"
                 SolLanguage.JA -> "元気満タン！今日は${name}に何を任せる？"
                 SolLanguage.KO -> "컨디션 최고! 오늘 ${name}에게 무엇을 맡길까요?"
-                SolLanguage.ES -> "¡A tope! ¿En qué puede ayudarte $name hoy?"
-                SolLanguage.FR -> "Plein d'énergie ! Que veux-tu confier à $name ?"
+                SolLanguage.ES, SolLanguage.ES_419 -> "¡A tope! ¿En qué puede ayudarte $name hoy?"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Plein d'énergie ! Que veux-tu confier à $name ?"
                 SolLanguage.DE -> "Volle Energie! Wobei soll $name heute helfen?"
                 SolLanguage.RU -> "Полон сил! Чем $name может помочь сегодня?"
                 SolLanguage.AR -> "طاقة كاملة! كيف يمكن لـ $name مساعدتك اليوم؟"
-                else -> "Full energy! What can $name help with today?"
+                else -> "$name · ${gc.homeTitleTask}"
             }
         }
         RX_PET_COMFORT.matchEntire(s)?.let { m ->
             val name = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "好舒服～%s的能量环正柔和亮起 ✦", name)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "So cozy~ $name's halo glows warmly ✦"
                 SolLanguage.JA -> "気持ちいい〜 ${name}の光リングが輝いてる ✦"
                 SolLanguage.KO -> "기분 좋아요~ ${name}의 에너지 링이 빛나요 ✦"
-                SolLanguage.ES -> "¡Qué gusto~ El halo de $name brilla suave ✦"
-                SolLanguage.FR -> "Si agréable~ L'aura de $name brille ✦"
+                SolLanguage.ES, SolLanguage.ES_419 -> "¡Qué gusto~ El halo de $name brilla suave ✦"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Si agréable~ L'aura de $name brille ✦"
                 SolLanguage.DE -> "So gemütlich~ Der Ring von $name leuchtet ✦"
                 SolLanguage.RU -> "Как приятно~ Кольцо $name мягко сияет ✦"
                 SolLanguage.AR -> "شعور رائع~ هالة $name تتوهج بنعومة ✦"
-                else -> "So cozy~ $name's halo glows warmly ✦"
+                else -> "$name ✦"
             }
         }
         RX_PET_FEED.matchEntire(s)?.let { m ->
             val name = m.groupValues[1]; val pct = m.groupValues[2]
-            return when (lang) {
+            formatPackTemplate(rawLang, "%s吸收了星尘能量，活力值充能至 %s%% ✦", name, pct)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "$name recharged with stardust · Energy ${pct}% ✦"
                 SolLanguage.JA -> "${name}が星屑を吸収！元気 ${pct}% ✦"
                 SolLanguage.KO -> "${name}가 별빛 간식을 먹었어요! 활력 ${pct}% ✦"
-                SolLanguage.ES -> "$name absorbió polvo estelar · Energía ${pct}% ✦"
-                SolLanguage.FR -> "$name a fait le plein d'étoiles · Énergie ${pct}% ✦"
+                SolLanguage.ES, SolLanguage.ES_419 -> "$name absorbió polvo estelar · Energía ${pct}% ✦"
+                SolLanguage.FR, SolLanguage.FR_CA -> "$name a fait le plein d'étoiles · Énergie ${pct}% ✦"
                 SolLanguage.DE -> "$name tankt Sternenstaub · Energie ${pct}% ✦"
                 SolLanguage.RU -> "$name зарядился звёздной пылью · ${pct}% ✦"
                 SolLanguage.AR -> "امتص $name طاقة النجوم · الحيوية ${pct}% ✦"
-                else -> "$name recharged with stardust · Energy ${pct}% ✦"
+                else -> "$name · ${pct}% ✦"
             }
         }
         RX_PET_WATER_GOAL.matchEntire(s)?.let { m ->
             val a = m.groupValues[1]; val b = m.groupValues[2]; val name = m.groupValues[3]
-            return when (lang) {
+            formatPackTemplate(rawLang, "今日喝水 %s/%s 杯达标，%s为你庆祝 ✦", a, b, name)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Daily water goal $a/$b reached! $name celebrates ✦"
                 SolLanguage.JA -> "今日の水分補給 $a/$b 達成！${name}もお祝い ✦"
                 SolLanguage.KO -> "오늘 물 $a/${b}잔 달성! ${name}가 축하해요 ✦"
                 SolLanguage.AR -> "أنجزت $a/$b أكواب ماء اليوم! $name يحتفل بك ✦"
-                else -> "Daily water goal $a/$b reached! $name celebrates ✦"
+                else -> "$name · $a/$b · ${st.statusDone} ✦"
             }
         }
         RX_PET_WATER_EXTRA.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "第 %s 杯水记录完成，水分充足 ✦", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Cup #$n logged · Well hydrated ✦"
                 SolLanguage.JA -> "${n}杯目の水分補給を記録 ✦"
                 SolLanguage.KO -> "${n}번째 물 기록 완료 ✦"
                 SolLanguage.AR -> "تم تسجيل كوب الماء رقم $n ✦"
-                else -> "Cup #$n logged · Well hydrated ✦"
+                else -> "#$n · ${st.statusDone} ✦"
             }
         }
         RX_PET_WATER_CUP.matchEntire(s)?.let { m ->
             val a = m.groupValues[1]; val b = m.groupValues[2]
-            return when (lang) {
+            formatPackTemplate(rawLang, "今日第 %s/%s 杯水打卡完成，继续保持 ✦", a, b)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Water cup $a/$b logged · Keep it up ✦"
                 SolLanguage.JA -> "今日の水分補給 $a/$b 記録完了 ✦"
                 SolLanguage.KO -> "오늘 물 $a/${b}잔 체크 완료 ✦"
                 SolLanguage.AR -> "تم تسجيل الكوب $a/$b اليوم ✦"
-                else -> "Water cup $a/$b logged · Keep it up ✦"
+                else -> "$a/$b · ${st.statusDone} ✦"
             }
         }
         RX_PET_WATER_PROG.matchEntire(s)?.let { m ->
             val a = m.groupValues[1]; val b = m.groupValues[2]; val pct = m.groupValues[3]
-            return when (lang) {
+            formatPackTemplate(rawLang, "补水进度 %s/%s，活力值 %s%% ✦", a, b, pct)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Hydration $a/$b · Energy ${pct}% ✦"
                 SolLanguage.JA -> "水分 $a/$b · 元気 ${pct}% ✦"
                 SolLanguage.KO -> "수분 $a/$b · 활력 ${pct}% ✦"
                 SolLanguage.AR -> "الماء $a/$b · الطاقة ${pct}% ✦"
-                else -> "Hydration $a/$b · Energy ${pct}% ✦"
+                else -> "$a/$b · ${pct}% ✦"
             }
         }
         RX_INSTALLED_PLAZA.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "已装 %s 个", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "$n Installed"
                 SolLanguage.JA -> "${n}件導入済"
                 SolLanguage.KO -> "${n}개 설치됨"
-                SolLanguage.ES -> "$n Instalados"
-                SolLanguage.FR -> "$n Installés"
+                SolLanguage.ES, SolLanguage.ES_419 -> "$n Instalados"
+                SolLanguage.FR, SolLanguage.FR_CA -> "$n Installés"
                 SolLanguage.DE -> "$n Installiert"
                 SolLanguage.RU -> "Установлено: $n"
                 SolLanguage.AR -> "$n مثبّت"
-                else -> "$n Installed"
+                else -> "$n ${packWord(rawLang, "已安装", st.statusDone)}"
             }
         }
         RX_SCREEN_INDEX.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return when (lang) {
+            formatPackTemplate(rawLang, "%s号屏", n)?.let { return it }
+            if (isTradZh) return null
+            return when (rawLang) {
+                SolLanguage.EN -> "Screen #$n"
                 SolLanguage.JA -> "画面 #$n"
                 SolLanguage.KO -> "화면 #$n"
-                SolLanguage.ES -> "Pantalla #$n"
-                SolLanguage.FR -> "Écran #$n"
+                SolLanguage.ES, SolLanguage.ES_419 -> "Pantalla #$n"
+                SolLanguage.FR, SolLanguage.FR_CA -> "Écran #$n"
                 SolLanguage.DE -> "Display #$n"
                 SolLanguage.RU -> "Экран #$n"
                 SolLanguage.AR -> "شاشة #$n"
-                else -> "Screen #$n"
+                else -> "${packWord(rawLang, "屏", st.virtualScreenActiveChip)} #$n"
             }
         }
         RX_MULTI_SCREEN_PILL.matchEntire(s)?.let { m ->
             val n = m.groupValues[1]
-            return "${tr(lang, "多虚拟屏", "Multi-Screen")} · $n"
+            formatPackTemplate(rawLang, "多虚拟屏 · %s 屏", n)?.let { return it }
+            if (isTradZh) return null
+            val prefix = if (rawLang == SolLanguage.EN) "Multi-Screen" else packWord(rawLang, "多屏总览", packWord(rawLang, "虚拟屏", st.virtualScreenActiveChip))
+            return "$prefix · $n"
         }
         return null
     }

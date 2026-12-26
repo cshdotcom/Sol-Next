@@ -379,15 +379,15 @@ fun SolOrbitSettingsScreen(
     }
 
     val themeLabel = when (themeMode) {
-        "dark" -> "深色"
-        "light" -> "浅色"
-        else -> "跟随系统"
+        "dark" -> solTr("深色", "Dark")
+        "light" -> solTr("浅色", "Light")
+        else -> solTr("跟随系统", "System")
     }
     val langLabel = if (appLanguage.isBlank() || appLanguage == "auto") {
-        "跟随系统"
+        solTr("跟随系统", "System")
     } else {
         ai.sol.next.i18n.SolLanguage.entries.firstOrNull { it.code.equals(appLanguage, ignoreCase = true) }?.nativeName
-            ?: "跟随系统"
+            ?: solTr("跟随系统", "System")
     }
     val directSavingsCount = tokenStats.zeroTokenHits + tokenStats.cacheHits
     val superHubBadge = when {
@@ -735,7 +735,7 @@ fun SolOrbitSettingsScreen(
                     } else {
                         "一键开启 HTTP / OpenAI / 广播接口，让手机脚本、gsh / Go、微信语音与电脑软件直接指挥 Sol"
                     },
-                    badgeText = if (externalApiState.running) "运行中 :${externalApiState.port}" else "1 键开启",
+                    badgeText = if (externalApiState.running) "${solTr("运行中", "Running")} :${externalApiState.port}" else solTr("1 键开启", "1-Tap Enable"),
                     badgePositive = externalApiState.running,
                     onClick = {
                         activeSubHighlightId = null
@@ -1291,10 +1291,15 @@ fun SolOrbitSettingsScreen(
                     palette = palette,
                     icon = OrbitIconKind.SETTINGS,
                     title = "外观、多语言与关于",
-                    subtitle = "主题：$themeLabel · 语言：$langLabel · 当前版本 v${BuildConfig.VERSION_NAME}",
+                    subtitle = ai.sol.next.i18n.SolI18n.safeFormat(
+                        solTr("主题：%s · 语言：%s · 当前版本 v%s", "Theme: %s · Language: %s · Version v%s"),
+                        themeLabel,
+                        langLabel,
+                        BuildConfig.VERSION_NAME,
+                    ),
                     badgeText = when {
-                        otaState.hasAvailableUpdate && otaState.info != null -> "新版本 v${otaState.info!!.latestVersion}"
-                        otaState.checking -> "检查更新中"
+                        otaState.hasAvailableUpdate && otaState.info != null -> "${solTr("新版本", "Update")} v${otaState.info!!.latestVersion}"
+                        otaState.checking -> solTr("检查更新中", "Checking…")
                         else -> null
                     },
                     badgePositive = otaState.hasAvailableUpdate,
@@ -1611,31 +1616,52 @@ fun SolOrbitSettingsScreen(
                 }
             },
             text = {
-                val activeLangAbout = ai.sol.next.i18n.LocalSolLanguage.current
-                val isZhAbout = activeLangAbout == ai.sol.next.i18n.SolLanguage.ZH_CN || activeLangAbout == ai.sol.next.i18n.SolLanguage.ZH_TW
-                val aboutRaw = if (isZhAbout) {
-                    "• 全自研 ${ai.sol.next.clientDisplayName} 光学美学与 36 国语言（12 套 OKLCH 原创主题 × APCA 护眼校准）\n" +
-                        "• Rust 64-bit Hi-Res 音频引擎 · 纯原生矢量离线地图 · DAG 拓扑办公套件 · 零依赖二维码\n" +
-                        "• Muse 级自主灵宠「灵狐 · 朔」· 无上限多智能体并发 · 端到端加密远程电脑终端\n" +
-                        "• 顶配云端 BYOK 语音识别（系统识别兜底）+ 手机内置自然播报 + 自研声学 VAD 随时打断\n" +
-                        "• 联系邮箱：chongyangzhang92@gmail.com\n" +
-                        "• GitHub：github.com/chongyangzhang92-hub/codex-go · 微信 / 小红书 871348474 · X：@sqr5u4"
-                } else {
-                    "• Original ${ai.sol.next.clientDisplayName} Optical Aesthetics & 36 Languages (12 OKLCH Themes × APCA Eye-Care)\n" +
-                        "• Rust 64-bit Hi-Res Audio · Native Vector Offline Maps · DAG Office Suite · Native QR\n" +
-                        "• 3D Autonomous Companion · Parallel Multi-Virtual-Screens · E2EE Remote Desktop CLI\n" +
-                        "• BYOK Cloud & On-Device Voice + Natural TTS + Acoustic Barge-In VAD\n" +
-                        "• Contact Email: chongyangzhang92@gmail.com\n" +
-                        "• GitHub: github.com/chongyangzhang92-hub/codex-go · X: @sqr5u4"
-                }
+                val aboutLines = listOf(
+                    ai.sol.next.i18n.SolI18n.safeFormat(
+                        solTr(
+                            "• 全自研 %s 光学美学与 %d 种语言（12 套 OKLCH 原创主题 × APCA 护眼校准）",
+                            "• Original %s Optical Aesthetics & %d Languages (12 OKLCH Themes × APCA Eye-Care)",
+                        ),
+                        ai.sol.next.clientDisplayName,
+                        ai.sol.next.i18n.SolLanguage.entries.size,
+                    ),
+                    solTr(
+                        "• Rust 64-bit Hi-Res 音频引擎 · 纯原生矢量离线地图 · DAG 拓扑办公套件 · 零依赖二维码",
+                        "• Rust 64-bit Hi-Res Audio · Native Vector Offline Maps · DAG Office Suite · Native QR",
+                    ),
+                    solTr(
+                        "• 3D 自主灵宠 · 无上限多智能体并发 · 端到端加密远程电脑终端",
+                        "• 3D Autonomous Companion · Parallel Multi-Virtual-Screens · E2EE Remote Desktop CLI",
+                    ),
+                    solTr(
+                        "• 顶配云端 BYOK 语音识别（系统识别兜底）+ 手机内置自然播报 + 自研声学 VAD 随时打断",
+                        "• BYOK Cloud & On-Device Voice + Natural TTS + Acoustic Barge-In VAD",
+                    ),
+                    ai.sol.next.i18n.SolI18n.safeFormat(
+                        solTr("• 联系邮箱：%s", "• Contact Email: %s"),
+                        "chongyangzhang92@gmail.com",
+                    ),
+                    ai.sol.next.i18n.SolI18n.safeFormat(
+                        solTr("• GitHub：%s · 微信 / 小红书 %s · X：%s", "• GitHub: %s · WeChat / RedNote %s · X: %s"),
+                        "github.com/chongyangzhang92-hub/codex-go",
+                        "871348474",
+                        "@sqr5u4",
+                    ),
+                ).joinToString("\n")
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = if (activeLangAbout == ai.sol.next.i18n.SolLanguage.ZH_TW) solTr(aboutRaw, aboutRaw) else aboutRaw,
+                        text = aboutLines,
                         style = SolType.Body.copy(fontSize = 13.sp, lineHeight = 19.5.sp),
                         color = palette.ink2,
                     )
                     TextButton(onClick = { activeSheet = null; authorQrOpen = true }) {
-                        Text(solTr("全球联系方式（Email · GitHub · 微信/小红书 · X）›", "Contact (Email · GitHub · WeChat/RedNote · X) ›"), color = palette.blue)
+                        Text(
+                            solTr(
+                                "全球联系方式（Email · GitHub · 微信/小红书 · X）",
+                                "Contact (Email · GitHub · WeChat/RedNote · X)",
+                            ),
+                            color = palette.blue,
+                        )
                     }
                 }
             },
@@ -4055,7 +4081,14 @@ private fun OrbitSettingsAppearanceSheet(
                     .padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(solTr("应用、对话与语音统一语言（全球 36 国）", "Unified App, Chat & Voice Language (36 Languages)"), style = SolType.Micro.copy(fontSize = 12.5.sp), color = palette.ink3)
+                Text(
+                    ai.sol.next.i18n.SolI18n.safeFormat(
+                        solTr("应用、Codex 与语音统一语言（全球 %d 种语言）", "Unified App, Codex & Voice Language (%d Languages)"),
+                        ai.sol.next.i18n.SolLanguage.entries.size,
+                    ),
+                    style = SolType.Micro.copy(fontSize = 12.5.sp),
+                    color = palette.ink3,
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -4065,7 +4098,11 @@ private fun OrbitSettingsAppearanceSheet(
                     (listOf("auto" to solTr("跟随系统", "System")) + ai.sol.next.i18n.SolLanguage.entries.map { it.code to it.nativeName }).forEach { (code, lbl) ->
                         FilterChip(
                             selected = lang.equals(code, ignoreCase = true) || (code == "auto" && lang.isBlank()),
-                            onClick = { app.settings.setAppLanguage(code) },
+                            onClick = {
+                                val capturedUid = app.auth.account.value?.uid?.takeIf { it.isNotBlank() }
+                                app.settings.setAppLanguage(code)
+                                ai.sol.next.bridge.SolEmbeddedAgentRuntime.enqueueAppLanguageSync(app, code, capturedUid)
+                            },
                             label = { Text(lbl, maxLines = 1, softWrap = false) },
                         )
                     }
@@ -4106,7 +4143,7 @@ private fun OrbitSettingsAppearanceSheet(
                                     otaState.hasAvailableUpdate && otaState.info != null ->
                                         "${solTr("发现新版本", "New version available")} v${otaState.info!!.latestVersion}"
                                     otaState.checking -> solTr("正在检查最新版本…", "Checking for updates…")
-                                    else -> "${solTr("当前版本", "Current version")} v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})"
+                                    else -> "${solTr("当前版本", "Current version")} v${BuildConfig.VERSION_NAME} (Build ${app.otaManager.resolveInstalledVersionCode()})"
                                 },
                                 style = SolType.Micro.copy(fontSize = 12.sp),
                                 color = palette.ink3,
@@ -4896,21 +4933,21 @@ private fun OrbitSettingsRealtimeVoiceSheet(
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = ai.sol.next.i18n.SolLabels.show("云端语音识别 ASR"),
+                                text = solTr("云端语音识别 ASR", "Cloud Speech Recognition (ASR)"),
                                 style = SolType.BodyStrong.copy(fontSize = 15.5.sp),
                                 color = palette.ink,
                             )
                             Text(
-                                text = ai.sol.next.i18n.SolLabels.show("默认内置云端语音，也支持自备 BYOK 密钥"),
+                                text = solTr("默认内置云端语音，也支持自备 BYOK 密钥", "Built-in cloud voice by default; BYOK keys also supported"),
                                 style = SolType.Micro.copy(fontSize = 12.sp),
                                 color = palette.ink3,
                             )
                         }
                         Text(
                             text = when {
-                                cfg.hasCloudAsrConfigured -> "已配置 ✓"
-                                cfg.useBuiltInFreeCloudVoice -> "内置云端 ✓"
-                                else -> "本地兜底"
+                                cfg.hasCloudAsrConfigured -> solTr("已配置 ✓", "Configured ✓")
+                                cfg.useBuiltInFreeCloudVoice -> solTr("内置云端 ✓", "Built-in Cloud ✓")
+                                else -> solTr("本地兜底", "On-Device Fallback")
                             },
                             style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                             color = if (cfg.hasCloudAsrConfigured || cfg.useBuiltInFreeCloudVoice) palette.green else palette.ink2,
@@ -4923,19 +4960,17 @@ private fun OrbitSettingsRealtimeVoiceSheet(
                         )
                     }
 
+                    val builtInCloudOnTip = solTr("✓ 已开启内置云端语音（识别 + 自然播报）", "✓ Built-in cloud voice enabled (ASR + natural TTS)")
+                    val builtInCloudOffTip = solTr("已关闭内置云端语音，将使用已配密钥或手机本地语音", "Built-in cloud voice disabled; using BYOK key or on-device voice")
                     OrbitSwitchRow(
                         palette = palette,
-                        title = "内置云端语音（推荐）",
-                        subtitle = "开箱即用，提供低延迟云端识别和自然多音色播报；断网自动回退本地语音",
+                        title = solTr("内置云端语音（推荐）", "Built-in Cloud Voice (Recommended)"),
+                        subtitle = solTr("开箱即用，提供低延迟云端识别和自然多音色播报；断网自动回退本地语音", "Ready out of the box with low-latency cloud ASR and natural TTS; falls back to on-device voice offline"),
                         checked = cfg.freeCloudVoiceEnabled,
                         onCheckedChange = { enabled ->
                             app.realtimeVoicePrefs.setFreeCloudVoiceEnabled(enabled)
                             statusTipIsError = false
-                            statusTip = if (enabled) {
-                                "✓ 已开启内置云端语音（识别 + 自然播报）"
-                            } else {
-                                "已关闭内置云端语音，将使用已配密钥或手机本地语音"
-                            }
+                            statusTip = if (enabled) builtInCloudOnTip else builtInCloudOffTip
                         },
                     )
 

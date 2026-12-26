@@ -185,10 +185,52 @@ internal object WirelessPairingGuide {
             "Pairing timed out. Close the old dialog, return to codex go and pair again with a new code.",
         );
 
-        fun text(language: String) = when (language) {
-            "zh-TW" -> traditional
-            "zh-CN" -> simplified
-            else -> english
+        fun text(language: String): String {
+            val resolved = ai.sol.next.i18n.SolLanguage.fromCodeOrNull(language) ?: ai.sol.next.i18n.SolLanguage.EN
+            val raw = when (resolved) {
+                ai.sol.next.i18n.SolLanguage.ZH_CN -> simplified
+                ai.sol.next.i18n.SolLanguage.ZH_TW, ai.sol.next.i18n.SolLanguage.ZH_HK ->
+                    ai.sol.next.i18n.SolCodexLocalePacks.lookup(resolved, simplified) ?: traditional
+                else -> ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(resolved, simplified, english)
+            }
+            return when (this) {
+                GUIDE, WAITING, FOUND -> alignActionLabel(
+                    raw,
+                    REPLY.text(language),
+                    REPLY_ACTION_ALIASES,
+                )
+                PAIRED_OFFLINE -> alignActionLabel(
+                    raw,
+                    RECONNECT.text(language),
+                    RECONNECT_ACTION_ALIASES,
+                )
+                else -> raw
+            }
         }
+    }
+
+    private val REPLY_ACTION_ALIASES = listOf(
+        "Enter code",
+        "Մուտքագրել զուգակցման կոդը",
+        "పెయిరింగ్ కోడ్ నమోదు చేయండి",
+        "输入配对码",
+        "輸入配對碼",
+    )
+
+    private val RECONNECT_ACTION_ALIASES = listOf(
+        "Reconnect",
+        "Свържи отново",
+        "পুনঃসংযোগ",
+        "Phir se connect karein",
+        "恢复连接",
+        "恢復連線",
+    )
+
+    private fun alignActionLabel(text: String, action: String, aliases: List<String>): String {
+        if (action.isBlank() || action in text) return text
+        for (alias in aliases) {
+            if (alias in text) return text.replace(alias, action)
+        }
+        return "$text ($action)"
     }
 }

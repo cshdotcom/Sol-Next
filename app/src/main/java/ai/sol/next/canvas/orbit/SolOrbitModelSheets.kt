@@ -5,19 +5,28 @@
 
 package ai.sol.next.canvas.orbit
 
+import ai.sol.next.SolNextApp
 import ai.sol.next.auth.SolSubscriptionOAuthManager
 import ai.sol.next.canvas.v8.SolOrbitLogoMark
 import ai.sol.next.core.net.SolProviderGateway
 import ai.sol.next.core.net.SolSharedHttp
 import ai.sol.next.core.plugins.SolGuidedServiceCatalog
+import ai.sol.next.i18n.LocalSolLanguage
+import ai.sol.next.i18n.SolZeroBlindspotLocalizer
 import ai.sol.next.i18n.solTr
 import ai.sol.next.settings.SolSettingsStore
+import ai.sol.next.skydive.SolOfficialSkydiveService
+import ai.sol.next.skydive.SolOpenAiPkceLogin
+import ai.sol.next.skydive.SolSkydiveLaunchActivity
 import ai.sol.next.ui.graphics.Sol3DFloatingPill
 import ai.sol.next.ui.graphics.Sol3DSegmentedTrack
 import ai.sol.next.ui.graphics.Sol3DSpatialCard
 import ai.sol.next.ui.graphics.sol3DFresnelRimBrush
 import ai.sol.next.ui.theme.SolShapes
 import ai.sol.next.ui.theme.SolType
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -56,8 +65,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -521,7 +533,7 @@ internal fun isPlaceholderOrTemplateUrl(rawUrl: String): Boolean {
         ".example/" in low
 }
 
-private fun extractCloudflareAccountId(url: String): String {
+internal fun extractCloudflareAccountId(url: String): String {
     val m = Regex("""/accounts/([A-Za-z0-9_-]{8,64})/ai""", RegexOption.IGNORE_CASE).find(url)
     val found = m?.groupValues?.getOrNull(1).orEmpty()
     return if (found.equals("account_id", ignoreCase = true)) "" else found
@@ -895,6 +907,26 @@ internal fun OrbitAddCustomModelDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isEditing = editingProfile != null
+    val language = LocalSolLanguage.current
+    fun trMsg(zh: String, en: String) = SolZeroBlindspotLocalizer.tr(language, zh, en)
+    val authRev by SolOpenAiPkceLogin.authRevision.collectAsState()
+    val authSyncResult by SolOpenAiPkceLogin.lastAuthSyncResult.collectAsState()
+    val chatGptAuthSnapshot by produceState(
+        initialValue = Pair(false, null as String?),
+        key1 = context,
+        key2 = authRev,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val signed = SolOpenAiPkceLogin.hasOfficialChatGptAuth(context)
+            val ws = if (signed) SolOpenAiPkceLogin(context).currentWorkspaceId() else null
+            signed to ws
+        }
+    }
+    val chatGptSignedIn = chatGptAuthSnapshot.first
+    val chatGptWorkspaceId = chatGptAuthSnapshot.second
+    var retryingAuthSync by remember { mutableStateOf(false) }
+    val skydiveState by SolOfficialSkydiveService.state.collectAsState()
+    val solApp = remember(context) { context.applicationContext as? SolNextApp }
 
     var modeTab by remember(editingProfile?.id) {
         mutableStateOf(
@@ -908,6 +940,7 @@ internal fun OrbitAddCustomModelDialog(
                 ?: SolSubscriptionOAuthManager.PROVIDERS.first(),
         )
     }
+    val isChatGptOfficial = modeTab == "subscription" && selectedSub.id == "chatgpt_plus"
     var displayName by remember(editingProfile?.id) { mutableStateOf(editingProfile?.displayName.orEmpty()) }
     var baseUrl by remember(editingProfile?.id) {
         mutableStateOf(editingProfile?.baseUrl?.ifBlank { "https://api.deepseek.com/v1" } ?: "https://api.deepseek.com/v1")
@@ -1139,19 +1172,23 @@ internal fun OrbitAddCustomModelDialog(
 
                 "subscription" -> {
                     Text(
-                        text = ai.sol.next.i18n.SolLabels.show("选择订阅服务商（支持 OAuth 一键网页授权与订阅令牌）"),
+                        text = solTr(
+                            "选择官方账号或订阅登录（支持 ChatGPT 官方一键登录与 OAuth）",
+                            "Choose an official account or subscription login (1-tap ChatGPT OAuth & mainstream providers)",
+                        ),
                         style = SolType.Micro.copy(fontSize = 12.5.sp),
                         color = palette.ink3,
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SolSubscriptionOAuthManager.PROVIDERS.forEach { spec ->
                             val sel = selectedSub.id == spec.id
+                            val isChatGptRow = spec.id == "chatgpt_plus"
                             Sol3DSpatialCard(
                                 onClick = {
                                     selectedSub = spec
-                                    displayName = spec.name
+                                    displayName = trMsg(spec.name, spec.nameEn)
                                     baseUrl = spec.baseUrl
-                                    modelId = spec.defaultModel
+                                    modelId = SolProviderGateway.enforceDeepSeekV41Flash(spec.defaultModel, spec.baseUrl)
                                     protocol = SolProviderGateway.PROTO_AUTO
                                     errorMsg = null
                                     testResultMsg = null
@@ -1178,30 +1215,32 @@ internal fun OrbitAddCustomModelDialog(
                                     )
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Text(
-                                            text = spec.name,
+                                            text = solTr(spec.name, spec.nameEn),
                                             style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                                             color = palette.ink,
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = if (spec.id == "chatgpt_plus") {
-                                                "ChatGPT / OpenAI 订阅直连 · OAuth 访问令牌接入"
-                                            } else {
-                                                spec.subtitle
-                                            },
+                                            text = solTr(spec.subtitle, spec.subtitleEn),
                                             style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
                                             color = palette.ink3,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
+                                    val badgeConnected = isChatGptRow && chatGptSignedIn
                                     Text(
-                                        text = spec.badge,
-                                        style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                                        color = palette.onBlueContainer,
+                                        text = if (badgeConnected) {
+                                            solTr("已连接 · Skydive", "Connected · Skydive")
+                                        } else {
+                                            solTr(spec.badge, spec.badgeEn)
+                                        },
+                                        style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                                        color = if (badgeConnected) palette.green else palette.onBlueContainer,
                                         modifier = Modifier
                                             .clip(SolShapes.Pill)
-                                            .background(palette.blueContainer)
+                                            .background(if (badgeConnected) palette.greenSoft else palette.blueContainer)
                                             .padding(horizontal = 9.dp, vertical = 3.dp),
                                     )
                                 }
@@ -1209,88 +1248,299 @@ internal fun OrbitAddCustomModelDialog(
                         }
                     }
 
-                    Sol3DFloatingPill(
-                        onClick = {
-                            val opened = subscriptionOAuth.openProviderPortal(context, selectedSub)
-                            if (opened) {
-                                val tip = if (selectedSub.supportsDirectPkce) {
-                                    "已打开 OpenRouter 网页授权，登录确认后将自动回调保存模型"
-                                } else {
-                                    "已打开 ${selectedSub.name} 授权页面，复制订阅 Token 后粘贴到下方即可"
-                                }
-                                onLaunchedExternalOAuth(tip)
-                                if (selectedSub.supportsDirectPkce) onDismiss()
-                            } else {
-                                errorMsg = "无法打开系统浏览器，请手动粘贴订阅 Token"
-                            }
-                        },
-                        containerColor = palette.blue,
-                        contentColor = palette.onBlue,
-                        isDark = palette.isDark,
-                        extruded = true,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = if (selectedSub.supportsDirectPkce) {
-                                "一键网页 OAuth 登录 ${selectedSub.name}"
-                            } else {
-                                "前往 ${selectedSub.name} 登录获取订阅令牌 ›"
-                            },
-                            style = SolType.BodyStrong.copy(fontSize = 14.sp),
-                        )
-                    }
-
-                    Sol3DSpatialCard(
-                        shape = RoundedCornerShape(22.dp),
-                        containerColor = palette.surface,
-                        borderColor = palette.border,
-                        isDark = palette.isDark,
-                        elevation = if (palette.isDark) 5.dp else 7.dp,
-                        contentPadding = PaddingValues(18.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (selectedSub.id == "cloudflare_workers_ai" || selectedSub.baseUrl.contains("{account_id}", ignoreCase = true)) {
-                                OutlinedTextField(
-                                    value = subAccountId,
-                                    onValueChange = { subAccountId = it.trim(); errorMsg = null },
-                                    label = { Text(solTr("Cloudflare 32 位 Account ID", "Cloudflare Account ID")) },
-                                    placeholder = { Text(ai.sol.next.i18n.SolLabels.show("例如 8f4a2c...（在 Cloudflare Workers AI 控制台右侧复制）")) },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("orbit-sub-cloudflare-account-id"),
+                    if (selectedSub.id == "chatgpt_plus") {
+                        Sol3DSpatialCard(
+                            shape = RoundedCornerShape(22.dp),
+                            containerColor = palette.surface,
+                            borderColor = if (chatGptSignedIn) palette.green.copy(alpha = 0.55f) else palette.border,
+                            isDark = palette.isDark,
+                            elevation = if (palette.isDark) 5.dp else 7.dp,
+                            contentPadding = PaddingValues(18.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    text = if (chatGptSignedIn) {
+                                        val ws = chatGptWorkspaceId?.take(12)?.let { " · $it" }.orEmpty()
+                                        solTr(
+                                            "已连接 ChatGPT 官方账号 · 已直接启用官方原生 Skydive",
+                                            "ChatGPT official account connected · Official Native Skydive ready",
+                                        ) + ws
+                                    } else {
+                                        solTr(
+                                            "使用 ChatGPT 官方账号一键 PKCE 登录，无需手动填写 API Key，登录后直接支持并用于官方原生 Skydive。",
+                                            "Sign in with your official ChatGPT account via 1-tap PKCE OAuth (no manual API key) — directly unlocks Official Native Skydive.",
+                                        )
+                                    },
+                                    style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+                                    color = if (chatGptSignedIn) palette.green else palette.ink2,
                                 )
-                            }
-                            OutlinedTextField(
-                                value = apiKey,
-                                onValueChange = { apiKey = it; errorMsg = null },
-                                label = { Text(solTr("订阅 OAuth Token / 访问令牌（本地硬件加密）", "Subscription OAuth Token (Encrypted)")) },
-                                singleLine = true,
-                                visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    TextButton(onClick = { showSecret = !showSecret }) {
+
+                                val failedHomes = authSyncResult?.failedHomes.orEmpty()
+                                if (chatGptSignedIn && failedHomes.isNotEmpty()) {
+                                    val warnBg = if (palette.isDark) Color(0xFF2D2212) else Color(0xFFFFF4E5)
+                                    val warnInk = if (palette.isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = warnBg,
+                                        border = BorderStroke(0.8.dp, warnInk.copy(alpha = 0.45f)),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = solTr("部分 Codex 目录登录态同步失败", "Some Codex directories failed to sync auth") + " (${failedHomes.size})",
+                                                style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                                color = warnInk,
+                                            )
+                                            Text(
+                                                text = solTr(
+                                                    "原生 Skydive 仍可使用，可点击重试同步以修复 Codex CLI/Web 登录态。",
+                                                    "Native Skydive still works. Tap Retry sync to restore Codex CLI/Web auth.",
+                                                ),
+                                                style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                                                color = palette.ink2,
+                                            )
+                                            OutlinedButton(
+                                                enabled = !retryingAuthSync,
+                                                onClick = {
+                                                    if (retryingAuthSync) return@OutlinedButton
+                                                    retryingAuthSync = true
+                                                    scope.launch {
+                                                        val res = withContext(Dispatchers.IO) {
+                                                            SolOpenAiPkceLogin.retrySyncCodexAuthHomes(context)
+                                                        }
+                                                        retryingAuthSync = false
+                                                        onLaunchedExternalOAuth(
+                                                            if (res.allSucceeded) {
+                                                                trMsg("Codex 目录同步已恢复", "Codex directory sync recovered")
+                                                            } else {
+                                                                trMsg("部分 Codex 目录仍同步失败，请稍后重试", "Some Codex directories still failed to sync. Try again later.")
+                                                            },
+                                                        )
+                                                    }
+                                                },
+                                                shape = SolShapes.Pill,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Text(
+                                                    text = if (retryingAuthSync) solTr("同步中…", "Syncing…") else solTr("重试同步", "Retry sync"),
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = warnInk,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (!chatGptSignedIn) {
+                                    Sol3DFloatingPill(
+                                        onClick = {
+                                            SolSkydiveLaunchActivity.launchSignIn(context, switchWorkspace = false)
+                                            onLaunchedExternalOAuth(
+                                                trMsg(
+                                                    "正在打开 ChatGPT 官方登录，完成后将直接启用官方原生 Skydive",
+                                                    "Opening ChatGPT official sign-in — Official Native Skydive will activate automatically",
+                                                ),
+                                            )
+                                        },
+                                        containerColor = palette.blue,
+                                        contentColor = palette.onBlue,
+                                        isDark = palette.isDark,
+                                        extruded = true,
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
                                         Text(
-                                            if (showSecret) solTr("隐藏", "Hide") else solTr("显示", "Show"),
-                                            fontSize = 12.sp,
-                                            color = palette.blue,
+                                            text = solTr("官方 ChatGPT 一键登录", "Sign In with ChatGPT"),
+                                            style = SolType.BodyStrong.copy(fontSize = 14.sp),
                                         )
                                     }
+                                } else {
+                                    Sol3DFloatingPill(
+                                        onClick = {
+                                            if (skydiveState.active) {
+                                                SolOfficialSkydiveService.stop(context)
+                                                onLaunchedExternalOAuth(
+                                                    trMsg("已停止官方原生 Skydive", "Official Native Skydive stopped"),
+                                                )
+                                            } else {
+                                                val helperConnected = solApp?.bgHelper?.connected?.value == true
+                                                val micGranted = ContextCompat.checkSelfPermission(
+                                                    context,
+                                                    Manifest.permission.RECORD_AUDIO,
+                                                ) == PackageManager.PERMISSION_GRANTED
+                                                when {
+                                                    helperConnected && micGranted && solApp != null -> {
+                                                        SolOfficialSkydiveService.startOnVirtualScreen(solApp)
+                                                        onLaunchedExternalOAuth(
+                                                            trMsg("已启动官方原生 Skydive 实时模式", "Official Native Skydive live mode started"),
+                                                        )
+                                                    }
+                                                    helperConnected -> {
+                                                        context.startActivity(
+                                                            Intent(context, SolSkydiveLaunchActivity::class.java).apply {
+                                                                action = SolSkydiveLaunchActivity.ACTION_START_SMART
+                                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                            },
+                                                        )
+                                                    }
+                                                    else -> {
+                                                        SolSkydiveLaunchActivity.launchSkydive(context)
+                                                    }
+                                                }
+                                                onDismiss()
+                                            }
+                                        },
+                                        containerColor = palette.blue,
+                                        contentColor = palette.onBlue,
+                                        isDark = palette.isDark,
+                                        extruded = true,
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = if (skydiveState.active) {
+                                                solTr("停止官方原生 Skydive", "Stop Official Native Skydive")
+                                            } else {
+                                                solTr("启动官方原生 Skydive", "Start Official Native Skydive")
+                                            },
+                                            style = SolType.BodyStrong.copy(fontSize = 14.sp),
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                SolSkydiveLaunchActivity.launchSignIn(context, switchWorkspace = true)
+                                            },
+                                            shape = SolShapes.Pill,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text(solTr("切换工作区", "Switch Workspace"), fontSize = 12.5.sp)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                SolOfficialSkydiveService.stop(context)
+                                                scope.launch {
+                                                    withContext(Dispatchers.IO) {
+                                                        SolOpenAiPkceLogin(context).signOut(SolOpenAiPkceLogin.resolveAllCodexHomes(context))
+                                                    }
+                                                    onLaunchedExternalOAuth(
+                                                        trMsg("已退出 ChatGPT 官方账号", "Signed out of ChatGPT official account"),
+                                                    )
+                                                }
+                                            },
+                                            shape = SolShapes.Pill,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text(solTr("退出官方账号", "Sign Out"), fontSize = 12.5.sp, color = palette.red)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        val selectedSubName = solTr(selectedSub.name, selectedSub.nameEn)
+                        Sol3DFloatingPill(
+                            onClick = {
+                                val opened = subscriptionOAuth.openProviderPortal(context, selectedSub)
+                                if (opened) {
+                                    val tip = if (selectedSub.supportsDirectPkce) {
+                                        trMsg(
+                                            "已打开 OpenRouter 网页授权，登录确认后将自动回调保存模型",
+                                            "Opened OpenRouter web OAuth — model will be saved and activated automatically after approval",
+                                        )
+                                    } else {
+                                        trMsg(
+                                            "已打开官方登录页面，获取访问令牌后粘贴到下方即可",
+                                            "Opened official sign-in portal — paste your access token below",
+                                        )
+                                    }
+                                    onLaunchedExternalOAuth(tip)
+                                    if (selectedSub.supportsDirectPkce) onDismiss()
+                                } else {
+                                    errorMsg = trMsg(
+                                        "无法打开系统浏览器，请手动粘贴官方访问令牌",
+                                        "Unable to open system browser. Please paste your official token manually.",
+                                    )
+                                }
+                            },
+                            containerColor = palette.blue,
+                            contentColor = palette.onBlue,
+                            isDark = palette.isDark,
+                            extruded = true,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = if (selectedSub.supportsDirectPkce) {
+                                    solTr("一键网页 OAuth 登录", "1-Tap Web OAuth Sign-In") + " · " + selectedSubName
+                                } else {
+                                    solTr("前往官方登录获取令牌", "Open Official Sign-In Portal") + " · " + selectedSubName
                                 },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth(),
+                                style = SolType.BodyStrong.copy(fontSize = 14.sp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            OutlinedTextField(
-                                value = modelId,
-                                onValueChange = { modelId = it },
-                                label = { Text(solTr("默认模型 ID（可随时只改模型名）", "Default Model ID")) },
-                                placeholder = { Text(selectedSub.defaultModel) },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                        }
+
+                        Sol3DSpatialCard(
+                            shape = RoundedCornerShape(22.dp),
+                            containerColor = palette.surface,
+                            borderColor = palette.border,
+                            isDark = palette.isDark,
+                            elevation = if (palette.isDark) 5.dp else 7.dp,
+                            contentPadding = PaddingValues(18.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                if (selectedSub.id == "cloudflare_workers_ai" || selectedSub.baseUrl.contains("{account_id}", ignoreCase = true)) {
+                                    OutlinedTextField(
+                                        value = subAccountId,
+                                        onValueChange = { subAccountId = it.trim(); errorMsg = null },
+                                        label = { Text(solTr("Cloudflare 32 位 Account ID", "Cloudflare Account ID")) },
+                                        placeholder = { Text(ai.sol.next.i18n.SolLabels.show("例如 8f4a2c...（在 Cloudflare Workers AI 控制台右侧复制）")) },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("orbit-sub-cloudflare-account-id"),
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = apiKey,
+                                    onValueChange = { apiKey = it; errorMsg = null },
+                                    label = { Text(solTr("订阅 OAuth Token / 访问令牌（本地硬件加密）", "Subscription OAuth Token (Encrypted)")) },
+                                    singleLine = true,
+                                    visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        TextButton(onClick = { showSecret = !showSecret }) {
+                                            Text(
+                                                if (showSecret) solTr("隐藏", "Hide") else solTr("显示", "Show"),
+                                                fontSize = 12.sp,
+                                                color = palette.blue,
+                                            )
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = modelId,
+                                    onValueChange = { modelId = it },
+                                    label = { Text(solTr("默认模型 ID（可随时只改模型名）", "Default Model ID")) },
+                                    placeholder = { Text(selectedSub.defaultModel) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
                     }
                 }
@@ -1560,7 +1810,7 @@ internal fun OrbitAddCustomModelDialog(
                 }
             }
 
-            if (modeTab != "import") {
+            if (modeTab != "import" && !isChatGptOfficial) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1676,7 +1926,7 @@ internal fun OrbitAddCustomModelDialog(
                             Spacer(Modifier.width(5.dp))
                         }
                         Text(
-                            text = if (testingConn) "测速查余额中…" else "测试并查余额",
+                            text = if (testingConn) solTr("测速查余额中…", "Testing…") else solTr("测试并查余额", "Test & Balance"),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -1711,7 +1961,7 @@ internal fun OrbitAddCustomModelDialog(
                 )
             }
 
-            if (modeTab != "import") {
+            if (modeTab != "import" && !isChatGptOfficial) {
                 Spacer(Modifier.height(2.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1758,7 +2008,7 @@ internal fun OrbitAddCustomModelDialog(
                                 return@Sol3DFloatingPill
                             }
                             onSave(
-                                displayName.trim().ifBlank { if (isSub) selectedSub.name else cleanModel.ifBlank { "自定义模型" } },
+                                displayName.trim().ifBlank { if (isSub) trMsg(selectedSub.name, selectedSub.nameEn) else cleanModel.ifBlank { trMsg("自定义模型", "Custom Model") } },
                                 cleanUrl,
                                 cleanModel,
                                 cleanKey,
@@ -1779,7 +2029,7 @@ internal fun OrbitAddCustomModelDialog(
                             .testTag("orbit-custom-model-save-btn"),
                     ) {
                         Text(
-                            text = if (isEditing) "保存修改并启用" else "保存并切换",
+                            text = if (isEditing) solTr("保存修改并启用", "Save & Activate") else solTr("保存并切换", "Save & Switch"),
                             style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                         )
                     }

@@ -7,6 +7,7 @@ package ai.sol.next.bridge
 
 import ai.sol.next.SolNextApp
 import ai.sol.next.core.hyper.SolWorkbenchCliEngine
+import ai.sol.next.superapp.SolSearchEngine
 import android.content.ContentValues
 import android.os.Build
 import android.os.Environment
@@ -82,17 +83,10 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
             workspaceRoot = workspaceRoot,
             meshProvider = { app.mesh },
             webSearchPort = { query, maxResults ->
-                val hits = app.deepResearch.quickWebSearch(query, maxResults = maxResults)
-                ai.sol.next.core.frontier.SolDeepResearchEngine.formatQuickSearchContext(hits)
-                    .ifBlank { "未检索到「$query」的相关网页结果。" }
+                webSearchDirect(query, maxResults)
             },
             webFetchPort = { url ->
-                val text = app.deepResearch.fetchPageExcerpt(url)
-                if (text.isNotBlank()) {
-                    "【$url】\n${text.take(5_000)}"
-                } else {
-                    "读取网页失败或该地址不支持直接抓取：$url"
-                }
+                webFetchDirect(url)
             },
             shellExecPort = { command, cwd, env ->
                 executeSandboxedCommand(command, cwd, env)
@@ -181,44 +175,69 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
         )
     }
 
-    internal suspend fun webSearchDirect(query: String, maxResults: Int = 5): String {
-        val limit = maxResults.coerceIn(1, 8)
-        val activeSearch = runCatching { app.searchEngine.activeProvider() }.getOrNull()
-        val useConfiguredProvider = app.searchEngine.isCloudSearchAvailable() || (
-            activeSearch != null && activeSearch.kind != "builtin" &&
-                (activeSearch.apiKey.isNotBlank() || (activeSearch.kind == "searxng" && activeSearch.endpointUrl.isNotBlank()))
+    suspend fun webSearchResultDirect(
+        query: String,
+        maxResults: Int = SolSearchEngine.DEFAULT_SEARCH_RESULTS,
+    ): SolSearchEngine.SearchResponse {
+        val clean = query.trim()
+        val limit = maxResults.coerceIn(1, SolSearchEngine.MAX_SEARCH_RESULTS)
+        return try {
+            app.searchEngine.search(clean, maxResults = limit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            SolSearchEngine.SearchResponse(
+                ok = false,
+                query = clean,
+                providerName = "",
+                elapsedMs = 0L,
+                hits = emptyList(),
+                error = t.message?.ifBlank { t.javaClass.simpleName } ?: "联网检索失败",
             )
-        if (useConfiguredProvider) {
-            val resp = runCatching { app.searchEngine.search(query, maxResults = limit) }.getOrNull()
-            if (resp != null && resp.ok && resp.hits.isNotEmpty()) {
-                return buildString {
-                    appendLine("【${resp.providerName} · ${resp.hits.size} 条结果 (${resp.elapsedMs}ms)】")
-                    resp.hits.forEachIndexed { idx, h ->
-                        appendLine("${idx + 1}. ${h.title}")
-                        if (h.snippet.isNotBlank()) appendLine("   ${h.snippet.take(700)}")
-                        if (h.url.isNotBlank()) appendLine("   ${h.url}")
-                    }
-                }.trim()
-            }
-            return "未检索到「$query」的相关网页结果。"
         }
-        val hits = app.deepResearch.quickWebSearch(query, maxResults = limit)
-        return ai.sol.next.core.frontier.SolDeepResearchEngine.formatQuickSearchContext(hits)
-            .ifBlank { "未检索到「$query」的相关网页结果。" }
+    }
+
+    internal suspend fun webSearchDirect(query: String, maxResults: Int = SolSearchEngine.DEFAULT_SEARCH_RESULTS): String {
+        val resp = webSearchResultDirect(query, maxResults)
+        if (resp.ok && resp.hits.isNotEmpty()) {
+            return buildString {
+                appendLine("【${resp.providerName} · ${resp.hits.size} 条结果 (${resp.elapsedMs}ms)】")
+                resp.hits.forEachIndexed { idx, h ->
+                    appendLine("${idx + 1}. ${h.title}")
+                    if (h.snippet.isNotBlank()) appendLine("   ${h.snippet.take(SolSearchEngine.MAX_DEEPSEEK_SNIPPET_CHARS)}")
+                    if (h.url.isNotBlank()) appendLine("   ${h.url}")
+                }
+            }.trim()
+        }
+        return "未检索到「$query」的相关网页结果。"
+    }
+
+    internal suspend fun webFetchResultDirect(url: String): SolSearchEngine.FetchResponse {
+        val clean = url.trim()
+        return try {
+            app.searchEngine.fetch(clean)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            SolSearchEngine.FetchResponse(
+                ok = false,
+                url = clean,
+                error = t.message ?: "读取网页失败",
+            )
+        }
     }
 
     internal suspend fun webFetchDirect(url: String): String {
-        val clean = url.trim()
-        val parsed = runCatching { java.net.URI(clean) }.getOrNull()
-        val scheme = parsed?.scheme?.lowercase(Locale.ROOT).orEmpty()
-        val host = parsed?.host?.lowercase(Locale.ROOT).orEmpty()
-        if ((scheme != "http" && scheme != "https") ||
-            !ai.sol.next.core.frontier.SolDeepResearchEngine.isAllowedPublicHostName(host)
-        ) {
-            return "安全拦截：仅允许抓取公开的 http/https 网页链接。"
+        val resp = webFetchResultDirect(url)
+        if (resp.ok && resp.content.isNotBlank()) {
+            val header = if (resp.title.isNotBlank()) "【${resp.title} · ${resp.url}】" else "【${resp.url}】"
+            return "$header\n${resp.content.take(SolSearchEngine.MAX_FETCH_CHARS)}"
         }
-        val text = app.deepResearch.fetchPageExcerpt(clean)
-        return if (text.isNotBlank()) "【$clean】\n${text.take(8_000)}" else "读取网页失败或该地址不支持直接抓取：$clean"
+        if (resp.error.startsWith("安全拦截")) {
+            return resp.error
+        }
+        val detail = resp.error.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
+        return "读取网页失败或该地址不支持直接抓取：${resp.url}$detail"
     }
 
     internal suspend fun generateMediaDirect(

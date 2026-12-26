@@ -2,6 +2,8 @@
 package ai.sol.next.canvas
 
 import ai.sol.next.R
+import ai.sol.next.i18n.SolLanguage
+import ai.sol.next.i18n.SolZeroBlindspotLocalizer
 import ai.sol.next.os.SolPermissionBootstrap
 import android.app.Notification
 import android.app.NotificationChannel
@@ -12,7 +14,7 @@ import android.content.Intent
 import android.os.SystemClock
 
 /** One private reminder per active renderer. No session data, tool approvals or routes in the intent. */
-internal class MobileDesktopNotices(private val context: Context, private val english: Boolean) {
+internal class MobileDesktopNotices(private val context: Context, private val language: SolLanguage) {
     private val manager by lazy { context.getSystemService(NotificationManager::class.java) }
     private var active: String? = null
     private var lastAt = -10_000L
@@ -22,19 +24,31 @@ internal class MobileDesktopNotices(private val context: Context, private val en
         if (!VALID.matches(id) || now - lastAt < 5000L || !SolPermissionBootstrap.hasNotificationPermission(context)) return false
         val service = manager ?: return false
         if (!service.areNotificationsEnabled()) return false
-        if (service.getNotificationChannel(CHANNEL) == null) {
-            service.createNotificationChannel(NotificationChannel(CHANNEL,
-                if (english) "Codex activity" else "Codex 对话动态", NotificationManager.IMPORTANCE_DEFAULT))
+        val channelName = SolZeroBlindspotLocalizer.tr(language, "Codex 对话动态", "Codex activity")
+        val existingChannel = service.getNotificationChannel(CHANNEL)
+        if (existingChannel == null || existingChannel.name?.toString() != channelName) {
+            service.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL,
+                    channelName,
+                    existingChannel?.importance ?: NotificationManager.IMPORTANCE_DEFAULT,
+                ),
+            )
         }
         if (service.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         val intent = Intent(context, SolCanvasActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val open = PendingIntent.getActivity(context, ID, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val bodyText = SolZeroBlindspotLocalizer.tr(
+            language,
+            "对话有新动态，点按返回 Codex 查看。",
+            "Open Codex to see new activity.",
+        )
         val notice = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_sol_next)
             .setContentTitle("codex go")
-            .setContentText(if (english) "Open Codex to see new activity." else "对话有新动态，点按返回 Codex 查看。")
+            .setContentText(bodyText)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(open).setAutoCancel(true).setTimeoutAfter(300_000L)
             .setOnlyAlertOnce(true).build()

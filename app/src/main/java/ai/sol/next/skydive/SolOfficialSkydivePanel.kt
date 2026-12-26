@@ -9,10 +9,15 @@ import ai.sol.next.canvas.MobileLiveTalk
 import ai.sol.next.canvas.MobileVoiceBackend
 import ai.sol.next.canvas.MobileVoiceControls
 import ai.sol.next.canvas.orbit.rememberOrbitPalette
+import ai.sol.next.i18n.LocalSolLanguage
+import ai.sol.next.i18n.SolZeroBlindspotLocalizer
+import ai.sol.next.i18n.solTr
 import ai.sol.next.os.SolOsAccessibilityService
 import ai.sol.next.os.SolVoiceSpectrumIndicator
 import ai.sol.next.voice.SenseVoiceModelStatus
 import ai.sol.next.voice.SolSenseVoiceModelManager
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -42,18 +48,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Dual-mode Voice Screen Control panel inside `codex go`:
  *
- * 1. **Universal Voice Virtual-Screen Control (Recommended · Works for ALL users)**:
- *    Works with `codex go`'s built-in free trial credit OR any BYOK model (DeepSeek, Claude,
- *    Gemini, OpenRouter, Ollama) — **no ChatGPT official account required**. Supports on-device
- *    offline SenseVoice-Small Pro, Android system speech recognition, or custom ASR models.
- * 2. **Official Skydive Live Mode (Optional Experimental)**:
- *    Lets users with an eligible official ChatGPT account sign in via 1-tap PKCE OAuth and launch
- *    OpenAI's official Skydive real-time voice & screen mode directly inside `codex go`.
+ * 1. **Universal Voice Virtual-Screen Control (Works for ALL configured models)**:
+ *    Works with any configured provider or BYOK model (DeepSeek, Claude, Gemini, OpenRouter,
+ *    Ollama) — no ChatGPT official account required. Supports on-device offline SenseVoice-Small
+ *    Pro, Android system speech recognition, or custom ASR models.
+ * 2. **Official Native Skydive Live Mode**:
+ *    Lets users sign in via 1-tap official ChatGPT PKCE OAuth (or Codex `auth.json`) and directly
+ *    launch OpenAI's official native Skydive real-time voice & screen mode inside `codex go`.
  */
 @Composable
 fun SolOfficialSkydivePanel(
@@ -68,10 +76,30 @@ fun SolOfficialSkydivePanel(
     val context = LocalContext.current
     val resolvedApp = app ?: (context.applicationContext as? SolNextApp)
     val scope = rememberCoroutineScope()
-    val login = remember(context) { SolOpenAiPkceLogin(context) }
+    val language = LocalSolLanguage.current
+    fun message(zh: String, en: String) = SolZeroBlindspotLocalizer.tr(language, zh, en)
+    val accountState = resolvedApp?.auth?.account?.collectAsState()
+    val currentOwnerId = remember(accountState?.value?.uid) {
+        accountState?.value?.uid?.trim()?.takeIf { it.isNotEmpty() } ?: SolOpenAiPkceLogin.LOCAL_GUEST_OWNER_ID
+    }
     val authRev by SolOpenAiPkceLogin.authRevision.collectAsState()
-    val signedIn = remember(authRev) { login.signedIn }
-    val workspaceId = remember(authRev) { login.currentWorkspaceId() }
+    val authSyncResultRaw by SolOpenAiPkceLogin.lastAuthSyncResult.collectAsState()
+    val authSyncResult = authSyncResultRaw?.takeIf { it.ownerId == currentOwnerId }
+    val authSnapshot by produceState(
+        initialValue = Pair(false, null as String?),
+        key1 = context,
+        key2 = authRev,
+        key3 = currentOwnerId,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val hasAuth = SolOpenAiPkceLogin.hasOfficialChatGptAuth(context)
+            val wsId = if (hasAuth) SolOpenAiPkceLogin(context).currentWorkspaceId() else null
+            hasAuth to wsId
+        }
+    }
+    val signedIn = authSnapshot.first
+    val workspaceId = authSnapshot.second
+    var retryingAuthSync by remember { mutableStateOf(false) }
     val skydiveState by SolOfficialSkydiveService.state.collectAsState()
     val universalState by SolUniversalSkydiveService.state.collectAsState()
     var taskDraft by remember { mutableStateOf("") }
@@ -83,7 +111,7 @@ fun SolOfficialSkydivePanel(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // ── CARD 1: Universal Skydive Live Mode (DeepSeek / Free Trial Credit / Multimodal — Full Joyride Parity!) ──
+        // ── CARD 1: Universal Skydive Live Mode (All Models — Full Joyride Parity) ──
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = surfaceColor,
@@ -100,21 +128,19 @@ fun SolOfficialSkydivePanel(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (english) {
-                                "Universal Skydive Live Mode (All Models)"
-                            } else {
-                                "全模型 Skydive 实时模式（DeepSeek / 免费额度 / 多模态通用）"
-                            },
+                            text = solTr(
+                                "全模型 Skydive 实时模式（DeepSeek / 自备密钥 / 多模态通用）",
+                                "Universal Skydive Live Mode (All Models)",
+                            ),
                             color = inkColor,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = if (english) {
-                                "Gliding cursor, Screen Ink circles & captions, Android 13+ direct IME, OCR spatial map + live voice — no ChatGPT Pro needed."
-                            } else {
-                                "丝滑悬浮光标 + 屏幕红圈涂鸦批注 + Android 13+ 无障碍直写 + 空间坐标与 OCR 融合 + 实时语音，纯文本（如 DeepSeek）与多模态模型均可用。"
-                            },
+                            text = solTr(
+                                "丝滑悬浮光标 + 屏幕红圈涂鸦批注 + Android 13+ 无障碍直写 + 空间坐标与 OCR 融合 + 实时语音，纯文本（如 DeepSeek）与多模态模型均可用。",
+                                "Gliding cursor, Screen Ink circles & captions, Android 13+ direct IME, OCR spatial map + live voice — works with text and multimodal models.",
+                            ),
                             color = mutedInkColor,
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
@@ -131,11 +157,12 @@ fun SolOfficialSkydivePanel(
 
                 if (universalState.active && universalState.voiceMode) {
                     val phase = universalState.voicePhase
-                    val route = if (!universalState.headsetActive) "" else if (english) " · Headset" else " · 耳机"
-                    Text((if (english) phase.en else phase.zh) + route, color = accentColor, fontSize = 13.sp)
+                    val headsetLabel = solTr(" · 耳机", " · Headset")
+                    val route = if (!universalState.headsetActive) "" else headsetLabel
+                    Text(solTr(phase.zh, phase.en) + route, color = accentColor, fontSize = 13.sp)
                     val transcript = universalState.lastUserTranscript
                     val reply = universalState.lastAiReply
-                    if (transcript.isNotBlank()) Text((if (english) "You · " else "你 · ") + transcript, color = mutedInkColor, fontSize = 12.sp, maxLines = 2)
+                    if (transcript.isNotBlank()) Text(solTr("你 · ", "You · ") + transcript, color = mutedInkColor, fontSize = 12.sp, maxLines = 2)
                     if (reply.isNotBlank() && reply != universalState.statusText) {
                         Text("codex go · " + reply, color = mutedInkColor, fontSize = 12.sp, maxLines = 3)
                     }
@@ -156,8 +183,10 @@ fun SolOfficialSkydivePanel(
                         singleLine = true,
                         label = {
                             Text(
-                                if (english) "Optional task prompt (leave blank for live voice)"
-                                else "可选文字任务（留空直接进入实时语音 Skydive）",
+                                solTr(
+                                    "可选文字任务（留空直接进入实时语音 Skydive）",
+                                    "Optional task prompt (leave blank for live voice)",
+                                ),
                                 fontSize = 12.sp,
                             )
                         },
@@ -179,17 +208,19 @@ fun SolOfficialSkydivePanel(
                         ) {
                             Text(
                                 if (universalTaskDraft.isBlank()) {
-                                    if (english) "Start Live Skydive (Voice)" else "启动全模型实时语音 Skydive"
+                                    solTr("启动全模型实时语音 Skydive", "Start Live Skydive (Voice)")
                                 } else {
-                                    if (english) "Run in Universal Skydive" else "用全模型 Skydive 执行"
+                                    solTr("用全模型 Skydive 执行", "Run in Universal Skydive")
                                 },
                             )
                         }
                     }
                     if (!a11yReady) {
                         Text(
-                            text = if (english) "Enable codex go Accessibility above first."
-                            else "请先在上方开启 codex go 无障碍服务即可一键启动。",
+                            text = solTr(
+                                "请先在上方开启 codex go 无障碍服务即可一键启动。",
+                                "Enable codex go Accessibility above first.",
+                            ),
                             color = mutedInkColor,
                             fontSize = 12.sp,
                         )
@@ -206,9 +237,9 @@ fun SolOfficialSkydivePanel(
                             ) {
                                 Text(
                                     if (universalState.muted) {
-                                        if (english) "Unmute Mic" else "取消静音"
+                                        solTr("取消静音", "Unmute Mic")
                                     } else {
-                                        if (english) "Mute Mic" else "静音麦克风"
+                                        solTr("静音麦克风", "Mute Mic")
                                     },
                                 )
                             }
@@ -217,7 +248,7 @@ fun SolOfficialSkydivePanel(
                             onClick = { SolUniversalSkydiveService.stop(context) },
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text(if (english) "Stop Skydive" else "停止全模型 Skydive")
+                            Text(solTr("停止全模型 Skydive", "Stop Skydive"))
                         }
                     }
                 }
@@ -227,7 +258,10 @@ fun SolOfficialSkydivePanel(
                         onClick = { SolSkydiveWidget.requestPin(context) },
                     ) {
                         Text(
-                            text = if (english) "+ Pin 1-Tap Skydive Widget to Home Screen" else "+ 固定桌面一键实时语音小组件（也支持下拉快捷磁贴）",
+                            text = solTr(
+                                "+ 固定桌面一键实时语音小组件（也支持下拉快捷磁贴）",
+                                "+ Pin 1-Tap Skydive Widget to Home Screen",
+                            ),
                             color = accentColor,
                             fontSize = 12.sp,
                         )
@@ -259,37 +293,37 @@ fun SolOfficialSkydivePanel(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = if (english) {
-                            "Voice-Command Virtual Screens (No ChatGPT Needed)"
-                        } else {
-                            "语音指挥后台虚拟屏（免官方账号 · 全模型通用）"
-                        },
+                        text = solTr(
+                            "语音指挥后台虚拟屏（免官方账号 · 全模型通用）",
+                            "Voice-Command Virtual Screens (All Models)",
+                        ),
                         color = inkColor,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = if (english) {
-                            "Speak to launch, steer, pause, check progress, or read background virtual screens using built-in free trial credit or any BYOK model (no ChatGPT Pro required)."
-                        } else {
-                            "无需 ChatGPT 官方账号，使用内置免费体验额度或任意 BYOK 模型，即可动口指挥后台虚拟屏自动执行任务、汇报进度、OCR 读屏与随时接管。"
-                        },
+                        text = solTr(
+                            "无需 ChatGPT 官方账号，使用已配置的任意模型即可动口指挥后台虚拟屏自动执行任务、汇报进度、OCR 读屏与随时接管。",
+                            "Speak to launch, steer, pause, check progress, or read background virtual screens with any configured model — no ChatGPT account required.",
+                        ),
                         color = mutedInkColor,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                     )
                     val engineSummary = when (voiceBackend) {
                         MobileVoiceBackend.LOCAL_SENSEVOICE ->
-                            if (english) "ASR Ready: On-device offline SenseVoice" else "语音引擎就绪：本机离线 SenseVoice（免联网/免谷歌）"
+                            solTr("语音引擎就绪：本机离线 SenseVoice（免联网/免谷歌）", "ASR Ready: On-device offline SenseVoice")
                         MobileVoiceBackend.SYSTEM_SPEECH ->
-                            if (english) "ASR Ready: Android System Speech Recognition" else "语音引擎就绪：手机系统语音识别（免配置）"
+                            solTr("语音引擎就绪：手机系统语音识别（免配置）", "ASR Ready: Android System Speech Recognition")
                         MobileVoiceBackend.CLOUD_ASR ->
-                            if (english) "ASR Ready: Custom Voice Model" else "语音引擎就绪：自定义云端语音模型"
+                            solTr("语音引擎就绪：自定义云端语音模型", "ASR Ready: Custom Voice Model")
                         MobileVoiceBackend.REALTIME_WS ->
-                            if (english) "ASR Ready: Realtime Voice Model" else "语音引擎就绪：实时语音模型"
+                            solTr("语音引擎就绪：实时语音模型", "ASR Ready: Realtime Voice Model")
                         null ->
-                            if (english) "No system ASR detected — tap below to download offline SenseVoice (239 MB)"
-                            else "未检测到系统语音服务 — 可点击下方一键下载离线 SenseVoice（239MB）"
+                            solTr(
+                                "未检测到系统语音服务 — 可点击下方一键下载离线 SenseVoice（239MB）",
+                                "No system ASR detected — tap below to download offline SenseVoice (239 MB)",
+                            )
                     }
                     Text(
                         text = engineSummary,
@@ -309,11 +343,10 @@ fun SolOfficialSkydivePanel(
                         )
                     } else {
                         Text(
-                            text = if (english) {
-                                "Connect Wireless Debugging / Shizuku above once to enable background virtual screens for voice commands."
-                            } else {
-                                "请先在上方完成一次无线调试或 Shizuku 连接，即可直接语音新建并指挥后台虚拟屏。"
-                            },
+                            text = solTr(
+                                "请先在上方完成一次无线调试或 Shizuku 连接，即可直接语音新建并指挥后台虚拟屏。",
+                                "Connect Wireless Debugging / Shizuku above once to enable background virtual screens for voice commands.",
+                            ),
                             color = mutedInkColor,
                             fontSize = 12.sp,
                         )
@@ -324,11 +357,8 @@ fun SolOfficialSkydivePanel(
                             is SenseVoiceModelStatus.DOWNLOADING -> {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
-                                        text = if (english) {
-                                            "Downloading offline SenseVoice… ${(st.progress * 100).toInt()}%"
-                                        } else {
-                                            "正在下载离线 SenseVoice（${(st.progress * 100).toInt()}% · ${st.activeMirror}）"
-                                        },
+                                        text = solTr("正在下载离线 SenseVoice…", "Downloading offline SenseVoice…") +
+                                            " ${(st.progress * 100).toInt()}% · ${st.activeMirror}",
                                         color = accentColor,
                                         fontSize = 12.sp,
                                     )
@@ -337,7 +367,7 @@ fun SolOfficialSkydivePanel(
                             }
                             is SenseVoiceModelStatus.VERIFYING -> {
                                 Text(
-                                    text = if (english) "Verifying offline SenseVoice…" else "正在校验离线 SenseVoice 模型…",
+                                    text = solTr("正在校验离线 SenseVoice 模型…", "Verifying offline SenseVoice…"),
                                     color = accentColor,
                                     fontSize = 12.sp,
                                 )
@@ -348,11 +378,10 @@ fun SolOfficialSkydivePanel(
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
-                                        text = if (english) {
-                                            "Install Offline SenseVoice ASR (239 MB · No GMS)"
-                                        } else {
-                                            "安装离线 SenseVoice 语音包（239MB · 无谷歌服务也可用）"
-                                        },
+                                        text = solTr(
+                                            "安装离线 SenseVoice 语音包（239MB · 无谷歌服务也可用）",
+                                            "Install Offline SenseVoice ASR (239 MB · No GMS)",
+                                        ),
                                         fontSize = 12.sp,
                                     )
                                 }
@@ -379,7 +408,7 @@ fun SolOfficialSkydivePanel(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (english) "Official Skydive Live Mode (Experimental)" else "官方 Skydive 实时模式（实验）",
+                            text = solTr("官方原生 Skydive 实时模式", "Official Native Skydive Live Mode"),
                             color = inkColor,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -387,10 +416,15 @@ fun SolOfficialSkydivePanel(
                         Text(
                             text = if (signedIn) {
                                 val ws = workspaceId?.take(12)?.let { " · $it" }.orEmpty()
-                                if (english) "Official account connected$ws" else "已连接官方账号$ws"
+                                solTr(
+                                    "已连接 ChatGPT 官方账号 · 已直接启用官方原生 Skydive",
+                                    "ChatGPT official account connected · Official Native Skydive ready",
+                                ) + ws
                             } else {
-                                if (english) "Sign in with your ChatGPT account to use official Skydive directly"
-                                else "使用你的官方账号一键登录，即可直接体验官方 Skydive 实时语音与屏幕操控"
+                                solTr(
+                                    "使用 ChatGPT 官方账号一键登录，登录后直接支持并用于官方原生 Skydive 实时语音与屏幕操控",
+                                    "Sign in with your official ChatGPT account to directly unlock Official Native Skydive live voice & screen control",
+                                )
                             },
                             color = mutedInkColor,
                             fontSize = 12.sp,
@@ -413,6 +447,67 @@ fun SolOfficialSkydivePanel(
                     )
                 }
 
+                val failedHomes = authSyncResult?.failedHomes.orEmpty()
+                if (signedIn && failedHomes.isNotEmpty()) {
+                    val isDarkSurface = (surfaceColor.red * 0.299f + surfaceColor.green * 0.587f + surfaceColor.blue * 0.114f) < 0.45f
+                    val warnBg = if (isDarkSurface) Color(0xFF2D2212) else Color(0xFFFFF4E5)
+                    val warnInk = if (isDarkSurface) Color(0xFFFBBF24) else Color(0xFFB45309)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = warnBg,
+                        border = BorderStroke(0.8.dp, warnInk.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = solTr("部分 Codex 目录登录态同步失败", "Some Codex directories failed to sync auth") + " (${failedHomes.size})",
+                                color = warnInk,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = solTr(
+                                    "原生 Skydive 仍可使用，可点击重试同步以修复 Codex CLI/Web 登录态。",
+                                    "Native Skydive still works. Tap Retry sync to restore Codex CLI/Web auth.",
+                                ),
+                                color = mutedInkColor,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                            )
+                            OutlinedButton(
+                                enabled = !retryingAuthSync,
+                                onClick = {
+                                    if (retryingAuthSync) return@OutlinedButton
+                                    retryingAuthSync = true
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            SolOpenAiPkceLogin.retrySyncCodexAuthHomes(context)
+                                        }
+                                        retryingAuthSync = false
+                                        val toastMsg = if (res.allSucceeded) {
+                                            message("Codex 目录同步已恢复", "Codex directory sync recovered")
+                                        } else {
+                                            message("部分 Codex 目录仍同步失败，请稍后重试", "Some Codex directories still failed to sync. Try again later.")
+                                        }
+                                        Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = if (retryingAuthSync) solTr("同步中…", "Syncing…") else solTr("重试同步", "Retry sync"),
+                                    color = warnInk,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (!signedIn) {
                     OutlinedButton(
                         onClick = {
@@ -420,7 +515,7 @@ fun SolOfficialSkydivePanel(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (english) "One-Tap Official Sign-In (PKCE)" else "一键官方账号登录（浏览器 PKCE）")
+                        Text(solTr("官方 ChatGPT 一键登录（浏览器 PKCE）", "Sign In with ChatGPT (Browser PKCE)"))
                     }
                 } else {
                     if (!skydiveState.active) {
@@ -431,8 +526,10 @@ fun SolOfficialSkydivePanel(
                             singleLine = true,
                             label = {
                                 Text(
-                                    if (english) "Optional task prompt (leave blank for live voice)"
-                                    else "可选文字任务（留空直接进入实时语音模式）",
+                                    solTr(
+                                        "可选文字任务（留空直接进入实时语音模式）",
+                                        "Optional task prompt (leave blank for live voice)",
+                                    ),
                                     fontSize = 12.sp,
                                 )
                             },
@@ -448,17 +545,19 @@ fun SolOfficialSkydivePanel(
                             ) {
                                 Text(
                                     if (taskDraft.isBlank()) {
-                                        if (english) "Start Live Voice Skydive" else "启动官方 Skydive 语音"
+                                        solTr("启动官方原生 Skydive", "Start Official Native Skydive")
                                     } else {
-                                        if (english) "Run Task in Skydive" else "用官方 Skydive 执行"
+                                        solTr("用官方原生 Skydive 执行", "Run Task in Official Skydive")
                                     },
                                 )
                             }
                         }
                         if (!a11yReady) {
                             Text(
-                                text = if (english) "Enable codex go Accessibility above before launching Official Skydive."
-                                else "请先在上方开启 codex go 无障碍服务，再启动官方 Skydive。",
+                                text = solTr(
+                                    "请先在上方开启 codex go 无障碍服务，再启动官方原生 Skydive。",
+                                    "Enable codex go Accessibility above before launching Official Native Skydive.",
+                                ),
                                 color = mutedInkColor,
                                 fontSize = 12.sp,
                             )
@@ -475,9 +574,9 @@ fun SolOfficialSkydivePanel(
                                 ) {
                                     Text(
                                         if (skydiveState.muted) {
-                                            if (english) "Unmute Mic" else "取消静音"
+                                            solTr("取消静音", "Unmute Mic")
                                         } else {
-                                            if (english) "Mute Mic" else "静音麦克风"
+                                            solTr("静音麦克风", "Mute Mic")
                                         },
                                     )
                                 }
@@ -486,7 +585,7 @@ fun SolOfficialSkydivePanel(
                                 onClick = { SolOfficialSkydiveService.stop(context) },
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text(if (english) "Stop Session" else "停止官方 Skydive")
+                                Text(solTr("停止官方原生 Skydive", "Stop Official Native Skydive"))
                             }
                         }
                     }
@@ -499,26 +598,27 @@ fun SolOfficialSkydivePanel(
                                 SolSkydiveLaunchActivity.launchSignIn(context, switchWorkspace = true)
                             },
                         ) {
-                            Text(if (english) "Switch Workspace" else "切换工作区", color = accentColor, fontSize = 12.sp)
+                            Text(solTr("切换工作区", "Switch Workspace"), color = accentColor, fontSize = 12.sp)
                         }
                         TextButton(
                             onClick = {
                                 SolOfficialSkydiveService.stop(context)
-                                login.signOut()
+                                scope.launch(Dispatchers.IO) {
+                                    SolOpenAiPkceLogin(context).signOut()
+                                }
                             },
                         ) {
-                            Text(if (english) "Sign Out" else "退出官方账号", color = mutedInkColor, fontSize = 12.sp)
+                            Text(solTr("退出官方账号", "Sign Out"), color = mutedInkColor, fontSize = 12.sp)
                         }
                     }
                 }
 
                 HorizontalDivider(color = mutedInkColor.copy(alpha = 0.14f))
                 Text(
-                    text = if (english) {
-                        "Optional experimental adapter for eligible ChatGPT Skydive accounts. Non-ChatGPT users can use the Universal Voice Virtual-Screen mode above with built-in free credit or any BYOK model."
-                    } else {
-                        "说明：官方 Skydive 模式为可选实验能力，需使用已开通官方权限的账号；非官方账号用户可直接使用上方「语音指挥后台虚拟屏」，免费体验额度与任意模型均可用。"
-                    },
+                    text = solTr(
+                        "说明：完成 ChatGPT 官方登录后即可直接用于官方原生 Skydive 实时模式；其他模型用户可直接使用上方「语音指挥后台虚拟屏」与全模型 Skydive。",
+                        "Note: Signing in with your official ChatGPT account directly powers Official Native Skydive live mode. Other model users can use Universal Skydive and Voice-Command Virtual Screens above.",
+                    ),
                     color = mutedInkColor,
                     fontSize = 11.5.sp,
                     lineHeight = 16.sp,

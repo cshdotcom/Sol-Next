@@ -2,8 +2,11 @@ import type { mobileConfig } from "../server/mobile-config";
 
 export async function openConfigEditor(invoke: (command: object) => Promise<unknown>) {
   if (document.getElementById("solnext-config-editor")) return;
-  const zh = /^zh(?:[-_]|$)/i.test(document.documentElement.lang || "zh");
-  const label = (cn: string, en: string) => zh ? cn : en;
+  const label = (cn: string, en: string) => {
+    const tr = (window as unknown as { __codexMobileI18n?: { t?: (k: string, l?: string) => string } }).__codexMobileI18n?.t;
+    if (typeof tr === "function") return tr(cn, document.documentElement.lang);
+    return /^zh(?:[-_]|$)/i.test(document.documentElement.lang || "zh") ? cn : en;
+  };
   const errors = {
     invalid: label("TOML 格式有误，请检查引号、括号和重复键。", "Check TOML quotes, brackets and duplicate keys."),
     conflict: label("配置已被其他操作修改。请先复制所需更改，再重新读取文件。", "Configuration changed elsewhere. Copy your edits before reloading."),
@@ -38,7 +41,10 @@ export async function openConfigEditor(invoke: (command: object) => Promise<unkn
   let pending: "close" | "reload" | null = null;
   const edited = () => area.value !== original;
   function update() {
-    save.disabled = busy || !revision || !edited() || !!pending;
+    const isDirty = edited();
+    if (isDirty) dialog.setAttribute("data-sol-dirty", "true");
+    else dialog.removeAttribute("data-sol-dirty");
+    save.disabled = busy || !revision || !isDirty || !!pending;
     save.hidden = !!pending;
     save.textContent = label("保存", "Save");
     save.style.opacity = save.disabled ? "0.4" : "1";
@@ -47,7 +53,7 @@ export async function openConfigEditor(invoke: (command: object) => Promise<unkn
     reload.textContent = pending ? label("丢弃更改", "Discard changes") : label("重新读取", "Reload");
     cancel.disabled = saving;
     cancel.textContent = pending ? label("继续编辑", "Keep editing")
-      : revision && !edited() ? label("关闭", "Close") : label("取消", "Cancel");
+      : revision && !isDirty ? label("关闭", "Close") : label("取消", "Cancel");
   }
   async function run(write: boolean) {
     if (busy) return;
@@ -66,6 +72,9 @@ export async function openConfigEditor(invoke: (command: object) => Promise<unkn
       revision = result.snapshot.revision;
       area.value = result.snapshot.text;
       original = area.value;
+      if (write) {
+        window.dispatchEvent(new CustomEvent("solnext-language-preference-changed"));
+      }
       status.textContent = write
         ? label("已保存，部分更改需重新连接后生效。", "Saved. Some changes require reconnecting.")
         : label("当前账户的配置可能含有敏感信息，请勿分享。", "This configuration may contain sensitive information. Keep it private.");
@@ -103,7 +112,7 @@ export async function openConfigEditor(invoke: (command: object) => Promise<unkn
   save.onclick = () => { void run(true); };
   cancel.onclick = requestClose;
   dialog.oncancel = event => { event.preventDefault(); requestClose(); };
-  dialog.onclose = () => { area.value = original = ""; dialog.remove(); };
+  dialog.onclose = () => { area.value = original = ""; dialog.removeAttribute("data-sol-dirty"); dialog.remove(); };
   dialog.addEventListener("keydown", event => event.stopPropagation());
   document.body.append(dialog);
   dialog.showModal();

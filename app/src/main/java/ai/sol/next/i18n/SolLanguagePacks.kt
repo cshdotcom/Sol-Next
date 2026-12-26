@@ -146,7 +146,8 @@ object SolLanguagePacks {
         if (state.value.code != code) current.value = null
         state.value = Status(code)
         if (code.startsWith("zh")) return
-        val target = TranslateLanguage.fromLanguageTag(if (code == "nb") "no" else code) ?: return
+        val baseCode = code.substringBefore('-')
+        val target = TranslateLanguage.fromLanguageTag(if (baseCode == "nb") "no" else baseCode) ?: return
         val app = ctx.applicationContext
         val worker = scope.launch(start = CoroutineStart.LAZY) {
             val owner = coroutineContext.job

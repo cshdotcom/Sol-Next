@@ -6,7 +6,9 @@
 package ai.sol.next.skydive
 
 import ai.sol.next.SolNextApp
-import ai.sol.next.bridge.SolCodexExtensions
+import ai.sol.next.i18n.SolI18n
+import ai.sol.next.i18n.SolLabels
+import ai.sol.next.i18n.SolZeroBlindspotLocalizer
 import ai.sol.next.os.SolOsAccessibilityService
 import android.Manifest
 import android.app.Activity
@@ -27,7 +29,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.File
 
 /**
  * Translucent helper Activity for:
@@ -85,7 +86,7 @@ class SolSkydiveLaunchActivity : ComponentActivity() {
         if (granted) {
             proceedAfterMicPermission()
         } else {
-            Toast.makeText(this, "需要麦克风权限以启动实时语音操控模式", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, SolLabels.show("需要麦克风权限以启动实时语音操控模式"), Toast.LENGTH_SHORT).show()
             finish()
         }
     }
@@ -104,7 +105,7 @@ class SolSkydiveLaunchActivity : ComponentActivity() {
                 }
                 startForegroundService(svc)
             } else {
-                Toast.makeText(this, "已取消屏幕共享授权", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, SolLabels.show("已取消屏幕共享授权"), Toast.LENGTH_SHORT).show()
             }
         }
         finish()
@@ -129,6 +130,11 @@ class SolSkydiveLaunchActivity : ComponentActivity() {
         returnedToFront?.complete(Unit)
     }
 
+    private fun message(zh: String, en: String): String {
+        val lang = SolI18n.resolveForContext(this, (application as? SolNextApp)?.settings?.appLanguage?.value)
+        return SolZeroBlindspotLocalizer.tr(lang, zh, en)
+    }
+
     private fun handleIntent(intent: Intent?) {
         when (intent?.action) {
             ACTION_SIGN_IN -> beginPkceSignIn(intent.getBooleanExtra(EXTRA_SWITCH_WORKSPACE, false))
@@ -139,14 +145,13 @@ class SolSkydiveLaunchActivity : ComponentActivity() {
             )
             ACTION_START_SMART -> {
                 // Quick Settings Tile / Home Widget smart entry:
-                // Official ChatGPT sign-in -> Official Skydive on Virtual Screen by default;
-                // All other models (DeepSeek, built-in free credit, BYOK) -> Universal Skydive on Virtual Screen!
+                // Official ChatGPT sign-in -> Official Native Skydive on Virtual Screen by default;
+                // All other models (DeepSeek, BYOK, local) -> Universal Skydive on Virtual Screen!
                 val solApp = application as? SolNextApp
                 if (solApp != null && solApp.bgHelper.connected.value) {
                     launchVirtualSmartMode = true
                     if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                        startSmartVirtualSkydive()
-                        finish()
+                        startSmartVirtualSkydiveAndFinish()
                     } else {
                         micLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
@@ -166,30 +171,88 @@ class SolSkydiveLaunchActivity : ComponentActivity() {
     }
 
     private fun beginPkceSignIn(switching: Boolean) {
-        val login = SolOpenAiPkceLogin(this)
-        val codexHome = resolveCodexHomeDir()
         lifecycleScope.launch {
             try {
-                login.login(
+                // Do not stop any active Skydive session before login succeeds so cancelling keeps it alive.
+                val (login, capturedOwner, previousWorkspaceId) = withContext(Dispatchers.IO) {
+                    val pkce = SolOpenAiPkceLogin(this@SolSkydiveLaunchActivity)
+                    val owner = SolOpenAiPkceLogin.currentOwnerId(this@SolSkydiveLaunchActivity)
+                    val prevWs = pkce.currentWorkspaceId()
+                    Triple(pkce, owner, prevWs)
+                }
+                val credentials = login.login(
                     switching = switching,
-                    codexHomeToSync = codexHome,
                     openBrowser = { uri, cancel ->
                         cancelPendingBrowser = cancel
                         withContext(Dispatchers.Main) { openCustomTabOrBrowser(uri) }
                     },
                     awaitReturn = {
                         val gate = CompletableDeferred<Unit>().also { returnedToFront = it }
-                        if (hasWindowFocus()) gate.complete(Unit)
+                        val focused = withContext(Dispatchers.Main) { hasWindowFocus() }
+                        if (focused) gate.complete(Unit)
                         withTimeoutOrNull(8_000L) { gate.await() }
                     },
                 )
-                Toast.makeText(this@SolSkydiveLaunchActivity, "官方账号登录成功", Toast.LENGTH_SHORT).show()
+                val newWorkspaceId = credentials.accountId
+                val syncResult = SolOpenAiPkceLogin.lastAuthSyncResult.value?.takeIf { it.ownerId == capturedOwner }
+                val syncPartialFailed = syncResult != null && !syncResult.allSucceeded
+                val workspaceChanged = switching || (previousWorkspaceId != null && newWorkspaceId != previousWorkspaceId)
+                val wasSkydiveActive = SolOfficialSkydiveService.state.value.let { it.active || it.connecting }
+                val toastText = if (workspaceChanged && wasSkydiveActive) {
+                    val autoReconnecting = SolOfficialSkydiveService.handleWorkspaceSwitched(this@SolSkydiveLaunchActivity)
+                    when {
+                        autoReconnecting && syncPartialFailed -> message(
+                            "工作区已切换并正在重连 Skydive，但部分 Codex 目录同步失败，可在模型设置中重试同步",
+                            "Workspace switched and reconnecting Skydive, but some Codex directories failed to sync. Retry in Model Settings.",
+                        )
+                        autoReconnecting -> message(
+                            "工作区已切换，正在使用新工作区重连 Skydive",
+                            "Workspace switched. Reconnecting Skydive with the new workspace.",
+                        )
+                        syncPartialFailed -> message(
+                            "工作区已切换，请重新启动 Skydive 以应用新工作区；部分 Codex 目录同步失败，可在模型设置中重试同步",
+                            "Workspace switched. Please restart Skydive to apply the new workspace. Some Codex directories failed to sync; retry in Model Settings.",
+                        )
+                        else -> message(
+                            "工作区已切换，请重新启动 Skydive 以应用新工作区",
+                            "Workspace switched. Please restart Skydive to apply the new workspace.",
+                        )
+                    }
+                } else if (syncPartialFailed) {
+                    message(
+                        "官方登录已成功，但部分 Codex 目录同步失败，可在模型设置中重试同步",
+                        "Official sign-in succeeded, but some Codex directories failed to sync. Retry in Model Settings.",
+                    )
+                } else {
+                    message(
+                        "ChatGPT 官方登录成功，已直接启用官方原生 Skydive",
+                        "ChatGPT official sign-in succeeded. Official Native Skydive is ready.",
+                    )
+                }
+                Toast.makeText(
+                    this@SolSkydiveLaunchActivity,
+                    toastText,
+                    if (syncPartialFailed || (workspaceChanged && wasSkydiveActive)) Toast.LENGTH_LONG else Toast.LENGTH_SHORT,
+                ).show()
             } catch (_: SolOpenAiPkceLogin.Denied) {
-                Toast.makeText(this@SolSkydiveLaunchActivity, "已取消官方账号登录", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this@SolSkydiveLaunchActivity,
+                    SolLabels.show("已取消官方账号登录"),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } catch (_: SolOpenAiPkceLogin.AccountChangedException) {
+                Toast.makeText(
+                    this@SolSkydiveLaunchActivity,
+                    message(
+                        "应用账号已切换，已中止本次官方账号同步",
+                        "App account changed. Official sign-in sync was aborted.",
+                    ),
+                    Toast.LENGTH_LONG,
+                ).show()
             } catch (e: Exception) {
                 Toast.makeText(
                     this@SolSkydiveLaunchActivity,
-                    e.message ?: "官方账号登录未完成",
+                    SolLabels.show(e.message?.takeIf { it.isNotBlank() } ?: "官方账号登录未完成"),
                     Toast.LENGTH_LONG,
                 ).show()
             } finally {
@@ -211,30 +274,30 @@ class SolSkydiveLaunchActivity : ComponentActivity() {
         }.getOrDefault(false)
     }
 
-    private fun resolveCodexHomeDir(): File? {
-        val app = application as? SolNextApp ?: return null
-        return runCatching { SolCodexExtensions(app).runtimeHome() }.getOrNull()
-    }
-
     private fun beginOfficialSkydiveSession(task: String) {
         launchUniversalMode = false
         launchVirtualSmartMode = false
         wantScreenCapture = true
         pendingTask = task
-        if (!SolOpenAiPkceLogin.hasOfficialChatGptAuth(this)) {
-            Toast.makeText(this, "请先点击「官方账号登录」", Toast.LENGTH_SHORT).show()
-            finish()
-            return
-        }
-        if (SolOsAccessibilityService.instance == null) {
-            Toast.makeText(this, "请先开启 codex go 无障碍服务", Toast.LENGTH_SHORT).show()
-            finish()
-            return
-        }
-        if (task.isEmpty() && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        } else {
-            requestScreenCapture()
+        lifecycleScope.launch {
+            val hasAuth = withContext(Dispatchers.IO) {
+                SolOpenAiPkceLogin.hasOfficialChatGptAuth(this@SolSkydiveLaunchActivity)
+            }
+            if (!hasAuth) {
+                Toast.makeText(this@SolSkydiveLaunchActivity, SolLabels.show("请先完成 ChatGPT 官方账号登录"), Toast.LENGTH_SHORT).show()
+                finish()
+                return@launch
+            }
+            if (SolOsAccessibilityService.instance == null) {
+                Toast.makeText(this@SolSkydiveLaunchActivity, SolLabels.show("请先开启 codex go 无障碍服务"), Toast.LENGTH_SHORT).show()
+                finish()
+                return@launch
+            }
+            if (task.isEmpty() && ContextCompat.checkSelfPermission(this@SolSkydiveLaunchActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            } else {
+                requestScreenCapture()
+            }
         }
     }
 
@@ -243,13 +306,13 @@ class SolSkydiveLaunchActivity : ComponentActivity() {
         wantScreenCapture = captureScreen
         pendingTask = task
         if (SolOsAccessibilityService.instance == null) {
-            Toast.makeText(this, "请先开启 codex go 无障碍服务", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, SolLabels.show("请先开启 codex go 无障碍服务"), Toast.LENGTH_SHORT).show()
             finish()
             return
         }
         val nextApp = application as? SolNextApp
         if (nextApp == null || UniversalSkydiveModelSession(nextApp).open() == null) {
-            Toast.makeText(this, "请先选择可用的免费额度、托管模型、自备密钥或本地模型", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, SolLabels.show("请先配置可用的模型服务、自备密钥或本地模型"), Toast.LENGTH_LONG).show()
             finish()
             return
         }
@@ -260,18 +323,23 @@ class SolSkydiveLaunchActivity : ComponentActivity() {
         }
     }
 
-    private fun startSmartVirtualSkydive() {
-        if (SolOpenAiPkceLogin.hasOfficialChatGptAuth(this)) {
-            SolOfficialSkydiveService.startOnVirtualScreen(this)
-        } else {
-            SolUniversalSkydiveService.startOnVirtualScreen(this)
+    private fun startSmartVirtualSkydiveAndFinish() {
+        lifecycleScope.launch {
+            val hasAuth = withContext(Dispatchers.IO) {
+                SolOpenAiPkceLogin.hasOfficialChatGptAuth(this@SolSkydiveLaunchActivity)
+            }
+            if (hasAuth) {
+                SolOfficialSkydiveService.startOnVirtualScreen(this@SolSkydiveLaunchActivity)
+            } else {
+                SolUniversalSkydiveService.startOnVirtualScreen(this@SolSkydiveLaunchActivity)
+            }
+            finish()
         }
     }
 
     private fun proceedAfterMicPermission() {
         if (launchVirtualSmartMode) {
-            startSmartVirtualSkydive()
-            finish()
+            startSmartVirtualSkydiveAndFinish()
             return
         }
         if (launchUniversalMode && !wantScreenCapture) {
@@ -296,7 +364,7 @@ class SolSkydiveLaunchActivity : ComponentActivity() {
             if (launchUniversalMode) {
                 startUniversalService(null)
             } else {
-                Toast.makeText(this, "当前系统不支持屏幕共享", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, SolLabels.show("当前系统不支持屏幕共享"), Toast.LENGTH_SHORT).show()
             }
             finish()
             return

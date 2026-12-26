@@ -35,6 +35,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Request
 import java.io.File
+import java.net.URLEncoder
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -47,10 +51,22 @@ import java.util.concurrent.atomic.AtomicReference
  * All API keys are encrypted at rest via Android Keystore AES-256-GCM ([SolLocalCipher]) and
  * NEVER returned in plaintext to the UI snapshot.
  */
-class SolCcSwitchStore(
-    private val context: Context,
+class SolCcSwitchStore private constructor(
+    private val context: Context?,
+    private val storeFile: File,
     private val settings: SolSettingsStore,
 ) {
+    constructor(context: Context, settings: SolSettingsStore) : this(
+        context = context.applicationContext ?: context,
+        storeFile = File(File((context.applicationContext ?: context).filesDir, "config"), "ccswitch_v1.enc"),
+        settings = settings,
+    )
+
+    internal constructor(filesDir: File, settings: SolSettingsStore) : this(
+        context = null,
+        storeFile = File(File(filesDir, "config"), "ccswitch_v1.enc"),
+        settings = settings,
+    )
     @Serializable
     data class ProviderProfile(
         val id: String,
@@ -84,15 +100,33 @@ class SolCcSwitchStore(
 
     @Serializable
     data class CcSwitchState(
-        val activeChatProfileId: String = "relay_newapi",
-        val activeAgentProfileId: String = "relay_newapi",
-        val activeVisionProfileId: String = "relay_newapi",
-        val activeImageProfileId: String = "relay_newapi",
-        val activeVideoProfileId: String = "relay_newapi",
-        val activeVoiceProfileId: String = "relay_newapi",
+        val activeChatProfileId: String = "",
+        val activeAgentProfileId: String = "",
+        val activeVisionProfileId: String = "",
+        val activeImageProfileId: String = "",
+        val activeVideoProfileId: String = "",
+        val activeVoiceProfileId: String = "",
         val failoverEnabled: Boolean = true,
         val routingMode: String = "failover", // direct | failover | aggregation
         val profiles: List<ProviderProfile> = defaultProfiles(),
+        val schemaVersion: Int = LEGACY_SCHEMA_VERSION,
+    )
+
+    @Serializable
+    data class ImportResult(
+        val ok: Boolean,
+        val importedCount: Int,
+        val skippedCount: Int,
+        val failedCount: Int,
+        val message: String,
+        val abortedCount: Int = 0,
+    )
+
+    @Serializable
+    data class DeepLinkImportResult(
+        val ok: Boolean,
+        val profileId: String?,
+        val message: String,
     )
 
     @Serializable
@@ -121,6 +155,12 @@ class SolCcSwitchStore(
         val isLocal: Boolean = false,
         val requestCount: Long = 0L,
         val failoverCount: Long = 0L,
+        val agentModel: String = "",
+        val visionModel: String = "",
+        val voiceModel: String = "",
+        val isActiveAgent: Boolean = false,
+        val isActiveVision: Boolean = false,
+        val isActiveVoice: Boolean = false,
     )
 
     @Serializable
@@ -133,17 +173,27 @@ class SolCcSwitchStore(
         val totalRequests: Long = 0L,
         val aggregatedModelCount: Int = 0,
         val profiles: List<PublicProfileView>,
+        val activeAgentProfileId: String = "",
+        val activeVisionProfileId: String = "",
+        val activeVoiceProfileId: String = "",
+        val singleAutoProfileId: String = "",
     )
 
     private val lock = Any()
+    private val persistWriteLock = Any()
     private val cipher = SolLocalCipher("sol-next-ccswitch-v1-aes")
-    private val storeFile = File(File(context.applicationContext.filesDir, "config"), "ccswitch_v1.enc")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val persistExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "SolCcSwitchPersist").apply { isDaemon = true }
     }
     private val pendingPersistState = AtomicReference<CcSwitchState?>(null)
     @Volatile private var loadFailed: Boolean = false
+    private var loadGen: Long = 0L
+    internal var backupTimestampProvider: () -> Long = { System.currentTimeMillis() }
+    private val _storageLoadGeneration = MutableStateFlow(0L)
+    val storageLoadGeneration: StateFlow<Long> = _storageLoadGeneration.asStateFlow()
+    private val _lastPersistError = MutableStateFlow<String?>(null)
+    val lastPersistError: StateFlow<String?> = _lastPersistError.asStateFlow()
     private val http by lazy {
         SolSharedHttp.baseClient.newBuilder()
             .connectTimeout(8, TimeUnit.SECONDS)
@@ -206,18 +256,13 @@ class SolCcSwitchStore(
      */
     fun activeChatProfile(): ProviderProfile? {
         if (isBuiltInCharityActive()) return null
-        if (BuildConfig.SOL_CODEX_MOBILE) {
-            return explicitModuleProfile("chat")?.takeIf { it.chatModel.isNotBlank() }
-                ?: fallbackFromSettingsCustomModel()
-        }
-        val st = _state.value
-        val direct = st.profiles.firstOrNull { it.id == st.activeChatProfileId && isProfileConfigured(it) }
-        if (direct != null) return direct
-        return st.profiles
-            .filter { isProfileConfigured(it) }
-            .sortedBy { it.failoverPriority }
-            .firstOrNull()
-            ?: fallbackFromSettingsCustomModel()
+        val resolved = resolveActiveModuleInState(
+            state = _state.value,
+            module = "chat",
+            mobileEdition = BuildConfig.SOL_CODEX_MOBILE,
+            charityActive = false,
+        )
+        return resolved ?: fallbackFromSettingsCustomModel()
     }
 
     /** Atomic helper returning a single consistent configured endpoint for chat/agent tasks. */
@@ -239,7 +284,7 @@ class SolCcSwitchStore(
         return activeVoiceProfile() ?: activeChatProfile()
     }
 
-    /** Returns ordered failover candidates honoring `failoverEnabled`, `routingMode`, and `failoverPriority`. */
+    /** Returns ordered failover candidates honoring `failoverEnabled`, `routingMode`, `status`, and `failoverPriority`. */
     fun failoverCandidates(modality: String = "chat"): List<ProviderProfile> {
         val mod = modality.lowercase()
         // Never implicitly fall back to arbitrary saved BYOK profiles when ¥5.00 charity quota is active!
@@ -254,7 +299,7 @@ class SolCcSwitchStore(
                 "video" -> p.videoModel.isNotBlank() || p.builtInRelay
                 else -> true
             }
-        }.sortedBy { it.failoverPriority }
+        }.sortedWith(compareBy<ProviderProfile>({ it.status == "degraded" }, { it.failoverPriority }))
         if (!st.failoverEnabled || st.routingMode == "direct") {
             return listOfNotNull(primary ?: configured.firstOrNull())
         }
@@ -268,31 +313,27 @@ class SolCcSwitchStore(
     }
 
     fun activeImageProfile(): ProviderProfile? {
-        if (BuildConfig.SOL_CODEX_MOBILE) {
-            return explicitModuleProfile("image") ?: activeChatProfile()?.takeIf { it.imageModel.isNotBlank() }
-        }
-        val st = _state.value
-        val direct = st.profiles.firstOrNull { it.id == st.activeImageProfileId && isProfileConfigured(it) }
-        if (direct != null) return direct
-        val dedicated = st.profiles.firstOrNull { (it.imageModel.isNotBlank() || it.builtInRelay) && isProfileConfigured(it) }
-        if (dedicated != null) return dedicated
-        if (isBuiltInCharityActive()) return null
-        return activeChatProfile()
-            ?: fallbackFromSettingsCustomModel()
+        val charity = isBuiltInCharityActive()
+        val resolved = resolveActiveModuleInState(
+            state = _state.value,
+            module = "image",
+            mobileEdition = BuildConfig.SOL_CODEX_MOBILE,
+            charityActive = charity,
+        )
+        if (resolved != null || BuildConfig.SOL_CODEX_MOBILE || charity) return resolved
+        return fallbackFromSettingsCustomModel()
     }
 
     fun activeVideoProfile(): ProviderProfile? {
-        if (BuildConfig.SOL_CODEX_MOBILE) {
-            return explicitModuleProfile("video") ?: activeChatProfile()?.takeIf { it.videoModel.isNotBlank() }
-        }
-        val st = _state.value
-        val direct = st.profiles.firstOrNull { it.id == st.activeVideoProfileId && isProfileConfigured(it) }
-        if (direct != null) return direct
-        val dedicated = st.profiles.firstOrNull { (it.videoModel.isNotBlank() || it.builtInRelay) && isProfileConfigured(it) }
-        if (dedicated != null) return dedicated
-        if (isBuiltInCharityActive()) return null
-        return activeChatProfile()
-            ?: fallbackFromSettingsCustomModel()
+        val charity = isBuiltInCharityActive()
+        val resolved = resolveActiveModuleInState(
+            state = _state.value,
+            module = "video",
+            mobileEdition = BuildConfig.SOL_CODEX_MOBILE,
+            charityActive = charity,
+        )
+        if (resolved != null || BuildConfig.SOL_CODEX_MOBILE || charity) return resolved
+        return fallbackFromSettingsCustomModel()
     }
 
     /** Seamless fallback to Settings Custom Model if user configured an API key or local endpoint in Settings. */
@@ -350,36 +391,65 @@ class SolCcSwitchStore(
     }
 
     fun activeAgentProfile(): ProviderProfile? {
-        if (BuildConfig.SOL_CODEX_MOBILE) return explicitModuleProfile("agent") ?: activeChatProfile()
         if (isBuiltInCharityActive()) return null
-        val st = _state.value
-        return st.profiles.firstOrNull { it.id == st.activeAgentProfileId && isProfileConfigured(it) }
-            ?: activeChatProfile()
+        return resolveActiveModuleInState(
+            state = _state.value,
+            module = "agent",
+            mobileEdition = BuildConfig.SOL_CODEX_MOBILE,
+            charityActive = false,
+        ) ?: fallbackFromSettingsCustomModel()
     }
 
     fun activeVisionProfile(): ProviderProfile? {
-        if (BuildConfig.SOL_CODEX_MOBILE) return explicitModuleProfile("vision") ?: activeChatProfile()
         if (isBuiltInCharityActive()) return null
-        val st = _state.value
-        return st.profiles.firstOrNull { it.id == st.activeVisionProfileId && isProfileConfigured(it) }
-            ?: st.profiles.firstOrNull { it.visionModel.isNotBlank() && isProfileConfigured(it) }
-            ?: activeChatProfile()
+        return resolveActiveModuleInState(
+            state = _state.value,
+            module = "vision",
+            mobileEdition = BuildConfig.SOL_CODEX_MOBILE,
+            charityActive = false,
+        ) ?: fallbackFromSettingsCustomModel()
     }
 
     fun activeVoiceProfile(): ProviderProfile? {
-        if (BuildConfig.SOL_CODEX_MOBILE) return explicitModuleProfile("voice") ?: activeChatProfile()
         if (isBuiltInCharityActive()) return null
-        val st = _state.value
-        return st.profiles.firstOrNull { it.id == st.activeVoiceProfileId && isProfileConfigured(it) }
-            ?: st.profiles.firstOrNull { it.voiceModel.isNotBlank() && isProfileConfigured(it) }
-            ?: activeChatProfile()
+        val resolved = resolveActiveModuleInState(
+            state = _state.value,
+            module = "voice",
+            mobileEdition = BuildConfig.SOL_CODEX_MOBILE,
+            charityActive = false,
+        )
+        if (resolved != null || BuildConfig.SOL_CODEX_MOBILE) return resolved
+        return fallbackFromSettingsCustomModel()
+    }
+
+    /**
+     * Explicitly clears a manual specialist slot override (`agent|vision|voice|image|video`)
+     * back to blank (`""`) — or back to automatic single-model sharing when only 1 model exists.
+     * Returns `false` without modifying any profile if the slot is already blank, if [expectedPrevId]
+     * does not match the current binding, or if persistence fails / storage is in [loadFailed] state.
+     */
+    fun clearModuleSlot(module: String, expectedPrevId: String? = null): Boolean {
+        val mod = module.trim().lowercase(Locale.ROOT)
+        if (mod !in SPECIALIST_MODULES) return false
+        var cleared = false
+        val persisted = mutateSync { cur ->
+            val prevId = activeProfileIdForSpecialist(cur, mod)
+            if (prevId.isBlank()) return@mutateSync cur
+            if (expectedPrevId != null && prevId != expectedPrevId) return@mutateSync cur
+            val next = clearModuleSlotInState(cur, mod, expectedPrevId)
+            cleared = true
+            next
+        }
+        return persisted && cleared
     }
 
     /** Assigns a specific provider & optional module-specific model ID to any module (`chat|agent|vision|image|video|voice`). */
     fun assignModuleSlot(module: String, profileId: String, modelOverride: String? = null): ProviderProfile? {
-        val target = _state.value.profiles.firstOrNull { it.id == profileId } ?: return null
         val cleanOverride = modelOverride?.trim()
-        mutate { cur ->
+        var found = false
+        val persisted = mutateSync { cur ->
+            if (cur.profiles.none { it.id == profileId }) return@mutateSync cur
+            found = true
             val updatedProfiles = cur.profiles.map { p ->
                 if (p.id != profileId) p
                 else {
@@ -424,7 +494,8 @@ class SolCcSwitchStore(
                 else -> cur.copy(profiles = updatedProfiles, activeChatProfileId = profileId)
             }
         }
-        val finalTarget = _state.value.profiles.firstOrNull { it.id == profileId } ?: target
+        if (!found || !persisted) return null
+        val finalTarget = _state.value.profiles.firstOrNull { it.id == profileId } ?: return null
         if (module.equals("chat", true) || module.equals("all", true)) {
             syncActiveChatToSettings(finalTarget)
         }
@@ -440,25 +511,76 @@ class SolCcSwitchStore(
         protocol: String,
         apiKey: String,
         chatModel: String,
-        imageModel: String,
-        videoModel: String,
+        imageModel: String? = null,
+        videoModel: String? = null,
         portalUrl: String = "",
         activateFor: String = "",
         agentModel: String? = null,
         visionModel: String? = null,
         voiceModel: String? = null,
-    ): ProviderProfile {
+    ): ProviderProfile = upsertProfileChecked(
+        id = id,
+        name = name,
+        kind = kind,
+        category = category,
+        baseUrl = baseUrl,
+        protocol = protocol,
+        apiKey = apiKey,
+        chatModel = chatModel,
+        imageModel = imageModel,
+        videoModel = videoModel,
+        portalUrl = portalUrl,
+        activateFor = activateFor,
+        agentModel = agentModel,
+        visionModel = visionModel,
+        voiceModel = voiceModel,
+    ).second
+
+    private fun upsertProfileChecked(
+        id: String?,
+        name: String,
+        kind: String,
+        category: String,
+        baseUrl: String,
+        protocol: String,
+        apiKey: String,
+        chatModel: String,
+        imageModel: String? = null,
+        videoModel: String? = null,
+        portalUrl: String = "",
+        activateFor: String = "",
+        agentModel: String? = null,
+        visionModel: String? = null,
+        voiceModel: String? = null,
+    ): Pair<Boolean, ProviderProfile> {
         val normUrl = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl).ifBlank { baseUrl.trim().trimEnd('/') }
         val normProto = if (BuildConfig.SOL_CODEX_MOBILE) {
             SolProviderGateway.PROTO_AUTO
         } else {
             SolProviderGateway.normalizeProtocol(protocol)
         }
-        var result: ProviderProfile? = null
-        mutate { cur ->
+        var committedProfile: ProviderProfile? = null
+        val persisted = synchronized(lock) {
+            val cur = _state.value
             val existing = if (!id.isNullOrBlank()) cur.profiles.firstOrNull { it.id == id } else null
-            val finalId = existing?.id ?: id?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,96}")) } ?: ("prof_" + UUID.randomUUID().toString().replace("-", "").take(8))
+            val finalId = existing?.id
+                ?: id?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,96}")) }
+                ?: ("prof_" + UUID.randomUUID().toString().replace("-", "").take(8))
             val resolvedBaseUrl = normUrl.ifBlank { existing?.baseUrl.orEmpty() }
+            if (loadFailed) {
+                _lastPersistError.value = STORAGE_FAILED_WRITE_ERROR
+                committedProfile = existing ?: ProviderProfile(
+                    id = finalId,
+                    name = name.trim().ifBlank { kind.uppercase() },
+                    kind = kind.trim().ifBlank { "custom" },
+                    category = category.trim().ifBlank { "all" },
+                    baseUrl = resolvedBaseUrl,
+                    protocol = normProto,
+                    apiKey = apiKey.trim(),
+                    chatModel = chatModel.trim(),
+                )
+                return@synchronized false
+            }
             val finalKey = updatedKey(existing, resolvedBaseUrl, apiKey)
             // The model catalog, latency and quota are specific to the service and account.
             val sameRoute = existing?.takeIf {
@@ -481,8 +603,8 @@ class SolCcSwitchStore(
                 ),
                 agentModel = agentModel?.trim() ?: existing?.agentModel.orEmpty(),
                 visionModel = visionModel?.trim() ?: existing?.visionModel.orEmpty(),
-                imageModel = if (BuildConfig.SOL_CODEX_MOBILE) imageModel.trim() else imageModel.trim().ifBlank { existing?.imageModel.orEmpty() },
-                videoModel = if (BuildConfig.SOL_CODEX_MOBILE) videoModel.trim() else videoModel.trim().ifBlank { existing?.videoModel.orEmpty() },
+                imageModel = imageModel?.trim() ?: existing?.imageModel.orEmpty(),
+                videoModel = videoModel?.trim() ?: existing?.videoModel.orEmpty(),
                 voiceModel = voiceModel?.trim() ?: existing?.voiceModel.orEmpty(),
                 cachedModels = sameRoute?.cachedModels.orEmpty(),
                 portalUrl = portalUrl.trim().ifBlank { existing?.portalUrl.orEmpty() },
@@ -499,14 +621,14 @@ class SolCcSwitchStore(
                 failoverCount = existing?.failoverCount ?: 0,
                 failoverPriority = existing?.failoverPriority ?: (cur.profiles.size + 1),
             )
-            result = updated
+            committedProfile = updated
             val list = if (existing != null) {
                 cur.profiles.map { if (it.id == finalId) updated else it }
             } else {
                 cur.profiles + updated
             }
             var next = cur.copy(profiles = list)
-            when (activateFor.lowercase()) {
+            when (activateFor.trim().lowercase(Locale.ROOT)) {
                 "chat" -> next = next.copy(activeChatProfileId = finalId)
                 "agent" -> next = next.copy(activeAgentProfileId = finalId)
                 "vision" -> next = next.copy(activeVisionProfileId = finalId)
@@ -523,24 +645,35 @@ class SolCcSwitchStore(
                 )
             }
             // Only chat needs a stored selection. Specialists follow the current profile count.
-            autoBindSingleModelSlots(next)
+            val finalState = autoBindSingleModelSlots(next)
+            pendingPersistState.set(null)
+            if (!writeSnapshotNow(finalState)) {
+                return@synchronized false
+            }
+            _state.value = finalState
+            true
         }
-        val finalProfile = result!!
-        val stAfter = _state.value
-        if (activateFor.equals("chat", true) ||
-            activateFor.equals("all", true) ||
-            (stAfter.activeChatProfileId == finalProfile.id &&
-                (settings.activeModelProfileId.value == SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID ||
-                    singleAutoUniversalProfile(stAfter) { isProfileConfiguredInState(it, stAfter) }?.id == finalProfile.id))
-        ) {
-            syncActiveChatToSettings(projectProfileForModule(finalProfile, "chat"))
+        val finalProfile = committedProfile!!
+        if (persisted) {
+            val stAfter = _state.value
+            val normActivateAfter = activateFor.trim()
+            if (normActivateAfter.equals("chat", true) ||
+                normActivateAfter.equals("all", true) ||
+                (stAfter.activeChatProfileId == finalProfile.id &&
+                    (settings.activeModelProfileId.value == SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID ||
+                        singleAutoUniversalProfile(stAfter) { isProfileConfiguredInState(it, stAfter) }?.id == finalProfile.id))
+            ) {
+                syncActiveChatToSettings(projectProfileForModule(finalProfile, "chat"))
+            }
         }
-        return finalProfile
+        return persisted to finalProfile
     }
 
     fun activateProfile(profileId: String, modality: String = "chat"): ProviderProfile? {
-        val target = _state.value.profiles.firstOrNull { it.id == profileId } ?: return null
-        mutate { cur ->
+        var found = false
+        val persisted = mutateSync { cur ->
+            if (cur.profiles.none { it.id == profileId }) return@mutateSync cur
+            found = true
             val updatedProfiles = cur.profiles.map { p ->
                 if (p.id == profileId &&
                     p.status == "unconfigured" &&
@@ -570,7 +703,8 @@ class SolCcSwitchStore(
                 else -> cur.copy(profiles = updatedProfiles, activeChatProfileId = profileId)
             }
         }
-        val finalTarget = _state.value.profiles.firstOrNull { it.id == profileId } ?: target
+        if (!found || !persisted) return null
+        val finalTarget = _state.value.profiles.firstOrNull { it.id == profileId } ?: return null
         if (modality.equals("chat", true) || modality.equals("all", true)) {
             syncActiveChatToSettings(finalTarget)
         }
@@ -579,17 +713,27 @@ class SolCcSwitchStore(
 
     fun deleteProfile(profileId: String): Boolean {
         synchronized(lock) {
+            if (loadFailed) {
+                _lastPersistError.value = STORAGE_FAILED_WRITE_ERROR
+                return false
+            }
             val cur = _state.value
             val existing = cur.profiles.firstOrNull { it.id == profileId } ?: return false
             if (existing.builtInRelay) return false // Built-in New API & Sub2API relays stay available
             val deletingActive = cur.activeChatProfileId == profileId
             val matchedSettingsRoute = settings.matchesCustomRoute(existing.baseUrl, existing.apiKey)
             val configuredFallback = if (BuildConfig.SOL_CODEX_MOBILE) null else
-                cur.profiles.firstOrNull { it.id != profileId && isProfileConfigured(it) }
+                cur.profiles
+                    .filter { it.id != profileId && isProfileConfigured(it) }
+                    .sortedBy { it.failoverPriority }
+                    .firstOrNull()
             val fallbackId = configuredFallback?.id.orEmpty()
             val next = afterRemoval(cur, profileId, fallbackId)
             val promotedSolo = singleAutoUniversalProfile(next) { isProfileConfiguredInState(it, next) }
-            persistLocked(next)
+            pendingPersistState.set(null)
+            if (!writeSnapshotNow(next)) {
+                return false
+            }
             _state.value = next
             if (BuildConfig.SOL_CODEX_MOBILE && profileId.startsWith("settings_")) {
                 val legacyId = profileId.removePrefix("settings_")
@@ -633,8 +777,192 @@ class SolCcSwitchStore(
         }
     }
 
+    /**
+     * Duplicates an existing provider profile (preserving URL, protocol, API key, model IDs, cached catalog,
+     * and portal URL while resetting usage/latency stats and `builtInRelay = false`).
+     * Never auto-pins any specialist slot.
+     */
+    fun cloneProfile(profileId: String, newName: String = ""): ProviderProfile? {
+        if (profileId == SolTrialGatewayClient.TRIAL_PROFILE_ID) return null
+        var created: ProviderProfile? = null
+        val persisted = mutateSync { cur ->
+            val source = cur.profiles.firstOrNull { it.id == profileId } ?: return@mutateSync cur
+            val existingIds = cur.profiles.map { it.id }.toSet()
+            var nextId: String
+            do {
+                nextId = "prof_" + UUID.randomUUID().toString().replace("-", "").take(8)
+            } while (nextId in existingIds)
+            val resolvedName = newName.trim().ifBlank { "${source.publicName} (Copy)" }
+            val configured = (source.apiKey.isNotBlank() || isLocalEndpoint(source.baseUrl)) &&
+                !isPlaceholderEndpoint(source.baseUrl)
+            val nextPriority = (cur.profiles.maxOfOrNull { it.failoverPriority } ?: 0) + 1
+            val clone = source.copy(
+                id = nextId,
+                name = resolvedName,
+                quotaLabel = "",
+                lastTtftMs = null,
+                status = if (configured) "ok" else "unconfigured",
+                builtInRelay = false,
+                failoverPriority = nextPriority,
+                requestCount = 0L,
+                failoverCount = 0L,
+            )
+            created = clone
+            autoBindSingleModelSlots(cur.copy(profiles = cur.profiles + clone))
+        }
+        return if (persisted) created else null
+    }
+
+    /**
+     * Shifts [profileId]'s failover priority by [delta] (`-1` = higher priority / up, `+1` = lower / down)
+     * and re-normalizes priorities to dense 1-based integers.
+     */
+    fun moveFailoverPriority(profileId: String, delta: Int): Boolean {
+        if (delta == 0) return false
+        var changed = false
+        val persisted = mutateSync { cur ->
+            val updated = moveFailoverPriorityInState(cur, profileId, delta)
+            changed = updated != cur
+            updated
+        }
+        return persisted && changed
+    }
+
+    /**
+     * Explicitly assigns dense 1-based failover priorities matching [orderedIds] first,
+     * followed by any remaining profiles in their existing priority order.
+     */
+    fun reorderFailoverPriorities(orderedIds: List<String>): Boolean {
+        if (orderedIds.isEmpty()) return false
+        var changed = false
+        val persisted = mutateSync { cur ->
+            val updated = reorderFailoverPrioritiesInState(cur, orderedIds)
+            changed = updated != cur
+            updated
+        }
+        return persisted && changed
+    }
+
+    /**
+     * Quickly swaps ONLY `chatModel` on [profileId] (preserving API key, endpoint, cached models, and all
+     * specialist model overrides), syncing settings immediately if [profileId] is the active chat route.
+     */
+    fun quickSwapModelId(profileId: String, newChatModel: String): ProviderProfile? {
+        val trimmed = newChatModel.trim()
+        if (trimmed.isEmpty() || profileId == SolTrialGatewayClient.TRIAL_PROFILE_ID) return null
+        var updatedProfile: ProviderProfile? = null
+        val persisted = mutateSync { cur ->
+            val existing = cur.profiles.firstOrNull { it.id == profileId } ?: return@mutateSync cur
+            val enforced = SolProviderGateway.enforceDeepSeekV41Flash(trimmed, existing.baseUrl)
+            val updated = existing.copy(chatModel = enforced)
+            updatedProfile = updated
+            val next = cur.copy(profiles = cur.profiles.map { if (it.id == profileId) updated else it })
+            autoBindSingleModelSlots(next)
+        }
+        if (!persisted) return null
+        val finalProfile = updatedProfile ?: return null
+        val stAfter = _state.value
+        val isActiveChat = stAfter.activeChatProfileId == finalProfile.id ||
+            singleAutoUniversalProfile(stAfter) { isProfileConfiguredInState(it, stAfter) }?.id == finalProfile.id
+        if (isActiveChat && !isBuiltInCharityActive()) {
+            syncActiveChatToSettings(projectProfileForModule(finalProfile, "chat"))
+        }
+        return finalProfile
+    }
+
+    /**
+     * Resets `status = "ok"` (for configured profiles) and clears `failoverCount = 0` on [profileId]
+     * (or all profiles when [profileId] is `null`) so recovered providers immediately re-enter failover rotation.
+     * Returns the number of matching profiles reset (or 0 if persistence fails / storage is unavailable).
+     */
+    fun resetHealthAndCircuitBreaker(profileId: String? = null): Int {
+        var resetCount = 0
+        val persisted = mutateSync { cur ->
+            val (next, count) = resetHealthAndCircuitBreakerInState(cur, profileId)
+            resetCount = count
+            next
+        }
+        return if (persisted) resetCount else 0
+    }
+
+    /**
+     * Exports a `ccswitch://v1/import?...` deep link for [profileId].
+     * Redacted by default (`includeKey = false` omits `apiKey`).
+     */
+    fun exportDeepLink(profileId: String, includeKey: Boolean = false): String? {
+        val profile = _state.value.profiles.firstOrNull { it.id == profileId } ?: return null
+        return buildDeepLink(profile, includeKey = includeKey)
+    }
+
+    /**
+     * Imports a provider profile from a `ccswitch://v1/import?...` or `solnext://v1/import?...` deep link
+     * and returns [DeepLinkImportResult] containing the exact committed [DeepLinkImportResult.profileId].
+     * Never auto-pins specialist slots.
+     */
+    fun importDeepLinkDetailed(uri: String): DeepLinkImportResult {
+        if (loadFailed) {
+            _lastPersistError.value = STORAGE_FAILED_WRITE_ERROR
+            return DeepLinkImportResult(false, null, "存储加载失败：请先重试加载或重置损坏存储后再导入")
+        }
+        val raw = uri.trim()
+        if (raw.isEmpty()) return DeepLinkImportResult(false, null, "导入链接为空")
+        val prefix = raw.substringBefore('?').trimEnd('/').lowercase(Locale.ROOT)
+        if (prefix != "ccswitch://v1/import" && prefix != "solnext://v1/import") {
+            return DeepLinkImportResult(false, null, "不支持的导入链接协议，请使用 ccswitch://v1/import 或 solnext://v1/import")
+        }
+        val parsed = runCatching { SolProviderGateway.parseCcSwitchImport(raw) }.getOrNull()
+            ?: return DeepLinkImportResult(false, null, "导入链接格式错误，未能识别线路参数")
+        val normalizedUrl = SolProviderGateway.normalizeGatewayBaseUrl(parsed.baseUrl)
+            .ifBlank { parsed.baseUrl.trim().trimEnd('/') }
+        val httpUrl = normalizedUrl.toHttpUrlOrNull()
+            ?: return DeepLinkImportResult(false, null, "导入地址格式无效")
+        if (httpUrl.username.isNotEmpty() || httpUrl.password.isNotEmpty()) {
+            return DeepLinkImportResult(false, null, "导入地址不得包含内嵌账号密码")
+        }
+        if (isPlaceholderEndpoint(normalizedUrl)) {
+            return DeepLinkImportResult(false, null, "导入地址为示例占位地址，请填入真实接口地址")
+        }
+        if (httpUrl.scheme != "https" && !isLocalEndpoint(normalizedUrl)) {
+            return DeepLinkImportResult(false, null, "远程接口必须使用 HTTPS，仅本机/局域网地址允许 HTTP")
+        }
+        val (savedOk, saved) = upsertProfileChecked(
+            id = null,
+            name = parsed.displayName.trim().ifBlank { httpUrl.host },
+            kind = parsed.protocol.takeIf { it.isNotBlank() && it != SolProviderGateway.PROTO_AUTO } ?: "custom",
+            category = "all",
+            baseUrl = normalizedUrl,
+            protocol = parsed.protocol,
+            apiKey = parsed.apiKey,
+            chatModel = SolProviderGateway.enforceDeepSeekV41Flash(parsed.modelId, normalizedUrl),
+            imageModel = null,
+            videoModel = null,
+            activateFor = "",
+        )
+        if (!savedOk) {
+            return DeepLinkImportResult(
+                ok = false,
+                profileId = null,
+                message = "导入保存失败：${_lastPersistError.value ?: "磁盘写入失败"}",
+            )
+        }
+        return DeepLinkImportResult(
+            ok = true,
+            profileId = saved.id,
+            message = "✓ 已导入线路：${saved.publicName}",
+        )
+    }
+
+    /**
+     * Imports a provider profile from a `ccswitch://v1/import?...` or `solnext://v1/import?...` deep link.
+     * Never auto-pins specialist slots. Delegates to [importDeepLinkDetailed].
+     */
+    fun importDeepLink(uri: String): Pair<Boolean, String> {
+        val result = importDeepLinkDetailed(uri)
+        return result.ok to result.message
+    }
+
     fun setFailoverEnabled(enabled: Boolean) {
-        mutate { it.copy(failoverEnabled = enabled) }
+        mutateSync { it.copy(failoverEnabled = enabled) }
     }
 
     /** Live speed test + `/v1/models` discovery + New API / Sub2API balance quota probe! */
@@ -643,11 +971,11 @@ class SolCcSwitchStore(
             "direct", "aggregation", "failover" -> mode.trim().lowercase()
             else -> "failover"
         }
-        mutate { it.copy(routingMode = norm, failoverEnabled = norm != "direct") }
+        mutateSync { it.copy(routingMode = norm, failoverEnabled = norm != "direct") }
     }
 
     fun recordUsage(profileId: String, failoverTriggered: Boolean = false) {
-        mutate { cur ->
+        mutateAsync { cur ->
             cur.copy(
                 profiles = cur.profiles.map { p ->
                     if (p.id != profileId) p
@@ -678,7 +1006,7 @@ class SolCcSwitchStore(
             Triple("local_vllm", "vLLM 本机 (8000)", "http://127.0.0.1:8000/v1"),
             Triple("local_host_ollama", "宿主机 Ollama (10.0.2.2)", "http://10.0.2.2:11434/v1"),
         )
-        val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
+        val cm = context?.getSystemService(android.net.ConnectivityManager::class.java)
         val network = cm?.activeNetwork
         if (network != null && cm.getNetworkCapabilities(network)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true) {
             val gateway = cm.getLinkProperties(network)?.routes?.firstOrNull { it.isDefaultRoute && it.gateway is java.net.Inet4Address }?.gateway
@@ -724,11 +1052,11 @@ class SolCcSwitchStore(
                 protocol = SolProviderGateway.PROTO_AUTO,
                 apiKey = "",
                 chatModel = firstModel,
-                imageModel = "",
-                videoModel = "",
+                imageModel = null,
+                videoModel = null,
                 activateFor = if (idx == 0) "chat" else "",
             )
-            mutate { cur ->
+            mutateSync { cur ->
                 cur.copy(
                     profiles = cur.profiles.map { p ->
                         if (p.id != id) p else p.copy(cachedModels = models.take(60), lastTtftMs = ms, status = "ok", quotaLabel = "本机 0 费用 · 离线隐私")
@@ -852,14 +1180,15 @@ class SolCcSwitchStore(
             prof.quotaLabel
         }
         var applied = false
-        mutate { cur ->
-            val current = cur.profiles.firstOrNull { it.id == profileId } ?: return@mutate cur
+        val persisted = mutateSync { cur ->
+            val current = cur.profiles.firstOrNull { it.id == profileId } ?: return@mutateSync cur
             val checked = applyCatalogResult(current, prof, effectiveOk, effectiveModels, effectiveMs, quota)
-                ?: return@mutate cur
+                ?: return@mutateSync cur
             applied = true
             cur.copy(profiles = cur.profiles.map { if (it.id == profileId) checked else it })
         }
         if (!applied) return@withContext false to "配置已更改，已忽略旧的测试结果。请重新测试。"
+        if (!persisted) return@withContext false to "测试结果保存失败：${_lastPersistError.value ?: "磁盘写入失败"}"
         if (effectiveOk) {
             val extra = buildList {
                 add("${effectiveModels.size} 个模型")
@@ -874,63 +1203,331 @@ class SolCcSwitchStore(
     }
 
     fun exportRedactedJson(): String {
+        val st = _state.value
         val pub = toPublicView()
-        return json.encodeToString(pub)
+        val exportableIds = st.profiles.asSequence()
+            .filter { p ->
+                p.id != SolTrialGatewayClient.TRIAL_PROFILE_ID && !isUntouchedBundledPreset(p, st)
+            }
+            .map { it.id }
+            .toSet()
+        val filteredPub = pub.copy(
+            activeChatProfileId = pub.activeChatProfileId.takeIf { it in exportableIds }.orEmpty(),
+            activeAgentProfileId = pub.activeAgentProfileId.takeIf { it in exportableIds }.orEmpty(),
+            activeVisionProfileId = pub.activeVisionProfileId.takeIf { it in exportableIds }.orEmpty(),
+            activeVoiceProfileId = pub.activeVoiceProfileId.takeIf { it in exportableIds }.orEmpty(),
+            activeImageProfileId = pub.activeImageProfileId.takeIf { it in exportableIds }.orEmpty(),
+            activeVideoProfileId = pub.activeVideoProfileId.takeIf { it in exportableIds }.orEmpty(),
+            profiles = pub.profiles.filter { it.id in exportableIds },
+            singleAutoProfileId = pub.singleAutoProfileId.takeIf { it in exportableIds }.orEmpty(),
+        )
+        return json.encodeToString(filteredPub)
     }
 
-    fun importProfilesJson(rawJson: String): Pair<Boolean, String> = runCatching {
+    private data class ValidatedImportRow(
+        val profile: ProviderProfile,
+        val normUrl: String,
+        val normProto: String,
+        val hasImageModel: Boolean,
+        val hasVideoModel: Boolean,
+        val hasAgentModel: Boolean,
+        val hasVisionModel: Boolean,
+        val hasVoiceModel: Boolean,
+        val hasFailoverPriority: Boolean,
+    )
+
+    fun importProfilesJsonDetailed(rawJson: String): ImportResult {
+        if (loadFailed) {
+            _lastPersistError.value = STORAGE_FAILED_WRITE_ERROR
+            return ImportResult(
+                ok = false,
+                importedCount = 0,
+                skippedCount = 0,
+                failedCount = 0,
+                message = "存储加载失败：请先重试加载或重置损坏存储后再导入",
+                abortedCount = 0,
+            )
+        }
         val trimmed = rawJson.trim()
         if (trimmed.isEmpty()) {
-            return false to "导入格式错误：JSON 内容为空"
+            return ImportResult(false, 0, 0, 0, "导入格式错误：JSON 内容为空")
         }
-        val parsedRoot = json.parseToJsonElement(trimmed)
+        val parsedRoot = runCatching { json.parseToJsonElement(trimmed) }.getOrElse { e ->
+            return ImportResult(false, 0, 0, 0, "导入格式错误：${e.message}")
+        }
         if (parsedRoot !is JsonObject) {
-            return false to "导入格式错误：顶层必须为 JSON 对象"
+            return ImportResult(false, 0, 0, 0, "导入格式错误：顶层必须为 JSON 对象")
         }
         val profilesEl = parsedRoot["profiles"]
         if (profilesEl !is JsonArray || profilesEl.isEmpty()) {
-            return false to "导入格式错误：必须包含非空的 \"profiles\" 数组"
+            return ImportResult(false, 0, 0, 0, "导入格式错误：必须包含非空的 \"profiles\" 数组")
         }
-        // Validate and decode all profiles BEFORE mutating any existing state!
-        val validProfiles = profilesEl.mapNotNull { el ->
-            if (el !is JsonObject) return@mapNotNull null
-            runCatching { json.decodeFromJsonElement<ProviderProfile>(el) }.getOrNull()
-                ?.takeIf { it.baseUrl.isNotBlank() && (it.name.isNotBlank() || it.id.isNotBlank()) }
-        }
-        if (validProfiles.isEmpty()) {
-            return false to "导入格式错误：\"profiles\" 数组中未包含有效的模型线路"
-        }
-        // Validate key reuse before applying any entry in a multi-provider import.
-        val existingById = _state.value.profiles.associateBy { it.id }
-        val ids = validProfiles.map { it.id }.filter { it.isNotBlank() }
-        require(ids.distinct().size == ids.size) { "线路标识重复" }
-        require(ai.sol.next.auth.SolTrialGatewayClient.TRIAL_PROFILE_ID !in ids) { "请通过账号登录管理体验线路" }
-        for (p in validProfiles) updatedKey(existingById[p.id], p.baseUrl, p.apiKey)
-        var added = 0
-        validProfiles.forEach { p ->
-            upsertProfile(
-                id = p.id.takeIf { it.isNotBlank() },
-                name = p.name,
-                kind = p.kind,
-                category = p.category,
-                baseUrl = p.baseUrl,
-                protocol = p.protocol,
-                apiKey = p.apiKey,
-                chatModel = p.chatModel,
-                imageModel = p.imageModel,
-                videoModel = p.videoModel,
-                agentModel = p.agentModel,
-                visionModel = p.visionModel,
-                voiceModel = p.voiceModel,
-                portalUrl = p.portalUrl,
+
+        fun readRootSlot(key: String): String =
+            runCatching { parsedRoot[key]?.jsonPrimitive?.contentOrNull?.trim().orEmpty() }.getOrDefault("")
+        val importedActiveChat = readRootSlot("activeChatProfileId")
+        val importedActiveAgent = readRootSlot("activeAgentProfileId")
+        val importedActiveVision = readRootSlot("activeVisionProfileId")
+        val importedActiveVoice = readRootSlot("activeVoiceProfileId")
+        val importedActiveImage = readRootSlot("activeImageProfileId")
+        val importedActiveVideo = readRootSlot("activeVideoProfileId")
+        val importedActiveSlotIds = setOf(
+            importedActiveChat,
+            importedActiveAgent,
+            importedActiveVision,
+            importedActiveVoice,
+            importedActiveImage,
+            importedActiveVideo,
+        ).filter { it.isNotEmpty() }.toSet()
+
+        return synchronized(lock) {
+            if (loadFailed) {
+                _lastPersistError.value = STORAGE_FAILED_WRITE_ERROR
+                return@synchronized ImportResult(
+                    ok = false,
+                    importedCount = 0,
+                    skippedCount = 0,
+                    failedCount = 0,
+                    message = "存储加载失败：请先重试加载或重置损坏存储后再导入",
+                    abortedCount = 0,
+                )
+            }
+            val cur = _state.value
+            val existingById = cur.profiles.associateBy { it.id }
+            val seenIds = HashSet<String>()
+            val validatedRows = mutableListOf<ValidatedImportRow>()
+            var skippedCount = 0
+            var failedCount = 0
+            var firstFailureReason = ""
+
+            for (el in profilesEl) {
+                if (el !is JsonObject) {
+                    failedCount++
+                    if (firstFailureReason.isEmpty()) firstFailureReason = "线路项不是 JSON 对象"
+                    continue
+                }
+                val p = runCatching { json.decodeFromJsonElement<ProviderProfile>(el) }.getOrNull()
+                if (p == null || p.baseUrl.isBlank() || (p.name.isBlank() && p.id.isBlank())) {
+                    failedCount++
+                    if (firstFailureReason.isEmpty()) firstFailureReason = "线路缺少有效地址或名称"
+                    continue
+                }
+                val cleanId = p.id.trim()
+                if (cleanId == SolTrialGatewayClient.TRIAL_PROFILE_ID) {
+                    skippedCount++
+                    continue
+                }
+                val defaultPreset = BUNDLED_DEFAULTS_BY_ID[cleanId]
+                val hasExplicitFailoverPriority = el.containsKey("failoverPriority")
+                if (defaultPreset != null &&
+                    p.status == "unconfigured" &&
+                    p.apiKey.isBlank() &&
+                    cleanId !in importedActiveSlotIds &&
+                    isUntouchedBundledImportRow(p, defaultPreset, hasExplicitFailoverPriority)
+                ) {
+                    skippedCount++
+                    continue
+                }
+                if (cleanId.isNotEmpty() && !seenIds.add(cleanId)) {
+                    failedCount++
+                    if (firstFailureReason.isEmpty()) firstFailureReason = "线路标识重复：$cleanId"
+                    continue
+                }
+                val normUrl = SolProviderGateway.normalizeGatewayBaseUrl(p.baseUrl)
+                    .ifBlank { p.baseUrl.trim().trimEnd('/') }
+                val httpUrl = normUrl.toHttpUrlOrNull()
+                val isUnconfiguredBundledPlaceholder = defaultPreset != null &&
+                    p.status == "unconfigured" &&
+                    p.apiKey.isBlank() &&
+                    normUrl == defaultPreset.baseUrl.trim().trimEnd('/')
+                if (httpUrl == null || (isPlaceholderEndpoint(normUrl) && !isUnconfiguredBundledPlaceholder)) {
+                    failedCount++
+                    if (firstFailureReason.isEmpty()) firstFailureReason = "无效或示例占位接口地址：${p.baseUrl}"
+                    continue
+                }
+                val keyCheck = runCatching { updatedKey(existingById[cleanId], normUrl, p.apiKey) }
+                if (keyCheck.isFailure) {
+                    failedCount++
+                    if (firstFailureReason.isEmpty()) {
+                        firstFailureReason = keyCheck.exceptionOrNull()?.message ?: "服务地址已更改，请重新填写 API Key"
+                    }
+                    continue
+                }
+                val normProto = if (BuildConfig.SOL_CODEX_MOBILE) {
+                    SolProviderGateway.PROTO_AUTO
+                } else {
+                    SolProviderGateway.normalizeProtocol(p.protocol)
+                }
+                validatedRows += ValidatedImportRow(
+                    profile = p.copy(id = cleanId),
+                    normUrl = normUrl,
+                    normProto = normProto,
+                    hasImageModel = el.containsKey("imageModel"),
+                    hasVideoModel = el.containsKey("videoModel"),
+                    hasAgentModel = el.containsKey("agentModel"),
+                    hasVisionModel = el.containsKey("visionModel"),
+                    hasVoiceModel = el.containsKey("voiceModel"),
+                    hasFailoverPriority = hasExplicitFailoverPriority,
+                )
+            }
+
+            if (failedCount > 0) {
+                return@synchronized ImportResult(
+                    ok = false,
+                    importedCount = 0,
+                    skippedCount = skippedCount,
+                    failedCount = failedCount,
+                    message = "导入校验失败：共 $failedCount 条无效线路（$firstFailureReason），已中止 ${validatedRows.size} 条有效线路，未写入任何变更",
+                    abortedCount = validatedRows.size,
+                )
+            }
+            if (validatedRows.isEmpty()) {
+                return@synchronized ImportResult(
+                    ok = false,
+                    importedCount = 0,
+                    skippedCount = skippedCount,
+                    failedCount = 0,
+                    message = if (skippedCount > 0) {
+                        "导入内容中未包含有效的已配置模型线路（已跳过 $skippedCount 条内置或体验模板）"
+                    } else {
+                        "导入格式错误：\"profiles\" 数组中未包含有效的模型线路"
+                    },
+                    abortedCount = 0,
+                )
+            }
+
+            var nextProfiles = cur.profiles
+            val importedIds = LinkedHashSet<String>()
+            for (row in validatedRows) {
+                val p = row.profile
+                val existing = if (p.id.isNotBlank()) nextProfiles.firstOrNull { it.id == p.id } else null
+                val finalId = existing?.id
+                    ?: p.id.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,96}")) }
+                    ?: ("prof_" + UUID.randomUUID().toString().replace("-", "").take(8))
+                importedIds.add(finalId)
+                val resolvedBaseUrl = row.normUrl.ifBlank { existing?.baseUrl.orEmpty() }
+                val finalKey = updatedKey(existing, resolvedBaseUrl, p.apiKey)
+                val sameRoute = existing?.takeIf {
+                    it.baseUrl == resolvedBaseUrl && it.apiKey == finalKey &&
+                        SolProviderGateway.normalizeProtocol(it.protocol) == row.normProto
+                }
+                val preserveUnconfiguredBundledLocal = finalId in BUNDLED_LOCAL_TEMPLATE_IDS &&
+                    p.status == "unconfigured" &&
+                    finalKey.isBlank() &&
+                    finalId !in importedActiveSlotIds &&
+                    (existing == null || isBundledLocalTemplateUntouchedStatic(existing))
+                val configured = !preserveUnconfiguredBundledLocal &&
+                    (finalKey.isNotBlank() || isLocalEndpoint(resolvedBaseUrl)) &&
+                    !isPlaceholderEndpoint(resolvedBaseUrl)
+                val updated = ProviderProfile(
+                    id = finalId,
+                    name = p.name.trim().ifBlank { existing?.name ?: p.kind.uppercase() },
+                    kind = p.kind.trim().ifBlank { existing?.kind ?: "custom" },
+                    category = p.category.trim().ifBlank { existing?.category ?: "all" },
+                    baseUrl = resolvedBaseUrl,
+                    protocol = row.normProto,
+                    apiKey = finalKey,
+                    chatModel = SolProviderGateway.enforceDeepSeekV41Flash(
+                        p.chatModel.trim().ifBlank { existing?.chatModel.orEmpty() },
+                        resolvedBaseUrl,
+                    ),
+                    agentModel = if (row.hasAgentModel) p.agentModel.trim() else existing?.agentModel.orEmpty(),
+                    visionModel = if (row.hasVisionModel) p.visionModel.trim() else existing?.visionModel.orEmpty(),
+                    imageModel = if (row.hasImageModel) p.imageModel.trim() else existing?.imageModel.orEmpty(),
+                    videoModel = if (row.hasVideoModel) p.videoModel.trim() else existing?.videoModel.orEmpty(),
+                    voiceModel = if (row.hasVoiceModel) p.voiceModel.trim() else existing?.voiceModel.orEmpty(),
+                    cachedModels = sameRoute?.cachedModels.orEmpty(),
+                    portalUrl = p.portalUrl.trim().ifBlank { existing?.portalUrl.orEmpty() },
+                    quotaLabel = sameRoute?.quotaLabel.orEmpty(),
+                    lastTtftMs = sameRoute?.takeIf { it.status == "ok" }?.lastTtftMs,
+                    status = when {
+                        !configured -> "unconfigured"
+                        sameRoute?.status == "degraded" -> "degraded"
+                        else -> "ok"
+                    },
+                    builtInRelay = existing?.builtInRelay ?: (finalId == "relay_newapi" || finalId == "relay_sub2api"),
+                    requestCount = existing?.requestCount ?: 0L,
+                    failoverCount = existing?.failoverCount ?: 0L,
+                    failoverPriority = if (row.hasFailoverPriority) {
+                        p.failoverPriority
+                    } else {
+                        existing?.failoverPriority ?: (nextProfiles.size + 1)
+                    },
+                )
+                nextProfiles = if (existing != null) {
+                    nextProfiles.map { if (it.id == finalId) updated else it }
+                } else {
+                    nextProfiles + updated
+                }
+            }
+
+            // Restore explicit valid routing references from the backup without auto-pinning blank specialist slots.
+            val nextById = nextProfiles.associateBy { it.id }
+            fun resolveRestoredSlot(incomingId: String, currentId: String): String {
+                if (incomingId.isEmpty() || incomingId == SolTrialGatewayClient.TRIAL_PROFILE_ID) return currentId
+                val target = nextById[incomingId] ?: return currentId
+                if (incomingId !in importedIds && isUntouchedBundledPreset(target)) return currentId
+                return incomingId
+            }
+            val nextActiveChat = resolveRestoredSlot(importedActiveChat, cur.activeChatProfileId)
+            val nextActiveAgent = resolveRestoredSlot(importedActiveAgent, cur.activeAgentProfileId)
+            val nextActiveVision = resolveRestoredSlot(importedActiveVision, cur.activeVisionProfileId)
+            val nextActiveVoice = resolveRestoredSlot(importedActiveVoice, cur.activeVoiceProfileId)
+            val nextActiveImage = resolveRestoredSlot(importedActiveImage, cur.activeImageProfileId)
+            val nextActiveVideo = resolveRestoredSlot(importedActiveVideo, cur.activeVideoProfileId)
+            val restoredActiveChat = nextActiveChat.isNotEmpty() && nextActiveChat != cur.activeChatProfileId
+
+            val candidate = autoBindSingleModelSlots(
+                cur.copy(
+                    profiles = nextProfiles,
+                    activeChatProfileId = nextActiveChat,
+                    activeAgentProfileId = nextActiveAgent,
+                    activeVisionProfileId = nextActiveVision,
+                    activeVoiceProfileId = nextActiveVoice,
+                    activeImageProfileId = nextActiveImage,
+                    activeVideoProfileId = nextActiveVideo,
+                ),
             )
-            added++
+            pendingPersistState.set(null)
+            if (!writeSnapshotNow(candidate)) {
+                return@synchronized ImportResult(
+                    ok = false,
+                    importedCount = 0,
+                    skippedCount = skippedCount,
+                    failedCount = 0,
+                    message = "导入保存失败：${_lastPersistError.value ?: "磁盘写入失败"}",
+                    abortedCount = validatedRows.size,
+                )
+            }
+            _state.value = candidate
+            syncSettingsForActiveChat(
+                state = candidate,
+                forceSync = restoredActiveChat || candidate.activeChatProfileId in importedIds,
+            )
+            val msg = if (skippedCount > 0) {
+                "✓ 已导入 ${validatedRows.size} 个模型线路配置（已跳过 $skippedCount 条内置/体验模板）"
+            } else {
+                "✓ 已导入 ${validatedRows.size} 个模型线路配置"
+            }
+            ImportResult(
+                ok = true,
+                importedCount = validatedRows.size,
+                skippedCount = skippedCount,
+                failedCount = 0,
+                message = msg,
+                abortedCount = 0,
+            )
         }
-        true to "✓ 已导入 $added 个模型线路配置"
-    }.getOrElse { e -> false to "导入格式错误：${e.message}" }
+    }
+
+    fun importProfilesJson(rawJson: String): Pair<Boolean, String> {
+        val result = importProfilesJsonDetailed(rawJson)
+        return result.ok to result.message
+    }
 
     fun toPublicView(): PublicStateView {
         val st = _state.value
+        val singleAuto = singleAutoUniversalProfile(st) { isProfileConfiguredInState(it, st) }
         return PublicStateView(
             activeChatProfileId = st.activeChatProfileId,
             activeImageProfileId = st.activeImageProfileId,
@@ -965,8 +1562,18 @@ class SolCcSwitchStore(
                     isLocal = isLocalEndpoint(p.baseUrl) || p.kind in setOf("ollama", "lmstudio", "llamacpp", "vllm", "local"),
                     requestCount = p.requestCount,
                     failoverCount = p.failoverCount,
+                    agentModel = p.agentModel,
+                    visionModel = p.visionModel,
+                    voiceModel = p.voiceModel,
+                    isActiveAgent = p.id == st.activeAgentProfileId,
+                    isActiveVision = p.id == st.activeVisionProfileId,
+                    isActiveVoice = p.id == st.activeVoiceProfileId,
                 )
             },
+            activeAgentProfileId = st.activeAgentProfileId,
+            activeVisionProfileId = st.activeVisionProfileId,
+            activeVoiceProfileId = st.activeVoiceProfileId,
+            singleAutoProfileId = singleAuto?.id.orEmpty(),
         )
     }
 
@@ -992,15 +1599,51 @@ class SolCcSwitchStore(
         )
     }
 
-    private fun mutate(transform: (CcSwitchState) -> CcSwitchState) {
+    private fun syncSettingsForActiveChat(state: CcSwitchState, forceSync: Boolean = false) {
+        if (isBuiltInCharityActive()) return
+        val activeChat = state.profiles
+            .firstOrNull { it.id == state.activeChatProfileId && isProfileConfiguredInState(it, state) }
+            ?.let { projectProfileForModule(it, "chat") }
+            ?: singleAutoUniversalProfile(state) { isProfileConfiguredInState(it, state) }
+                ?.let { projectProfileForModule(it, "chat") }
+            ?: return
+        val solo = singleAutoUniversalProfile(state) { isProfileConfiguredInState(it, state) }
+        val settingsUsesCcSwitch = settings.activeModelProfileId.value == SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID
+        if (forceSync || solo != null || settingsUsesCcSwitch) {
+            syncActiveChatToSettings(activeChat)
+        }
+    }
+
+    private fun mutateSync(transform: (CcSwitchState) -> CcSwitchState): Boolean {
         synchronized(lock) {
             if (loadFailed) {
-                val retried = loadInitial()
-                if (!loadFailed) {
-                    _state.value = retried
-                }
+                _lastPersistError.value = STORAGE_FAILED_WRITE_ERROR
+                return false
             }
-            val next = transform(_state.value)
+            val cur = _state.value
+            val next = transform(cur)
+            if (next == cur) {
+                _lastPersistError.value = null
+                return true
+            }
+            pendingPersistState.set(null)
+            if (!writeSnapshotNow(next)) {
+                return false
+            }
+            _state.value = next
+            return true
+        }
+    }
+
+    private fun mutateAsync(transform: (CcSwitchState) -> CcSwitchState) {
+        synchronized(lock) {
+            if (loadFailed) {
+                _lastPersistError.value = STORAGE_FAILED_WRITE_ERROR
+                return
+            }
+            val cur = _state.value
+            val next = transform(cur)
+            if (next == cur) return
             persistLocked(next)
             _state.value = next
         }
@@ -1014,6 +1657,7 @@ class SolCcSwitchStore(
         if (!loadFailed) return@synchronized true
         val reloaded = loadInitial()
         if (!loadFailed) {
+            _lastPersistError.value = null
             _state.value = reloaded
             true
         } else {
@@ -1021,45 +1665,129 @@ class SolCcSwitchStore(
         }
     }
 
+    /**
+     * Safely resets a corrupted encrypted store ONLY while still in [loadFailed] state (and
+     * matching [expectedGeneration] when provided), copying the original file to a timestamped
+     * `.corrupt.<ts>.bak` recovery backup before replacing it with a freshly persisted default state.
+     */
+    fun resetCorruptedStorageChecked(expectedGeneration: Long? = null): Boolean = synchronized(lock) {
+        if (!loadFailed) return@synchronized false
+        if (expectedGeneration != null && expectedGeneration != loadGen) return@synchronized false
+        if (storeFile.exists()) {
+            val backupFile = File(storeFile.parentFile, "${storeFile.name}.corrupt.${backupTimestampProvider()}.bak")
+            val backupOk = runCatching {
+                if (!storeFile.isFile || backupFile.isDirectory) return@runCatching false
+                val expectedLength = storeFile.length()
+                Files.copy(storeFile.toPath(), backupFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                val verified = backupFile.isFile && backupFile.length() == expectedLength
+                if (!verified && backupFile.isFile) {
+                    runCatching { backupFile.delete() }
+                }
+                verified
+            }.getOrDefault(false)
+            if (!backupOk) {
+                _lastPersistError.value = BACKUP_BEFORE_RESET_FAILED_ERROR
+                logWarn("CC-Switch corrupted storage reset aborted: failed to back up original file")
+                return@synchronized false
+            }
+        }
+        pendingPersistState.set(null)
+        val freshProfiles = if (BuildConfig.SOL_CODEX_MOBILE) {
+            defaultProfiles().map { mobileTemplate(it) }
+        } else {
+            defaultProfiles()
+        }
+        val freshState = CcSwitchState(
+            activeChatProfileId = "",
+            activeAgentProfileId = "",
+            activeVisionProfileId = "",
+            activeVoiceProfileId = "",
+            activeImageProfileId = "",
+            activeVideoProfileId = "",
+            profiles = freshProfiles,
+            schemaVersion = CURRENT_SCHEMA_VERSION,
+        )
+        if (!writeSnapshotNow(freshState, allowDuringReset = true)) {
+            return@synchronized false
+        }
+        loadFailed = false
+        loadGen++
+        _storageLoadGeneration.value = loadGen
+        _lastPersistError.value = null
+        _state.value = freshState
+        true
+    }
+
     /** Explicitly clears a corrupted encrypted store file after user confirmation so writes can resume. */
     fun resetCorruptedStorage() {
-        synchronized(lock) {
-            pendingPersistState.set(null)
-            runCatching { if (storeFile.exists()) storeFile.delete() }
-            loadFailed = false
-            _state.value = loadInitial()
+        resetCorruptedStorageChecked(expectedGeneration = null)
+    }
+
+    private fun logWarn(msg: String) {
+        runCatching { Log.w("SolCcSwitchStore", msg) }
+    }
+
+    internal fun flushPendingPersistForTest() {
+        runCatching { persistExecutor.submit {}.get(5, TimeUnit.SECONDS) }
+    }
+
+    /** Synchronously persists [snapshot] atomically to disk, updating [lastPersistError]. */
+    fun persistNow(snapshot: CcSwitchState = _state.value): Boolean = synchronized(lock) {
+        pendingPersistState.set(null)
+        writeSnapshotNow(snapshot)
+    }
+
+    private fun writeSnapshotNow(
+        snapshot: CcSwitchState,
+        allowDuringReset: Boolean = false,
+    ): Boolean = synchronized(persistWriteLock) {
+        if (!allowDuringReset && loadFailed) {
+            _lastPersistError.value = STORAGE_FAILED_WRITE_ERROR
+            logWarn("Skipping CC-Switch disk write because encrypted store failed to load (fail-closed)")
+            return@synchronized false
+        }
+        runCatching {
+            val encoded = json.encodeToString(snapshot)
+            val enc = cipher.encryptStringToBase64(encoded)
+            if (enc.isBlank()) {
+                throw IllegalStateException("Blank KeyStore ciphertext")
+            }
+            SolLocalCipher.writeBytesAtomically(storeFile, enc.toByteArray(Charsets.UTF_8))
+            _lastPersistError.value = null
+            true
+        }.getOrElse { err ->
+            val msg = err.message?.ifBlank { err.javaClass.simpleName } ?: "CC-Switch persistence failed"
+            _lastPersistError.value = msg
+            logWarn("CC-Switch persistence failed: $msg")
+            false
         }
     }
 
     private fun persistLocked(st: CcSwitchState) {
         if (loadFailed) {
-            Log.w("SolCcSwitchStore", "Skipping CC-Switch disk write because encrypted store failed to load (fail-closed)")
+            _lastPersistError.value = STORAGE_FAILED_WRITE_ERROR
+            logWarn("Skipping CC-Switch disk write because encrypted store failed to load (fail-closed)")
             return
         }
         pendingPersistState.set(st)
         runCatching {
             persistExecutor.execute {
-                if (loadFailed) return@execute
-                val latest = pendingPersistState.getAndSet(null) ?: return@execute
-                if (loadFailed) return@execute
-                runCatching {
-                    val encoded = json.encodeToString(latest)
-                    val enc = cipher.encryptStringToBase64(encoded)
-                    if (enc.isBlank()) {
-                        Log.w("SolCcSwitchStore", "Skipping CC-Switch disk write due to blank KeyStore ciphertext")
-                        return@runCatching
-                    }
-                    SolLocalCipher.writeBytesAtomically(storeFile, enc.toByteArray(Charsets.UTF_8))
-                }.onFailure { err ->
-                    Log.w("SolCcSwitchStore", "CC-Switch persistence failed: ${err.message}")
+                synchronized(persistWriteLock) {
+                    if (loadFailed) return@synchronized
+                    val latest = pendingPersistState.getAndSet(null) ?: return@synchronized
+                    writeSnapshotNow(latest)
                 }
             }
         }.onFailure { err ->
-            Log.w("SolCcSwitchStore", "Failed to schedule CC-Switch persistence: ${err.message}")
+            val msg = err.message?.ifBlank { err.javaClass.simpleName } ?: "Failed to schedule CC-Switch persistence"
+            _lastPersistError.value = msg
+            logWarn("Failed to schedule CC-Switch persistence: $msg")
         }
     }
 
     private fun loadInitial(): CcSwitchState {
+        loadGen++
+        _storageLoadGeneration.value = loadGen
         val loaded = if (!storeFile.exists()) {
             loadFailed = false
             null
@@ -1081,15 +1809,21 @@ class SolCcSwitchStore(
                 // Fail closed when encrypted store exists on disk and fails to decrypt/decode,
                 // blocking any disk overwrite until decryption succeeds or an explicit reset is invoked.
                 loadFailed = true
-                Log.w("SolCcSwitchStore", "CC-Switch encrypted store decryption failed (fail-closed): ${err.message}")
+                logWarn("CC-Switch encrypted store decryption failed (fail-closed): ${err.message}")
                 null
             }
         }
 
-        val base = loaded ?: if (BuildConfig.SOL_CODEX_MOBILE) CcSwitchState(
-            activeChatProfileId = "", activeAgentProfileId = "", activeVoiceProfileId = "",
-            activeImageProfileId = "", activeVideoProfileId = "", activeVisionProfileId = "",
-        ) else CcSwitchState()
+        val migratedLoaded = loaded?.let { migrateLegacyDefaultSpecialistPins(it) }
+        val base = migratedLoaded ?: CcSwitchState(
+            activeChatProfileId = "",
+            activeAgentProfileId = "",
+            activeVoiceProfileId = "",
+            activeImageProfileId = "",
+            activeVideoProfileId = "",
+            activeVisionProfileId = "",
+            schemaVersion = CURRENT_SCHEMA_VERSION,
+        )
         // Ensure built-in New API, Sub2API relays AND Local Model API presets always exist across upgrades
         val existingIds = base.profiles.map { it.id }.toSet()
         val missingRelays = defaultProfiles().filter { it.builtInRelay && it.id !in existingIds }
@@ -1099,18 +1833,26 @@ class SolCcSwitchStore(
         val missingLocals = defaultProfiles().filter { it.id.startsWith("local_") && it.id !in existingIds }
         var profiles = missingRelays + base.profiles + missingVolcPlans + missingLocals
 
-        // Hydrate any existing custom key from SolSettingsStore if no profile has a key yet
+        // Hydrate any existing custom key from SolSettingsStore if no committed ccSwitch profile exists yet.
         val savedKey = settings.customApiKey.value
         val savedUrl = settings.customApiBaseUrl.value
         val savedModel = settings.customModelId.value
+        val activeSettingsId = settings.activeModelProfileId.value
+        val settingsIsCcSwitchMirror = activeSettingsId == SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID
+        val hasCommittedCcSwitchChat = loaded != null &&
+            base.activeChatProfileId.isNotBlank() &&
+            profiles.any { it.id == base.activeChatProfileId && isProfileConfiguredInState(it, base) }
+
         if (BuildConfig.SOL_CODEX_MOBILE && !loadFailed) {
             val selected = setOf(base.activeImageProfileId, base.activeVideoProfileId)
             profiles = profiles.map { if (it.id in selected) it else mobileTemplate(it) }
             val legacy = settings.customModelProfiles.value
-            val activeId = settings.activeModelProfileId.value
-            val named = legacy.firstOrNull { it.id == activeId }
+            val named = legacy.firstOrNull { it.id == activeSettingsId }
             val imports = legacy.toMutableList()
-            if (named == null && savedUrl.isNotBlank() &&
+            if (named == null &&
+                !settingsIsCcSwitchMirror &&
+                !hasCommittedCcSwitchChat &&
+                savedUrl.isNotBlank() &&
                 (savedKey.isNotBlank() || isLocalEndpoint(savedUrl)) &&
                 !isPlaceholderEndpoint(savedUrl) && !savedUrl.contains("/v2/trial/") &&
                 profiles.none { it.baseUrl == savedUrl && it.apiKey == savedKey &&
@@ -1118,7 +1860,12 @@ class SolCcSwitchStore(
                 imports += SolSettingsStore.CustomModelProfile("legacy", savedModel, savedUrl, savedModel, savedKey,
                     protocol = settings.customApiProtocol.value)
             }
-            val mergedRaw = mergeMobileProfiles(base.copy(profiles = profiles), imports, named?.id ?: "legacy")
+            val mergeActiveId = when {
+                named != null && !hasCommittedCcSwitchChat -> named.id
+                settingsIsCcSwitchMirror || hasCommittedCcSwitchChat -> ""
+                else -> "legacy"
+            }
+            val mergedRaw = mergeMobileProfiles(base.copy(profiles = profiles), imports, mergeActiveId)
             // Unify all mobile profiles to automatic protocol detection so users never get stuck on wrong wire options.
             val merged = mergedRaw.copy(
                 profiles = mergedRaw.profiles.map { p ->
@@ -1127,7 +1874,12 @@ class SolCcSwitchStore(
             )
             return autoBindSingleModelSlots(merged) { isProfileConfiguredInState(it, merged) }
         }
-        if (savedKey.isNotBlank() && profiles.none { it.apiKey.isNotBlank() }) {
+        if (!loadFailed &&
+            !settingsIsCcSwitchMirror &&
+            !hasCommittedCcSwitchChat &&
+            savedKey.isNotBlank() &&
+            profiles.none { it.apiKey.isNotBlank() }
+        ) {
             val imported = ProviderProfile(
                 id = "prof_synced_local",
                 name = savedModel.ifBlank { "已配置模型" },
@@ -1142,11 +1894,11 @@ class SolCcSwitchStore(
                 status = "ok",
             )
             profiles = listOf(imported) + profiles
-            return base.copy(
-                activeChatProfileId = imported.id,
-                activeImageProfileId = imported.id,
-                activeVideoProfileId = imported.id,
-                profiles = profiles,
+            return autoBindSingleModelSlots(
+                base.copy(
+                    activeChatProfileId = imported.id,
+                    profiles = profiles,
+                ),
             )
         }
         return base.copy(profiles = profiles)
@@ -1242,14 +1994,202 @@ class SolCcSwitchStore(
             val remaining = state.copy(
                 profiles = state.profiles.filterNot { it.id == id },
                 activeChatProfileId = if (state.activeChatProfileId == id) chatFallback else state.activeChatProfileId,
-                activeAgentProfileId = state.activeAgentProfileId.takeUnless { it == id } ?: chatFallback,
-                activeVisionProfileId = state.activeVisionProfileId.takeUnless { it == id } ?: chatFallback,
-                activeVoiceProfileId = state.activeVoiceProfileId.takeUnless { it == id } ?: chatFallback,
-                activeImageProfileId = state.activeImageProfileId.takeUnless { it == id } ?: chatFallback,
-                activeVideoProfileId = state.activeVideoProfileId.takeUnless { it == id } ?: chatFallback,
+                // Specialist slots pointing to the deleted profile MUST clear to "" (never chatFallback),
+                // so >= 2 remaining profiles preserve blank specialists and returning to 1 resumes sharing.
+                activeAgentProfileId = state.activeAgentProfileId.takeUnless { it == id }.orEmpty(),
+                activeVisionProfileId = state.activeVisionProfileId.takeUnless { it == id }.orEmpty(),
+                activeVoiceProfileId = state.activeVoiceProfileId.takeUnless { it == id }.orEmpty(),
+                activeImageProfileId = state.activeImageProfileId.takeUnless { it == id }.orEmpty(),
+                activeVideoProfileId = state.activeVideoProfileId.takeUnless { it == id }.orEmpty(),
             )
             return autoBindSingleModelSlots(remaining)
         }
+
+        internal fun activeProfileIdForSpecialist(state: CcSwitchState, module: String): String =
+            when (module.trim().lowercase(Locale.ROOT)) {
+                "agent" -> state.activeAgentProfileId
+                "vision" -> state.activeVisionProfileId
+                "voice" -> state.activeVoiceProfileId
+                "image" -> state.activeImageProfileId
+                "video" -> state.activeVideoProfileId
+                else -> ""
+            }
+
+        internal fun clearModuleSlotInState(
+            state: CcSwitchState,
+            module: String,
+            expectedPrevId: String? = null,
+        ): CcSwitchState {
+            val mod = module.trim().lowercase(Locale.ROOT)
+            if (mod !in SPECIALIST_MODULES) return state
+            val prevId = activeProfileIdForSpecialist(state, mod)
+            if (prevId.isBlank()) return state
+            if (expectedPrevId != null && prevId != expectedPrevId) return state
+            val updatedProfiles = state.profiles.map { p ->
+                if (p.id != prevId) {
+                    p
+                } else {
+                    val cleared = when (mod) {
+                        "agent" -> p.copy(agentModel = "")
+                        "vision" -> p.copy(visionModel = "")
+                        "voice" -> p.copy(voiceModel = "")
+                        "image" -> p.copy(imageModel = "")
+                        "video" -> p.copy(videoModel = "")
+                        else -> p
+                    }
+                    // Keep the sole model ID intact if this specialist field is the only model on the profile.
+                    if (primaryModelId(cleared).isNotBlank()) cleared else p
+                }
+            }
+            val clearedState = when (mod) {
+                "agent" -> state.copy(profiles = updatedProfiles, activeAgentProfileId = "")
+                "vision" -> state.copy(profiles = updatedProfiles, activeVisionProfileId = "")
+                "voice" -> state.copy(profiles = updatedProfiles, activeVoiceProfileId = "")
+                "image" -> state.copy(profiles = updatedProfiles, activeImageProfileId = "")
+                "video" -> state.copy(profiles = updatedProfiles, activeVideoProfileId = "")
+                else -> state
+            }
+            return autoBindSingleModelSlots(clearedState)
+        }
+
+        internal fun resolveActiveModuleInState(
+            state: CcSwitchState,
+            module: String,
+            mobileEdition: Boolean,
+            charityActive: Boolean = false,
+            isConfigured: (ProviderProfile) -> Boolean = { isProfileConfiguredInState(it, state) },
+        ): ProviderProfile? {
+            val mod = module.trim().lowercase(Locale.ROOT)
+            if (charityActive && mod != "image" && mod != "video") return null
+            val explicitOrSingle = resolveExplicitOrSingleAutoModule(state, mod, isConfigured)
+            if (mobileEdition) {
+                return when (mod) {
+                    "chat" -> explicitOrSingle?.takeIf { it.chatModel.isNotBlank() }
+                    "image", "video", "voice" -> explicitOrSingle
+                    "agent", "vision" -> explicitOrSingle
+                        ?: resolveExplicitOrSingleAutoModule(state, "chat", isConfigured)?.takeIf { it.chatModel.isNotBlank() }
+                    else -> explicitOrSingle?.takeIf { it.chatModel.isNotBlank() }
+                }
+            }
+            if (explicitOrSingle != null) return explicitOrSingle
+            val chatFallback = resolveExplicitOrSingleAutoModule(state, "chat", isConfigured)
+                ?: state.profiles
+                    .filter(isConfigured)
+                    .sortedBy { it.failoverPriority }
+                    .firstOrNull()
+                    ?.let { projectProfileForModule(it, "chat") }
+            return when (mod) {
+                "chat" -> chatFallback
+                "image" -> state.profiles.firstOrNull { (it.imageModel.isNotBlank() || it.builtInRelay) && isConfigured(it) }
+                    ?: if (charityActive) null else chatFallback
+                "video" -> state.profiles.firstOrNull { (it.videoModel.isNotBlank() || it.builtInRelay) && isConfigured(it) }
+                    ?: if (charityActive) null else chatFallback
+                "vision" -> state.profiles.firstOrNull { it.visionModel.isNotBlank() && isConfigured(it) }
+                    ?: chatFallback
+                "voice" -> state.profiles.firstOrNull { it.voiceModel.isNotBlank() && isConfigured(it) }
+                    ?: chatFallback
+                "agent" -> chatFallback
+                else -> chatFallback
+            }
+        }
+
+        internal fun moveFailoverPriorityInState(
+            state: CcSwitchState,
+            profileId: String,
+            delta: Int,
+            isConfigured: (ProviderProfile) -> Boolean = { isProfileConfiguredInState(it, state) },
+        ): CcSwitchState {
+            if (delta == 0 || state.profiles.none { it.id == profileId }) return state
+            val indexed = state.profiles.withIndex().sortedWith(
+                compareBy<IndexedValue<ProviderProfile>>({ it.value.failoverPriority }, { it.index }),
+            )
+            val targetProfile = state.profiles.first { it.id == profileId }
+            val orderedIds: List<String> = if (isConfigured(targetProfile)) {
+                val configured = indexed.map { it.value }.filter(isConfigured).toMutableList()
+                val unconfigured = indexed.map { it.value }.filterNot(isConfigured)
+                val idx = configured.indexOfFirst { it.id == profileId }
+                if (idx < 0) return state
+                val targetIdx = (idx + delta).coerceIn(0, configured.lastIndex)
+                if (targetIdx == idx) return state
+                val moved = configured.removeAt(idx)
+                configured.add(targetIdx, moved)
+                (configured + unconfigured).map { it.id }
+            } else {
+                val all = indexed.map { it.value }.toMutableList()
+                val idx = all.indexOfFirst { it.id == profileId }
+                if (idx < 0) return state
+                val targetIdx = (idx + delta).coerceIn(0, all.lastIndex)
+                if (targetIdx == idx) return state
+                val moved = all.removeAt(idx)
+                all.add(targetIdx, moved)
+                all.map { it.id }
+            }
+            return reorderFailoverPrioritiesInState(state, orderedIds)
+        }
+
+        internal fun reorderFailoverPrioritiesInState(
+            state: CcSwitchState,
+            orderedIds: List<String>,
+        ): CcSwitchState {
+            if (orderedIds.isEmpty() || state.profiles.isEmpty()) return state
+            val existingById = state.profiles.associateBy { it.id }
+            val explicitOrder = LinkedHashSet<String>()
+            orderedIds.forEach { id ->
+                if (id in existingById) explicitOrder.add(id)
+            }
+            if (explicitOrder.isEmpty()) return state
+            val remainingOrder = state.profiles.withIndex()
+                .filter { it.value.id !in explicitOrder }
+                .sortedWith(compareBy<IndexedValue<ProviderProfile>>({ it.value.failoverPriority }, { it.index }))
+                .map { it.value.id }
+            val finalOrder = explicitOrder.toList() + remainingOrder
+            val priorityById = finalOrder.withIndex().associate { (idx, id) -> id to (idx + 1) }
+            val updatedProfiles = state.profiles.map { p ->
+                val newPriority = priorityById[p.id] ?: p.failoverPriority
+                if (newPriority == p.failoverPriority) p else p.copy(failoverPriority = newPriority)
+            }
+            return if (updatedProfiles == state.profiles) state else state.copy(profiles = updatedProfiles)
+        }
+
+        internal fun resetHealthAndCircuitBreakerInState(
+            state: CcSwitchState,
+            profileId: String? = null,
+            isConfigured: (ProviderProfile) -> Boolean = { isProfileConfiguredInState(it, state) },
+        ): Pair<CcSwitchState, Int> {
+            var count = 0
+            val updated = state.profiles.map { p ->
+                if (profileId != null && p.id != profileId) {
+                    p
+                } else {
+                    count++
+                    val targetStatus = if (isConfigured(p)) "ok" else "unconfigured"
+                    p.copy(status = targetStatus, failoverCount = 0L)
+                }
+            }
+            return state.copy(profiles = updated) to count
+        }
+
+        internal fun buildDeepLink(profile: ProviderProfile, includeKey: Boolean = false): String? {
+            if (profile.id == SolTrialGatewayClient.TRIAL_PROFILE_ID) return null
+            val endpoint = profile.baseUrl.trim()
+            if (endpoint.isBlank()) return null
+            fun enc(v: String): String = URLEncoder.encode(v, "UTF-8").replace("+", "%20")
+            val params = mutableListOf<String>()
+            params += "resource=provider"
+            val displayName = profile.name.trim()
+            if (displayName.isNotEmpty()) params += "name=${enc(displayName)}"
+            params += "endpoint=${enc(endpoint)}"
+            val model = primaryModelId(profile)
+            if (model.isNotEmpty()) params += "model=${enc(model)}"
+            val proto = SolProviderGateway.normalizeProtocol(profile.protocol)
+            if (proto.isNotEmpty()) params += "protocol=${enc(proto)}"
+            if (includeKey && profile.apiKey.isNotBlank()) {
+                params += "apiKey=${enc(profile.apiKey.trim())}"
+            }
+            return "ccswitch://v1/import?${params.joinToString("&")}"
+        }
+
+        private val SPECIALIST_MODULES = setOf("agent", "vision", "voice", "image", "video")
 
         internal fun resolveExplicitOrSingleAutoModule(
             state: CcSwitchState,
@@ -1328,7 +2268,77 @@ class SolCcSwitchStore(
             throw IllegalArgumentException("服务地址已更改，请重新填写 API Key")
         }
 
+        internal const val LEGACY_SCHEMA_VERSION = 1
+        internal const val CURRENT_SCHEMA_VERSION = 2
+        private const val STORAGE_FAILED_WRITE_ERROR =
+            "CC-Switch encrypted store failed to load (fail-closed)"
+        private const val BACKUP_BEFORE_RESET_FAILED_ERROR =
+            "Failed to back up corrupted storage before reset"
         private val BUNDLED_LOCAL_TEMPLATE_IDS = setOf("local_ollama", "local_lmstudio", "local_llamacpp")
+        private val BUNDLED_DEFAULTS_BY_ID: Map<String, ProviderProfile> by lazy {
+            defaultProfiles().associateBy { it.id }
+        }
+        private val BUNDLED_TEMPLATE_IDS: Set<String> by lazy {
+            BUNDLED_DEFAULTS_BY_ID.keys
+        }
+
+        private fun isUntouchedBundledImportRow(
+            p: ProviderProfile,
+            defaultPreset: ProviderProfile,
+            hasExplicitFailoverPriority: Boolean = false,
+        ): Boolean =
+            p.baseUrl.trim().trimEnd('/') == defaultPreset.baseUrl.trim().trimEnd('/') &&
+                p.chatModel.trim() == defaultPreset.chatModel.trim() &&
+                p.agentModel.trim() == defaultPreset.agentModel.trim() &&
+                p.visionModel.trim() == defaultPreset.visionModel.trim() &&
+                p.voiceModel.trim() == defaultPreset.voiceModel.trim() &&
+                (p.imageModel.trim().isEmpty() || p.imageModel.trim() == defaultPreset.imageModel.trim()) &&
+                (p.videoModel.trim().isEmpty() || p.videoModel.trim() == defaultPreset.videoModel.trim()) &&
+                (!hasExplicitFailoverPriority || p.failoverPriority == defaultPreset.failoverPriority)
+
+        internal fun isUntouchedBundledPreset(p: ProviderProfile, state: CcSwitchState? = null): Boolean {
+            val defaultPreset = BUNDLED_DEFAULTS_BY_ID[p.id] ?: return false
+            if (state != null) {
+                val referencedByAnySlot = p.id == state.activeChatProfileId ||
+                    p.id == state.activeAgentProfileId ||
+                    p.id == state.activeVisionProfileId ||
+                    p.id == state.activeVoiceProfileId ||
+                    p.id == state.activeImageProfileId ||
+                    p.id == state.activeVideoProfileId
+                if (referencedByAnySlot) return false
+            }
+            if (p.status != "unconfigured" || p.apiKey.isNotBlank() || p.requestCount != 0L || p.lastTtftMs != null) {
+                return false
+            }
+            val expected = if (BuildConfig.SOL_CODEX_MOBILE) mobileTemplate(defaultPreset) else defaultPreset
+            return p.name == expected.name &&
+                p.baseUrl == expected.baseUrl &&
+                p.protocol == expected.protocol &&
+                p.chatModel == expected.chatModel &&
+                p.agentModel == expected.agentModel &&
+                p.visionModel == expected.visionModel &&
+                p.voiceModel == expected.voiceModel &&
+                p.imageModel == expected.imageModel &&
+                p.videoModel == expected.videoModel &&
+                p.apiKey == expected.apiKey &&
+                p.failoverPriority == expected.failoverPriority
+        }
+
+        internal fun migrateLegacyDefaultSpecialistPins(state: CcSwitchState): CcSwitchState {
+            if (state.schemaVersion >= CURRENT_SCHEMA_VERSION) return state
+            val relay = state.profiles.firstOrNull { it.id == "relay_newapi" }
+            val relayUnconfigured = relay == null || !isProfileConfiguredInState(relay, state)
+            if (!relayUnconfigured) return state.copy(schemaVersion = CURRENT_SCHEMA_VERSION)
+            return state.copy(
+                activeChatProfileId = state.activeChatProfileId.takeUnless { it == "relay_newapi" }.orEmpty(),
+                activeAgentProfileId = state.activeAgentProfileId.takeUnless { it == "relay_newapi" }.orEmpty(),
+                activeVisionProfileId = state.activeVisionProfileId.takeUnless { it == "relay_newapi" }.orEmpty(),
+                activeVoiceProfileId = state.activeVoiceProfileId.takeUnless { it == "relay_newapi" }.orEmpty(),
+                activeImageProfileId = state.activeImageProfileId.takeUnless { it == "relay_newapi" }.orEmpty(),
+                activeVideoProfileId = state.activeVideoProfileId.takeUnless { it == "relay_newapi" }.orEmpty(),
+                schemaVersion = CURRENT_SCHEMA_VERSION,
+            )
+        }
 
         fun isPlaceholderEndpoint(baseUrl: String): Boolean {
             val u = baseUrl.trim().lowercase()

@@ -14,6 +14,7 @@ import ai.sol.next.bg.WirelessPairingGuide.Message
 import ai.sol.next.bg.WirelessPairingGuide.ReplyAccess
 import ai.sol.next.canvas.rememberFloatingWindowRequest
 import ai.sol.next.i18n.LocalSolLanguage
+import ai.sol.next.i18n.SolLabels
 import ai.sol.next.i18n.solTr
 import ai.sol.next.os.SolOsAccessibilityService
 import ai.sol.next.os.SolPermissionBootstrap
@@ -153,10 +154,17 @@ private data class WizardEnvSnapshot(
     val replyAccess: ReplyAccess? = null,
 )
 
-private fun pairingPrivacy(language: String) = when (language) {
-    "zh-CN" -> "仅在你发起配对后的 5 分钟内，已启用的无障碍服务可读取系统设置弹窗中的配对码，在本机自动配对。等待时可返回此页点「取消」。"
-    "zh-TW" -> "僅在你發起配對後的 5 分鐘內，已啟用的無障礙服務可讀取系統設定視窗中的配對碼，在本機自動配對。等待時可返回此頁點選「取消」。"
-    else -> "For up to 5 minutes after you start pairing, Accessibility, if enabled, can read the code from the system Settings dialog to pair on this device. Return here and tap Cancel to stop waiting."
+private fun pairingPrivacy(language: String): String {
+    val resolved = ai.sol.next.i18n.SolLanguage.fromCodeOrNull(language) ?: ai.sol.next.i18n.SolLanguage.EN
+    val cn = "仅在你发起配对后的 5 分钟内，已启用的无障碍服务可读取系统设置弹窗中的配对码，在本机自动配对。等待时可返回此页点「取消」。"
+    val tw = "僅在你發起配對後的 5 分鐘內，已啟用的無障礙服務可讀取系統設定視窗中的配對碼，在本機自動配對。等待時可返回此頁點選「取消」。"
+    val en = "For up to 5 minutes after you start pairing, Accessibility, if enabled, can read the code from the system Settings dialog to pair on this device. Return here and tap Cancel to stop waiting."
+    return when (resolved) {
+        ai.sol.next.i18n.SolLanguage.ZH_CN -> cn
+        ai.sol.next.i18n.SolLanguage.ZH_TW, ai.sol.next.i18n.SolLanguage.ZH_HK ->
+            ai.sol.next.i18n.SolCodexLocalePacks.lookup(resolved, cn) ?: tw
+        else -> ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(resolved, cn, en)
+    }
 }
 
 /** Android 10 grants read access at runtime. Android 11+ uses a separate settings page. */
@@ -483,7 +491,8 @@ internal fun SolFeaturePermissionsScreen(
                                         solTr("第 3 步，配对并连接本机助手", "Step 3 · Pair and connect the local helper")
                                     }
                                 WirelessAutoSetupStep.LEGACY_ANDROID ->
-                                    solTr("当前系统为 Android ${Build.VERSION.RELEASE}（需 Shizuku 或无障碍）", "Android ${Build.VERSION.RELEASE} setup")
+                                    solTr("当前系统为 Android %s（需 Shizuku 或无障碍）", "Android %s setup")
+                                        .replace("%s", Build.VERSION.RELEASE)
                             },
                             color = palette.ink,
                             style = SolType.Title.copy(fontSize = 18.sp, lineHeight = 24.sp),
@@ -561,12 +570,15 @@ internal fun SolFeaturePermissionsScreen(
                                                 strokeWidth = 2.dp,
                                                 color = if (wirelessState.discoveredPairingPort != null) palette.green else palette.blue,
                                             )
+                                            val replyActionLabel = Message.REPLY.text(language)
                                             Text(
                                                 text = if (wirelessState.discoveredPairingPort != null) {
                                                     solTr(
-                                                        "✓ 已扫描到本机配对端口（${wirelessState.discoveredPairingPort}）！直接下拉顶部通知栏点「输入配对码」填 6 位数字发送即可。",
-                                                        "✓ Pairing port ${wirelessState.discoveredPairingPort} found! Pull down the notification shade, tap Enter code, and send the 6 digits.",
+                                                        "✓ 已扫描到本机配对端口（%d）！直接下拉顶部通知栏点「%s」填 6 位数字发送即可。",
+                                                        "✓ Pairing port %d found! Pull down the notification shade, tap \"%s\", and send the 6 digits.",
                                                     )
+                                                        .replace("%d", wirelessState.discoveredPairingPort.toString())
+                                                        .replace("%s", replyActionLabel)
                                                 } else {
                                                     solTr(
                                                         "正在等待配对… 点下方「再次打开无线调试」→ 点「使用配对码配对设备」→ 下拉顶部通知栏填 6 位码。",
@@ -601,7 +613,11 @@ internal fun SolFeaturePermissionsScreen(
                                                 if (mainReady) {
                                                     solTr("已开启无障碍全自动配对：应用会自动点击「使用配对码配对设备」、识别 6 位码并自动返回（如弹出网络确认窗请轻点一次「允许」）。", "Auto-pairing with Accessibility active: codex go will open the pairing dialog, read the 6 digits, and return automatically.")
                                                 } else {
-                                                    solTr("保持 6 位数字弹窗不要关！可直接点配对悬浮窗输入/识别，或下拉通知栏点「输入配对码」发送 6 位数字（连上后将全自动配齐剩余所有权限）。", "Keep the 6-digit dialog open! Enter/detect it in the floating card or pull down the notification -> tap 'Enter code' (remaining permissions auto-configure on connect).")
+                                                    val replyActionLabel = Message.REPLY.text(language)
+                                                    solTr(
+                                                        "保持 6 位数字弹窗不要关！可直接点配对悬浮窗输入/识别，或下拉通知栏点「%s」发送 6 位数字（连上后将全自动配齐剩余所有权限）。",
+                                                        "Keep the 6-digit dialog open! Enter/detect it in the floating card or pull down the notification -> tap \"%s\" (remaining permissions auto-configure on connect).",
+                                                    ).replace("%s", replyActionLabel)
                                                 },
                                             ),
                                         )
@@ -657,24 +673,20 @@ internal fun SolFeaturePermissionsScreen(
                             }
                             WirelessAutoSetupStep.SHIZUKU_FAST_TRACK -> {
                                 Text(
-                                    text = shizuku.statusMessage.ifBlank {
-                                        solTr(
-                                            "已运行的 Shizuku 可以在没有 Wi-Fi 时连接本机助手，无需无线调试配对码。",
-                                            "A running Shizuku service can connect the helper without Wi-Fi or a wireless pairing code.",
-                                        )
-                                    },
+                                    text = shizuku.statusMessage.takeIf { it.isNotBlank() }?.let(SolLabels::show) ?: solTr(
+                                        "已运行的 Shizuku 可以在没有 Wi-Fi 时连接本机助手，无需无线调试配对码。",
+                                        "A running Shizuku service can connect the helper without Wi-Fi or a wireless pairing code.",
+                                    ),
                                     color = palette.ink2,
                                     style = SolType.Body,
                                 )
                             }
                             WirelessAutoSetupStep.AUTO_CONFIGURING -> {
                                 Text(
-                                    text = autoSetupHint.ifBlank { lastAutoSetupSummary }.ifBlank {
-                                        solTr(
-                                            "正在检查无障碍、通知和后台运行权限。可在下方查看进度。",
-                                            "Checking accessibility, notifications and background access. See progress below.",
-                                        )
-                                    },
+                                    text = autoSetupHint.ifBlank { lastAutoSetupSummary }.takeIf { it.isNotBlank() }?.let(SolLabels::show) ?: solTr(
+                                        "正在检查无障碍、通知和后台运行权限。可在下方查看进度。",
+                                        "Checking accessibility, notifications and background access. See progress below.",
+                                    ),
                                     color = palette.ink2,
                                     style = SolType.Body,
                                 )
@@ -781,7 +793,7 @@ internal fun SolFeaturePermissionsScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    text = wirelessState.statusMessage,
+                                    text = SolLabels.show(wirelessState.statusMessage),
                                     color = palette.red,
                                     style = SolType.Caption.copy(lineHeight = 18.sp),
                                     modifier = Modifier.padding(10.dp),
@@ -1079,7 +1091,7 @@ internal fun SolFeaturePermissionsScreen(
 
                     if (!mainReady && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         ai.sol.next.os.SolRestrictedSettingsGuideCard(
-                            english = language.startsWith("en", ignoreCase = true),
+                            english = !language.startsWith("zh", ignoreCase = true),
                             surfaceColor = palette.surface,
                             inkColor = palette.ink,
                             mutedInkColor = palette.ink2,
@@ -1210,8 +1222,7 @@ internal fun SolFeaturePermissionsScreen(
                         entry == Entry.RECONNECT -> wirelessState.pairedStatus(false).text(language)
                         pairingPrerequisite != null -> pairingPrerequisite.text(language)
                         entry == Entry.BUSY && wirelessState.paired && !wirelessState.autoWatching -> Message.CONNECTING.text(language)
-                        wirelessState.busy || wirelessState.autoWatching || wirelessState.isError -> wirelessState.statusMessage
-                        language == "zh-TW" -> "連接可信任的 Wi-Fi，在「開發人員選項」開啟「無線偵錯」，選擇使用配對碼配對裝置。"
+                        wirelessState.busy || wirelessState.autoWatching || wirelessState.isError -> SolLabels.show(wirelessState.statusMessage)
                         else -> solTr("连接可信 Wi-Fi，开启「无线调试」，选择「使用配对码配对设备」。", "Connect to trusted Wi-Fi. In Wireless debugging, select Pair device with pairing code.")
                     },
                     helperConnected,
@@ -1388,7 +1399,7 @@ private fun WirelessSetupHelp(
             Text(
                 when {
                     manual -> solTr("收起手动输入", "Hide manual entry")
-                    state.paired && !state.autoWatching -> if (language == "zh-TW") "手動輸入連線連接埠" else solTr("手动输入连接端口", "Enter connection port")
+                    state.paired && !state.autoWatching -> solTr("手动输入连接端口", "Enter connection port")
                     else -> Message.MANUAL.text(language)
                 },
                 color = palette.blue,
@@ -1407,8 +1418,7 @@ private fun WirelessSetupHelp(
     if (manual) WirelessManualEntry(app, palette, state, canPair)
     if (expanded) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            if (language == "zh-TW") "1. 連接可信任的 Wi-Fi，開啟「開發人員選項」中的「無線偵錯」。三星手機若沒有開發人員選項，可在「關於手機」的「軟體資訊」中連點版本號碼 7 次。"
-            else solTr(
+            solTr(
                 "1. 连接可信 Wi-Fi。进入「开发者选项」并开启「无线调试」。找不到开发者选项时，在「关于手机」里连续点 7 次版本号。",
                 "1. Connect to trusted Wi-Fi. In Developer options, enable Wireless debugging. To reveal Developer options, tap Build number seven times in About phone.",
             ),
@@ -1416,8 +1426,7 @@ private fun WirelessSetupHelp(
             color = palette.ink2,
         )
         Text(
-            if (language == "zh-TW") "2. 無線偵錯首頁的「IP 位址和連接埠」中，冒號後是連線連接埠，已配對時可用於重新連線。"
-            else solTr(
+            solTr(
                 "2. 在「无线调试」主页记下「IP 地址和端口」中冒号后的连接端口。已配对的手机可以直接用它重连。",
                 "2. Note the connection port after the colon in IP address & port on the main Wireless debugging page. If paired, reconnect using that port.",
             ),
@@ -1426,8 +1435,7 @@ private fun WirelessSetupHelp(
         )
         if (canPair) Text("3. " + Message.GUIDE.text(language), style = SolType.Body, color = palette.ink2)
         if (canPair) Text(
-            if (language == "zh-TW") "若未找到配對連接埠，可在通知中依序輸入配對碼、空格及配對視窗中的連接埠。"
-            else solTr(
+            solTr(
                 "如未发现配对端口，可在通知中依次输入配对码、空格和配对弹窗中的端口。",
                 "If discovery fails, reply with the code, a space and the pairing port from the dialog.",
             ),
@@ -1474,13 +1482,12 @@ private fun WirelessManualEntry(app: SolNextApp, palette: OrbitPalette, state: S
         val guidance = when {
             takingCode -> Message.SPLIT.text(language)
             canPair -> Message.MANUAL_CONNECT.text(language)
-            language == "zh-TW" -> "請輸入無線偵錯首頁的連線連接埠，或留空自動尋找。"
             else -> solTr("填写无线调试主页的连接端口，或留空自动查找。", "Enter the connection port from Wireless debugging or leave it blank for automatic discovery.")
         }
         Text(guidance, style = SolType.Body, color = palette.ink2)
         OutlinedTextField(
             value = connectPort, onValueChange = { connectPort = it },
-            label = { Text(if (language == "zh-TW") "連線連接埠 · 無線偵錯首頁" else solTr("连接端口 · 无线调试主页", "Connection port · main page")) },
+            label = { Text(solTr("连接端口 · 无线调试主页", "Connection port · main page")) },
             singleLine = true, enabled = !state.busy, isError = badConnect || duplicate,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.fillMaxWidth().testTag("wireless-connect-port"),
@@ -1499,7 +1506,7 @@ private fun WirelessManualEntry(app: SolNextApp, palette: OrbitPalette, state: S
         if (takingCode) {
             OutlinedTextField(
                 value = pairingPort, onValueChange = { pairingPort = it },
-                label = { Text(if (language == "zh-TW") "配對連接埠 · 配對碼視窗" else solTr("配对端口 · 配对码弹窗", "Pairing port · code dialog")) },
+                label = { Text(solTr("配对端口 · 配对码弹窗", "Pairing port · code dialog")) },
                 singleLine = true, enabled = !state.busy, isError = badPair || duplicate,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth().testTag("wireless-pairing-port"),
@@ -1530,7 +1537,7 @@ private fun WirelessManualEntry(app: SolNextApp, palette: OrbitPalette, state: S
                     scope.launch { app.wirelessAdb.pairAndStart(entered, pair, connect) }
                 },
                 modifier = Modifier.testTag("wireless-manual-submit"),
-            ) { Text(if (language == "zh-TW") "配對並連線" else solTr("配对并连接", "Pair and connect")) }
+            ) { Text(solTr("配对并连接", "Pair and connect")) }
         }
     }
 }

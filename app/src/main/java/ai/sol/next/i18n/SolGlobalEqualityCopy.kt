@@ -13,11 +13,13 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.Immutable
+import java.util.concurrent.ConcurrentHashMap
+import org.json.JSONObject
 
 /**
- * Complete 36-language native localization for Home, Login, Language Picker,
+ * Complete 67-language native localization for Home, Login, Language Picker,
  * Equality/Inclusion banner, UNICEF Child-Care advocacy, and Public-Welfare Compute Grants.
- * Every one of the 36 supported languages has native copy (zero English-fallback languages).
+ * Every one of the 67 supported languages has native copy (zero English-fallback languages).
  */
 @Immutable
 data class SolGlobalCopy(
@@ -97,20 +99,64 @@ object SolGlobalEqualityCopy {
     const val UNICEF_GLOBAL_URL = "https://www.unicef.org"
     const val UNICEF_CN_URL = "https://www.unicef.cn"
 
-    private val NATIVE_COPY_LANGUAGES: Set<SolLanguage> = SolLanguage.entries.toSet()
+    private val LANGUAGE_COUNT: Int get() = SolLanguage.entries.size
 
-    fun hasNativeEqualityCopy(lang: SolLanguage): Boolean = lang in NATIVE_COPY_LANGUAGES
+    private fun persianDigits(n: Int): String =
+        n.toString().map { c -> if (c in '0'..'9') ('۰' + (c - '0')) else c }.joinToString("")
+
+    private fun bengaliDigits(n: Int): String =
+        n.toString().map { c -> if (c in '0'..'9') ('০' + (c - '0')) else c }.joinToString("")
+
+    private val BUILTIN_COPY_LANGUAGES: Set<SolLanguage> = setOf(
+        SolLanguage.ZH_CN, SolLanguage.ZH_TW, SolLanguage.EN, SolLanguage.JA, SolLanguage.KO,
+        SolLanguage.ES, SolLanguage.FR, SolLanguage.DE, SolLanguage.PT, SolLanguage.RU,
+        SolLanguage.AR, SolLanguage.HI, SolLanguage.ID, SolLanguage.VI, SolLanguage.TH,
+        SolLanguage.TR, SolLanguage.IT, SolLanguage.NL, SolLanguage.PL, SolLanguage.MS,
+        SolLanguage.UK, SolLanguage.SV, SolLanguage.NB, SolLanguage.DA, SolLanguage.FI,
+        SolLanguage.CS, SolLanguage.HU, SolLanguage.RO, SolLanguage.EL, SolLanguage.HE,
+        SolLanguage.FA, SolLanguage.UR, SolLanguage.BN, SolLanguage.TA, SolLanguage.TL,
+        SolLanguage.SW,
+    )
+    private val extendedCopyCache = ConcurrentHashMap<SolLanguage, SolGlobalCopy>()
+    private val nativeResourceCopyCache = ConcurrentHashMap<SolLanguage, Boolean>()
+
+    /**
+     * Genuinely verifies that [lang] has a native equality copy: either built-in Kotlin copy
+     * ([BUILTIN_COPY_LANGUAGES]) or a valid classpath `sol_i18n/core_<resourceKey>.json` containing
+     * a populated `globalCopy` object.
+     */
+    fun hasNativeEqualityCopy(lang: SolLanguage): Boolean {
+        if (lang in BUILTIN_COPY_LANGUAGES) return true
+        return nativeResourceCopyCache.computeIfAbsent(lang) { target ->
+            val raw = runCatching {
+                SolGlobalEqualityCopy::class.java.classLoader
+                    ?.getResourceAsStream("sol_i18n/core_${target.resourceKey()}.json")
+                    ?.bufferedReader(Charsets.UTF_8)
+                    ?.use { it.readText() }
+            }.getOrNull() ?: return@computeIfAbsent false
+            val obj = runCatching { JSONObject(raw).optJSONObject("globalCopy") }.getOrNull()
+                ?: return@computeIfAbsent false
+            obj.optString("equalityTitle", "").isNotBlank() &&
+                obj.optString("loginWelcomeTitle", "").isNotBlank() &&
+                obj.optString("languagePickerTitle", "").isNotBlank() &&
+                obj.optString("homeGreetingMorning", "").isNotBlank()
+        }
+    }
 
     fun forLanguage(lang: SolLanguage): SolGlobalCopy = when (lang) {
         SolLanguage.ZH_CN -> ZH_CN_COPY
         SolLanguage.ZH_TW -> ZH_TW_COPY
+        SolLanguage.ZH_HK -> extendedCopyCache.computeIfAbsent(lang) { loadResourceCopy(it, ZH_TW_COPY) }
         SolLanguage.EN -> EN_COPY
         SolLanguage.JA -> JA_COPY
         SolLanguage.KO -> KO_COPY
         SolLanguage.ES -> ES_COPY
+        SolLanguage.ES_419 -> extendedCopyCache.computeIfAbsent(lang) { loadResourceCopy(it, ES_COPY) }
         SolLanguage.FR -> FR_COPY
+        SolLanguage.FR_CA -> extendedCopyCache.computeIfAbsent(lang) { loadResourceCopy(it, FR_COPY) }
         SolLanguage.DE -> DE_COPY
         SolLanguage.PT -> PT_COPY
+        SolLanguage.PT_PT -> extendedCopyCache.computeIfAbsent(lang) { loadResourceCopy(it, PT_COPY) }
         SolLanguage.RU -> RU_COPY
         SolLanguage.AR -> AR_COPY
         SolLanguage.HI -> HI_COPY
@@ -138,6 +184,94 @@ object SolGlobalEqualityCopy {
         SolLanguage.TA -> TA_COPY
         SolLanguage.TL -> TL_COPY
         SolLanguage.SW -> SW_COPY
+        else -> extendedCopyCache.computeIfAbsent(lang) { loadResourceCopy(it, EN_COPY) }
+    }
+
+    private fun loadResourceCopy(lang: SolLanguage, base: SolGlobalCopy): SolGlobalCopy {
+        val raw = runCatching {
+            SolGlobalEqualityCopy::class.java.classLoader
+                ?.getResourceAsStream("sol_i18n/core_${lang.resourceKey()}.json")
+                ?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText() }
+        }.getOrNull() ?: return base
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return base
+        val obj = root.optJSONObject("globalCopy") ?: return base
+        fun s(key: String, fallback: String): String =
+            obj.optString(key, "").takeIf { it.isNotBlank() }?.replace("{AUTHOR_EMAIL}", AUTHOR_EMAIL) ?: fallback
+        fun pairs(key: String, fallback: List<Pair<String, String>>): List<Pair<String, String>> {
+            val arr = obj.optJSONArray(key) ?: return fallback
+            val out = buildList {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONArray(i) ?: continue
+                    val k = item.optString(0, "").trim()
+                    val v = item.optString(1, "").trim()
+                    if (k.isNotEmpty() && v.isNotEmpty()) add(k to v)
+                }
+            }
+            return out.ifEmpty { fallback }
+        }
+        return base.copy(
+            equalityTitle = s("equalityTitle", base.equalityTitle),
+            equalitySubtitle = s("equalitySubtitle", base.equalitySubtitle),
+            unicefTitle = s("unicefTitle", base.unicefTitle),
+            unicefSubtitle = s("unicefSubtitle", base.unicefSubtitle),
+            unicefCta = s("unicefCta", base.unicefCta),
+            grantTitle = s("grantTitle", base.grantTitle),
+            grantSubtitle = s("grantSubtitle", base.grantSubtitle),
+            grantGroupChild = s("grantGroupChild", base.grantGroupChild),
+            grantGroupTeacher = s("grantGroupTeacher", base.grantGroupTeacher),
+            grantGroupStudent = s("grantGroupStudent", base.grantGroupStudent),
+            grantSendEmailBtn = s("grantSendEmailBtn", base.grantSendEmailBtn),
+            grantCopyEmailBtn = s("grantCopyEmailBtn", base.grantCopyEmailBtn),
+            grantCopiedToast = s("grantCopiedToast", base.grantCopiedToast),
+            grantAnyLangHint = s("grantAnyLangHint", base.grantAnyLangHint),
+            stepLogin = s("stepLogin", base.stepLogin),
+            stepPermissions = s("stepPermissions", base.stepPermissions),
+            loginWelcomeTitle = s("loginWelcomeTitle", base.loginWelcomeTitle),
+            loginWelcomeSubtitle = s("loginWelcomeSubtitle", base.loginWelcomeSubtitle),
+            loginDeepseekBanner = s("loginDeepseekBanner", base.loginDeepseekBanner),
+            tabOtp = s("tabOtp", base.tabOtp),
+            tabPasswordLogin = s("tabPasswordLogin", base.tabPasswordLogin),
+            tabRegister = s("tabRegister", base.tabRegister),
+            identifierLabel = s("identifierLabel", base.identifierLabel),
+            identifierPlaceholder = s("identifierPlaceholder", base.identifierPlaceholder),
+            passwordLabel = s("passwordLabel", base.passwordLabel),
+            passwordCreateLabel = s("passwordCreateLabel", base.passwordCreateLabel),
+            passwordPlaceholder = s("passwordPlaceholder", base.passwordPlaceholder),
+            confirmPasswordLabel = s("confirmPasswordLabel", base.confirmPasswordLabel),
+            nicknameLabel = s("nicknameLabel", base.nicknameLabel),
+            legalPrefix = s("legalPrefix", base.legalPrefix),
+            legalTerms = s("legalTerms", base.legalTerms),
+            legalAnd = s("legalAnd", base.legalAnd),
+            legalPrivacy = s("legalPrivacy", base.legalPrivacy),
+            securityFooter = s("securityFooter", base.securityFooter),
+            languagePickerTitle = s("languagePickerTitle", base.languagePickerTitle),
+            languageSearchHint = s("languageSearchHint", base.languageSearchHint),
+            followSystemLang = s("followSystemLang", base.followSystemLang),
+            defaultDialCode = s("defaultDialCode", base.defaultDialCode),
+            homeGreetingMorning = s("homeGreetingMorning", base.homeGreetingMorning),
+            homeGreetingNoon = s("homeGreetingNoon", base.homeGreetingNoon),
+            homeGreetingAfternoon = s("homeGreetingAfternoon", base.homeGreetingAfternoon),
+            homeGreetingEvening = s("homeGreetingEvening", base.homeGreetingEvening),
+            homeGreetingLate = s("homeGreetingLate", base.homeGreetingLate),
+            homeTitleTask = s("homeTitleTask", base.homeTitleTask),
+            homeSubtitleChat = s("homeSubtitleChat", base.homeSubtitleChat),
+            homeSubtitleTask = s("homeSubtitleTask", base.homeSubtitleTask),
+            modeChat = s("modeChat", base.modeChat),
+            modeTask = s("modeTask", base.modeTask),
+            composerHintChat = s("composerHintChat", base.composerHintChat),
+            composerHintTask = s("composerHintTask", base.composerHintTask),
+            composerHintSteer = s("composerHintSteer", base.composerHintSteer),
+            chipSuperHub = s("chipSuperHub", base.chipSuperHub),
+            chipParallel = s("chipParallel", base.chipParallel),
+            chipRemoteCode = s("chipRemoteCode", base.chipRemoteCode),
+            chipKnowledge = s("chipKnowledge", base.chipKnowledge),
+            chipTheme = s("chipTheme", base.chipTheme),
+            chipBuiltInApps = s("chipBuiltInApps", base.chipBuiltInApps),
+            chipCollapseApps = s("chipCollapseApps", base.chipCollapseApps),
+            starterChat = pairs("starterChat", base.starterChat),
+            starterTask = pairs("starterTask", base.starterTask),
+        )
     }
 
     fun dialCodeFor(lang: SolLanguage): String = forLanguage(lang).defaultDialCode
@@ -153,7 +287,7 @@ object SolGlobalEqualityCopy {
 
     fun launchWelfareGrantEmail(context: Context, lang: SolLanguage, groupIndex: Int): Boolean {
         val copy = forLanguage(lang)
-        val isZh = lang == SolLanguage.ZH_CN || lang == SolLanguage.ZH_TW
+        val isZh = lang == SolLanguage.ZH_CN || lang == SolLanguage.ZH_TW || lang == SolLanguage.ZH_HK
         val groupLabel = when (groupIndex) {
             0 -> copy.grantGroupChild
             1 -> copy.grantGroupTeacher
@@ -178,7 +312,7 @@ object SolGlobalEqualityCopy {
             """.trimIndent()
         } else {
             """
-            Hello Chongyang,
+            Dear codex go team,
             
             I would like to apply for a Sol Next Public-Welfare Compute Grant.
             - Applicant Category: $groupLabel
@@ -236,7 +370,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "登录账号",
         stepPermissions = "开启权限",
         loginWelcomeTitle = "欢迎来到 Sol Next",
-        loginWelcomeSubtitle = "口袋里的生产力智能体 · 36 种全球语言原生支持",
+        loginWelcomeSubtitle = "口袋里的生产力智能体 · $LANGUAGE_COUNT 种全球语言原生支持",
         loginDeepseekBanner = "支持自由接入自有模型 API Key、套餐与本地模型",
         tabOtp = "验证码登录",
         tabPasswordLogin = "密码登录",
@@ -253,8 +387,8 @@ object SolGlobalEqualityCopy {
         legalAnd = "与",
         legalPrivacy = "《隐私政策》",
         securityFooter = "密码经 PBKDF2-SHA256 安全哈希校验 · 本机会话由 Android Keystore AES-256-GCM 硬件加密",
-        languagePickerTitle = "选择语言 · 36 种全球语言",
-        languageSearchHint = "搜索 36 种语言…",
+        languagePickerTitle = "选择语言 · $LANGUAGE_COUNT 种全球语言",
+        languageSearchHint = "搜索 $LANGUAGE_COUNT 种语言…",
         followSystemLang = "跟随系统语言 (自动)",
         defaultDialCode = "+86",
         homeGreetingMorning = "早安，愿今天温柔而充实",
@@ -311,7 +445,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "登入帳號",
         stepPermissions = "開啟權限",
         loginWelcomeTitle = "歡迎來到 Sol Next",
-        loginWelcomeSubtitle = "口袋裡的生產力智能體 · 36 種全球語言原生支援",
+        loginWelcomeSubtitle = "口袋裡的生產力智能體 · $LANGUAGE_COUNT 種全球語言原生支援",
         loginDeepseekBanner = "支援自由接入自有模型 API Key、方案與本機模型",
         tabOtp = "驗證碼登入",
         tabPasswordLogin = "密碼登入",
@@ -328,8 +462,8 @@ object SolGlobalEqualityCopy {
         legalAnd = "與",
         legalPrivacy = "《隱私權政策》",
         securityFooter = "密碼經 PBKDF2-SHA256 安全雜湊校驗 · 本機工作階段由 Android Keystore AES-256-GCM 硬體加密",
-        languagePickerTitle = "選擇語言 · 36 種全球語言",
-        languageSearchHint = "搜尋 36 種語言…",
+        languagePickerTitle = "選擇語言 · $LANGUAGE_COUNT 種全球語言",
+        languageSearchHint = "搜尋 $LANGUAGE_COUNT 種語言…",
         followSystemLang = "跟隨系統語言 (自動)",
         defaultDialCode = "+886",
         homeGreetingMorning = "早安，願今天溫柔而充實",
@@ -386,7 +520,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Sign In",
         stepPermissions = "Permissions",
         loginWelcomeTitle = "Welcome to Sol Next",
-        loginWelcomeSubtitle = "Your pocket productivity agent · 36 languages natively supported",
+        loginWelcomeSubtitle = "Your pocket productivity agent · $LANGUAGE_COUNT languages natively supported",
         loginDeepseekBanner = "Full BYOK model freedom · Connect any cloud API key or local model",
         tabOtp = "Code Sign-In",
         tabPasswordLogin = "Password",
@@ -403,8 +537,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " & ",
         legalPrivacy = "Privacy Policy",
         securityFooter = "PBKDF2-SHA256 verified · Hardware Android Keystore AES-256-GCM encrypted session",
-        languagePickerTitle = "Choose Language · 36 Languages",
-        languageSearchHint = "Search 36 languages…",
+        languagePickerTitle = "Choose Language · $LANGUAGE_COUNT Languages",
+        languageSearchHint = "Search $LANGUAGE_COUNT languages…",
         followSystemLang = "Follow Device Language (Auto)",
         defaultDialCode = "+1",
         homeGreetingMorning = "Good morning — wishing you a warm day",
@@ -461,7 +595,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "ログイン",
         stepPermissions = "権限設定",
         loginWelcomeTitle = "Sol Next へようこそ",
-        loginWelcomeSubtitle = "ポケットの中の生産性エージェント · 36 言語ネイティブ対応",
+        loginWelcomeSubtitle = "ポケットの中の生産性エージェント · $LANGUAGE_COUNT 言語ネイティブ対応",
         loginDeepseekBanner = "BYOK 対応 · お好みのクラウド API キーやローカルモデルを自由に利用",
         tabOtp = "認証コード",
         tabPasswordLogin = "パスワード",
@@ -478,8 +612,8 @@ object SolGlobalEqualityCopy {
         legalAnd = "・",
         legalPrivacy = "プライバシーポリシー",
         securityFooter = "PBKDF2-SHA256 検証済み · Android Keystore AES-256-GCM 端末内暗号化",
-        languagePickerTitle = "言語を選択 · 36 言語",
-        languageSearchHint = "36 言語を検索…",
+        languagePickerTitle = "言語を選択 · $LANGUAGE_COUNT 言語",
+        languageSearchHint = "$LANGUAGE_COUNT 言語を検索…",
         followSystemLang = "端末の言語に従う (自動)",
         defaultDialCode = "+81",
         homeGreetingMorning = "おはようございます。穏やかな一日を",
@@ -536,7 +670,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "로그인",
         stepPermissions = "권한 설정",
         loginWelcomeTitle = "Sol Next에 오신 것을 환영합니다",
-        loginWelcomeSubtitle = "주머니 속 생산성 에이전트 · 36개 언어 기본 지원",
+        loginWelcomeSubtitle = "주머니 속 생산성 에이전트 · ${LANGUAGE_COUNT}개 언어 기본 지원",
         loginDeepseekBanner = "완전한 BYOK 지원 · 원하는 클라우드 API 키와 로컬 모델 자유 연결",
         tabOtp = "인증 코드",
         tabPasswordLogin = "비밀번호",
@@ -553,8 +687,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " 및 ",
         legalPrivacy = "개인정보 처리방침",
         securityFooter = "PBKDF2-SHA256 검증 · Android Keystore AES-256-GCM 기기 내 하드웨어 암호화",
-        languagePickerTitle = "언어 선택 · 36개 언어",
-        languageSearchHint = "36개 언어 검색…",
+        languagePickerTitle = "언어 선택 · ${LANGUAGE_COUNT}개 언어",
+        languageSearchHint = "${LANGUAGE_COUNT}개 언어 검색…",
         followSystemLang = "기기 언어 따르기 (자동)",
         defaultDialCode = "+82",
         homeGreetingMorning = "좋은 아침입니다. 따뜻한 하루 되세요",
@@ -611,7 +745,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Iniciar sesión",
         stepPermissions = "Permisos",
         loginWelcomeTitle = "Bienvenido a Sol Next",
-        loginWelcomeSubtitle = "Tu agente de productividad de bolsillo · 36 idiomas nativos",
+        loginWelcomeSubtitle = "Tu agente de productividad de bolsillo · $LANGUAGE_COUNT idiomas nativos",
         loginDeepseekBanner = "Libertad total BYOK · Conecta tu propia clave API o modelo local",
         tabOtp = "Código",
         tabPasswordLogin = "Contraseña",
@@ -628,8 +762,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " y la ",
         legalPrivacy = "Política de privacidad",
         securityFooter = "Verificado con PBKDF2-SHA256 · Sesión cifrada en hardware con Android Keystore",
-        languagePickerTitle = "Elegir idioma · 36 idiomas",
-        languageSearchHint = "Buscar entre 36 idiomas…",
+        languagePickerTitle = "Elegir idioma · $LANGUAGE_COUNT idiomas",
+        languageSearchHint = "Buscar entre $LANGUAGE_COUNT idiomas…",
         followSystemLang = "Seguir idioma del dispositivo (Auto)",
         defaultDialCode = "+34",
         homeGreetingMorning = "Buenos días — que tengas un gran día",
@@ -686,7 +820,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Connexion",
         stepPermissions = "Autorisations",
         loginWelcomeTitle = "Bienvenue dans Sol Next",
-        loginWelcomeSubtitle = "Votre agent de productivité de poche · 36 langues natives",
+        loginWelcomeSubtitle = "Votre agent de productivité de poche · $LANGUAGE_COUNT langues natives",
         loginDeepseekBanner = "Liberté totale BYOK · Connectez votre clé API ou modèle local",
         tabOtp = "Code",
         tabPasswordLogin = "Mot de passe",
@@ -703,8 +837,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " et la ",
         legalPrivacy = "Confidentialité",
         securityFooter = "Vérifié PBKDF2-SHA256 · Session chiffrée matériellement via Android Keystore",
-        languagePickerTitle = "Choisir la langue · 36 langues",
-        languageSearchHint = "Rechercher 36 langues…",
+        languagePickerTitle = "Choisir la langue · $LANGUAGE_COUNT langues",
+        languageSearchHint = "Rechercher $LANGUAGE_COUNT langues…",
         followSystemLang = "Langue de l'appareil (Auto)",
         defaultDialCode = "+33",
         homeGreetingMorning = "Bonjour — belle journée à vous",
@@ -761,7 +895,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Anmelden",
         stepPermissions = "Berechtigungen",
         loginWelcomeTitle = "Willkommen bei Sol Next",
-        loginWelcomeSubtitle = "Dein Produktivitäts-Agent für die Hosentasche · 36 Sprachen nativ",
+        loginWelcomeSubtitle = "Dein Produktivitäts-Agent für die Hosentasche · $LANGUAGE_COUNT Sprachen nativ",
         loginDeepseekBanner = "Volle BYOK-Modellfreiheit · Eigenen API-Key oder lokales Modell verbinden",
         tabOtp = "Code-Login",
         tabPasswordLogin = "Passwort",
@@ -778,8 +912,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " & ",
         legalPrivacy = "Datenschutz",
         securityFooter = "PBKDF2-SHA256 geprüft · Hardware-verschlüsselte Sitzung im Android Keystore",
-        languagePickerTitle = "Sprache wählen · 36 Sprachen",
-        languageSearchHint = "36 Sprachen durchsuchen…",
+        languagePickerTitle = "Sprache wählen · $LANGUAGE_COUNT Sprachen",
+        languageSearchHint = "$LANGUAGE_COUNT Sprachen durchsuchen…",
         followSystemLang = "Gerätesprache folgen (Auto)",
         defaultDialCode = "+49",
         homeGreetingMorning = "Guten Morgen — einen angenehmen Tag",
@@ -836,7 +970,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Entrar",
         stepPermissions = "Permissões",
         loginWelcomeTitle = "Bem-vindo ao Sol Next",
-        loginWelcomeSubtitle = "Seu agente de produtividade de bolso · 36 idiomas nativos",
+        loginWelcomeSubtitle = "Seu agente de produtividade de bolso · $LANGUAGE_COUNT idiomas nativos",
         loginDeepseekBanner = "Liberdade total BYOK · Conecte sua própria chave API ou modelo local",
         tabOtp = "Código",
         tabPasswordLogin = "Senha",
@@ -853,8 +987,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " e a ",
         legalPrivacy = "Privacidade",
         securityFooter = "Verificado via PBKDF2-SHA256 · Sessão criptografada no Android Keystore",
-        languagePickerTitle = "Escolher idioma · 36 idiomas",
-        languageSearchHint = "Pesquisar 36 idiomas…",
+        languagePickerTitle = "Escolher idioma · $LANGUAGE_COUNT idiomas",
+        languageSearchHint = "Pesquisar $LANGUAGE_COUNT idiomas…",
         followSystemLang = "Seguir idioma do aparelho (Auto)",
         defaultDialCode = "+55",
         homeGreetingMorning = "Bom dia — tenha um dia excelente",
@@ -911,7 +1045,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Вход",
         stepPermissions = "Разрешения",
         loginWelcomeTitle = "Добро пожаловать в Sol Next",
-        loginWelcomeSubtitle = "Карманный ИИ-агент продуктивности · 36 языков",
+        loginWelcomeSubtitle = "Карманный ИИ-агент продуктивности · $LANGUAGE_COUNT языков",
         loginDeepseekBanner = "Полная свобода BYOK · Подключайте свой API-ключ или локальную модель",
         tabOtp = "По коду",
         tabPasswordLogin = "Пароль",
@@ -928,8 +1062,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " и ",
         legalPrivacy = "Конфиденциальность",
         securityFooter = "Хэш PBKDF2-SHA256 · Аппаратное шифрование сессии Android Keystore",
-        languagePickerTitle = "Выбор языка · 36 языков",
-        languageSearchHint = "Поиск среди 36 языков…",
+        languagePickerTitle = "Выбор языка · $LANGUAGE_COUNT языков",
+        languageSearchHint = "Поиск среди $LANGUAGE_COUNT языков…",
         followSystemLang = "Язык устройства (Авто)",
         defaultDialCode = "+7",
         homeGreetingMorning = "Доброе утро — хорошего дня",
@@ -986,7 +1120,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "تسجيل الدخول",
         stepPermissions = "الأذونات",
         loginWelcomeTitle = "مرحبًا بك في Sol Next",
-        loginWelcomeSubtitle = "وكيل الإنتاجية في جيبك · دعم أصلي لـ 36 لغة مع RTL",
+        loginWelcomeSubtitle = "وكيل الإنتاجية في جيبك · دعم أصلي لـ $LANGUAGE_COUNT لغة مع RTL",
         loginDeepseekBanner = "حرية كاملة لاستخدام مفتاحك BYOK أو أي نموذج محلي",
         tabOtp = "رمز التحقق",
         tabPasswordLogin = "كلمة المرور",
@@ -1003,8 +1137,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " و",
         legalPrivacy = "سياسة الخصوصية",
         securityFooter = "تحقق PBKDF2-SHA256 · تشفير عتادي للجلسة عبر Android Keystore",
-        languagePickerTitle = "اختر اللغة · 36 لغة",
-        languageSearchHint = "ابحث في 36 لغة…",
+        languagePickerTitle = "اختر اللغة · $LANGUAGE_COUNT لغة",
+        languageSearchHint = "ابحث في $LANGUAGE_COUNT لغة…",
         followSystemLang = "لغة الجهاز (تلقائي)",
         defaultDialCode = "+966",
         homeGreetingMorning = "صباح الخير — أتمنى لك يومًا هادئًا ومثمرًا",
@@ -1061,7 +1195,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "साइन इन",
         stepPermissions = "अनुमतियाँ",
         loginWelcomeTitle = "Sol Next में आपका स्वागत है",
-        loginWelcomeSubtitle = "आपकी जेब में प्रोडक्टिविटी एजेंट · 36 भाषाएँ समर्थित",
+        loginWelcomeSubtitle = "आपकी जेब में प्रोडक्टिविटी एजेंट · $LANGUAGE_COUNT भाषाएँ समर्थित",
         loginDeepseekBanner = "पूर्ण BYOK मॉडल स्वतंत्रता · अपनी API कुंजी या लोकल मॉडल जोड़ें",
         tabOtp = "कोड लॉगिन",
         tabPasswordLogin = "पासवर्ड",
@@ -1078,8 +1212,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " और ",
         legalPrivacy = "गोपनीयता नीति",
         securityFooter = "PBKDF2-SHA256 सत्यापित · Android Keystore हार्डवेयर एन्क्रिप्टेड सत्र",
-        languagePickerTitle = "भाषा चुनें · 36 भाषाएँ",
-        languageSearchHint = "36 भाषाएँ खोजें…",
+        languagePickerTitle = "भाषा चुनें · $LANGUAGE_COUNT भाषाएँ",
+        languageSearchHint = "$LANGUAGE_COUNT भाषाएँ खोजें…",
         followSystemLang = "डिवाइस भाषा (ऑटो)",
         defaultDialCode = "+91",
         homeGreetingMorning = "सुप्रभात — आपका दिन शुभ हो",
@@ -1136,7 +1270,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Masuk",
         stepPermissions = "Izin",
         loginWelcomeTitle = "Selamat datang di Sol Next",
-        loginWelcomeSubtitle = "Agen produktivitas di saku Anda · Dukungan penuh 36 bahasa",
+        loginWelcomeSubtitle = "Agen produktivitas di saku Anda · Dukungan penuh $LANGUAGE_COUNT bahasa",
         loginDeepseekBanner = "Bebas pilih model BYOK · Hubungkan kunci API atau model lokal Anda",
         tabOtp = "Kode Masuk",
         tabPasswordLogin = "Kata Sandi",
@@ -1153,8 +1287,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " & ",
         legalPrivacy = "Kebijakan Privasi",
         securityFooter = "Terverifikasi PBKDF2-SHA256 · Sesi terenkripsi perangkat keras Android Keystore",
-        languagePickerTitle = "Pilih Bahasa · 36 Bahasa",
-        languageSearchHint = "Cari 36 bahasa…",
+        languagePickerTitle = "Pilih Bahasa · $LANGUAGE_COUNT Bahasa",
+        languageSearchHint = "Cari $LANGUAGE_COUNT bahasa…",
         followSystemLang = "Ikuti Bahasa Perangkat (Otomatis)",
         defaultDialCode = "+62",
         homeGreetingMorning = "Selamat pagi — semoga hari Anda menyenangkan",
@@ -1211,7 +1345,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Đăng nhập",
         stepPermissions = "Quyền truy cập",
         loginWelcomeTitle = "Chào mừng đến với Sol Next",
-        loginWelcomeSubtitle = "Trợ lý năng suất bỏ túi · Hỗ trợ bản địa 36 ngôn ngữ",
+        loginWelcomeSubtitle = "Trợ lý năng suất bỏ túi · Hỗ trợ bản địa $LANGUAGE_COUNT ngôn ngữ",
         loginDeepseekBanner = "Tự do chọn mô hình BYOK · Kết nối API Key hoặc mô hình cục bộ của bạn",
         tabOtp = "Mã đăng nhập",
         tabPasswordLogin = "Mật khẩu",
@@ -1228,8 +1362,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " & ",
         legalPrivacy = "Chính sách bảo mật",
         securityFooter = "Xác thực PBKDF2-SHA256 · Phiên mã hóa phần cứng Android Keystore",
-        languagePickerTitle = "Chọn ngôn ngữ · 36 ngôn ngữ",
-        languageSearchHint = "Tìm 36 ngôn ngữ…",
+        languagePickerTitle = "Chọn ngôn ngữ · $LANGUAGE_COUNT ngôn ngữ",
+        languageSearchHint = "Tìm $LANGUAGE_COUNT ngôn ngữ…",
         followSystemLang = "Theo ngôn ngữ thiết bị (Tự động)",
         defaultDialCode = "+84",
         homeGreetingMorning = "Chào buổi sáng — chúc bạn một ngày ấm áp",
@@ -1286,7 +1420,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "เข้าสู่ระบบ",
         stepPermissions = "สิทธิ์ใช้งาน",
         loginWelcomeTitle = "ยินดีต้อนรับสู่ Sol Next",
-        loginWelcomeSubtitle = "ผู้ช่วยเพิ่มประสิทธิภาพคู่ใจ · รองรับ 36 ภาษาเต็มรูปแบบ",
+        loginWelcomeSubtitle = "ผู้ช่วยเพิ่มประสิทธิภาพคู่ใจ · รองรับ $LANGUAGE_COUNT ภาษาเต็มรูปแบบ",
         loginDeepseekBanner = "รองรับ BYOK ทุกรุ่น · เชื่อมต่อ API Key หรือโมเดลโลคอลได้อิสระ",
         tabOtp = "รหัสยืนยัน",
         tabPasswordLogin = "รหัสผ่าน",
@@ -1303,8 +1437,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " และ ",
         legalPrivacy = "นโยบายความเป็นส่วนตัว",
         securityFooter = "ตรวจสอบด้วย PBKDF2-SHA256 · เข้ารหัสเซสชันด้วย Android Keystore",
-        languagePickerTitle = "เลือกภาษา · 36 ภาษา",
-        languageSearchHint = "ค้นหา 36 ภาษา…",
+        languagePickerTitle = "เลือกภาษา · $LANGUAGE_COUNT ภาษา",
+        languageSearchHint = "ค้นหา $LANGUAGE_COUNT ภาษา…",
         followSystemLang = "ตามภาษาเครื่อง (อัตโนมัติ)",
         defaultDialCode = "+66",
         homeGreetingMorning = "สวัสดีตอนเช้า — ขอให้เป็นวันที่อบอุ่น",
@@ -1361,7 +1495,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Giriş Yap",
         stepPermissions = "İzinler",
         loginWelcomeTitle = "Sol Next'e Hoş Geldiniz",
-        loginWelcomeSubtitle = "Cebinizdeki üretkenlik asistanı · 36 dilde tam destek",
+        loginWelcomeSubtitle = "Cebinizdeki üretkenlik asistanı · $LANGUAGE_COUNT dilde tam destek",
         loginDeepseekBanner = "Tam BYOK model özgürlüğü · Kendi API anahtarınızı veya yerel modelinizi bağlayın",
         tabOtp = "Kodla Giriş",
         tabPasswordLogin = "Şifre",
@@ -1378,8 +1512,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " ve ",
         legalPrivacy = "Gizlilik Politikası",
         securityFooter = "PBKDF2-SHA256 doğrulamalı · Android Keystore donanım şifreli oturum",
-        languagePickerTitle = "Dil Seçin · 36 Dil",
-        languageSearchHint = "36 dilde ara…",
+        languagePickerTitle = "Dil Seçin · $LANGUAGE_COUNT Dil",
+        languageSearchHint = "$LANGUAGE_COUNT dilde ara…",
         followSystemLang = "Cihaz Dilini İzle (Oto)",
         defaultDialCode = "+90",
         homeGreetingMorning = "Günaydın — sıcak ve verimli bir gün dilerim",
@@ -1436,7 +1570,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Accedi",
         stepPermissions = "Permessi",
         loginWelcomeTitle = "Benvenuto in Sol Next",
-        loginWelcomeSubtitle = "Il tuo agente di produttività tascabile · 36 lingue native",
+        loginWelcomeSubtitle = "Il tuo agente di produttività tascabile · $LANGUAGE_COUNT lingue native",
         loginDeepseekBanner = "Piena libertà BYOK · Collega la tua chiave API o un modello locale",
         tabOtp = "Codice",
         tabPasswordLogin = "Password",
@@ -1453,8 +1587,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " e la ",
         legalPrivacy = "Privacy",
         securityFooter = "Verificato PBKDF2-SHA256 · Sessione cifrata con Android Keystore",
-        languagePickerTitle = "Scegli lingua · 36 lingue",
-        languageSearchHint = "Cerca 36 lingue…",
+        languagePickerTitle = "Scegli lingua · $LANGUAGE_COUNT lingue",
+        languageSearchHint = "Cerca $LANGUAGE_COUNT lingue…",
         followSystemLang = "Lingua del dispositivo (Auto)",
         defaultDialCode = "+39",
         homeGreetingMorning = "Buongiorno — ti auguro una splendida giornata",
@@ -1511,7 +1645,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Inloggen",
         stepPermissions = "Machtigingen",
         loginWelcomeTitle = "Welkom bij Sol Next",
-        loginWelcomeSubtitle = "Jouw zakformaat productiviteitsagent · 36 talen",
+        loginWelcomeSubtitle = "Jouw zakformaat productiviteitsagent · $LANGUAGE_COUNT talen",
         loginDeepseekBanner = "Volledige BYOK-vrijheid · Koppel uw eigen API-sleutel of lokaal model",
         tabOtp = "Inlogcode",
         tabPasswordLogin = "Wachtwoord",
@@ -1528,8 +1662,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " & ",
         legalPrivacy = "Privacybeleid",
         securityFooter = "PBKDF2-SHA256 geverifieerd · Hardware-versleuteld via Android Keystore",
-        languagePickerTitle = "Kies taal · 36 talen",
-        languageSearchHint = "Zoek 36 talen…",
+        languagePickerTitle = "Kies taal · $LANGUAGE_COUNT talen",
+        languageSearchHint = "Zoek $LANGUAGE_COUNT talen…",
         followSystemLang = "Volg apparaattaal (Auto)",
         defaultDialCode = "+31",
         homeGreetingMorning = "Goedemorgen — een fijne dag gewenst",
@@ -1586,7 +1720,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Logowanie",
         stepPermissions = "Uprawnienia",
         loginWelcomeTitle = "Witamy w Sol Next",
-        loginWelcomeSubtitle = "Twój kieszonkowy agent produktywności · 36 języków",
+        loginWelcomeSubtitle = "Twój kieszonkowy agent produktywności · $LANGUAGE_COUNT języków",
         loginDeepseekBanner = "Pełna swoboda BYOK · Podłącz własny klucz API lub model lokalny",
         tabOtp = "Kod",
         tabPasswordLogin = "Hasło",
@@ -1603,8 +1737,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " i ",
         legalPrivacy = "Politykę prywatności",
         securityFooter = "Weryfikacja PBKDF2-SHA256 · Sesja szyfrowana sprzętowo w Android Keystore",
-        languagePickerTitle = "Wybierz język · 36 języków",
-        languageSearchHint = "Szukaj wśród 36 języków…",
+        languagePickerTitle = "Wybierz język · $LANGUAGE_COUNT języków",
+        languageSearchHint = "Szukaj wśród $LANGUAGE_COUNT języków…",
         followSystemLang = "Język urządzenia (Auto)",
         defaultDialCode = "+48",
         homeGreetingMorning = "Dzień dobry — miłego i spokojnego dnia",
@@ -1661,7 +1795,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Log Masuk",
         stepPermissions = "Kebenaran",
         loginWelcomeTitle = "Selamat datang ke Sol Next",
-        loginWelcomeSubtitle = "Ejen produktiviti dalam poket anda · 36 bahasa penuh",
+        loginWelcomeSubtitle = "Ejen produktiviti dalam poket anda · $LANGUAGE_COUNT bahasa penuh",
         loginDeepseekBanner = "Bebas pilih model BYOK · Sambungkan kunci API atau model tempatan anda",
         tabOtp = "Kod Log Masuk",
         tabPasswordLogin = "Kata Laluan",
@@ -1678,8 +1812,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " & ",
         legalPrivacy = "Dasar Privasi",
         securityFooter = "Disahkan PBKDF2-SHA256 · Sesi disulitkan perkakasan Android Keystore",
-        languagePickerTitle = "Pilih Bahasa · 36 Bahasa",
-        languageSearchHint = "Cari 36 bahasa…",
+        languagePickerTitle = "Pilih Bahasa · $LANGUAGE_COUNT Bahasa",
+        languageSearchHint = "Cari $LANGUAGE_COUNT bahasa…",
         followSystemLang = "Ikut Bahasa Peranti (Auto)",
         defaultDialCode = "+60",
         homeGreetingMorning = "Selamat pagi — semoga hari anda ceria",
@@ -1736,7 +1870,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Вхід",
         stepPermissions = "Дозволи",
         loginWelcomeTitle = "Вітаємо у Sol Next",
-        loginWelcomeSubtitle = "Кишеньковий ШІ-агент продуктивності · 36 мов",
+        loginWelcomeSubtitle = "Кишеньковий ШІ-агент продуктивності · $LANGUAGE_COUNT мов",
         loginDeepseekBanner = "Повна свобода BYOK · Підключайте власний API-ключ або локальну модель",
         tabOtp = "За кодом",
         tabPasswordLogin = "Пароль",
@@ -1753,8 +1887,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " та ",
         legalPrivacy = "Політику конфіденційності",
         securityFooter = "Перевірка PBKDF2-SHA256 · Апаратне шифрування сесії Android Keystore",
-        languagePickerTitle = "Виберіть мову · 36 мов",
-        languageSearchHint = "Пошук серед 36 мов…",
+        languagePickerTitle = "Виберіть мову · $LANGUAGE_COUNT мов",
+        languageSearchHint = "Пошук серед $LANGUAGE_COUNT мов…",
         followSystemLang = "Мова пристрою (Авто)",
         defaultDialCode = "+380",
         homeGreetingMorning = "Доброго ранку — гарного дня",
@@ -1811,7 +1945,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Logga in",
         stepPermissions = "Behörigheter",
         loginWelcomeTitle = "Välkommen till Sol Next",
-        loginWelcomeSubtitle = "Din produktivitetsagent i fickan · 36 språk",
+        loginWelcomeSubtitle = "Din produktivitetsagent i fickan · $LANGUAGE_COUNT språk",
         loginDeepseekBanner = "Full BYOK-frihet · Anslut din egen API-nyckel eller lokala modell",
         tabOtp = "Kod",
         tabPasswordLogin = "Lösenord",
@@ -1828,8 +1962,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " & ",
         legalPrivacy = "Integritetspolicyn",
         securityFooter = "PBKDF2-SHA256 verifierad · Hårdvarukrypterad via Android Keystore",
-        languagePickerTitle = "Välj språk · 36 språk",
-        languageSearchHint = "Sök bland 36 språk…",
+        languagePickerTitle = "Välj språk · $LANGUAGE_COUNT språk",
+        languageSearchHint = "Sök bland $LANGUAGE_COUNT språk…",
         followSystemLang = "Följ enhetsspråk (Auto)",
         defaultDialCode = "+46",
         homeGreetingMorning = "God morgon — önskar dig en fin dag",
@@ -1886,7 +2020,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Logg inn",
         stepPermissions = "Tillatelser",
         loginWelcomeTitle = "Velkommen til Sol Next",
-        loginWelcomeSubtitle = "Din produktivitetsagent i lomma · 36 språk",
+        loginWelcomeSubtitle = "Din produktivitetsagent i lomma · $LANGUAGE_COUNT språk",
         loginDeepseekBanner = "Full BYOK-frihet · Koble til egen API-nøkkel eller lokal modell",
         tabOtp = "Kode",
         tabPasswordLogin = "Passord",
@@ -1903,8 +2037,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " og ",
         legalPrivacy = "Personvernet",
         securityFooter = "PBKDF2-SHA256 verifisert · Maskinvarekryptert i Android Keystore",
-        languagePickerTitle = "Velg språk · 36 språk",
-        languageSearchHint = "Søk blant 36 språk…",
+        languagePickerTitle = "Velg språk · $LANGUAGE_COUNT språk",
+        languageSearchHint = "Søk blant $LANGUAGE_COUNT språk…",
         followSystemLang = "Følg enhetsspråk (Auto)",
         defaultDialCode = "+47",
         homeGreetingMorning = "God morgen — ønsker deg en fin dag",
@@ -1961,7 +2095,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Log ind",
         stepPermissions = "Tilladelser",
         loginWelcomeTitle = "Velkommen til Sol Next",
-        loginWelcomeSubtitle = "Din produktivitetsagent i lommen · 36 sprog",
+        loginWelcomeSubtitle = "Din produktivitetsagent i lommen · $LANGUAGE_COUNT sprog",
         loginDeepseekBanner = "Fuld BYOK-frihed · Tilslut din egen API-nøgle eller lokale model",
         tabOtp = "Kode",
         tabPasswordLogin = "Adgangskode",
@@ -1978,8 +2112,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " & ",
         legalPrivacy = "Privatlivspolitik",
         securityFooter = "PBKDF2-SHA256 verificeret · Hardwarekrypteret i Android Keystore",
-        languagePickerTitle = "Vælg sprog · 36 sprog",
-        languageSearchHint = "Søg i 36 sprog…",
+        languagePickerTitle = "Vælg sprog · $LANGUAGE_COUNT sprog",
+        languageSearchHint = "Søg i $LANGUAGE_COUNT sprog…",
         followSystemLang = "Følg enhedssprog (Auto)",
         defaultDialCode = "+45",
         homeGreetingMorning = "Godmorgen — hav en dejlig dag",
@@ -2036,7 +2170,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Kirjaudu",
         stepPermissions = "Käyttöoikeudet",
         loginWelcomeTitle = "Tervetuloa Sol Nextiin",
-        loginWelcomeSubtitle = "Taskukokoinen tuottavuusagentti · 36 kieltä",
+        loginWelcomeSubtitle = "Taskukokoinen tuottavuusagentti · $LANGUAGE_COUNT kieltä",
         loginDeepseekBanner = "Täysi BYOK-vapaus · Yhdistä oma API-avain tai paikallinen malli",
         tabOtp = "Koodi",
         tabPasswordLogin = "Salasana",
@@ -2053,8 +2187,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " ja ",
         legalPrivacy = "Tietosuojan",
         securityFooter = "PBKDF2-SHA256 vahvistettu · Android Keystore -laitteistosalaus",
-        languagePickerTitle = "Valitse kieli · 36 kieltä",
-        languageSearchHint = "Hae 36 kielestä…",
+        languagePickerTitle = "Valitse kieli · $LANGUAGE_COUNT kieltä",
+        languageSearchHint = "Hae $LANGUAGE_COUNT kielestä…",
         followSystemLang = "Seuraa laitteen kieltä (Auto)",
         defaultDialCode = "+358",
         homeGreetingMorning = "Hyvää huomenta — lämmintä päivää",
@@ -2111,7 +2245,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Přihlášení",
         stepPermissions = "Oprávnění",
         loginWelcomeTitle = "Vítejte v Sol Next",
-        loginWelcomeSubtitle = "Kapesní AI agent produktivity · 36 jazyků",
+        loginWelcomeSubtitle = "Kapesní AI agent produktivity · $LANGUAGE_COUNT jazyků",
         loginDeepseekBanner = "Plná svoboda BYOK · Připojte vlastní API klíč nebo lokální model",
         tabOtp = "Kód",
         tabPasswordLogin = "Heslo",
@@ -2128,8 +2262,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " a ",
         legalPrivacy = "Ochranou soukromí",
         securityFooter = "Ověřeno PBKDF2-SHA256 · Hardwarově šifrováno přes Android Keystore",
-        languagePickerTitle = "Vyberte jazyk · 36 jazyků",
-        languageSearchHint = "Hledat 36 jazyků…",
+        languagePickerTitle = "Vyberte jazyk · $LANGUAGE_COUNT jazyků",
+        languageSearchHint = "Hledat $LANGUAGE_COUNT jazyků…",
         followSystemLang = "Jazyk zařízení (Auto)",
         defaultDialCode = "+420",
         homeGreetingMorning = "Dobré ráno — krásný a klidný den",
@@ -2186,7 +2320,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Bejelentkezés",
         stepPermissions = "Engedélyek",
         loginWelcomeTitle = "Üdvözöl a Sol Next",
-        loginWelcomeSubtitle = "Zsebre vágható produktivitási ügynök · 36 nyelv",
+        loginWelcomeSubtitle = "Zsebre vágható produktivitási ügynök · $LANGUAGE_COUNT nyelv",
         loginDeepseekBanner = "Teljes BYOK szabadság · Saját API-kulcs vagy helyi modell csatlakoztatása",
         tabOtp = "Kódos belépés",
         tabPasswordLogin = "Jelszó",
@@ -2203,8 +2337,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " és ",
         legalPrivacy = "Adatvédelem",
         securityFooter = "PBKDF2-SHA256 ellenőrzött · Android Keystore hardveres titkosítás",
-        languagePickerTitle = "Nyelv választása · 36 nyelv",
-        languageSearchHint = "Keresés 36 nyelv között…",
+        languagePickerTitle = "Nyelv választása · $LANGUAGE_COUNT nyelv",
+        languageSearchHint = "Keresés $LANGUAGE_COUNT nyelv között…",
         followSystemLang = "Eszköz nyelve (Auto)",
         defaultDialCode = "+36",
         homeGreetingMorning = "Jó reggelt — szép és tartalmas napot",
@@ -2261,7 +2395,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Conectare",
         stepPermissions = "Permisiuni",
         loginWelcomeTitle = "Bine ai venit la Sol Next",
-        loginWelcomeSubtitle = "Agentul tău de productivitate de buzunar · 36 de limbi",
+        loginWelcomeSubtitle = "Agentul tău de productivitate de buzunar · $LANGUAGE_COUNT de limbi",
         loginDeepseekBanner = "Libertate completă BYOK · Conectează propria cheie API sau un model local",
         tabOtp = "Cod",
         tabPasswordLogin = "Parolă",
@@ -2278,8 +2412,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " și ",
         legalPrivacy = "Confidențialitatea",
         securityFooter = "Verificat PBKDF2-SHA256 · Sesiune criptată hardware prin Android Keystore",
-        languagePickerTitle = "Alege limba · 36 de limbi",
-        languageSearchHint = "Caută în 36 de limbi…",
+        languagePickerTitle = "Alege limba · $LANGUAGE_COUNT de limbi",
+        languageSearchHint = "Caută în $LANGUAGE_COUNT de limbi…",
         followSystemLang = "Limba dispozitivului (Auto)",
         defaultDialCode = "+40",
         homeGreetingMorning = "Bună dimineața — o zi senină și rodnică",
@@ -2336,7 +2470,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Σύνδεση",
         stepPermissions = "Δικαιώματα",
         loginWelcomeTitle = "Καλώς ήρθατε στο Sol Next",
-        loginWelcomeSubtitle = "Ο προσωπικός σας AI συνεργάτης · 36 γλώσσες",
+        loginWelcomeSubtitle = "Ο προσωπικός σας AI συνεργάτης · $LANGUAGE_COUNT γλώσσες",
         loginDeepseekBanner = "Πλήρης ελευθερία BYOK · Συνδέστε το δικό σας κλειδί API ή τοπικό μοντέλο",
         tabOtp = "Κωδικός",
         tabPasswordLogin = "Κωδικός πρόσβασης",
@@ -2353,8 +2487,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " και την ",
         legalPrivacy = "Πολιτική απορρήτου",
         securityFooter = "Επαλήθευση PBKDF2-SHA256 · Κρυπτογράφηση Android Keystore",
-        languagePickerTitle = "Επιλογή γλώσσας · 36 γλώσσες",
-        languageSearchHint = "Αναζήτηση σε 36 γλώσσες…",
+        languagePickerTitle = "Επιλογή γλώσσας · $LANGUAGE_COUNT γλώσσες",
+        languageSearchHint = "Αναζήτηση σε $LANGUAGE_COUNT γλώσσες…",
         followSystemLang = "Γλώσσα συσκευής (Αυτόματο)",
         defaultDialCode = "+30",
         homeGreetingMorning = "Καλημέρα — καλή και ήρεμη ημέρα",
@@ -2411,7 +2545,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "התחברות",
         stepPermissions = "הרשאות",
         loginWelcomeTitle = "ברוכים הבאים ל-Sol Next",
-        loginWelcomeSubtitle = "סוכן הפרודוקטיביות בכיס שלך · 36 שפות עם תמיכת RTL מלאה",
+        loginWelcomeSubtitle = "סוכן הפרודוקטיביות בכיס שלך · $LANGUAGE_COUNT שפות עם תמיכת RTL מלאה",
         loginDeepseekBanner = "חופש מלא במודלים BYOK · חבר מפתח API משלך או מודל מקומי",
         tabOtp = "קוד חד-פעמי",
         tabPasswordLogin = "סיסמה",
@@ -2428,8 +2562,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " ואת ",
         legalPrivacy = "מדיניות הפרטיות",
         securityFooter = "אימות PBKDF2-SHA256 · הצפנת חומרה ב-Android Keystore",
-        languagePickerTitle = "בחר שפה · 36 שפות",
-        languageSearchHint = "חפש בין 36 שפות…",
+        languagePickerTitle = "בחר שפה · $LANGUAGE_COUNT שפות",
+        languageSearchHint = "חפש בין $LANGUAGE_COUNT שפות…",
         followSystemLang = "שפת המכשיר (אוטומטי)",
         defaultDialCode = "+972",
         homeGreetingMorning = "בוקר טוב — מאחל לך יום נעים ופורה",
@@ -2486,7 +2620,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "ورود",
         stepPermissions = "مجوزها",
         loginWelcomeTitle = "به Sol Next خوش آمدید",
-        loginWelcomeSubtitle = "دستیار بهره‌وری همراه شما · پشتیبانی کامل از ۳۶ زبان و راست‌به‌چپ",
+        loginWelcomeSubtitle = "دستیار بهره‌وری همراه شما · پشتیبانی کامل از ${persianDigits(LANGUAGE_COUNT)} زبان و راست‌به‌چپ",
         loginDeepseekBanner = "آزادی کامل در انتخاب مدل BYOK · اتصال کلید API شخصی یا مدل محلی",
         tabOtp = "کد تایید",
         tabPasswordLogin = "رمز عبور",
@@ -2503,8 +2637,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " و ",
         legalPrivacy = "حریم خصوصی",
         securityFooter = "تأییدشده با PBKDF2-SHA256 · رمزنگاری سخت‌افزاری Android Keystore",
-        languagePickerTitle = "انتخاب زبان · ۳۶ زبان",
-        languageSearchHint = "جستجو در ۳۶ زبان…",
+        languagePickerTitle = "انتخاب زبان · ${persianDigits(LANGUAGE_COUNT)} زبان",
+        languageSearchHint = "جستجو در ${persianDigits(LANGUAGE_COUNT)} زبان…",
         followSystemLang = "زبان دستگاه (خودکار)",
         defaultDialCode = "+98",
         homeGreetingMorning = "صبح بخیر — روزی آرام و پربار داشته باشید",
@@ -2561,7 +2695,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "سائن ان",
         stepPermissions = "اجازتیں",
         loginWelcomeTitle = "Sol Next میں خوش آمدید",
-        loginWelcomeSubtitle = "آپ کی جیب میں پیداواری ایجنٹ · 36 زبانوں اور RTL کی مکمل سپورٹ",
+        loginWelcomeSubtitle = "آپ کی جیب میں پیداواری ایجنٹ · $LANGUAGE_COUNT زبانوں اور RTL کی مکمل سپورٹ",
         loginDeepseekBanner = "BYOK ماڈل کی مکمل آزادی · اپنی API کلید یا مقامی ماڈل منسلک کریں",
         tabOtp = "کوڈ لاگ ان",
         tabPasswordLogin = "پاس ورڈ",
@@ -2578,8 +2712,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " اور ",
         legalPrivacy = "رازداری کی پالیسی",
         securityFooter = "PBKDF2-SHA256 تصدیق شدہ · Android Keystore ہارڈویئر انکرپٹڈ سیشن",
-        languagePickerTitle = "زبان منتخب کریں · 36 زبانیں",
-        languageSearchHint = "36 زبانیں تلاش کریں…",
+        languagePickerTitle = "زبان منتخب کریں · $LANGUAGE_COUNT زبانیں",
+        languageSearchHint = "$LANGUAGE_COUNT زبانیں تلاش کریں…",
         followSystemLang = "فون کی زبان (آٹو)",
         defaultDialCode = "+92",
         homeGreetingMorning = "صبح بخیر — آپ کا دن خوشگوار گزرے",
@@ -2636,7 +2770,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "সাইন ইন",
         stepPermissions = "অনুমতি",
         loginWelcomeTitle = "Sol Next-এ স্বাগতম",
-        loginWelcomeSubtitle = "পকেটের প্রোডাক্টিভিটি এজেন্ট · ৩৬টি ভাষায় সম্পূর্ণ সমর্থন",
+        loginWelcomeSubtitle = "পকেটের প্রোডাক্টিভিটি এজেন্ট · ${bengaliDigits(LANGUAGE_COUNT)}টি ভাষায় সম্পূর্ণ সমর্থন",
         loginDeepseekBanner = "সম্পূর্ণ BYOK স্বাধীনতা · আপনার নিজস্ব API কী বা লোকাল মডেল যুক্ত করুন",
         tabOtp = "কোড লগইন",
         tabPasswordLogin = "পাসওয়ার্ড",
@@ -2653,8 +2787,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " এবং ",
         legalPrivacy = "গোপনীয়তা নীতি",
         securityFooter = "PBKDF2-SHA256 যাচাইকৃত · Android Keystore হার্ডওয়্যার এনক্রিপ্ট সেশন",
-        languagePickerTitle = "ভাষা নির্বাচন · ৩৬টি ভাষা",
-        languageSearchHint = "৩৬টি ভাষা খুঁজুন…",
+        languagePickerTitle = "ভাষা নির্বাচন · ${bengaliDigits(LANGUAGE_COUNT)}টি ভাষা",
+        languageSearchHint = "${bengaliDigits(LANGUAGE_COUNT)}টি ভাষা খুঁজুন…",
         followSystemLang = "ডিভাইসের ভাষা (অটো)",
         defaultDialCode = "+880",
         homeGreetingMorning = "সুপ্রভাত — দিনটি সুন্দর ও শান্তিপূর্ণ হোক",
@@ -2711,7 +2845,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "உள்நுழை",
         stepPermissions = "அனுமதிகள்",
         loginWelcomeTitle = "Sol Next-க்கு வரவேற்கிறோம்",
-        loginWelcomeSubtitle = "உங்கள் கையடக்க செயல்திறன் உதவியாளர் · 36 மொழிகள்",
+        loginWelcomeSubtitle = "உங்கள் கையடக்க செயல்திறன் உதவியாளர் · $LANGUAGE_COUNT மொழிகள்",
         loginDeepseekBanner = "முழு BYOK மாடல் சுதந்திரம் · உங்கள் API விசை அல்லது உள்ளூர் மாடலை இணைக்கவும்",
         tabOtp = "குறியீடு",
         tabPasswordLogin = "கடவுச்சொல்",
@@ -2728,8 +2862,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " & ",
         legalPrivacy = "தனியுரிமைக் கொள்கை",
         securityFooter = "PBKDF2-SHA256 சரிபார்க்கப்பட்டது · Android Keystore வன்பொருள் குறியாக்கம்",
-        languagePickerTitle = "மொழியைத் தேர்ந்தெடு · 36 மொழிகள்",
-        languageSearchHint = "36 மொழிகளில் தேடு…",
+        languagePickerTitle = "மொழியைத் தேர்ந்தெடு · $LANGUAGE_COUNT மொழிகள்",
+        languageSearchHint = "$LANGUAGE_COUNT மொழிகளில் தேடு…",
         followSystemLang = "சாதன மொழி (தானியங்கி)",
         defaultDialCode = "+91",
         homeGreetingMorning = "காலை வணக்கம் — இனிய நாளாக அமையட்டும்",
@@ -2786,7 +2920,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Mag-sign In",
         stepPermissions = "Mga Pahintulot",
         loginWelcomeTitle = "Maligayang pagdating sa Sol Next",
-        loginWelcomeSubtitle = "Ang iyong pocket productivity agent · 36 na wika",
+        loginWelcomeSubtitle = "Ang iyong pocket productivity agent · $LANGUAGE_COUNT na wika",
         loginDeepseekBanner = "Buong kalayaan sa BYOK · Ikonekta ang sarili mong API key o lokal na modelo",
         tabOtp = "Code Login",
         tabPasswordLogin = "Password",
@@ -2803,8 +2937,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " at ",
         legalPrivacy = "Patakaran sa Privacy",
         securityFooter = "Sinuri ng PBKDF2-SHA256 · Naka-encrypt sa Android Keystore",
-        languagePickerTitle = "Pumili ng Wika · 36 na Wika",
-        languageSearchHint = "Maghanap sa 36 na wika…",
+        languagePickerTitle = "Pumili ng Wika · $LANGUAGE_COUNT na Wika",
+        languageSearchHint = "Maghanap sa $LANGUAGE_COUNT na wika…",
         followSystemLang = "Sundin ang Wika ng Device (Auto)",
         defaultDialCode = "+63",
         homeGreetingMorning = "Magandang umaga — masayang araw sa iyo",
@@ -2861,7 +2995,7 @@ object SolGlobalEqualityCopy {
         stepLogin = "Ingia",
         stepPermissions = "Ruhusa",
         loginWelcomeTitle = "Karibu Sol Next",
-        loginWelcomeSubtitle = "Msaidizi wako wa tija mfukoni · Lugha 36 kikamilifu",
+        loginWelcomeSubtitle = "Msaidizi wako wa tija mfukoni · Lugha $LANGUAGE_COUNT kikamilifu",
         loginDeepseekBanner = "Uhuru kamili wa BYOK · Unganisha ufunguo wako wa API au modeli ya ndani",
         tabOtp = "Msimbo",
         tabPasswordLogin = "Nenosiri",
@@ -2878,8 +3012,8 @@ object SolGlobalEqualityCopy {
         legalAnd = " na ",
         legalPrivacy = "Sera ya Faragha",
         securityFooter = "Imethibitishwa na PBKDF2-SHA256 · Usimbaji wa Android Keystore",
-        languagePickerTitle = "Chagua Lugha · Lugha 36",
-        languageSearchHint = "Tafuta lugha 36…",
+        languagePickerTitle = "Chagua Lugha · Lugha $LANGUAGE_COUNT",
+        languageSearchHint = "Tafuta lugha $LANGUAGE_COUNT…",
         followSystemLang = "Fuata Lugha ya Simu (Otomatiki)",
         defaultDialCode = "+254",
         homeGreetingMorning = "Habari za asubuhi — uwe na siku njema",

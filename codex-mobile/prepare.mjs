@@ -12,6 +12,77 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(dir,"codex-web");
+const SESSION_SCRIPT_RE = /<script\b[^>]*\bsrc=["']\/session\.js(?:\?[^"']*)?["'][^>]*>\s*<\/script>/i;
+const I18N_SCRIPT_RE = /<script\b[^>]*\bsrc=["']\/i18n\.js(?:\?[^"']*)?["'][^>]*>\s*<\/script>/gi;
+const DEPENDENT_I18N_SCRIPTS = [
+  "/boot-connection.js",
+  "/native-browser.js",
+  "/mobile.js",
+  "/identity.js",
+  "/phone.js",
+];
+
+function findScriptIndex(html, scriptPath) {
+  const escaped = scriptPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`<script\\b[^>]*\\bsrc=["']${escaped}(?:\\?[^"']*)?["'][^>]*>\\s*<\\/script>`, "i").exec(html);
+  return match ? match.index : -1;
+}
+
+export function verifyWebviewI18nHtml(html) {
+  const i18nMatches = [...html.matchAll(I18N_SCRIPT_RE)];
+  if (i18nMatches.length !== 1) {
+    throw new Error(`Expected /i18n.js script tag exactly once, found ${i18nMatches.length}`);
+  }
+  const i18nPos = i18nMatches[0].index;
+  for (const dep of DEPENDENT_I18N_SCRIPTS) {
+    const depPos = findScriptIndex(html, dep);
+    if (depPos < 0) {
+      throw new Error(`Unexpected startup document: missing ${dep}`);
+    }
+    if (i18nPos >= depPos) {
+      throw new Error(`Invalid script order: /i18n.js must load before ${dep}`);
+    }
+  }
+}
+
+export function verifyWebviewI18nAsset(viewDir) {
+  const target = path.join(viewDir, "i18n.js");
+  if (!fs.existsSync(target)) throw new Error("Missing webview/i18n.js asset");
+  const stat = fs.statSync(target);
+  if (!stat.isFile() || stat.size <= 0) throw new Error("Empty webview/i18n.js asset");
+}
+
+export function patchWebviewHtml(rawHtml, { fromApk = false } = {}) {
+  let html = String(rawHtml);
+  if (!fromApk) {
+    html = html.replace(/<meta\s+http-equiv="Content-Security-Policy"[^>]*>/, '')
+      .replace('<!-- PROD_BASE_TAG_HERE -->', '<base href="/" /><script src="/session.js"></script><script src="/i18n.js"></script><script src="/boot-connection.js"></script><script defer src="/personal.js"></script><script defer src="/native-browser.js"></script><script type="module" src="/assets/preload.js"></script>')
+      .replace('</head>', '<link rel="stylesheet" href="/mobile.css"><script defer src="/mobile.js"></script><link rel="stylesheet" href="/identity.css"><script defer src="/identity.js"></script><link rel="stylesheet" href="/phone.css"><script defer src="/phone.js"></script></head>')
+      .replace('<title>ChatGPT</title>', '<title>codex go</title><link rel="icon" href="/codex-go.png">');
+  }
+  const existingI18n = [...html.matchAll(I18N_SCRIPT_RE)];
+  if (existingI18n.length === 0) {
+    if (!SESSION_SCRIPT_RE.test(html)) {
+      throw new Error("Unexpected startup document: missing /session.js for /i18n.js injection");
+    }
+    html = html.replace(SESSION_SCRIPT_RE, (match) => match + '<script src="/i18n.js"></script>');
+  }
+  // Keep the original renderer root and the CSS layer order. Drop the bundled
+  // duplicate blossom loader. CodexLaunchMark renders the native motion once,
+  // from cold start through the first interactive frame.
+  html = html.replace(/--startup-logo-shimmer-base:[\s\S]*?(?=\n\s*html,\s*\n\s*body \{)/, "}\n")
+    .replace(/\.startup-loader \{[\s\S]*?(?=<\/style>)/, "")
+    .replace(/<div id="root">\s*<div class="startup-loader"[\s\S]*?<\/span>\s*<\/div>\s*<\/div>/, '<div id="root"></div>');
+  if (html.includes("startup-loader") || html.includes("openai-blossom") ||
+      !html.includes('<div id="root"></div>') || !html.includes('src="/assets/preload.js"') ||
+      !html.includes('src="/native-browser.js"')) {
+    throw new Error("Unexpected startup document");
+  }
+  verifyWebviewI18nHtml(html);
+  return html;
+}
+
+async function main() {
 const require = createRequire(path.resolve(process.env.CODEX_WEB_MODULES || path.join(repo,"node_modules"),"../package.json"));
 const fromApk = process.argv.includes("--from-apk");
 const asar = fromApk ? null : require("@electron/asar");
@@ -183,20 +254,7 @@ patchRenderer(runtime);
 const view=path.join(app,"webview");
 fs.rmSync(path.join(view,"assets"),{recursive:true,force:true});
 mkdir(path.join(view,"assets"));
-let html=readWeb("webview/index.html").toString();
-if(!fromApk) html=html.replace(/<meta\s+http-equiv="Content-Security-Policy"[^>]*>/,'')
- .replace('<!-- PROD_BASE_TAG_HERE -->','<base href="/" /><script src="/session.js"></script><script src="/boot-connection.js"></script><script defer src="/personal.js"></script><script defer src="/native-browser.js"></script><script type="module" src="/assets/preload.js"></script>')
- .replace('</head>','<link rel="stylesheet" href="/mobile.css"><script defer src="/mobile.js"></script><link rel="stylesheet" href="/identity.css"><script defer src="/identity.js"></script><link rel="stylesheet" href="/phone.css"><script defer src="/phone.js"></script></head>')
- .replace('<title>ChatGPT</title>','<title>codex go</title><link rel="icon" href="/codex-go.png">');
-// Keep the original renderer root and the CSS layer order. Drop the bundled
-// duplicate blossom loader. CodexLaunchMark renders the native motion once,
-// from cold start through the first interactive frame.
-html=html.replace(/--startup-logo-shimmer-base:[\s\S]*?(?=\n\s*html,\s*\n\s*body \{)/,"}\n")
-  .replace(/\.startup-loader \{[\s\S]*?(?=<\/style>)/,"")
-  .replace(/<div id="root">\s*<div class="startup-loader"[\s\S]*?<\/span>\s*<\/div>\s*<\/div>/,'<div id="root"></div>');
-if (html.includes("startup-loader") || html.includes("openai-blossom") ||
-    !html.includes('<div id="root"></div>') || !html.includes('src="/assets/preload.js"') ||
-    !html.includes('src="/native-browser.js"')) throw new Error("Unexpected startup document");
+let html = patchWebviewHtml(readWeb("webview/index.html").toString(), { fromApk });
 save(path.join(view,'index.html'),html);
 // Ensure official detached-window.html exists on disk so Codex main process's
 // windowManager.loadURL check (`existsSync(detached-window.html)`) succeeds for /avatar-overlay.
@@ -210,10 +268,11 @@ for(const [name,target] of [["node_modules",path.resolve(process.env.CODEX_WEB_M
 }
 execFileSync(process.execPath,[path.join(stage,"node_modules/vite/bin/vite.js"),"build","--config","vite.browser.config.ts","--sourcemap=false"],{cwd:stage,stdio:"inherit"});
 copy(path.join(repo,"src/server"),path.join(runtime,"src/server"));
-for(const name of ["session.js","boot-connection.js","mobile.css","mobile.js","personal.js","native-browser.js","identity.js","identity.css","phone.js","phone.css"]) {
+for(const name of ["session.js","i18n.js","boot-connection.js","mobile.css","mobile.js","personal.js","native-browser.js","identity.js","identity.css","phone.js","phone.css"]) {
  const from=path.join(dir,"android",name);
  save(path.join(view,name),fs.readFileSync(from));
 }
+verifyWebviewI18nAsset(view);
 copy(path.join(dir,"../app/src/main/res/drawable-nodpi/codex_go.png"),path.join(view,"codex-go.png"));
 const webManifest=JSON.parse(fs.readFileSync(path.join(repo,"assets/manifest.json"),"utf8"));
 save(path.join(view,"manifest.json"),JSON.stringify({...webManifest, name:"codex go", short_name:"codex go",
@@ -233,4 +292,9 @@ if (!process.argv.includes("--dev")) {
   const hash=checksum.digest("hex");
   save(path.join(assets,"desktop.sha256"),hash+"\n");
   console.log("Verified mobile build payload",hash);
+}
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
 }

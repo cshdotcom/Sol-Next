@@ -6,10 +6,62 @@ function setRouteCleanup(fn){
   if(routeCleanup){try{routeCleanup()}catch{}}
   routeCleanup=fn;
 }
-const lang=new URL(location.href).searchParams.get('lang') || navigator.language;
-const zh=lang.toLowerCase().startsWith('zh');
-document.documentElement.lang=zh?'zh-CN':'en';
-const t=(cn,en)=>zh?cn:en;
+const rawLang=(new URL(location.href).searchParams.get('lang') || navigator.language || 'en-US').trim().replace(/_/g,'-');
+const cleanLang=(()=>{
+  if(!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(rawLang))return 'en-US';
+  try{
+    const canonical=typeof Intl?.getCanonicalLocales==='function'?Intl.getCanonicalLocales(rawLang):[rawLang];
+    const tag=canonical[0];
+    if(!tag)return 'en-US';
+    if(typeof Intl?.DateTimeFormat==='function')new Intl.DateTimeFormat(tag);
+    return tag;
+  }catch{return 'en-US'}
+})();
+const langLower=cleanLang.toLowerCase();
+const zhHans=/^zh(?:-hans(?:[-_]|$)|-cn(?:[-_]|$)|-sg(?:[-_]|$)|$)/.test(langLower);
+const zhHant=!zhHans && /^zh(?:-hant|-tw|-hk|-mo)(?:[-_]|$)/.test(langLower);
+const zh=zhHans||zhHant;
+document.documentElement.lang=cleanLang;
+document.documentElement.dir=/^(?:ar|fa|ur|he|iw)(?:[-_]|$)/.test(langLower)?'rtl':'ltr';
+const s2tPairs=[
+  ['项目','專案'],['仓库','儲存庫'],['议题','議題'],['合并请求','合併請求'],['发行版','發行版'],
+  ['代码','程式碼'],['星标','星標'],['讨论','討論'],['草稿','草稿'],['技能','技能'],['工作流','工作流程'],
+  ['设计','設計'],['登录','登入'],['注册','註冊'],['社区','社群'],['账号','帳號'],['密码','密碼'],
+  ['用户名','使用者名稱'],['版本号','版本號'],['许可协议','授權條款'],['版本说明','版本說明'],
+  ['附件','附件'],['删除','刪除'],['举报','檢舉'],['保留所有权利','保留所有權利'],['新建','新建'],
+  ['编辑','編輯'],['发布','發佈'],['搜索','搜尋'],['查找','尋找'],['筛选','篩選'],['清除','清除'],
+  ['创建','建立'],['上传','上傳'],['下载','下載'],['复制','複製'],['链接','連結'],['公开','公開'],
+  ['私密','私密'],['仅自己可见','僅自己可見'],['切换','切換'],['浅色','淺色'],['深色','深色'],
+  ['主题','主題'],['语言','語言'],['评论','留言'],['话题','話題'],['标签','標籤'],['类别','類別'],
+  ['编写','編寫'],['预览','預覽'],['暂存','暫存'],['放弃','放棄'],['更改','變更'],['恢复','恢復'],
+  ['退出','登出'],['确认','確認'],['继续','繼續'],['返回','返回'],['加载','載入'],['重试','重試'],
+  ['联网','連線'],['网络','網路'],['断开','中斷'],['超时','逾時'],['异常','異常'],['请先','請先'],
+  ['请','請'],['检查','檢查'],['填写','填寫'],['选择','選擇'],['文件','檔案'],['目录','目錄'],
+  ['存储','儲存'],['空间','空間'],['额度','額度'],['频繁','頻繁'],['无效','無效'],['失效','失效'],
+  ['关联','關聯'],['重复','重複'],['移除','移除'],['旧','舊'],['两边','兩邊'],['同一','同一'],
+  ['待处理','待處理'],['没有','沒有'],['暂无','暫無'],['全部','全部'],['显示','顯示'],['隐藏','隱藏'],
+  ['更新于','更新於'],['评论于','留言於'],['上一页','上一頁'],['下一页','下一頁'],['跳至正文','跳至內文'],
+  ['全球','全球'],['开源','開源'],['开发者','開發者'],['协作','協作'],['聊天室','聊天室'],['实时','即時'],
+  ['参与','參與'],['说明','說明'],['文档','文件'],['作品','作品'],['独立','獨立'],['相互','相互'],
+  ['字符','字元'],['首位','首字'],['字母','字母'],['数字','數字'],['下划线','底線'],['连字符','連字號'],
+  ['位数','位'],['至少','至少'],['需要','需要'],['正在','正在'],['已','已'],['未','未'],['还','還'],
+  ['这','這'],['个','個'],['与','與'],['为','為'],['从','從'],['将','將'],['并','並'],['及','及'],
+  ['后','後'],['里','裡'],['点','點'],['页','頁'],['关','關'],['开','開'],['启','啟'],['闭','閉'],
+  ['仅','僅'],['凭','憑'],['据','據'],['密','密'],['钥','鑰'],['个','個'],['信','訊'],['息','息'],
+  ['权','權'],['限','限'],['简','簡'],['介','介'],['备','備'],['好','好'],['导','導'],['入','入'],
+  ['处','處'],['理','理'],['错','錯'],['误','誤'],['长','長'],['度','度'],['占','佔'],['换','換'],
+  ['空','空'],['超','超'],['过','過'],['制','制'],['额','額'],['操','操'],['作','作'],['变','變'],
+  ['无','無'],['执','執'],['行','行'],['路','路'],['径','徑'],['协','協'],['议','議'],['发','發'],
+  ['现','現'],['藏','藏'],['设','設'],['备','備'],['标','標'],['签','籤'],['话','話'],['题','題'],
+  ['详','詳'],['细','細'],['结','結'],['构','構'],['保','保'],['留','留'],['丢','丟'],['失','失'],
+  ['离','離'],['吗','嗎'],['？','？'],['！','！'],['（','（'],['）','）'],
+];
+function toTraditional(text){
+  let out=text;
+  for(const [s,tChar] of s2tPairs) if(out.includes(s)) out=out.replaceAll(s,tChar);
+  return out;
+}
+const t=(cn,en)=>zhHans?cn:(zhHant?toTraditional(cn):en);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 /* Crisp 16x16 GitHub Octicon SVG paths */
@@ -99,7 +151,7 @@ const labels={
   server:t('连接异常，请稍后重试。','Could not complete the request. Please try again.')
 };
 const size=v=>v<1024?v+' B':v<1048576?(v/1024).toFixed(1)+' KB':(v/1048576).toFixed(1)+' MB';
-const date=v=>new Date(v).toLocaleDateString(zh?'zh-CN':'en',{year:'numeric',month:'short',day:'numeric'});
+const date=v=>new Date(v).toLocaleDateString(cleanLang,{year:'numeric',month:'short',day:'numeric'});
 const project=id=>'./api/projects/'+encodeURIComponent(id);
 const page=(name,params={})=>'#'+name+(Object.keys(params).length?'?'+new URLSearchParams(params):'');
 const options=(values,selected)=>values.map(v=>`<option value="${esc(v)}" ${selected===v?'selected':''}>${esc(labels[v]||v)}</option>`).join('');
@@ -217,7 +269,7 @@ function mast(){
   bind('theme-toggle',toggleColorMode);
   bind('lang',()=>{
     const url=new URL(location.href);
-    url.searchParams.set('lang',zh?'en':'zh');
+    url.searchParams.set('lang',zh?'en-US':'zh-CN');
     location.href=url.href;
   });
   bind('global-search',()=>{

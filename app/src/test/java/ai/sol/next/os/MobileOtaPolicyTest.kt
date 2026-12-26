@@ -1,5 +1,6 @@
 package ai.sol.next.os
 
+import ai.sol.next.core.net.SolReleaseUpdater
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -224,6 +225,83 @@ class MobileOtaPolicyTest {
         assertEquals(
             "Sol-Next-v0.3.8-build.1100-x86_64.apk",
             SourceBuildUpgradePolicy.exportDisplayNameForOfficialApk("0.3.8", 1100, "x86_64"),
+        )
+    }
+
+    @Test fun installedPackageVersionCodeOverridesStaleBuildConfigAndPreventsUpdateLoop() {
+        // Reproduce Build 1103 stale-cache bug: installed PackageManager longVersionCode is 1103,
+        // while compile-time BuildConfig.VERSION_CODE was left stale at 1102.
+        val resolved = SolOtaManager.resolveInstalledVersionCode(
+            packageVersionProvider = { 1103L },
+            buildConfigVersionCode = 1102,
+        )
+        assertEquals(1103, resolved)
+
+        val feed1103 = """{
+            "packageName":"$official","versionName":"0.3.8","versionCode":1103,
+            "arm64Url":"${cdn}v0.3.8/Sol-Next-v0.3.8-build.1103-arm64.apk",
+            "arm64Sha256":"$hash","arm64SizeBytes":601429761
+        }"""
+        val sameBuildCheck = MobileOtaPolicy.parse(feed1103, official, listOf("arm64-v8a"), "0.3.8", resolved)
+        assertFalse(sameBuildCheck.isNewer)
+        assertFalse(
+            SolReleaseUpdater.isReleaseNewer(
+                latestVersion = "0.3.8",
+                currentVersion = "0.3.8",
+                latestVersionCode = 1103,
+                currentVersionCode = resolved,
+            ),
+        )
+
+        // Legitimate newer release (1104) is still detected cleanly.
+        val feed1104 = feed1103.replace("1103", "1104")
+        val nextBuildCheck = MobileOtaPolicy.parse(feed1104, official, listOf("arm64-v8a"), "0.3.8", resolved)
+        assertTrue(nextBuildCheck.isNewer)
+        assertTrue(
+            SolReleaseUpdater.isReleaseNewer(
+                latestVersion = "0.3.8",
+                currentVersion = "0.3.8",
+                latestVersionCode = 1104,
+                currentVersionCode = resolved,
+            ),
+        )
+    }
+
+    @Test fun installedPackageVersionCodeFallsBackCleanlyWhenPackageManagerUnavailable() {
+        assertEquals(
+            1103,
+            SolOtaManager.resolveInstalledVersionCode(
+                packageVersionProvider = { throw IllegalStateException("PackageManager unavailable in unit test") },
+                buildConfigVersionCode = 1103,
+            ),
+        )
+        assertEquals(
+            1103,
+            SolOtaManager.resolveInstalledVersionCode(
+                packageVersionProvider = { null },
+                buildConfigVersionCode = 1103,
+            ),
+        )
+        assertEquals(
+            1103,
+            SolOtaManager.resolveInstalledVersionCode(
+                packageVersionProvider = { 0L },
+                buildConfigVersionCode = 1103,
+            ),
+        )
+        assertEquals(
+            1103,
+            SolOtaManager.resolveInstalledVersionCode(
+                packageVersionProvider = { -7L },
+                buildConfigVersionCode = 1103,
+            ),
+        )
+        assertEquals(
+            Int.MAX_VALUE,
+            SolOtaManager.resolveInstalledVersionCode(
+                packageVersionProvider = { Long.MAX_VALUE },
+                buildConfigVersionCode = 1103,
+            ),
         )
     }
 }

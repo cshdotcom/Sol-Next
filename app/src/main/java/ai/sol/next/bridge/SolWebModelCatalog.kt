@@ -6,14 +6,59 @@ import ai.sol.next.core.v2.SolAnyModelMasterEngine
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Locale
 import kotlinx.serialization.json.*
 
 /** A sol_proxy process has exactly one upstream route. Advertise only that route. */
 internal object SolWebModelCatalog {
-    private val levels = linkedMapOf(
+    private val fullAdjustableLevels = linkedMapOf(
+        "none" to "关闭思考或使用模型默认设置",
+        "minimal" to "极轻度思考，响应最快",
         "low" to "适合简单问题和快速回复",
         "medium" to "兼顾回复速度与推理深度",
         "high" to "适合复杂分析和多步骤任务",
+        "xhigh" to "深度推理，适合极复杂任务",
+    )
+
+    private val nonReasoningUtilitySubstrings = listOf(
+        "embedding",
+        "text-embedding",
+        "embed-",
+        "bge-",
+        "rerank",
+        "moderation",
+        "whisper",
+        "transcribe",
+        "audio",
+        "realtime",
+        "speech",
+        "vision-only",
+        "gpt-image",
+        "image-",
+        "-image",
+        "image_",
+        "_image",
+        "dall-e",
+        "dalle",
+        "imagen",
+        "midjourney",
+        "ideogram",
+        "recraft",
+        "runway",
+        "hailuo",
+        "minimax-video",
+        "jimeng",
+        "seedream",
+        "seedance",
+        "wanx",
+        "kling",
+        "cogview",
+        "cogvideo",
+    )
+
+    private val nonReasoningUtilityTokenRegex = Regex(
+        """(?:^|[-_./])(?:tts|sora|veo|flux|ocr|luma|pika|vidu)(?:$|[-_./\d])""",
+        RegexOption.IGNORE_CASE,
     )
 
     data class Binding(val file: File, val defaultEffort: String, val supportsReasoning: Boolean)
@@ -78,6 +123,17 @@ internal object SolWebModelCatalog {
     // /responses. Keep this check independent of an installed catalog or session.
     private val otherGpt6ChatModels = setOf("gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna")
 
+    internal fun isNonReasoningUtilityModel(model: String): Boolean {
+        val bare = SolAnyModelMasterEngine.normalizeBareModelId(model)
+        if (bare.isEmpty()) return false
+        if (bare == "image" || bare.endsWith("-embed") || bare.endsWith("ocr") ||
+            nonReasoningUtilitySubstrings.any { bare.contains(it) }
+        ) {
+            return true
+        }
+        return nonReasoningUtilityTokenRegex.containsMatchIn(bare)
+    }
+
     internal fun isGeminiThinkingModel(model: String): Boolean {
         val bare = SolAnyModelMasterEngine.normalizeBareModelId(model)
         return bare.startsWith("gemini-2.5") ||
@@ -86,9 +142,10 @@ internal object SolWebModelCatalog {
     }
 
     internal fun isNativeThinkingModel(model: String): Boolean =
-        SolAnyModelMasterEngine.supportsAnthropicExtendedThinking(model) || isGeminiThinkingModel(model)
+        !isNonReasoningUtilityModel(model)
 
-    private fun supportsEffort(model: String): Boolean {
+    internal fun isKnownReasoningModel(model: String): Boolean {
+        if (isNonReasoningUtilityModel(model)) return false
         if (SolProviderGateway.isDeepSeekFamilyTarget(model)) return SolProviderGateway.isAllowedDeepSeekModel(model)
         val bare = SolAnyModelMasterEngine.normalizeBareModelId(model)
         return SolAnyModelMasterEngine.isOpenAiReasoningModel(bare) ||
@@ -121,24 +178,37 @@ internal object SolWebModelCatalog {
         }
     }
 
-    // Align with SolAnyModelMasterEngine.resolveWireThinking for Flash and OpenAI Chat.
+    // Align with SolAnyModelMasterEngine.resolveWireThinking for Flash, OpenAI Chat, and universal relays.
     // An empty fallback is the explicit retry without a rejected parameter.
     fun chatEffort(request: JsonObject, model: String, fallback: String): String? {
-        if (fallback.isBlank() || !supportsEffort(model)) return null
-        val turn = ((request["reasoning"] as? JsonObject)?.get("effort") as? JsonPrimitive)?.contentOrNull
-        return when ((turn ?: fallback).trim().lowercase()) {
+        if (fallback.isBlank() || isNonReasoningUtilityModel(model)) return null
+        val turn = ((request["reasoning"] as? JsonObject)?.get("effort") as? JsonPrimitive)
+            ?.contentOrNull?.takeIf { it.isNotBlank() }
+        val known = isKnownReasoningModel(model)
+        return when ((turn ?: fallback).trim().lowercase(Locale.ROOT)) {
+            "none", "off" -> if (turn != null && known) "none" else null
+            "auto" -> if (known) "high" else null
+            "minimal" -> "minimal"
             "low" -> "low"
             "medium" -> "medium"
-            "high", "xhigh", "max", "ultra" -> "high"
+            "high" -> "high"
+            "xhigh", "max", "ultra" -> "xhigh"
             "persistent" -> "high".takeIf { SolProviderGateway.canonicalAstraModelId(model) == "gpt-6.3-astra" }
             else -> null
         }
     }
 
-    // CLI serializes a selected "none" effort as well. Unknown Responses
-    // backends should receive their own default, with no reasoning parameter.
+    // Forward reasoning on supported models; strip reasoning on utility models or when an unknown
+    // model is left at its default "none" effort so standard Responses backends never choke on it.
     fun nativeRequest(request: JsonObject, model: String, supportsReasoning: Boolean): JsonObject {
-        val body = if (supportsReasoning) request else request - "reasoning"
+        val effort = ((request["reasoning"] as? JsonObject)?.get("effort") as? JsonPrimitive)
+            ?.contentOrNull?.trim()?.lowercase(Locale.ROOT)
+        val stripUnknownNone = effort in setOf("none", "off") && !isKnownReasoningModel(model)
+        val body = if (supportsReasoning && !isNonReasoningUtilityModel(model) && !stripUnknownNone) {
+            request
+        } else {
+            request - "reasoning"
+        }
         return JsonObject(body + ("model" to JsonPrimitive(model)))
     }
 
@@ -199,20 +269,23 @@ internal object SolWebModelCatalog {
         require(spec.slug.isNotBlank() && spec.slug.none { it.isISOControl() })
         require(spec.upstreamModel.isNotBlank() && spec.upstreamModel.none { it.isISOControl() })
         val model = spec.upstreamModel
-        val upstream = if (!spec.nativeResponses) null else {
+        val isUtility = isNonReasoningUtilityModel(model)
+        val upstream = if (!spec.nativeResponses || isUtility) null else {
             // Match capabilities by canonical ID, but never rewrite a provider's
             // actual route (namespace, alias, case and variant suffix included).
             val canonical = SolProviderGateway.canonicalAstraModelId(model)
                 ?: SolAnyModelMasterEngine.normalizeBareModelId(model)
             metadata.profileFor(canonical, readAsset)
         }
-        val options = if ((spec.chatCompletions || spec.nativeResponses || spec.nativeThinking) && supportsEffort(model)) levels
+        val canAdjustEffort = (spec.chatCompletions || spec.nativeResponses || spec.nativeThinking) && !isUtility
+        val knownReasoning = isKnownReasoningModel(model)
+        val options = if (canAdjustEffort) fullAdjustableLevels
             else mapOf("none" to "使用模型默认设置")
-        val preferred = when (val value = spec.effort.trim().lowercase()) {
-            "", "auto" -> "high"
-            else -> value
-        }
         val default = if (upstream != null) {
+            val preferred = when (val value = spec.effort.trim().lowercase(Locale.ROOT)) {
+                "", "auto" -> "high"
+                else -> value
+            }
             val allowed = upstream.getValue("supported_reasoning_levels").jsonArray.map {
                 it.jsonObject.getValue("effort").jsonPrimitive.content
             }
@@ -221,14 +294,38 @@ internal object SolWebModelCatalog {
                 preferred in setOf("max", "ultra") && "xhigh" in allowed -> "xhigh"
                 else -> upstream.getValue("default_reasoning_level").jsonPrimitive.content
             }
-        } else chatEffort(JsonObject(emptyMap()), model, preferred)?.takeIf { it in options } ?: options.keys.first()
+        } else if (!canAdjustEffort) {
+            "none"
+        } else {
+            when (val value = spec.effort.trim().lowercase(Locale.ROOT)) {
+                "", "auto" -> if (knownReasoning) "high" else "none"
+                "none", "off" -> "none"
+                "minimal" -> "minimal"
+                "low" -> "low"
+                "medium" -> "medium"
+                "high" -> "high"
+                "xhigh", "max", "ultra" -> "xhigh"
+                "persistent" -> if (SolProviderGateway.canonicalAstraModelId(model) == "gpt-6.3-astra") {
+                    "high"
+                } else if (knownReasoning) {
+                    "high"
+                } else {
+                    "none"
+                }
+                else -> if (knownReasoning) "high" else "none"
+            }
+        }
         val entry = upstream?.let { profile ->
+            val upstreamLevels = (profile["supported_reasoning_levels"] as? JsonArray)?.size ?: 0
             buildJsonObject {
                 for ((key, value) in profile) put(key, value)
                 put("slug", spec.slug)
                 if (spec.displayName.isNotBlank()) put("display_name", spec.displayName)
                 if (overridePriority) put("priority", spec.priority)
                 put("default_reasoning_level", default)
+                if (upstreamLevels > 1) {
+                    put("supports_reasoning_effort_updates", true)
+                }
                 // The mobile CLI has no standalone codex-code-mode-host. A
                 // code_mode_only profile cannot fall back to direct tools.
                 // Standard Responses puts the tool catalog in the top-level
@@ -256,12 +353,12 @@ internal object SolWebModelCatalog {
                 put("model_messages", buildJsonObject { put("instructions_template", metadata.prompt(readAsset)) })
                 put("shell_type", "unified_exec")
                 put("supports_parallel_tool_calls", true)
-                put("supports_reasoning_effort_updates", default != "none")
+                put("supports_reasoning_effort_updates", canAdjustEffort)
                 if (SolAnyModelMasterEngine.isKnownVisionModel(model)) {
                     put("input_modalities", buildJsonArray { add(JsonPrimitive("text")); add(JsonPrimitive("image")) })
                 }
                 put("include_apps_usage_instructions", false)
-                put("supports_reasoning_summary_parameter", default != "none")
+                put("supports_reasoning_summary_parameter", canAdjustEffort)
                 put("default_reasoning_summary", "none")
                 put("support_verbosity", false)
                 put("context_window", contextWindowFor(model))
@@ -271,7 +368,7 @@ internal object SolWebModelCatalog {
         return BuiltEntry(
             json = entry,
             defaultEffort = default,
-            supportsReasoning = upstream != null || "none" !in options,
+            supportsReasoning = upstream != null || canAdjustEffort,
         )
     }
 

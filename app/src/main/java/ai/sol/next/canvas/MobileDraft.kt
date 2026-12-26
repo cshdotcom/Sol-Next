@@ -7,12 +7,24 @@ internal class MobileDraft {
         private set
     var text = ""
         private set
+    var revision = 0L
+        private set
+    var truncated = false
+        private set
 
-    fun update(route: String, value: String): Boolean {
+    fun update(
+        route: String,
+        value: String,
+        rev: Long = 0L,
+        isTruncated: Boolean = false,
+    ): Boolean {
         if (route != "/" && !thread.matches(route)) return false
         if (value.length > MAX_CHARS) return false
+        if (rev > 0L && revision > 0L && rev < revision && route == path) return false
         path = route
-        text = value.takeUnless { it.isBlank() }.orEmpty()
+        truncated = isTruncated
+        text = if (isTruncated) "" else value.takeUnless { it.isBlank() }.orEmpty()
+        revision = if (rev > 0L) rev else revision + 1L
         return true
     }
 
