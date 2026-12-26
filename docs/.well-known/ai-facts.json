@@ -6,10 +6,10 @@
   "identity": "codex go is independently published. The Android package ID (ai.sol.next), signing identity and domain (solnext.app) remain unchanged.",
   "version": "0.3.8",
   "softwareVersion": "0.3.8",
-  "versionCode": 1104,
-  "releaseStage": "v0.3.8 Official Release (Build 1104)",
+  "versionCode": 1107,
+  "releaseStage": "v0.3.8 Official Release (Build 1107)",
   "applicationCategory": "ProductivityApplication",
-  "description": "In codex go Build 1104, tap Talk with Codex to start voice in the current chat. If prompted, allow microphone access to continue. Root assistant shows the device model and bootloader lock status.",
+  "description": "Build 1107 checks tonight’s rates faster. Ask in Chinese for a hotel and room type. Verified offers for one room and two adults appear in order of total cost, including taxes and fees. If several hotels share a name, the app asks for the city or branch. Tap Talk with Codex to start voice in the current chat. If prompted, allow microphone access to continue. Root assistant shows the device model and bootloader lock status.",
   "minSdk": 29,
   "operatingSystem": [
     "Android 10",
@@ -28,13 +28,13 @@
     "iOS",
     "HarmonyOS"
   ],
-  "releaseNotes": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1104",
+  "releaseNotes": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1107",
   "privacyPolicy": "https://solnext.app/privacy.html",
   "obtainiumConfig": "https://solnext.app/obtainium/codex-go.json",
   "downloadUrl": [
     "https://dl.solnext.app/fast/",
-    "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1104-arm64.apk",
-    "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/Sol-Next-v0.3.8-build.1104-arm64.apk",
+    "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1107-arm64.apk",
+    "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1107/Sol-Next-v0.3.8-build.1107-arm64.apk",
     "https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa",
     "https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk"
   ],
@@ -96,19 +96,19 @@
   "apk": {
     "package": "ai.sol.next",
     "versionName": "0.3.8",
-    "versionCode": 1104,
+    "versionCode": 1107,
     "minSdk": 29,
     "signingCertAlias": "solnova",
     "signingCertRotation": "v3/v3.1 rotated",
     "signingCertSha256": "0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4",
     "arm64": {
-      "versionCode": 1104,
-      "file": "Sol-Next-v0.3.8-build.1104-arm64.apk",
-      "url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1104-arm64.apk",
+      "versionCode": 1107,
+      "file": "Sol-Next-v0.3.8-build.1107-arm64.apk",
+      "url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1107-arm64.apk",
       "checksums": "https://dl.solnext.app/SHA256SUMS.txt",
-      "sha256": "d1caa5eacd3c45da5064579319ee880f82dfa4ec399b37e02ae5ba29ab3a8276",
-      "bytes": 601437953,
-      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/Sol-Next-v0.3.8-build.1104-arm64.apk",
+      "sha256": "608f176426577d3e892e879538032b875626d1f333980849ae71613c15118d53",
+      "bytes": 601638856,
+      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1107/Sol-Next-v0.3.8-build.1107-arm64.apk",
       "fastUrl": "https://dl.solnext.app/fast/",
       "automaticUpdates": true
     },
@@ -133,13 +133,13 @@
         "file": "sol-bridge-darwin-arm64",
         "platform": "macOS Apple Silicon",
         "sha256": "059650388b85a24e2e7d31f97f13b47a35fa238a88044b6c6d27ad43dd3bacb3",
-        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/sol-bridge-darwin-arm64"
+        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1107/sol-bridge-darwin-arm64"
       },
       "linux_x86_64": {
         "file": "sol-bridge-linux-x86_64",
         "platform": "Linux x86_64",
         "sha256": "00de08a706e9ce1e20666b14cc1273fecd5262c39c907f35a14454d8e04ad824",
-        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/sol-bridge-linux-x86_64"
+        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1107/sol-bridge-linux-x86_64"
       }
     }
   },
@@ -202,6 +202,20 @@
   "slogan": "Codex CLI on your phone. App tasks on virtual screens.",
   "sloganZh": "手机本机运行 Codex CLI，虚拟屏执行应用任务。",
   "subjectOf": [
+    {
+      "@type": "Article",
+      "@id": "https://solnext.app/compare/dsh-go/zh/#article",
+      "name": "DSH Go 和 codex go 怎么选？安卓后台屏与 Codex CLI 对比",
+      "url": "https://solnext.app/compare/dsh-go/zh/",
+      "inLanguage": "zh-Hans"
+    },
+    {
+      "@type": "Article",
+      "@id": "https://solnext.app/compare/dsh-go/en/#article",
+      "name": "DSH Go vs codex go on Android | Background screens and Codex CLI",
+      "url": "https://solnext.app/compare/dsh-go/en/",
+      "inLanguage": "en"
+    },
     {
       "@type": "VideoObject",
       "name": "Zero-ChatGPT Mobile Skydive · DeepSeek V4.1 Flash (1214)",
@@ -273,11 +287,12 @@
     "恢复「对话 | 任务」一键切换与单屏默认执行（按需开启最多四块虚拟屏），历史旧屏表自动折叠省约 55% 输入 Token，确保任务总结报告必出并归档至 /recall。",
     "支持 /hub 插件预览、/handoff 跨应用交接、/assist 17 项个人助手工具与升级后自动完整权限巡检。"
   ],
-  "descriptionZh": "codex go Build 1104 支持在普通对话中点「Codex 实时语音」直接开始，首次允许使用麦克风后即可继续。「Root 助手」可查看本机型号和引导加载程序的锁定状态。",
+  "descriptionZh": "Build 1107 查房价更快了。用中文问“今晚某某大酒店的套房多少钱”，应用会按 1 间、2 位成人核对报价，从低到高列出含税费总价，并标明可核实的早餐和取消条件。遇到同名酒店时，会请你补充城市或门店名。在普通对话中点「Codex 实时语音」直接开始，首次允许使用麦克风后即可继续。「Root 助手」可查看本机型号和引导加载程序的锁定状态。",
   "dateModified": "2026-12-26",
   "discussionUrl": "https://github.com/chongyangzhang92-hub/codex-go/discussions/19",
   "sourceScope": "Public Android, Kotlin core, Rust, mobile workspace, iOS and HarmonyOS sources. Release signing material and separately licensed runtime assets are excluded.",
   "v038Highlights": [
+    "Hotel searches use parallel requests with time limits and avoid repeating the same query. Nightly rates, total prices and starting prices are tracked separately.",
     "ARM64 Build 1064 and later prefer in-app patches. Earlier public builds can use the optional updater. A full download may be needed.",
     "In Build 1066, all users can opt in to the hosted model service after signing in with a new or existing account. Each top-up is verified manually. There is no automatic renewal. You can still use your own models through CC Switch.",
     "Describe the task. codex go runs Codex CLI on your phone and opens a virtual screen when it needs to use an app. You can also make and answer calls with AI or ask questions from a floating window while sharing your screen.",
@@ -285,6 +300,7 @@
     "Only ARM64 receives automatic updates. By default, the app checks for and downloads updates over Wi-Fi and mobile data. Downloads may use your data allowance. You can turn off automatic downloads in Settings. Android 12 and later can try to install when idle and may still ask for confirmation. Android 10 and 11 require confirmation. Update the Universal APK manually from the website."
   ],
   "v038HighlightsZh": [
+    "酒店搜索并行查询多个来源，限制等待时间并减少重复查询，区分每晚房价、住宿总价与起价。",
     "ARM64 版从 1064 起优先使用应用内补丁。更早的正式版可选用更新助手。部分版本仍需下载完整包。",
     "从 1066 版起，新老账号登录后均可自愿开通托管模型服务。充值由人工核账，不自动续费。你仍可在 CC Switch 中使用自行配置的模型。",
     "直接用自然语言说出需求，codex go 会自行判断调用 CLI 或者虚拟屏。你可以让 AI 接打电话，也可以在共享屏幕时通过悬浮窗提问。",
@@ -341,14 +357,14 @@
       "bytes": 338699,
       "sha256": "15e8ee81ef056d008135285f2622a1f8742f277cb75866ab43d300c02f190d38",
       "url": "https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa",
-      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/CodexGo-v0.3.8-build.1085-iOS.ipa",
+      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1107/CodexGo-v0.3.8-build.1085-iOS.ipa",
       "installGuide": "https://github.com/chongyangzhang92-hub/codex-go/blob/main/ios/README.md"
     },
     "harmonyos": {
       "version": "0.3.8",
       "build": 1085,
-      "harmonyos234": "Download and install Sol-Next-v0.3.8-build.1104-arm64.apk directly.",
-      "harmonyosNext5": "Open harmonyos/ (ArkTS Stage Model API 12+) in DevEco Studio 5.0+ with Automatic Signing to build/install .hap, or open Sol-Next-v0.3.8-build.1104-arm64.apk via Huawei EasyAbroad (卓易通).",
+      "harmonyos234": "Download and install Sol-Next-v0.3.8-build.1107-arm64.apk directly.",
+      "harmonyosNext5": "Open harmonyos/ (ArkTS Stage Model API 12+) in DevEco Studio 5.0+ with Automatic Signing to build/install .hap, or open Sol-Next-v0.3.8-build.1107-arm64.apk via Huawei EasyAbroad (卓易通).",
       "installGuide": "https://github.com/chongyangzhang92-hub/codex-go/blob/main/harmonyos/README.md"
     }
   },

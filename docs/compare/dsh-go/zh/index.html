@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DSH Go 和 codex go 怎么选？安卓后台屏与 Codex CLI 对比</title>
+<meta name="description" content="DSH Go 支持在手机上使用 DeepSeek Harness，也能连接远程开发环境。codex go 在安卓本机运行 Codex CLI，支持虚拟屏和手动接管。对照两边的系统要求、设置步骤和淘宝实录，看看哪款适合你的手机。">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://solnext.app/compare/dsh-go/zh/">
+<link rel="alternate" hreflang="zh-Hans" href="https://solnext.app/compare/dsh-go/zh/">
+<link rel="alternate" hreflang="en" href="https://solnext.app/compare/dsh-go/en/">
+<link rel="alternate" hreflang="x-default" href="https://solnext.app/compare/dsh-go/en/">
+<link rel="icon" href="/media/codex-go.png">
+<link rel="stylesheet" href="../guide.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="codex go">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:title" content="DSH Go 和 codex go 怎么选？安卓后台屏与 Codex CLI 对比">
+<meta property="og:description" content="DSH Go 支持在手机上使用 DeepSeek Harness，也能连接远程开发环境。codex go 在安卓本机运行 Codex CLI，支持虚拟屏和手动接管。对照两边的系统要求、设置步骤和淘宝实录，看看哪款适合你的手机。">
+<meta property="og:url" content="https://solnext.app/compare/dsh-go/zh/">
+<meta property="og:image" content="https://solnext.app/watch/zh/share.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://solnext.app/watch/zh/share.jpg">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","@id":"https://solnext.app/compare/dsh-go/zh/#article","url":"https://solnext.app/compare/dsh-go/zh/","headline":"DSH Go 和 codex go 怎么选？安卓后台屏与 Codex CLI 对比","description":"DSH Go 支持在手机上使用 DeepSeek Harness，也能连接远程开发环境。codex go 在安卓本机运行 Codex CLI，支持虚拟屏和手动接管。对照两边的系统要求、设置步骤和淘宝实录，看看哪款适合你的手机。","mainEntityOfPage":"https://solnext.app/compare/dsh-go/zh/","inLanguage":"zh-Hans","datePublished":"2026-12-26","dateModified":"2026-12-26","author":{"@type":"Organization","name":"codex go","url":"https://solnext.app/"},"image":"https://solnext.app/watch/zh/share.jpg","about":[{"@type":"SoftwareApplication","name":"DSH Go","url":"https://github.com/ccch1mneyyy/dsh-Go"},{"@type":"SoftwareApplication","name":"codex go","url":"https://solnext.app/"}],"citation":["https://github.com/ccch1mneyyy/dsh-Go/blob/9a2c6fe1f1323c2e1cf013cd44e453a0ef8190f2/README.zh.md","https://github.com/ccch1mneyyy/dsh-Go/blob/9a2c6fe1f1323c2e1cf013cd44e453a0ef8190f2/docs/guide/zh/04-phone-control.md#L205-L209","https://github.com/chongyangzhang92-hub/codex-go/blob/3db5ad0e834ab6e8a4cb53d812a15080cd00a54a/README.zh-CN.md#L137-L159","https://github.com/chongyangzhang92-hub/codex-go/blob/3db5ad0e834ab6e8a4cb53d812a15080cd00a54a/app/src/main/java/ai/sol/next/canvas/orbit/SolMultiVirtualScreenWallSheet.kt#L573-L578","https://solnext.app/watch/zh/"]}</script>
+</head>
+<body>
+<header>
+<a class="brand" href="/?lang=zh"><img src="/media/codex-go.png" alt="" width="34" height="34">codex go</a>
+<nav><a href="#compare">功能对比</a><a href="#sources">资料来源</a><a lang="en" hreflang="en" href="../en/">English</a></nav>
+</header>
+<main><article>
+<section class="hero">
+<div>
+<p class="label">安卓智能体选型 · codex go 撰写</p>
+<h1>DSH Go 和 codex go 怎么选？</h1>
+<p>想在手机上用 DeepSeek Harness，或通过 SSH 接入电脑上的编程智能体，可以先看 <strong>DSH Go</strong>。如果你在找一款能在安卓本机运行 Codex CLI、把应用任务放进虚拟屏并随时接手的替代工具，可以试试 <strong>codex go</strong>。</p>
+<div class="actions"><a class="button" href="/watch/zh/?t=12">从第 12 秒看实录</a><a href="https://github.com/ccch1mneyyy/dsh-Go">DSH Go 项目 ↗</a></div>
+</div>
+<figure>
+<a href="/watch/zh/"><img src="/watch/zh/share.jpg" width="1200" height="630" alt="播放 codex go 核对淘宝显卡成色的 20 秒录像"></a>
+<figcaption>codex go · Build 1081 · 20 秒。标题写着“全新未拆”，客服却提到拆机卡。智能体追问实际发货成色，随后还价 54,500 元。录像没有显示成交。</figcaption>
+</figure>
+</section>
+<section id="compare">
+<h2 id="questions">两款都能操作手机，后台屏有什么区别？</h2>
+<table aria-labelledby="questions">
+<thead><tr><th scope="col">使用场景</th><th scope="col">DSH Go</th><th scope="col">codex go</th></tr></thead>
+<tbody>
+<tr><th scope="row">想在手机上写代码</th><td><strong aria-hidden="true">DSH Go</strong>在手机上用 DeepSeek Harness，也可以通过 SSH 连接电脑，在同一个界面切换 Codex、Claude Code 等智能体。</td><td><strong aria-hidden="true">codex go</strong>在安卓本机打开 Codex CLI，查看工作区、修改文件、运行命令并检查 Git 差异。</td></tr>
+<tr><th scope="row">想把主屏留给自己</th><td><strong aria-hidden="true">DSH Go</strong>安卓安装要求为 Android 8 及以上。「不打扰模式」的后台屏需要 Android 14 及以上，使用时保持亮屏并解锁。</td><td><strong aria-hidden="true">codex go</strong>兼容的 Android 10–17 设备可以使用虚拟屏。授权并启动本地助手后，应用可以在虚拟屏上执行任务。iOS 和鸿蒙版暂不支持此功能。</td></tr>
+<tr><th scope="row">首次怎么设置</th><td><strong aria-hidden="true">DSH Go</strong>「不打扰模式」可选 Shizuku 或自连 ADB，这两种方式都需要 Wi-Fi 和无线调试。指南还列出了 Root 和 Sui。</td><td><strong aria-hidden="true">codex go</strong>Android 12 及以上支持自动无线配对。Android 10–11 可复用已有配对，首次设置可能需要 USB。</td></tr>
+<tr><th scope="row">怎样查看进度</th><td><strong aria-hidden="true">DSH Go</strong>可打开「实时查看后台屏」，通过侧边只读小窗查看进度。需要确认时，按应用的提示操作。</td><td><strong aria-hidden="true">codex go</strong>在 <code>/screens</code> 里选择一块虚拟屏，暂停或接管。需要登录时可以自己操作，完成后再交回。</td></tr>
+</tbody></table>
+<p class="fine">支持安装不代表每个应用都能在后台屏运行。请先核对设备、系统版本和目标应用的限制。在线模型仍需要联网。</p>
+</section>
+<section class="try">
+<h2>用同一个任务试试两款应用</h2>
+<p>找两条公开商品链接，用同一部手机、同一个模型，分别把下面的要求和链接发给两款应用。</p>
+<blockquote>对比这两件商品的到手价、成色和保修。每项附上原页面的依据，缺失的写“未标明”。如有矛盾，只起草一句追问。不要发消息或下单。</blockquote>
+<p>核对三件事：你能否继续用主屏，能否中途接手，结果里的价格和保修能否逐项对上原文。</p>
+<div class="actions"><a class="button" href="https://dl.solnext.app/fast/?lang=zh">下载安卓版 codex go</a><a href="https://github.com/ccch1mneyyy/dsh-Go/releases/latest">DSH Go 发布页 ↗</a></div>
+</section>
+<section id="sources" class="sources">
+<h2>这份对比依据什么？</h2>
+<p>由 codex go 项目于 2026 年 12 月 26 日根据两边的公开文档整理。两款产品分别独立开发。本文未对两款产品进行同机性能测试。</p>
+<ul>
+<li>DSH Go · <a href="https://github.com/ccch1mneyyy/dsh-Go/blob/9a2c6fe1f1323c2e1cf013cd44e453a0ef8190f2/README.zh.md">项目说明</a> · <a href="https://github.com/ccch1mneyyy/dsh-Go/blob/9a2c6fe1f1323c2e1cf013cd44e453a0ef8190f2/docs/guide/zh/04-phone-control.md#L205-L209">不打扰模式的要求</a></li>
+<li>codex go · <a href="https://github.com/chongyangzhang92-hub/codex-go/blob/3db5ad0e834ab6e8a4cb53d812a15080cd00a54a/README.zh-CN.md#L137-L159">Build 1107 设置说明</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/blob/3db5ad0e834ab6e8a4cb53d812a15080cd00a54a/app/src/main/java/ai/sol/next/canvas/orbit/SolMultiVirtualScreenWallSheet.kt#L573-L578">接管与交回源码</a> · <a href="/media/v038/codex-go-1104-overview-zh.png">Build 1104 界面图</a></li>
+</ul>
+</section>
+</article></main>
+<footer><a href="/?lang=zh">codex go</a><a href="/demo.html">全部实录</a><a href="https://github.com/chongyangzhang92-hub/codex-go">GitHub ↗</a></footer>
+</body>
+</html>

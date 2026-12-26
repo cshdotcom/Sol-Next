@@ -44,11 +44,11 @@
 
 <a name="release"></a>
 
-## 下载 · v0.3.8 · ARM64 Build 1104
+## 下载 · v0.3.8 · ARM64 Build 1107
 
-虚拟屏任务仅支持 Android 10–17。已有正式版可直接覆盖安装，保留原有数据。Build 1104 修复了 1103 反复提示更新的问题。[查看版本说明](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1104)
+虚拟屏任务仅支持 Android 10–17。已有正式版可直接覆盖安装，保留原有数据。Build 1107 查房价更快了。用中文问“今晚某某大酒店的套房多少钱”，应用会按 1 间、2 位成人核对报价，从低到高列出含税费总价，并标明可核实的早餐和取消条件。遇到同名酒店时，会请你补充城市或门店名。[查看版本说明](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1107)
 
-- **安卓 ARM64** · [高速下载](https://dl.solnext.app/fast/) · [APK 直连](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1104-arm64.apk) · [GitHub APK](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/Sol-Next-v0.3.8-build.1104-arm64.apk) · [SHA-256 校验和](../../SHA256SUMS.txt)
+- **安卓 ARM64** · [高速下载](https://dl.solnext.app/fast/) · [APK 直连](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1107-arm64.apk) · [GitHub APK](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1107/Sol-Next-v0.3.8-build.1107-arm64.apk) · [SHA-256 校验和](../../SHA256SUMS.txt)
 - [旧版通用安装包](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk)支持 ARM64 与 x86_64，停留在 Build 1059，仅手动更新。
 - [iOS 与鸿蒙安装指南](../../README.zh-CN.md#platforms) · [全部下载方式](../../README.zh-CN.md#release)
 

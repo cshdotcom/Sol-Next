@@ -3,9 +3,45 @@
   <title>codex go · Android releases · codex go</title>
   <link href="https://solnext.app/feed.xml" rel="self"/>
   <link href="https://solnext.app/"/>
-  <updated>2026-12-25T21:45:00Z</updated>
+  <updated>2026-12-26T12:48:12Z</updated>
   <id>https://chongyangzhang92-hub.github.io/Sol-Next/</id>
   <author><name>codex go</name><email>chongyangzhang92@gmail.com</email></author>
+  <entry>
+    <title>codex go · Build 1107 · Faster room rates and clearer hotel matching · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1107" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1107-arm64.apk" length="601638856" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1107/Sol-Next-v0.3.8-build.1107-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-26:v0.3.8-build.1107</id>
+    <updated>2026-12-26T12:48:12Z</updated>
+    <summary>Build 1107 checks tonight’s rates faster. Ask in Chinese for a hotel and room type. Verified offers for one room and two adults appear in order of total cost, including taxes and fees. If several hotels share a name, the app asks for the city or branch. Direct updates are available from 15 ARM64 builds, including Build 1106.</summary>
+  </entry>
+  <entry>
+    <title>codex go · Build 1106 · Tax-inclusive hotel rates for tonight and clearer search limits · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1106" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1106-arm64.apk" length="601630664" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1106/Sol-Next-v0.3.8-build.1106-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-26:v0.3.8-build.1106</id>
+    <updated>2026-12-26T12:00:42Z</updated>
+    <summary>In Build 1106, ask in Chinese for tonight’s rate at a named hotel and specify the room type. The app checks the stay dates and total with taxes and fees for one room and two adults. It shows available breakfast, prepayment and cancellation terms. If the page times out or requires sign-in or verification, the app explains why it could not confirm the rate. Incremental updates are available from 14 previous ARM64 builds, including Build 1105.</summary>
+  </entry>
+  <entry>
+    <title>codex go · Build 1105 · Parallel hotel search and stay-specific rate checks · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1105" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1105-arm64.apk" length="601601992" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1105/Sol-Next-v0.3.8-build.1105-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-26:v0.3.8-build.1105</id>
+    <updated>2026-12-26T10:51:42Z</updated>
+    <summary>Build 1105 searches multiple sources in parallel for hotel rates and checks the hotel, dates, guests and rooms before comparing offers. Starting prices and search snippets are leads only. Confirm availability and the final price with the booking provider. Incremental updates are available from 13 previous ARM64 builds. The Build 1104 patch is 38.1 MiB.</summary>
+  </entry>
   <entry>
     <title>codex go · Build 1104 · OTA update-loop hotfix, runtime PackageManager version checks &amp; DEX bytecode release gate · ARM64</title>
     <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1104" />

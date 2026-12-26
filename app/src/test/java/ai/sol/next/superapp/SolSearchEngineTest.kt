@@ -19,6 +19,14 @@ class SolSearchEngineTest {
     private fun storeFile(name: String = "search_v1.enc"): File =
         File(temp.root, name)
 
+    @Test
+    fun livePriceFastPathRecognizesHotelPriceQueriesAcrossLanguages() {
+        assertTrue(SolSearchEngine.isLivePriceQuery("東京のホテル料金"))
+        assertTrue(SolSearchEngine.isLivePriceQuery("서울 호텔 요금"))
+        assertTrue(SolSearchEngine.isLivePriceQuery("tarif hôtel Paris"))
+        assertTrue(SolSearchEngine.isLivePriceQuery("precio del hotel"))
+    }
+
     @Test fun normalizeUrlAndDeduplicateHitsCollapsesTrackingVariantsAndUpgradesShortSnippet() {
         val raw = listOf(
             SolSearchEngine.SearchHit(
@@ -105,6 +113,7 @@ class SolSearchEngineTest {
 
     @Test fun searchFallsBackToBuiltInWhenAllApiProvidersReturnZeroHits() = runBlocking {
         MockWebServer().use { server ->
+            val builtInQueries = mutableListOf<String>()
             server.enqueue(MockResponse().setResponseCode(200).setBody("""{"results":[]}"""))
             server.start()
             val base = server.url("").toString().trimEnd('/')
@@ -114,19 +123,22 @@ class SolSearchEngineTest {
                 cloudSessionTokenProvider = { "tok" },
                 httpClient = OkHttpClient(),
                 builtInSearchOverride = { q, limit ->
-                    assertEquals("上海酒店今日价格", q)
-                    assertEquals(SolSearchEngine.DEFAULT_SEARCH_RESULTS, limit)
+                    builtInQueries += q
+                    assertTrue(q == "上海酒店今日价格" || q == "上海 酒店预订 房型 携程")
+                    assertTrue(limit > SolSearchEngine.DEFAULT_SEARCH_RESULTS)
                     listOf(
-                        SolSearchEngine.SearchHit("外滩酒店实时报价", "https://hotel.example.test/1", "大床房 ¥498/晚 含双早", "Bing"),
+                        SolSearchEngine.SearchHit("外滩酒店实时报价", "https://hotel.example.test/1", "上海外滩 大床房 ¥498/晚 含双早", "Bing"),
                         SolSearchEngine.SearchHit("外滩酒店实时报价(重复)", "http://www.hotel.example.test/1?utm_medium=cpc", "短", "搜狗"),
                     )
                 },
             )
             val resp = engine.search("上海酒店今日价格")
             assertTrue(resp.ok)
+            assertEquals(2, builtInQueries.size)
+            assertTrue(builtInQueries.last().contains("预订"))
             assertEquals(1, resp.hits.size)
             assertEquals("外滩酒店实时报价", resp.hits.single().title)
-            assertTrue(resp.providerName.contains("Sol Built-in"))
+            assertTrue(resp.providerName.contains("Sol Built-in") || resp.providerName.contains("多来源"))
         }
     }
 
@@ -181,7 +193,29 @@ class SolSearchEngineTest {
         assertFalse(SolSearchEngine.isLikelyJsShell(richPage, SolSearchEngine.extractStructuredReadableText(richPage)))
     }
 
-    @Test fun fetchPreservesDirectPriceTablesAndFallsBackToCloudOn403AndJsShell() = runBlocking {
+    @Test fun missingSearchSnippetDoesNotStealTheNextPropertyPrice() {
+        val hits = SolSearchEngine.parseDuckDuckGoHtml("""
+            <a class="result__a" href="https://first.example.test/">上海一号酒店</a>
+            <a class="result__a" href="https://second.example.test/">上海二号酒店</a>
+            <a class="result__snippet">每晚 ¥420</a>
+        """.trimIndent(), limit = 2)
+        assertEquals("", hits.first().snippet)
+        assertEquals("每晚 ¥420", hits.last().snippet)
+    }
+
+    @Test fun shortStaticHotelQuoteIsValidReadableContent() {
+        val quotePage = """
+            <html><body><h1>重庆佳宇英皇酒店</h1>
+            <p>2026-12-26 入住，2026-12-27 离店，标准大床房 ¥468/晚，含早餐，不可取消。</p>
+            </body></html>
+        """.trimIndent()
+        val text = SolSearchEngine.extractStructuredReadableText(quotePage)
+        assertFalse(text.contains("JavaScript", ignoreCase = true))
+        assertTrue(text.contains("¥468/晚"))
+        assertFalse(SolSearchEngine.isLikelyJsShell(quotePage, text))
+    }
+
+    @Test fun fetchPreservesDirectPriceTablesAndStopsOnAccessBlocksButFallsBackForPlainJsShell() = runBlocking {
         MockWebServer().use { server ->
             val requestedPaths = mutableListOf<String>()
             server.dispatcher = object : Dispatcher() {
@@ -204,6 +238,11 @@ class SolSearchEngineTest {
                                 """.trimIndent(),
                             )
                         "/blocked" -> MockResponse().setResponseCode(403).setBody("Forbidden")
+                        "/rate-limited" -> MockResponse().setResponseCode(429).setBody("Too many requests")
+                        "/challenge" -> MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "text/html; charset=utf-8")
+                            .setBody("<html><body>Checking your browser<script>challenge</script></body></html>")
                         "/spa" -> MockResponse()
                             .setResponseCode(200)
                             .setHeader("Content-Type", "text/html; charset=utf-8")
@@ -236,11 +275,21 @@ class SolSearchEngineTest {
             assertTrue(direct.content.contains("MU5102 | 09:00 | ¥710"))
             assertEquals(listOf("/prices"), requestedPaths)
 
-            // 2. HTTP 403 automatically falls back to cloud /v1/tools/fetch.
+            // 2. HTTP access blocks stop immediately and never re-fetch the same URL through cloud.
             val from403 = engine.fetch("$base/blocked")
-            assertTrue(from403.ok)
-            assertEquals("DeepSeek Fetch", from403.providerName)
-            assertTrue(from403.content.contains("CA1501 | ¥680"))
+            assertFalse(from403.ok)
+            assertTrue(from403.error.contains("403"))
+            assertEquals(listOf("/prices", "/blocked"), requestedPaths)
+
+            val from429 = engine.fetch("$base/rate-limited")
+            assertFalse(from429.ok)
+            assertTrue(from429.error.contains("429"))
+            assertEquals(listOf("/prices", "/blocked", "/rate-limited"), requestedPaths)
+
+            // A human-verification page also stops without a cloud re-fetch.
+            val fromChallenge = engine.fetch("$base/challenge")
+            assertFalse(fromChallenge.ok)
+            assertEquals(listOf("/prices", "/blocked", "/rate-limited", "/challenge"), requestedPaths)
 
             // 3. Empty JS shell (< 250 readable chars + __NEXT_DATA__) automatically falls back to cloud /v1/tools/fetch.
             val fromSpa = engine.fetch("$base/spa")
@@ -248,7 +297,15 @@ class SolSearchEngineTest {
             assertEquals("DeepSeek Fetch", fromSpa.providerName)
             assertEquals("云端渲染价格", fromSpa.title)
             assertTrue(fromSpa.content.contains("¥680"))
+            assertEquals(1, requestedPaths.count { it == "/v1/tools/fetch" })
         }
+    }
+
+    @Test fun humanVerificationPageMarkersAreRecognizedCaseInsensitively() {
+        assertTrue(SolSearchEngine.isHumanVerificationPage("<title>CAPTCHA</title>"))
+        assertTrue(SolSearchEngine.isHumanVerificationPage("正在进行人机验证"))
+        assertTrue(SolSearchEngine.isHumanVerificationPage("Access Denied"))
+        assertFalse(SolSearchEngine.isHumanVerificationPage("<title>Hotel prices</title>"))
     }
 
     @Test fun builtInHtmlParsersExtractBingSogouBaiduAndDuckDuckGoResults() {

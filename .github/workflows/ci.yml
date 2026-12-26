@@ -36,6 +36,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify localized demo pages, captions and video sitemap
+        run: node scripts/build-watch.mjs --check
       - name: Verify zero Python files, zero secret leaks, and no plaintext paper files
         run: |
           set -euo pipefail

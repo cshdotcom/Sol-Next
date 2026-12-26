@@ -1014,6 +1014,9 @@ class SolNextApp : Application() {
                             title = hit.title,
                             url = hit.url,
                             snippet = hit.snippet,
+                            source = hit.source,
+                            providerName = resp.providerName,
+                            hotelEvidence = hit.hotelEvidence,
                         )
                     }
                 } else {

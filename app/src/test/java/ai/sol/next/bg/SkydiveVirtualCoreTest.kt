@@ -17,6 +17,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -188,6 +189,79 @@ class SkydiveVirtualCoreTest {
         assertEquals("企业微信", SkydiveVirtualCore.extractTargetAppFromGoal("打开企业微信看看消息"))
         assertEquals("美团", SkydiveVirtualCore.extractTargetAppFromGoal("打开美团外卖点咖啡".replace("美团外卖", "美团")))
         assertEquals("美团外卖", SkydiveVirtualCore.extractTargetAppFromGoal("打开美团外卖点咖啡"))
+    }
+
+    @Test
+    fun hotelAliasesResolveHotelGroupsAndInternationalBookingApps() {
+        assertEquals("com.htinns", SkydiveVirtualCore.lookupFastAppAlias("华住会"))
+        assertEquals("com.atour.life", SkydiveVirtualCore.lookupFastAppAlias("亚朵"))
+        assertEquals("com.plateno.botaoota", SkydiveVirtualCore.lookupFastAppAlias("锦江荟"))
+        assertEquals("com.airbnb.android", SkydiveVirtualCore.lookupFastAppAlias("爱彼迎"))
+        assertEquals("com.airbnb.android", SkydiveVirtualCore.lookupFastAppAlias("Airbnb"))
+        assertEquals("com.booking", SkydiveVirtualCore.lookupFastAppAlias("Booking.com"))
+        assertEquals("com.expedia.bookings", SkydiveVirtualCore.lookupFastAppAlias("Expedia"))
+        assertEquals("com.marriott.mrt", SkydiveVirtualCore.lookupFastAppAlias("万豪"))
+        assertEquals("com.hilton.android.hhonors", SkydiveVirtualCore.lookupFastAppAlias("希尔顿"))
+        assertEquals("com.ihg.apps.android", SkydiveVirtualCore.lookupFastAppAlias("IHG"))
+    }
+
+    @Test
+    fun hotelGoalExtractionChoosesFirstPositivePlatformAndSkipsExcludedApps() {
+        assertEquals("华住会", SkydiveVirtualCore.extractTargetAppFromGoal("只查华住会，不要用美团"))
+        assertEquals("华住会", SkydiveVirtualCore.extractTargetAppFromGoal("用华住会和携程给全季酒店比价"))
+        assertEquals("亚朵", SkydiveVirtualCore.extractTargetAppFromGoal("在亚朵和美团比价"))
+        assertEquals("携程", SkydiveVirtualCore.extractTargetAppFromGoal("不要用美团，改用携程查酒店"))
+        assertEquals("美团", SkydiveVirtualCore.extractTargetAppFromGoal("用美团查酒店，不要打开携程"))
+    }
+
+    @Test
+    fun hotelNameBeforeTheRequestedPlatformDoesNotLaunchTheBrandApp() {
+        assertEquals("携程", SkydiveVirtualCore.extractTargetAppFromGoal("北京王府井希尔顿酒店，用携程查房价"))
+        assertEquals("飞猪", SkydiveVirtualCore.extractTargetAppFromGoal("想住在万豪酒店，在飞猪查一下"))
+        assertEquals("booking.com", SkydiveVirtualCore.extractTargetAppFromGoal("去亚朵酒店，打开Booking.com比价"))
+        assertEquals("希尔顿", SkydiveVirtualCore.extractTargetAppFromGoal("用希尔顿和携程查王府井酒店"))
+        assertEquals("携程", SkydiveVirtualCore.extractTargetAppFromGoal("先打开携程，再打开希尔顿"))
+    }
+
+    @Test
+    fun exclusionSpansAListOfAppsButStopsAtAnExplicitRequest() {
+        assertEquals("飞猪", SkydiveVirtualCore.extractTargetAppFromGoal("不要用美团和携程，改用飞猪查酒店"))
+        assertEquals("携程", SkydiveVirtualCore.extractTargetAppFromGoal("排除亚朵酒店、Booking.com和去哪儿，查携程"))
+        assertEquals("expedia", SkydiveVirtualCore.extractTargetAppFromGoal("Don't use Booking.com or Airbnb, use Expedia"))
+        assertNull(SkydiveVirtualCore.extractTargetAppFromGoal("不要打开美团和携程"))
+        assertNull(SkydiveVirtualCore.extractTargetAppFromGoal("排除去哪儿和企业微信"))
+    }
+
+    @Test
+    fun hotelAppDiscoveryFindsOtasAndHotelGroupsWithoutUnrelatedTravelApps() {
+        val apps = listOf(
+            "com.MobileTicket" to "铁路12306",
+            "com.tencent.mm" to "微信",
+            "ctrip.android.view" to "携程旅行",
+            "com.Qunar" to "去哪儿旅行",
+            "com.tongcheng.android" to "同程旅行",
+            "com.taobao.trip" to "飞猪旅行",
+            "com.htinns" to "华住会",
+            "com.atour.life" to "亚朵酒店",
+            "com.plateno.botaoota" to "锦江荟",
+            "com.sankuai.meituan" to "美团",
+            "com.booking" to "Booking.com",
+            "com.airbnb.android" to "Airbnb",
+            "com.expedia.bookings" to "Expedia",
+            "com.autonavi.minimap" to "高德地图",
+        )
+
+        val matched = SkydiveVirtualCore.filterInstalledApps(apps, "酒店比价", limit = 30)
+
+        assertEquals(
+            listOf(
+                "ctrip.android.view", "com.Qunar", "com.tongcheng.android", "com.taobao.trip",
+                "com.htinns", "com.atour.life", "com.plateno.botaoota", "com.sankuai.meituan",
+                "com.booking", "com.airbnb.android", "com.expedia.bookings",
+            ),
+            matched.map { it.first },
+        )
+        assertTrue(matched.none { it.first == "com.MobileTicket" || it.first == "com.tencent.mm" })
     }
 
     @Test

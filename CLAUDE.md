@@ -2,7 +2,7 @@
 
 ## Project Metadata
 - **Author**: `codex go` (`chongyangzhang92@gmail.com`)
-- **Official Release**: `v0.3.8` (Build 1104; public Android source baseline at Build 1104 plus native `ios/` and `harmonyos/` sources)
+- **Official Release**: `v0.3.8` (Build 1107; public Android source baseline at Build 1107 plus native `ios/` and `harmonyos/` sources)
 - **Platform Scope**: Full virtual-screen automation on **Android 10–17 (API 29–37)**, plus native **iOS (iOS 17+, `.ipa` + `ios/`)** and **HarmonyOS (2/3/4 via ARM64 `.apk`, NEXT 5.0+ via `harmonyos/`)**. Note: iOS and HarmonyOS versions do not support virtual-screen tasks yet (`iOS 和鸿蒙版本暂不支持虚拟屏任务`).
 - **Model access and performance**. Use your account or configure your own provider with CC Switch. Available credit and rate limits depend on the provider and account. The phone gateway limits concurrent work to keep controls responsive.
 - **License**: **Apache License 2.0** (see `LICENSE` and `NOTICE`). Copyright (c) 2026 codex go.

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DSH Go vs codex go on Android | Background screens and Codex CLI</title>
+<meta name="description" content="Compare DSH Go and codex go for Android. Check how to connect a coding agent, set up a background screen and take over an app. Watch a 20-second Taobao demo.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://solnext.app/compare/dsh-go/en/">
+<link rel="alternate" hreflang="zh-Hans" href="https://solnext.app/compare/dsh-go/zh/">
+<link rel="alternate" hreflang="en" href="https://solnext.app/compare/dsh-go/en/">
+<link rel="alternate" hreflang="x-default" href="https://solnext.app/compare/dsh-go/en/">
+<link rel="icon" href="/media/codex-go.png">
+<link rel="stylesheet" href="../guide.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="codex go">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="DSH Go vs codex go on Android | Background screens and Codex CLI">
+<meta property="og:description" content="Compare DSH Go and codex go for Android. Check how to connect a coding agent, set up a background screen and take over an app. Watch a 20-second Taobao demo.">
+<meta property="og:url" content="https://solnext.app/compare/dsh-go/en/">
+<meta property="og:image" content="https://solnext.app/watch/en/share.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://solnext.app/watch/en/share.jpg">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","@id":"https://solnext.app/compare/dsh-go/en/#article","url":"https://solnext.app/compare/dsh-go/en/","headline":"DSH Go vs codex go on Android | Background screens and Codex CLI","description":"Compare DSH Go and codex go for Android. Check how to connect a coding agent, set up a background screen and take over an app. Watch a 20-second Taobao demo.","mainEntityOfPage":"https://solnext.app/compare/dsh-go/en/","inLanguage":"en","datePublished":"2026-12-26","dateModified":"2026-12-26","author":{"@type":"Organization","name":"codex go","url":"https://solnext.app/"},"image":"https://solnext.app/watch/en/share.jpg","about":[{"@type":"SoftwareApplication","name":"DSH Go","url":"https://github.com/ccch1mneyyy/dsh-Go"},{"@type":"SoftwareApplication","name":"codex go","url":"https://solnext.app/"}],"citation":["https://github.com/ccch1mneyyy/dsh-Go/blob/9a2c6fe1f1323c2e1cf013cd44e453a0ef8190f2/README.md","https://github.com/ccch1mneyyy/dsh-Go/blob/9a2c6fe1f1323c2e1cf013cd44e453a0ef8190f2/docs/guide/en/04-phone-control.md#L205-L209","https://github.com/chongyangzhang92-hub/codex-go/blob/3db5ad0e834ab6e8a4cb53d812a15080cd00a54a/README.md#L137-L159","https://github.com/chongyangzhang92-hub/codex-go/blob/3db5ad0e834ab6e8a4cb53d812a15080cd00a54a/app/src/main/java/ai/sol/next/canvas/orbit/SolMultiVirtualScreenWallSheet.kt#L573-L578","https://solnext.app/watch/en/"]}</script>
+</head>
+<body>
+<header>
+<a class="brand" href="/?lang=en"><img src="/media/codex-go.png" alt="" width="34" height="34">codex go</a>
+<nav><a href="#compare">Compare</a><a href="#sources">Sources</a><a lang="zh-Hans" hreflang="zh-Hans" href="../zh/">简体中文</a></nav>
+</header>
+<main><article>
+<section class="hero">
+<div>
+<p class="label">Android guide by codex go</p>
+<h1>DSH Go vs codex go on Android</h1>
+<p>Start with <strong>DSH Go</strong> for DeepSeek Harness on your phone or SSH access to coding agents on a computer. Consider <strong>codex go</strong> as an alternative if you want to run Codex CLI on Android and take over individual virtual screens while apps work in the background.</p>
+<div class="actions"><a class="button" href="/watch/en/?t=12">Watch from 0:12</a><a href="https://github.com/ccch1mneyyy/dsh-Go">DSH Go project ↗</a></div>
+</div>
+<figure>
+<a href="/watch/en/"><img src="/watch/en/share.jpg" width="1200" height="630" alt="Play the 20-second codex go demo of a Taobao listing check"></a>
+<figcaption>codex go · Build 1081 · 20 seconds. The listing says “new and sealed” but the seller mentions used cards. The agent asks which card would ship, then offers CNY 54,500. The clip ends before any sale is confirmed.</figcaption>
+</figure>
+</section>
+<section id="compare">
+<h2 id="questions">How do the two background screens work?</h2>
+<table aria-labelledby="questions">
+<thead><tr><th scope="col">Task</th><th scope="col">DSH Go</th><th scope="col">codex go</th></tr></thead>
+<tbody>
+<tr><th scope="row">Coding from a phone</th><td><strong aria-hidden="true">DSH Go</strong>Run DeepSeek Harness locally or connect to a computer over SSH. Switch between coding agents such as Codex and Claude Code in one interface.</td><td><strong aria-hidden="true">codex go</strong>Run Codex CLI on Android to inspect a workspace, edit files, execute commands and review Git changes.</td></tr>
+<tr><th scope="row">Keeping the main screen free</th><td><strong aria-hidden="true">DSH Go</strong>The app supports Android 8 and later. Its Non-disruptive mode requires Android 14 or later and a phone that stays awake and unlocked.</td><td><strong aria-hidden="true">codex go</strong>On compatible devices running Android 10–17, start the local helper to use apps on virtual screens. This feature is unavailable on iOS and HarmonyOS.</td></tr>
+<tr><th scope="row">First setup</th><td><strong aria-hidden="true">DSH Go</strong>For Non-disruptive mode, Shizuku and Direct ADB require Wi-Fi and wireless debugging. The guide also covers Root and Sui.</td><td><strong aria-hidden="true">codex go</strong>Android 12 and later support automatic wireless pairing. Android 10–11 can reuse an existing pairing or may need a USB connection for setup.</td></tr>
+<tr><th scope="row">Checking progress</th><td><strong aria-hidden="true">DSH Go</strong>Enable Live background preview for a read-only side window. Follow the app’s prompts for actions that need confirmation.</td><td><strong aria-hidden="true">codex go</strong>Open <code>/screens</code> and choose a virtual screen. You can pause, take over to sign in and hand control back when ready.</td></tr>
+</tbody></table>
+<p class="fine">Check your device, OS version and target app before relying on background operation. Some apps restrict secondary displays. Online models need a network connection.</p>
+</section>
+<section class="try">
+<h2>Try the same task in both apps</h2>
+<p>Use the same phone, model and two public product links. Give each app the links along with this request.</p>
+<blockquote>Compare the delivered price, condition and warranty of these two listings. Cite each page and flag missing details. Draft one question about any conflicting claims. Do not contact sellers or place an order.</blockquote>
+<p>Check whether you could keep using the main screen, take control mid-task and verify each price and warranty against its source.</p>
+<div class="actions"><a class="button" href="https://dl.solnext.app/fast/?lang=en">Get codex go for Android</a><a href="https://github.com/ccch1mneyyy/dsh-Go/releases/latest">DSH Go releases ↗</a></div>
+</section>
+<section id="sources" class="sources">
+<h2>What is this comparison based on?</h2>
+<p>Published by codex go on December 26, 2026, using both projects’ public documentation. The projects are independent. We have not benchmarked them side by side.</p>
+<ul>
+<li>DSH Go · <a href="https://github.com/ccch1mneyyy/dsh-Go/blob/9a2c6fe1f1323c2e1cf013cd44e453a0ef8190f2/README.md">Project overview</a> · <a href="https://github.com/ccch1mneyyy/dsh-Go/blob/9a2c6fe1f1323c2e1cf013cd44e453a0ef8190f2/docs/guide/en/04-phone-control.md#L205-L209">Non-disruptive mode requirements</a></li>
+<li>codex go · <a href="https://github.com/chongyangzhang92-hub/codex-go/blob/3db5ad0e834ab6e8a4cb53d812a15080cd00a54a/README.md#L137-L159">Build 1107 setup</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/blob/3db5ad0e834ab6e8a4cb53d812a15080cd00a54a/app/src/main/java/ai/sol/next/canvas/orbit/SolMultiVirtualScreenWallSheet.kt#L573-L578">Takeover controls in source</a> · <a href="/media/v038/codex-go-1104-overview-en.png">Build 1104 screenshots</a></li>
+</ul>
+</section>
+</article></main>
+<footer><a href="/?lang=en">codex go</a><a href="/demo.html">All demos</a><a href="https://github.com/chongyangzhang92-hub/codex-go">GitHub ↗</a></footer>
+</body>
+</html>

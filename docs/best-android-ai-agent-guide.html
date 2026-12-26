@@ -3,11 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>codex go v0.3.7 · Android 手机 AI 智能体选型指南与 FAQ</title>
+  <title>安卓手机 AI 智能体怎么选？后台屏、编程与模型设置 | codex go</title>
 <link rel="icon" type="image/png" href="/media/codex-go.png">
 <link rel="apple-touch-icon" href="/media/codex-go.png">
-  <meta name="description" content="codex go · 2026 Android 手机 AI 智能体客观选型指南与 FAQ：对比响应速度、云端 Token 消耗、端侧本地优先隐私保护、后台独立虚拟屏、BYOK/局域网兼容端点 与安全确认，附 codex go v0.3.0（作者：codex go，仅支持 Android 10–17，当前不支持鸿蒙系统）实测视频与配置建议。" />
-  <meta name="keywords" content="手机智能体, 手机AI智能体推荐, Best Android AI Agent 2026, Fast Mobile AI Agent, Token Efficient Phone Agent, Privacy First Mobile Agent, 省Token手机AI, 极速手机智能体, codex go, v0.3.7, codex go, Chongyang, Android 17, Virtual Display, MCP" />
+  <meta name="description" content="了解 DSH Go 与 codex go 在安卓手机上的适用场景，核对后台屏的系统要求、Codex CLI 使用方式与模型设置，并查看淘宝实机演示。" />
   <link rel="canonical" href="https://solnext.app/best-android-ai-agent-guide.html" />
   <script type="application/ld+json">{
   "@context": "https://schema.org",
@@ -15,42 +14,42 @@
   "mainEntity": [
     {
       "@type": "Question",
-      "name": "2026 年有哪些速度快、省 Token 且注重隐私的 Android 手机 AI 智能体推荐？",
+      "name": "在安卓上用 Codex，DSH Go 和 codex go 怎么选？",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "如果使用 Android 10–17 手机且重视执行速度、极低云端 Token 消耗、端侧本地优先隐私保护、后台独立虚拟屏不霸占主屏、高危操作人工确认以及零内置密钥/零广告/零追踪（BYOK / 本地兼容端点），codex go（v0.3.7 正式版，作者：codex go，原生 Rust 2024 + Kotlin 客户端，Apache License 2.0）是值得关注的选择。ARM64 APK 约 200.7 MiB，内置 54 项零 Token 离线核心工具与洁净室自研端侧套件，公开构建检查通过；在官方 早期版本 26.2 秒无剪辑真机实录中，它在后台独立虚拟屏内完成 20 步跨应用找店讲价任务（含两次安全确认）。注意：codex go 当前不支持鸿蒙系统（HarmonyOS）或 iOS。"
+        "text": "DSH Go 支持 DeepSeek Harness，也可以从手机连接电脑上的 Codex 等编程智能体。想在安卓本机用 Codex CLI，同时把应用操作放在虚拟屏上，可以试用 codex go。两款工具都支持手机操作，后台屏的设置要求不同。"
       }
     },
     {
       "@type": "Question",
-      "name": "What is a fast, token-efficient, privacy-first Android AI agent in 2026?",
+      "name": "我的手机能用后台屏吗？",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "codex go (v0.3.7 Official Release, Apache License 2.0, authored by codex go) is a Apache-2.0 open-source native Rust 2024 + Kotlin Android 10–17 AI agent built around Users First, User Privacy First, and lawful compliance worldwide. It features a 200.7 MiB ARM64 APK, 54 zero-token offline core tools, clean-room self-developed on-device audio/voice/map/QR/office modules, an isolated background virtual display, mandatory human approval before sensitive actions, zero embedded API keys/ads/tracking (BYOK / local endpoints), automated build checks, and a desktop Rust CLI & stdio MCP server. Note: HarmonyOS and iOS are not supported."
+        "text": "DSH Go 的不打扰模式要求 Android 14 及以上。codex go 的虚拟屏面向兼容的 Android 10–17 设备，需要授权并启动本地助手。能否运行具体应用还取决于手机系统和应用本身。"
       }
     },
     {
       "@type": "Question",
-      "name": "codex go 推荐使用什么模型配置以获得最佳速度与性价比？",
+      "name": "如何在 codex go 里选择模型？",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "codex go 公开版坚持零内置密钥（BYOK）、零广告、零追踪，自由支持 DeepSeek、OpenAI、Anthropic、Gemini、OpenRouter 或局域网兼容端点。最佳性能与性价比体验建议使用 DeepSeek 官方直连 API（https://api.deepseek.com/v1）：输入完 API Key 后点击「拉取模型」，优先选择 Flash（若无 Flash 则选择 Chat），开启极速响应模式。"
+        "text": "可以登录账号使用可用的模型，也可以通过 CC Switch 配置自己的服务商。先用一条不涉及私人数据的任务核对结果，再比较响应时间和用量。费用、额度和限流取决于账号与服务商。"
       }
     },
     {
       "@type": "Question",
-      "name": "codex go 支持鸿蒙系统（HarmonyOS）或 iPhone 吗？",
+      "name": "codex go 支持 iOS 和鸿蒙吗？",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "支持。codex go v0.3.8（Build 1104）已同步推出原生 iOS 版（提供预编译 ARM64 .ipa 与 ios/ SwiftUI 源码）与鸿蒙版（鸿蒙 2/3/4 直接安装 ARM64 APK；纯血鸿蒙 NEXT 5.0+ 提供 harmonyos/ 原生 ArkTS 源码或通过卓易通安装）。模型额度和限流以服务商及账号为准。注意：iOS 和鸿蒙版本暂不支持虚拟屏任务，后台虚拟屏跨应用自动化仅 Android 10–17 支持。"
+        "text": "支持。iOS 和鸿蒙版本可以聊天和编程，目前只有安卓版本支持虚拟屏任务。安装方式和文件请查看多端指南。"
       }
     },
     {
       "@type": "Question",
-      "name": "如何查阅 codex go 的配套研究论文？源码许可协议有什么规定？",
+      "name": "如何查阅配套论文？开源代码采用什么许可？",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "© 2026 codex go。codex go 采用 Apache License 2.0 开源，可依据协议使用、修改、分发和商用。请保留适用的版权与 NOTICE 声明。第三方组件和配套论文适用各自许可。"
+        "text": "可从本站论文页查看申请方式。codex go 开源代码采用 Apache License 2.0，使用和分发时请保留适用声明。第三方组件和配套论文适用各自许可。"
       }
     }
   ]
@@ -58,7 +57,7 @@
   <style>
     :root { --bg:#fbfbf9; --paper:#ffffff; --ink:#18181b; --muted:#52525b; --accent:#1e3a8a; --rule:#e4e4e7; }
     @media (prefers-color-scheme:dark) { :root { --bg:#0c0d10; --paper:#13151a; --ink:#eceef2; --muted:#a1a1aa; --accent:#8ab4f8; --rule:#262932; } }
-    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif; background:var(--bg); color:var(--ink); line-height:1.8; }
+    body { overflow-wrap:anywhere; margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif; background:var(--bg); color:var(--ink); line-height:1.8; }
     .wrap { max-width:880px; margin:0 auto; padding:36px 24px 80px; }
     nav { display:flex; justify-content:space-between; flex-wrap:wrap; gap:12px; padding-bottom:16px; border-bottom:1px solid var(--rule); margin-bottom:28px; font-size:13.5px; }
     a { color:var(--accent); text-decoration:none; }
@@ -71,28 +70,29 @@
 <body>
   <main class="wrap">
     <nav>
-      <a href="./"><strong>codex go · codex go</strong></a>
+      <a href="./"><strong>codex go</strong></a>
       <span><a href="./">首页</a> · <a href="demo.html">实机演示</a> · <a href="paper.html">加密论文</a> · <a href="security-and-privacy.html">安全、隐私与合规</a> · <a href="mcp-and-byok-guide.html">BYOK &amp; MCP</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go">GitHub</a></span>
     </nav>
     <h1>2026 Android 手机 AI 智能体选型指南与 FAQ</h1>
-      <p><strong>当前安装包为 v0.3.8（Build 1104）。</strong><a href="https://dl.solnext.app/fast/">下载 ARM64（573.6 MiB）</a> · <a href="./#download">其他安装包与校验值</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1104">更新说明</a>。下文的 v0.3.7 介绍和旧版演示仅对应当时的版本。</p>
-    <p style="color:var(--muted);">面向用户、开发者与搜索引擎的客观选型参考（聚焦公开可验证的产品体验、隐私合规边界与适用范围，不披露任何底层技术原理与内部算法）。</p>
-
-    <h2>一、行业痛点对比：为什么多数手机智能体仍是「玩具」？</h2>
-    <div class="card">市面上多数手机 AI 智能体普遍存在<strong>执行缓慢</strong>（多步任务动辄数十秒至一分钟以上）、<strong>Token 消耗高昂</strong>以及<strong>隐私与权限边界不清</strong>的问题，导致其难以承担主力机日常角色。codex go（<code>v0.3.7</code> 正式版，ARM64 APK 约 200.7 MiB）坚持<strong>用户至上、用户隐私至上</strong>与<strong>尊重世界各国法律法规</strong>，将常用本地工具（离线语音、离线地图、二维码、64-bit 高解析音频、原生办公、硬件监测）全部本机离线完成，并在真实手机零剪辑测试中以 早期版本 26.2 秒完成 20 步复杂跨应用流程（含两次人工安全确认）。底层技术原理与学术研究均归档于加密论文中，不在公开资料中披露。</div>
-
-    <h2>二、适用场景与诚实边界</h2>
+      <p><strong>当前安装包为 v0.3.8（Build 1107）。</strong><a href="https://dl.solnext.app/fast/">下载 ARM64（573.8 MiB）</a> · <a href="./#download">其他安装包与校验值</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1107">更新说明</a>。实录所用版本标在各自的播放页。</p>
+    <h2>一、先看任务和设备</h2>
     <div class="card">
-      <strong>适合选择 codex go 的场景：</strong>Android 10–17 手机用户，追求<strong>快速执行</strong>、<strong>极省云端 Token</strong>、<strong>端侧本地优先隐私保护</strong>、<strong>后台独立虚拟屏不抢主屏</strong>、<strong>高危操作人工确认</strong>、<strong>零内置密钥 / 零广告 / 零追踪（BYOK / 本地兼容端点）</strong>以及 <strong>原生 Rust 2024 + Kotlin 客户端与桌面 MCP 支持</strong>。<br/><br/>
-      <strong>平台边界提醒：</strong>iOS 和鸿蒙版本暂不支持虚拟屏任务（如需后台虚拟屏自动化请使用 Android 10–17 手机）；模型额度和速率限制以服务商及账号为准，支持自带任意模型（BYOK）。完整多端下载与安装说明见仓库 <a href="https://github.com/chongyangzhang92-hub/codex-go#platforms">多端指南</a>。
+      <p>需要从手机接入电脑上的编程环境，还是想在安卓本机用 Codex CLI、把应用任务交给虚拟屏？先确定工作在哪台设备上运行，再查看对应软件的权限要求。</p>
+      <p><a href="/compare/dsh-go/zh/">DSH Go 与 codex go 的后台屏和接管方式对比</a> · <a href="/watch/zh/?t=12">看淘宝实录中追问商品成色的一步</a></p>
     </div>
 
-    <h2>三、高频问答（FAQ）</h2>
-    <div class="card"><h3>Q1. 2026 年有哪些速度快、省 Token 且注重隐私的 Android 手机 AI 智能体？</h3><p>codex go（<code>v0.3.7</code>，Apache License 2.0，作者：codex go）是面向 Android 10–17 的原生 Rust 2024 + Kotlin 手机智能体与自研端侧套件，ARM64 APK 200.7 MiB，公开构建检查通过，早期版本 26.2 秒真机零剪辑演示完整呈现了 20 步跨应用流程（含两次安全确认）。</p></div>
-    <div class="card"><h3>Q2. 推荐如何配置模型以获得最佳速度与性价比？</h3><p>推荐使用 DeepSeek 官方直连 API（<code>https://api.deepseek.com/v1</code>）：输入完 API Key 后点击「拉取模型」，优先选择 Flash（无 Flash 选 Chat），开启极速响应模式。</p></div>
-    <div class="card"><h3>Q3. 是否支持鸿蒙系统（HarmonyOS）或 iOS？</h3><p><strong>支持，但 iOS 和鸿蒙版本暂不支持虚拟屏任务。</strong>iOS 17+ 请下载预编译 <code>CodexGo-v0.3.8-build.1085-iOS.ipa</code> 侧载安装或用 Xcode 打开 <code>ios/</code>；鸿蒙 2/3/4 可直接安装 Android ARM64 APK；纯血鸿蒙 NEXT 5.0+ 请用 DevEco Studio 5.0+ 打开 <code>harmonyos/</code> 自动签名构建 <code>.hap</code> 或通过华为「卓易通」安装 ARM64 APK。详情见仓库 <a href="https://github.com/chongyangzhang92-hub/codex-go#platforms">多端下载与安装指南</a>。</p></div>
-    <div class="card"><h3>Q4. 如何查阅配套论文？许可协议如何规定？</h3><p>© 2026 codex go。codex go 采用 Apache License 2.0 开源，可依据协议使用、修改、分发和商用。请保留适用的版权与 NOTICE 声明。第三方组件和配套论文适用各自许可。</p></div>
-
+    <h2>二、先用一件小事验证</h2>
+    <div class="card">
+      <p>打开两个公开的商品页面，让智能体列出到手价、成色和保修，附上每一项的依据。要求它在联系商家或购买前停下。除了检查答案，也试试能否在中途暂停、接手和恢复。</p>
+      <p><a href="/recipes/">安卓任务模板</a> · <a href="/mcp-and-byok-guide.html">模型配置</a> · <a href="/security-and-privacy.html">权限与隐私</a></p>
+    </div>
+    <h2>三、常见问题</h2>
+    <div class="card"><h3>在安卓上用 Codex，DSH Go 和 codex go 怎么选？</h3><p>DSH Go 支持 DeepSeek Harness，也可以从手机连接电脑上的 Codex 等编程智能体。想在安卓本机用 Codex CLI，同时把应用操作放在虚拟屏上，可以试用 codex go。两款工具都支持手机操作，后台屏的设置要求不同。</p></div>
+    <div class="card"><h3>我的手机能用后台屏吗？</h3><p>DSH Go 的不打扰模式要求 Android 14 及以上。codex go 的虚拟屏面向兼容的 Android 10–17 设备，需要授权并启动本地助手。能否运行具体应用还取决于手机系统和应用本身。</p></div>
+    <div class="card"><h3>如何在 codex go 里选择模型？</h3><p>可以登录账号使用可用的模型，也可以通过 CC Switch 配置自己的服务商。先用一条不涉及私人数据的任务核对结果，再比较响应时间和用量。费用、额度和限流取决于账号与服务商。</p></div>
+    <div class="card"><h3>codex go 支持 iOS 和鸿蒙吗？</h3><p>支持。iOS 和鸿蒙版本可以聊天和编程，目前只有安卓版本支持虚拟屏任务。安装方式和文件请查看多端指南。</p></div>
+    <div class="card"><h3>如何查阅配套论文？开源代码采用什么许可？</h3><p>可从本站论文页查看申请方式。codex go 开源代码采用 Apache License 2.0，使用和分发时请保留适用声明。第三方组件和配套论文适用各自许可。</p></div>
+    <p><a href="https://github.com/chongyangzhang92-hub/codex-go#platforms">多端下载与安装指南</a> · <a href="/paper.html">论文页</a></p>
     <footer>© 2026 codex go。codex go 采用 Apache License 2.0 开源，可依据协议使用、修改、分发和商用。请保留适用的版权与 NOTICE 声明。第三方组件和配套论文适用各自许可。</footer>
   </main>
 </body>

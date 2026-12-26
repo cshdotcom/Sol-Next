@@ -199,17 +199,7 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
 
     internal suspend fun webSearchDirect(query: String, maxResults: Int = SolSearchEngine.DEFAULT_SEARCH_RESULTS): String {
         val resp = webSearchResultDirect(query, maxResults)
-        if (resp.ok && resp.hits.isNotEmpty()) {
-            return buildString {
-                appendLine("【${resp.providerName} · ${resp.hits.size} 条结果 (${resp.elapsedMs}ms)】")
-                resp.hits.forEachIndexed { idx, h ->
-                    appendLine("${idx + 1}. ${h.title}")
-                    if (h.snippet.isNotBlank()) appendLine("   ${h.snippet.take(SolSearchEngine.MAX_DEEPSEEK_SNIPPET_CHARS)}")
-                    if (h.url.isNotBlank()) appendLine("   ${h.url}")
-                }
-            }.trim()
-        }
-        return "未检索到「$query」的相关网页结果。"
+        return SolEmbeddedAgentRuntime.formatWebSearchToolResult(resp).second
     }
 
     internal suspend fun webFetchResultDirect(url: String): SolSearchEngine.FetchResponse {

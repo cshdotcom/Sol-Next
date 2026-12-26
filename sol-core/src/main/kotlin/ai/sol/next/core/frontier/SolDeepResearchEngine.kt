@@ -5,6 +5,7 @@
 
 package ai.sol.next.core.frontier
 
+import ai.sol.next.core.travel.HotelQuoteEvidence
 import ai.sol.next.core.net.SolMeshClient
 import ai.sol.next.core.net.SolSharedHttp
 import kotlinx.coroutines.CancellationException
@@ -71,6 +72,9 @@ class SolDeepResearchEngine(
         val url: String,
         val snippet: String,
         val excerpt: String = "",
+        val source: String = "",
+        val providerName: String = "",
+        val hotelEvidence: HotelQuoteEvidence? = null,
     )
 
     data class ResearchReport(
@@ -799,9 +803,11 @@ class SolDeepResearchEngine(
 
         private val REALTIME_SEARCH_HINTS = listOf(
             "搜索", "搜一下", "查一下", "联网", "网上查", "最新", "今天", "今日", "现在", "实时",
+            "酒店", "宾馆", "住宿", "房价", "预订", "入住", "机票", "车票", "门票",
             "新闻", "天气", "股价", "市值", "汇率", "金价", "油价", "比特币", "btc", "eth",
             "比分", "赛程", "发布", "官网", "多少钱", "价格", "排名", "排行", "热搜", "2025", "2026",
-            "search", "latest", "news", "weather", "price", "stock", "release", "today", "current",
+            "hotel", "accommodation", "flight", "ticket", "booking", "search", "latest", "news", "weather", "price", "stock", "release", "today", "current",
+            "ホテル", "宿泊", "料金", "価格", "ホテル", "ホテル料金", "hotel", "hôtel", "hébergement", "tarif", "precio", "preço", "preis", "호텔", "숙박", "요금", "가격", "فندق", "سعر",
         )
 
         /** Heuristic gate deciding whether a chat prompt benefits from automatic real-time Brave web grounding. */
@@ -845,12 +851,18 @@ class SolDeepResearchEngine(
         fun formatQuickSearchContext(sources: List<WebSource>): String {
             if (sources.isEmpty()) return ""
             return buildString {
-                append("【内置实时联网搜索结果 · 联网检索】\n")
+                append("【内置实时联网搜索结果 · 已完成首轮联网检索】\n")
                 sources.forEachIndexed { idx, s ->
                     val cleanTitle = s.title.replace('\n', ' ').replace('\r', ' ').trim().take(120)
                     val cleanSnippet = s.snippet.replace('\n', ' ').replace('\r', ' ').trim().take(260)
                     append("[").append(idx + 1).append("] ").append(cleanTitle).append(" — ").append(s.url.trim()).append('\n')
+                    if (s.source.isNotBlank()) append("搜索来源：").append(s.source.trim()).append('\n')
+                    if (s.providerName.isNotBlank()) append("检索渠道：").append(s.providerName.trim()).append('\n')
                     if (cleanSnippet.isNotBlank()) append("摘要：").append(cleanSnippet).append('\n')
+                    s.hotelEvidence?.let { evidence ->
+                        append("公开报价线索（尚未验证可订）：").append(evidence.summary()).append('\n')
+                        append("线索观察时间：").append(java.time.Instant.ofEpochMilli(evidence.observedAtEpochMs)).append('\n')
+                    }
                 }
                 append("请优先参考以上最新实时搜索结果准确回答，并在关键事实处自然附带简明来源链接（如 [1]）。")
             }

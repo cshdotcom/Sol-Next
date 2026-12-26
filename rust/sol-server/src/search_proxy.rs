@@ -29,6 +29,9 @@ const MAX_RESULTS: usize = 10;
 const MAX_TITLE_CHARS: usize = 240;
 const MAX_SNIPPET_CHARS: usize = 420;
 const MAX_SUMMARY_CHARS: usize = 1800;
+// Per-page text and aggregate output budgets, independent of the raw upstream byte cap.
+const MAX_SEARCH_CONTENT_CHARS: usize = 12_000;
+const MAX_TOTAL_SEARCH_CONTENT_CHARS: usize = 48_000;
 const MAX_FETCH_CONTENT_CHARS: usize = 20_000;
 const MAX_UPSTREAM_BODY_BYTES: usize = 2 * 1024 * 1024;
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(14);
@@ -45,6 +48,8 @@ pub struct SearchProxyReq {
     pub count: Option<u8>,
     #[serde(default)]
     pub ori_question: Option<String>,
+    #[serde(default)]
+    pub need_content: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -109,17 +114,32 @@ async fn read_bounded_json(
 ) -> Result<Value, &'static str> {
     let mut stream = resp;
     let mut buf: Vec<u8> = Vec::new();
-    while let Some(chunk) = stream
-        .chunk()
-        .await
-        .map_err(|_| "upstream_read_failed")?
-    {
+    while let Some(chunk) = stream.chunk().await.map_err(|_| "upstream_read_failed")? {
         if buf.len().saturating_add(chunk.len()) > max_bytes {
             return Err("upstream_response_too_large");
         }
         buf.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&buf).map_err(|_| "upstream_invalid_json")
+}
+
+fn search_payload(req: &SearchProxyReq, count: usize) -> Value {
+    let mut payload = json!({
+        "query": req.query.trim(),
+        "count": count,
+    });
+    if req.need_content {
+        payload["need_content"] = Value::Bool(true);
+    }
+    if let Some(ori) = req
+        .ori_question
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        payload["ori_question"] = Value::String(truncate_chars(ori, MAX_QUERY_CHARS));
+    }
+    payload
 }
 
 /// `POST /v1/tools/search` — Authenticated cloud search powered by DeepSeek Search API.
@@ -220,19 +240,7 @@ pub async fn web_search(
         }
     };
 
-    let mut payload = json!({
-        "query": query,
-        "count": count,
-    });
-    if let Some(ori) = req
-        .ori_question
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        payload["ori_question"] = Value::String(truncate_chars(ori, MAX_QUERY_CHARS));
-    }
-
+    let payload = search_payload(&req, count);
     let started = Instant::now();
     let upstream_resp = match state
         .search_http_client
@@ -293,14 +301,30 @@ pub async fn web_search(
         }
     };
 
-    let raw_results = body
-        .get("results")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
+    let clean_results = clean_search_results(&body, count, req.need_content);
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "provider": "deepseek",
+            "elapsed_ms": elapsed_ms,
+            "results": clean_results,
+        })),
+    )
+}
 
+fn clean_search_results(body: &Value, count: usize, need_content: bool) -> Vec<Value> {
+    let Some(raw_results) = body.get("results").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut content_left = if need_content {
+        MAX_TOTAL_SEARCH_CONTENT_CHARS
+    } else {
+        0
+    };
     let mut clean_results = Vec::with_capacity(raw_results.len().min(count));
-    for item in raw_results.into_iter().take(count) {
+    for item in raw_results.iter().take(count) {
         let Some(obj) = item.as_object() else {
             continue;
         };
@@ -344,25 +368,25 @@ pub async fn web_search(
             .map(|v| v.clamp(0.0, 10.0))
             .unwrap_or(0.0);
 
-        clean_results.push(json!({
+        let mut hit = json!({
             "title": title,
             "url": url,
             "snippet": snippet,
             "summary": summary,
             "rerank_score": rerank_score,
-        }));
+        });
+        if let Some(raw) = obj
+            .get("content")
+            .and_then(Value::as_str)
+            .filter(|s| content_left > 0 && !s.trim().is_empty())
+        {
+            let content = truncate_chars(raw, content_left.min(MAX_SEARCH_CONTENT_CHARS));
+            content_left -= content.chars().count();
+            hit["content"] = Value::String(content);
+        }
+        clean_results.push(hit);
     }
-
-    let elapsed_ms = started.elapsed().as_millis() as u64;
-    (
-        StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "provider": "deepseek",
-            "elapsed_ms": elapsed_ms,
-            "results": clean_results,
-        })),
-    )
+    clean_results
 }
 
 /// `POST /v1/tools/fetch` — Authenticated cloud clean-Markdown fetch powered by DeepSeek Fetch API.
@@ -554,4 +578,84 @@ pub async fn web_fetch(
             "content": content,
         })),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn upstream_body_limit_counts_bytes_before_parsing() {
+        let body = r#"{"results":[{"content":"酒店"}]}"#;
+        let response = || reqwest::Response::from(axum::http::Response::new(body));
+        let parsed = read_bounded_json(response(), body.len()).await.unwrap();
+        assert_eq!(parsed["results"][0]["content"], "酒店");
+        assert_eq!(
+            read_bounded_json(response(), body.len() - 1)
+                .await
+                .unwrap_err(),
+            "upstream_response_too_large"
+        );
+    }
+
+    #[test]
+    fn text_search_only_requests_and_returns_content_on_opt_in() {
+        let mut request = json!({"query": " 许昌酒店 ", "extra": "ignored"});
+        let response = json!({"results": [{
+            "url": "https://example.org/", "title": "客房", "snippet": "简介",
+            "content": "  正文  ", "extra": "ignored"
+        }]});
+        for opt_in in [None, Some(false), Some(true)] {
+            if let Some(flag) = opt_in {
+                request["need_content"] = json!(flag);
+            }
+            let parsed: SearchProxyReq = serde_json::from_value(request.clone()).unwrap();
+            let mut expected = json!({"query": "许昌酒店", "count": 5});
+            let mut hit = json!({
+                "url": "https://example.org/", "title": "客房", "snippet": "简介",
+                "summary": "简介", "rerank_score": 0.0
+            });
+            if opt_in == Some(true) {
+                expected["need_content"] = json!(true);
+                hit["content"] = json!("正文");
+            }
+            assert_eq!(search_payload(&parsed, 5), expected);
+            assert_eq!(
+                clean_search_results(&response, 5, parsed.need_content),
+                vec![hit]
+            );
+        }
+        request["need_content"] = json!("false");
+        assert!(serde_json::from_value::<SearchProxyReq>(request).is_err());
+    }
+
+    #[test]
+    fn content_budget_preserves_unicode_and_keeps_remaining_links() {
+        let full = "房".repeat(MAX_SEARCH_CONTENT_CHARS + 1);
+        let mut items = vec![
+            json!({"url": "file:///x", "content": full}),
+            json!({"url": "https://example.org/1", "content": "  "}),
+            json!({"url": "https://example.org/2", "content": ["wrong type"]}),
+            json!({"url": "https://example.org/3", "content": "房价"}),
+        ];
+        for i in items.len()..MAX_RESULTS {
+            items.push(json!({"url": format!("https://example.org/{i}"), "content": full}));
+        }
+        let hits = clean_search_results(&json!({"results": items}), MAX_RESULTS, true);
+        assert_eq!(hits.len(), MAX_RESULTS - 1);
+        assert!(hits[0].get("content").is_none());
+        assert!(hits[1].get("content").is_none());
+        assert_eq!(hits[2]["content"], "房价");
+        assert_eq!(
+            hits[3]["content"].as_str().unwrap().chars().count(),
+            MAX_SEARCH_CONTENT_CHARS
+        );
+        let used: usize = hits
+            .iter()
+            .filter_map(|hit| hit["content"].as_str())
+            .map(|s| s.chars().count())
+            .sum();
+        assert_eq!(used, MAX_TOTAL_SEARCH_CONTENT_CHARS);
+        assert!(hits.last().unwrap().get("content").is_none());
+    }
 }

@@ -38,7 +38,7 @@ sh scripts/sol_next_ctl.sh status
 If multiple devices are connected, pass `--serial <device_id>`.
 
 - If `adb` is missing, instruct the user to install Android Platform Tools and authorize USB or Wireless Debugging.
-- If `ai.sol.next` is not installed, guide the user to download the official `v0.3.8 Build 1104` APK from the official download page or GitHub Releases and verify its SHA-256 digest before installing (see `references/commands-and-mcp.md`). Never pipe remote URLs directly into a shell.
+- If `ai.sol.next` is not installed, guide the user to download the official `v0.3.8 Build 1107` APK from the official download page or GitHub Releases and verify its SHA-256 digest before installing (see `references/commands-and-mcp.md`). Never pipe remote URLs directly into a shell.
 
 ### Step 2: Ensure Background Virtual Display Is Ready
 If the user asks for background execution (so their main screen stays completely free) and `virtual_displays` is empty in `status`, verify whether the phone's virtual display helper is active:
@@ -85,7 +85,7 @@ Always enforce every rule in `references/safety-and-guardrails.md`:
 
 ## Reference Files
 
-- `references/commands-and-mcp.md` — Full `sol_next_ctl.sh` CLI usage, official `v0.3.8 Build 1104` SHA-256 digests, and native `sol-mcp` integration reference.
+- `references/commands-and-mcp.md` — Full `sol_next_ctl.sh` CLI usage, official `v0.3.8 Build 1107` SHA-256 digests, and native `sol-mcp` integration reference.
 - `references/safety-and-guardrails.md` — Payment-only confirmation rules, CAPTCHA handoff policy, and privacy boundaries.
 - `references/voice-narration-workflows.md` — Best practices for pairing codex go background phone runs with Agensi voice tools (ElevenLabs, MiniMax, HeyGen).
 

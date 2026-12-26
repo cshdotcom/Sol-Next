@@ -1,5 +1,7 @@
 package ai.sol.next.core.graph
 
+import ai.sol.next.core.agent.UiElement
+import ai.sol.next.core.travel.HotelQuoteEvidence
 import java.time.LocalDate
 import java.time.LocalTime
 
@@ -7,7 +9,7 @@ import java.time.LocalTime
 class TravelWorkflow(val plan: ItineraryPlan) {
     enum class Kind(val title:String,val fields:String) {
         TICKET("城际","出发站全名|到达站全名|车次或航班号|出发时刻HH:mm|当天到达时刻HH:mm|含币种价格"),
-        HOTEL("住宿","酒店名称|每晚价格（含币种）"),
+        HOTEL("住宿","酒店名称|每晚价格（含币种）|入住人数|房间数|房型|税费/早餐/取消政策"),
         EAT("用餐","店名|人均价（含币种）"),
         ROUTE("市内","交通方式及线路|总分钟数（整数）"),
         CHANGE("换乘","交通方式及线路|总分钟数（整数）")
@@ -78,8 +80,17 @@ class TravelWorkflow(val plan: ItineraryPlan) {
     }
     private fun result(id:String)=graph.row(id).result.orEmpty()
     private val clock=Regex("""(?:[01]\d|2[0-3]):[0-5]\d""")
-    private val price=Regex("""(?:[¥￥]\s*\d{1,6}(?:\.\d{1,2})?|\d{1,6}(?:\.\d{1,2})?\s*元)""")
     private val service=Regex("""[A-Za-z\d]{1,3}\d{1,6}""")
+    private val occupancy=Regex("""\d{1,2}\s*(?:位(?:成人)?|人|成人|guests?)""",RegexOption.IGNORE_CASE)
+    private val roomCount=Regex("""\d{1,2}\s*(?:间(?:房|客房)?|rooms?)""",RegexOption.IGNORE_CASE)
+    private val propertyMarker=Regex("""酒店|旅店|宾馆|旅馆|饭店|客栈|民宿|度假村|\b(?:hotel|motel|inn|hostel|resort)\b""",RegexOption.IGNORE_CASE)
+    private val roomType=Regex("""大床|双床|单床|家庭房|套房|标准房|高级房|豪华房|行政房|海景房|山景房|景观房|\b(?:king|queen|twin|suite|deluxe|standard)\b""",RegexOption.IGNORE_CASE)
+    private val taxIncluded=Regex("""含税|税费已含|tax(?:es)? included""",RegexOption.IGNORE_CASE)
+    private val taxExcluded=Regex("""不含税|税费另(?:计|付|收)|另付税费|tax(?:es)? not included|tax(?:es)? excluded""",RegexOption.IGNORE_CASE)
+    private val breakfastIncluded=Regex("""含早餐|含早|早餐已含|breakfast included""",RegexOption.IGNORE_CASE)
+    private val breakfastExcluded=Regex("""不含早餐|不含早|早餐另计|早餐收费|breakfast not included|no breakfast""",RegexOption.IGNORE_CASE)
+    private val cancellationIncluded=Regex("""免费取消|限时免费取消|free cancellation""",RegexOption.IGNORE_CASE)
+    private val cancellationExcluded=Regex("""不可取消|不支持取消|不可退款|不退款|non-refundable|nonrefundable|no refund|not cancellable""",RegexOption.IGNORE_CASE)
     fun endpoints(t:Task):Pair<String,String>? {
         val n=t.index+1
         val stop=plan.legs[t.index].attraction
@@ -102,34 +113,87 @@ class TravelWorkflow(val plan: ItineraryPlan) {
         if(t.kind==Kind.EAT) append("优先景点或住宿周边营业餐馆。")
         append("仅在${t.lane}内查看，按以下字段原文提取同一条结果：${t.kind.fields}。")
         if(t.kind==Kind.TICKET) append("注意核对日期 ${leg.day}，跨日到达需另行复核。")
+        if(t.kind==Kind.HOTEL) append("入住人数、房间数、房型以及税费、早餐、取消政策必须从同一条可见报价提取；任何一项缺失或政策不明确都只能标为待核验，不得声称已核验。")
     }
     private fun hasDate(s:String,d:LocalDate):Boolean {
         val re=Regex("""(?<!\d)(?:(\d{4})[年./-])?0?${d.monthValue}[月./-]0?${d.dayOfMonth}日?(?!\d)""")
         return re.findAll(s).any { it.groupValues[1].let { year -> year.isEmpty() || year==d.year.toString() } }
     }
+    /** 0 = explicit positive, 1 = explicit negative, -1 = absent or conflicting. */
+    private fun policyState(text:String,positive:Regex,negative:Regex):Int {
+        val hasNegative=negative.containsMatchIn(text)
+        val positiveText=negative.replace(text," ")
+        val hasPositive=positive.containsMatchIn(positiveText)
+        return when {
+            hasPositive==hasNegative -> -1
+            hasPositive -> 0
+            else -> 1
+        }
+    }
     // Claims are admitted only when their selected nodes occur together in the current app.
-    fun validate(t:Task,fields:List<String>,screen:String,selected:String):String? {
+    fun validate(t:Task,fields:List<String>,screen:String,selected:String,hotelQuoteText:String=selected):String? {
         val leg=plan.legs[t.index]
         val compact=screen.replace(" ","")
         val group=selected.replace(" ","")
         val allowDerivedDuration = t.kind == Kind.ROUTE || t.kind == Kind.CHANGE
-        if(fields.size!=t.kind.fields.count { it=='|' }+1 || fields.withIndex().any { (idx, it) ->
-            it.isBlank() || it.length>64 || SolTeamJournal.clean(it,64)!=it ||
-                (!(allowDerivedDuration && idx == fields.lastIndex) && it.replace(" ","") !in group)
-        }) return "字段必须来自同一个可见结果"
+        if(t.kind==Kind.HOTEL && fields.size==6) {
+            when {
+                fields[2].isBlank() -> return "入住人数未显示，住宿待补全"
+                fields[3].isBlank() -> return "房间数未显示，住宿待补全"
+                fields[4].isBlank() -> return "房型未显示，住宿待补全"
+                fields[5].isBlank() -> return "税费、早餐或取消政策未明确显示，住宿价格政策待核验"
+            }
+        }
+        if(fields.size!=t.kind.fields.count { it=='|' }+1) return "字段必须来自同一个可见结果"
+        for((idx,value) in fields.withIndex()) {
+            if(t.kind==Kind.HOTEL && ('\n' in value || '\r' in value)) return "住宿字段跨行，无法确认来自同一条报价"
+            if(value.isBlank() || value.length>64 || SolTeamJournal.clean(value,64)!=value)
+                return "字段必须来自同一个可见结果"
+            if(allowDerivedDuration && idx==fields.lastIndex || t.kind==Kind.HOTEL && idx==5) continue
+            if(value.replace(" ","") !in group) return when {
+                t.kind==Kind.HOTEL && idx==1 -> "酒店价格未出现在同一条报价中"
+                t.kind==Kind.HOTEL && idx==2 -> "入住人数必须与报价出现在同一处可见内容"
+                t.kind==Kind.HOTEL && idx==3 -> "房间数必须与报价出现在同一处可见内容"
+                t.kind==Kind.HOTEL && idx==4 -> "房型必须与报价出现在同一处可见内容"
+                else -> "字段必须来自同一个可见结果"
+            }
+        }
         if(selected.isBlank() || selected !in screen) return "引用行已变化"
-        val moneyToken=Regex("""(?<![\d.])(?:[¥￥]\s*\d{1,6}(?:\.\d{1,2})?|\d{1,6}(?:\.\d{1,2})?\s*元)(?![\d.])""")
         if(t.kind==Kind.TICKET) {
             val codes=Regex("""(?<![A-Za-z0-9])(?:[A-Za-z][A-Za-z0-9]?|[0-9][A-Za-z])\d{1,6}(?![A-Za-z0-9])""").findAll(selected).toList()
             if(codes.size>1) return "混入其他车次"
-            val codeText=moneyToken.replace(selected," ").replace(Regex("""\d{4}[年./-]\d{1,2}[月./-]\d{1,2}日?""")," ")
+            val codeText=HotelQuoteEvidence.extract(selected).prices.fold(selected) { text, token ->
+                text.replace(token," ")
+            }.replace(Regex("""\d{4}[年./-]\d{1,2}[月./-]\d{1,2}日?""")," ")
             val numericCodes=Regex("""(?<![¥￥\w.:])\d{4}(?![\d.:年月/-]|\s*元)""").findAll(codeText).toList()
             if(numericCodes.size>1 || codes.isNotEmpty() && numericCodes.isNotEmpty()) return "混入其他车次"
         }
-        if(Regex("售罄|已售完|停运|已停业|暂无余票|订满|不可订|已关店|休息中").containsMatchIn(selected)) return "该选项不可用"
+        if(Regex("售罄|已售完|停运|已停业|暂无余票|订满|不可订|无房|已关店|休息中").containsMatchIn(selected)) return "该选项不可用"
         fun amount(value:String):Boolean {
-            if(!price.matches(value)) return false
-            return moneyToken.findAll(selected).any { it.value.replace(" ","")==value.replace(" ","") }
+            val valuePrice=HotelQuoteEvidence.extract(value).prices.singleOrNull() ?: return false
+            val normalized=valuePrice.replace(" ","")
+            return HotelQuoteEvidence.extract(selected).prices.any { it.replace(" ","")==normalized }
+        }
+        val quote=if(t.kind==Kind.HOTEL) HotelQuoteEvidence.extract(hotelQuoteText) else null
+        if(t.kind==Kind.HOTEL && quote!=null) {
+            val classified=quote.startingPrices+quote.nightlyPrices+quote.totalPrices
+            // Adjacent cards can share the same rate or show a price on just one card.
+            // Remove the claimed names once so a compound room name stays intact.
+            val remainder=selected.replaceFirst(fields[0]," ").replaceFirst(fields[4]," ")
+            if(quote.nightlyPrices.distinct().size>1 || quote.prices.any { it !in classified } ||
+                propertyMarker.containsMatchIn(remainder) || roomType.containsMatchIn(remainder))
+                return "同一界面区域含多条未能唯一对应的报价，住宿待核验"
+        }
+        fun isExplicitNightlyPrice(value:String):Boolean {
+            val normalized=value.replace(" ","")
+            return quote?.nightlyPrices.orEmpty()
+                .any { it.replace(" ","")==normalized }
+        }
+        fun isStartingPrice(value:String):Boolean {
+            val token=HotelQuoteEvidence.extract(selected).prices.firstOrNull {
+                it.replace(" ","")==value.replace(" ","")
+            } ?: return true
+            return quote?.startingPrices.orEmpty().any { it.replace(" ","")==token.replace(" ","") }
         }
         return when(t.kind) {
             Kind.TICKET -> {
@@ -149,8 +213,23 @@ class TravelWorkflow(val plan: ItineraryPlan) {
                 }
             }
             Kind.HOTEL -> when {
-                leg.to !in compact || !hasDate(screen,leg.day) || !hasDate(screen,leg.day.plusDays(leg.nights.toLong())) -> "城市或入住、退房日未核验"
-                fields.first().length<2 || !amount(fields.last()) -> "需核对酒店名与价格"
+                leg.to !in group || !hasDate(selected,leg.day) || !hasDate(selected,leg.day.plusDays(leg.nights.toLong())) -> "城市或入住、退房日未核验"
+                fields.first().length<2 || !amount(fields[1]) -> "需核对酒店名与价格"
+                quote?.isBlocked==true -> "报价页面受限，住宿待核验"
+                isStartingPrice(fields[1]) -> "仅看到酒店起价，目标日期的可订价格待核验"
+                !isExplicitNightlyPrice(fields[1]) -> "每晚价格标记未显示，无法区分单晚价与住宿总价"
+                !occupancy.containsMatchIn(fields[2]) -> "入住人数未显示，住宿待补全"
+                !roomCount.containsMatchIn(fields[3]) -> "房间数未显示，住宿待补全"
+                !roomType.containsMatchIn(fields[4]) -> "房型未显示，住宿待补全"
+                policyState(fields[5],taxIncluded,taxExcluded)<0 ||
+                    policyState(fields[5],taxIncluded,taxExcluded)!=policyState(group,taxIncluded,taxExcluded) ->
+                    "税费政策未明确显示，住宿价格政策待核验"
+                policyState(fields[5],breakfastIncluded,breakfastExcluded)<0 ||
+                    policyState(fields[5],breakfastIncluded,breakfastExcluded)!=policyState(group,breakfastIncluded,breakfastExcluded) ->
+                    "早餐政策未明确显示，住宿价格政策待核验"
+                policyState(fields[5],cancellationIncluded,cancellationExcluded)<0 ||
+                    policyState(fields[5],cancellationIncluded,cancellationExcluded)!=policyState(group,cancellationIncluded,cancellationExcluded) ->
+                    "取消政策未明确显示，住宿价格政策待核验"
                 else -> null
             }
             Kind.EAT -> if(leg.to !in compact || fields.first().length<2 || !amount(fields.last())) "需核对城市、店名和人均价" else null
@@ -214,7 +293,8 @@ class TravelWorkflow(val plan: ItineraryPlan) {
         if (plan.intercityApp.isNotBlank()) appendLine("- 大交通（高铁/航班）及住宿查询：仅使用「${plan.intercityApp}」App。")
         if (plan.localApp.isNotBlank()) appendLine("- 小交通（市内公交/地铁/接驳路线）及周边餐饮查询：仅使用「${plan.localApp}」App。")
         appendLine("- 每个过夜目的地须留宿并核对入住/退房日期，不得排成当天来回；返程中转须保证衔接时间合理（预留至少 60 分钟）。")
-        appendLine("- 若任意指定 App（如「${plan.intercityApp}」或「${plan.localApp}」）本机尚未安装，绝不放弃，立即通过应用商店自动下载安装并启动后再无缝继续全部查询。")
+        appendLine("- 若指定 App 未安装或无法打开，不要声称已自动安装或继续查询；将该 App 对应事项标为待处理，并告知用户手动安装后重新提交原行程，或改用本机已安装的 App。")
+        appendLine("- 住宿只在同一条可见报价内核对酒店、日期、每晚价格、入住人数、房间数、房型和价格政策；税费、早餐、取消政策须有明确原文，未知项保留待核验。")
         appendLine("分阶段核验清单（先集中打开「${plan.intercityApp}」逐段查完大交通与住宿，再集中打开「${plan.localApp}」逐城查完小交通与餐饮，减少来回切换 App 耗时）：")
         appendLine("在有日期和车次的结果页用 task_note 记录，key 为段号 T1、T2 等，value 严格按原文填写：${Kind.TICKET.fields}。已核验车票不重复查，住宿和市内事项分别核对。")
         for ((i, leg) in plan.legs.withIndex()) {
@@ -227,7 +307,7 @@ class TravelWorkflow(val plan: ItineraryPlan) {
             appendLine("$id. ${leg.day} ${leg.from}→${leg.to} [$status]$stayPart$spotPart$mealPart")
         }
         if (plan.clarifications.isNotEmpty()) appendLine("补充待确认项（若影响查询再询问用户）：" + plan.clarifications.joinToString("；"))
-        append("执行完上述真实 App 查询后，请按日期顺序列出完整、可直接照走的行程方案（含真实查到的车次/航班与时刻价格、酒店名称与价格、高德市内路线与时长、推荐餐馆及人均）。")
+        append("执行完上述真实 App 查询后，请按日期顺序列出完整、可直接照走的行程方案（含真实查到的车次/航班与时刻价格、酒店名称、每晚价格、入住人数、房间数、房型、已核实的税费/早餐/取消政策、高德市内路线与时长、推荐餐馆及人均）。未知或未显示的政策必须标为待核验。")
     }.trim()
 
     fun report():String=buildString {
@@ -254,6 +334,86 @@ class TravelWorkflow(val plan: ItineraryPlan) {
         }
     }.trim()
     companion object {
+        /** Require one unique complete offer within a compact visible proximity group. */
+        fun validateHotelObservation(
+            workflow:TravelWorkflow,
+            task:Task,
+            fields:List<String>,
+            screen:String,
+            elements:List<UiElement>,
+        ):String? {
+            require(task.kind==Kind.HOTEL)
+            val candidates=hotelProximityCandidates(elements)
+            if(candidates.isEmpty()) return "当前界面字段过多或无法分组，住宿待核验"
+            val checks=candidates.map { candidate ->
+                val selected=candidate.joinToString("\n") { it.label.trim() }
+                workflow.validate(task,fields,screen,selected,hotelQuoteText=hotelVisualLines(candidate))
+            }
+            val valid=checks.count { it==null }
+            return when {
+                valid==1 -> null
+                valid>1 -> "多条住宿报价同时匹配，无法确认唯一酒店与价格政策"
+                else -> checks.firstOrNull { it!=null } ?: "住宿字段分散或跨度过大，无法确认来自同一条可见报价"
+            }
+        }
+
+        /** Geometry-only proximity groups. UiElement has no parent/card identity. */
+        fun hotelProximityCandidates(elements:List<UiElement>):List<List<UiElement>> {
+            val maxSpan=280
+            val maxGap=72
+            val maxInlineCandidates=96
+            val candidates=elements.filter { it.bounds.isValid && it.bounds.height<=maxSpan && !it.editable }
+            if(candidates.isEmpty()) return emptyList()
+            val parent=IntArray(candidates.size) { it }
+            fun root(index:Int):Int {
+                var current=index
+                while(parent[current]!=current) {
+                    parent[current]=parent[parent[current]]
+                    current=parent[current]
+                }
+                return current
+            }
+            if(candidates.size<=maxInlineCandidates) {
+                for(i in candidates.indices) for(j in i+1 until candidates.size) {
+                    val a=candidates[i].bounds
+                    val b=candidates[j].bounds
+                    val xGap=maxOf(0,maxOf(a.left,b.left)-minOf(a.right,b.right))
+                    val yGap=maxOf(0,maxOf(a.top,b.top)-minOf(a.bottom,b.bottom))
+                    val connected=(xGap==0 && yGap<=maxGap) || (yGap==0 && xGap<=maxGap)
+                    if(connected) {
+                        val left=root(i)
+                        val right=root(j)
+                        if(left!=right) parent[right]=left
+                    }
+                }
+            } else return emptyList()
+            val grouped=candidates.indices.groupBy(::root).values.map { indexes -> indexes.map(candidates::get) }
+            // A cluster spanning most of the display is likely merged content from
+            // separate cards or a screen container, so it cannot act as quote evidence.
+            return grouped.filter { group ->
+                group.maxOf { it.bounds.bottom }-group.minOf { it.bounds.top }<=maxSpan &&
+                group.maxOf { it.bounds.right }-group.minOf { it.bounds.left }<=840
+            }
+        }
+
+        /** Join horizontally adjacent labels so a split `per night` marker stays with its amount. */
+        private fun hotelVisualLines(elements:List<UiElement>):String {
+            val rows=mutableListOf<MutableList<UiElement>>()
+            for(element in elements.sortedWith(compareBy<UiElement> { it.bounds.centerY }.thenBy { it.bounds.left })) {
+                val row=rows.firstOrNull { group ->
+                    group.any { other ->
+                        minOf(element.bounds.bottom,other.bounds.bottom)>maxOf(element.bounds.top,other.bounds.top)
+                    }
+                }
+                if(row==null) rows+=mutableListOf(element) else row+=element
+            }
+            return rows.sortedBy { group -> group.minOf { it.bounds.centerY } }
+                .joinToString("\n") { row -> row.sortedBy { it.bounds.left }.joinToString(" ") { it.label.trim() } }
+        }
+
+        fun unavailableAppGuidance(appName:String):String =
+            "本机未安装或无法打开「$appName」。请先手动安装后重新提交原行程，或改用本机已安装的支持 App；该 App 对应事项尚未核验。"
+
         fun matches(s:String):Boolean = s.length in 12..16000 && ("从" in s || "由" in s) &&
             Regex("大交通|小交通|城际交通|市内交通|只用.{0,18}(?i:app|应用)").containsMatchIn(s) &&
             Regex("规划|安排行程|做行程|交通.{0,6}用").containsMatchIn(s) &&

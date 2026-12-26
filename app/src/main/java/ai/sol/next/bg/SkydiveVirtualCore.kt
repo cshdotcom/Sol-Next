@@ -2917,6 +2917,20 @@ class SkydiveVirtualCore(
             "京东" to "com.jingdong.app.mall",
             "携程旅行" to "ctrip.android.view",
             "携程" to "ctrip.android.view",
+            "爱彼迎" to "com.airbnb.android",
+            "airbnb" to "com.airbnb.android",
+            "booking.com" to "com.booking",
+            "booking" to "com.booking",
+            "expedia" to "com.expedia.bookings",
+            "万豪旅享家" to "com.marriott.mrt",
+            "万豪" to "com.marriott.mrt",
+            "希尔顿" to "com.hilton.android.hhonors",
+            "洲际IHG" to "com.ihg.apps.android",
+            "ihg" to "com.ihg.apps.android",
+            "华住会" to "com.htinns",
+            "锦江荟" to "com.plateno.botaoota",
+            "亚朵酒店" to "com.atour.life",
+            "亚朵" to "com.atour.life",
             "飞猪旅行" to "com.taobao.trip",
             "飞猪" to "com.taobao.trip",
             "去哪儿旅行" to "com.Qunar",
@@ -2958,43 +2972,69 @@ class SkydiveVirtualCore(
         private val GOAL_APP_REGEX = Regex("""(?:打开|启动|进入|切到|切换到|帮我在|在|用|去)\s*([A-Za-z0-9\u4e00-\u9fa5]{2,10})""")
         private val GOAL_APP_STOP_VERBS = listOf("搜索", "搜一下", "搜", "查一下", "查看", "查", "买", "点", "看", "玩", "发", "找", "帮", "里", "中", "的", "上")
 
-        /** Extracts the target app name from a natural-language phone goal (e.g. "打开微信玩一把斗地主" -> "微信"). */
+        // Longest first prevents nested aliases (e.g. 微信 in 企业微信) from escaping a negation.
+        private val GOAL_ALIASES_BY_NAME = FAST_APP_ALIASES.map { it.first }
+            .distinctBy { it.lowercase(Locale.ROOT) }.associateBy { it.lowercase(Locale.ROOT) }
+        private val GOAL_ALIAS_REGEX = Regex(
+            GOAL_ALIASES_BY_NAME.keys.sortedByDescending { it.length }.joinToString("|") { alias ->
+                val escaped = Regex.escape(alias)
+                if (alias.first() in 'a'..'z' || alias.first() in '0'..'9') {
+                    "(?<![a-z0-9])$escaped(?![a-z0-9])"
+                } else escaped
+            },
+        )
+        private val HOTEL_BRAND_ALIASES = setOf("万豪", "希尔顿", "洲际ihg", "亚朵酒店", "亚朵")
+        private val EXPLICIT_APP_PREFIX = Regex(
+            """(?:打开|启动|进入|切换?到|使用|选用|改用|通过|只查|只看|用|\b(?:open|launch|use|using|on|via))\s*$""",
+        )
+        private val APP_LIST_SEPARATOR = Regex("""\s*(?:[、,，/和与或及]|以及|或者|and|or)\s*""")
+
+        /** Prefer an explicitly requested platform over an earlier mention of the hotel brand. */
         internal fun extractTargetAppFromGoal(goal: String): String? {
             val clean = goal.trim()
             if (clean.isEmpty()) return null
             val lower = clean.lowercase(Locale.ROOT)
-            // 1. Earliest-occurring alias match in goal text (ties broken by longest alias at same start index,
-            //    so "企业微信" beats "微信", "高德地图" beats "高德", and "打开微信玩一把欢乐斗地主" picks "微信").
-            var bestAlias: String? = null
-            var bestStart = Int.MAX_VALUE
-            var bestLen = -1
-            for ((alias, _) in FAST_APP_ALIASES) {
-                val a = alias.lowercase(Locale.ROOT)
-                val idx = lower.indexOf(a)
-                if (idx >= 0) {
-                    val asciiAlias = a.all { it in 'a'..'z' || it in '0'..'9' }
-                    if (asciiAlias) {
-                        val beforeOk = idx == 0 || !lower[idx - 1].isLetterOrDigit()
-                        val afterIdx = idx + a.length
-                        val afterOk = afterIdx >= lower.length || !lower[afterIdx].isLetterOrDigit()
-                        if (!beforeOk || !afterOk) continue
-                    }
-                    if (idx < bestStart || (idx == bestStart && a.length > bestLen)) {
-                        bestStart = idx
-                        bestLen = a.length
-                        bestAlias = alias
-                    }
-                }
+            var firstAlias: String? = null
+            var previousEnd = 0
+            var excluded = false
+            for (mention in GOAL_ALIAS_REGEX.findAll(lower)) {
+                val start = mention.range.first
+                val before = lower.substring(previousEnd, start)
+                excluded = isNegatedAppMention(lower, start) ||
+                    (excluded && APP_LIST_SEPARATOR.matches(before))
+                previousEnd = mention.range.last + 1
+                if (excluded) continue
+                val alias = GOAL_ALIASES_BY_NAME.getValue(mention.value)
+                // Preserve the usual first-app rule for ordinary instructions and quoted text.
+                if (mention.value !in HOTEL_BRAND_ALIASES &&
+                    (firstAlias == null || before.trimEnd().endsWith("在") || before.trimEnd().endsWith("去"))
+                ) return alias
+                if (EXPLICIT_APP_PREFIX.containsMatchIn(before)) return alias
+                if (firstAlias == null) firstAlias = alias
             }
-            if (bestAlias != null) return bestAlias
-            // 2. Fallback heuristic for less-common installed apps ("打开某某App...")
-            val match = GOAL_APP_REGEX.find(clean) ?: return null
+            if (firstAlias != null) return firstAlias
+            // Ignore nested matches in excluded aliases (e.g. 去 inside 去哪儿).
+            val match = GOAL_APP_REGEX.findAll(clean).firstOrNull { candidateMatch ->
+                val candidateStart = candidateMatch.groups[1]!!.range.first
+                !isNegatedAppMention(lower, candidateStart) &&
+                    !GOAL_ALIAS_REGEX.containsMatchIn(candidateMatch.value.lowercase(Locale.ROOT))
+            } ?: return null
             var candidate = match.groupValues[1].trim()
             for (verb in GOAL_APP_STOP_VERBS) {
                 val pos = candidate.indexOf(verb)
                 if (pos >= 2) candidate = candidate.substring(0, pos)
             }
             return candidate.takeIf { it.length >= 2 }
+        }
+
+        private val NEGATED_APP_MENTION_PREFIX = Regex(
+            """(?:(?:不要|别|禁止|不能|不许|不需要|不想|不使用|不用|不选|不查|不考虑|排除|避开|跳过)(?:再|去|给我)?(?:打开|使用|选用|选择|查询|搜索|查看|考虑|选|查|用|在)?|\b(?:avoid|except|exclude|do not|don't|never)(?:\s+(?:use|open|launch))?)[\s，,。；;：:、和及也]*$""",
+        )
+
+        private fun isNegatedAppMention(lowerGoal: String, appStart: Int): Boolean {
+            if (appStart <= 0) return false
+            val before = lowerGoal.substring(maxOf(0, appStart - 24), appStart)
+            return NEGATED_APP_MENTION_PREFIX.containsMatchIn(before)
         }
 
         internal fun filterInstalledApps(
@@ -3005,6 +3045,7 @@ class SkydiveVirtualCore(
             val q = query.trim().lowercase(Locale.ROOT)
             if (q.isEmpty()) return index.take(limit)
             val categoryKeywords = when {
+                HOTEL_QUERY_REGEX.containsMatchIn(q) -> HOTEL_APP_KEYWORDS
                 TRAVEL_QUERY_REGEX.containsMatchIn(q) -> TRAVEL_APP_KEYWORDS
                 SHOPPING_QUERY_REGEX.containsMatchIn(q) -> SHOPPING_APP_KEYWORDS
                 FOOD_QUERY_REGEX.containsMatchIn(q) -> FOOD_APP_KEYWORDS
@@ -3034,7 +3075,19 @@ class SkydiveVirtualCore(
             return out
         }
 
-        private val TRAVEL_QUERY_REGEX = Regex("(?:机票|航班|飞机|火车|高铁|动车|酒店|出行|机酒|旅游|携程|去哪儿|飞猪|同程|航旅|12306|flight|ticket|hotel|travel|train)", RegexOption.IGNORE_CASE)
+        private val TRAVEL_QUERY_REGEX = Regex("(?:机票|航班|飞机|火车|高铁|动车|酒店|出行|机酒|旅游|携程|去哪儿|飞猪|同程|航旅|12306|flight|ticket|hotel|travel|train|ホテル|宿泊|料金|ホテル|호텔|숙박|요금)", RegexOption.IGNORE_CASE)
+        private val HOTEL_QUERY_REGEX = Regex(
+            """(?:酒店|住宿|民宿|hotel|accommodation|lodging|hôtel|hébergement|hotel|ホテル|宿泊|料金|ホテル|호텔|숙박|요금|华住会|汉庭|全季|锦江|亚朵|万豪|希尔顿|洲际|携程|去哪儿|飞猪|同程|booking|airbnb|expedia|marriott|hilton|ihg|trip\.com)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val HOTEL_APP_KEYWORDS = listOf(
+            "ctrip", "携程", "qunar", "去哪儿", "taobao.trip", "fliggy", "飞猪",
+            "tongcheng", "同程", "htinns", "华住", "汉庭", "全季", "桔子酒店",
+            "plateno", "锦江", "atour", "亚朵", "维也纳酒店", "marriott", "万豪",
+            "hilton", "希尔顿", "ihg", "洲际",
+            "meituan", "美团", "trip.com", "booking", "airbnb", "爱彼迎", "expedia",
+            "agoda", "tripadvisor",
+        )
         private val TRAVEL_APP_KEYWORDS = listOf(
             "ctrip", "携程", "qunar", "去哪儿", "taobao.trip", "fliggy", "飞猪",
             "tongcheng", "同程", "umetrip", "航旅", "mobileticket", "12306",

@@ -3,7 +3,7 @@
         xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">
   <url>
     <loc>https://solnext.app/</loc>
-    <lastmod>2026-12-16</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
     <video:video>
@@ -16,20 +16,123 @@
       <video:family_friendly>yes</video:family_friendly>
     </video:video>
   </url>
-  <url><loc>https://solnext.app/privacy.html</loc><lastmod>2026-12-16</lastmod><priority>0.9</priority></url>
-  <url><loc>https://solnext.app/press.html</loc><lastmod>2026-12-16</lastmod><priority>0.95</priority></url>
-  <url><loc>https://solnext.app/creator.html</loc><lastmod>2026-12-16</lastmod><priority>0.85</priority></url>
-  <url><loc>https://solnext.app/demo.html</loc><lastmod>2026-12-16</lastmod><changefreq>weekly</changefreq><priority>0.95</priority></url>
-  <url><loc>https://solnext.app/best-android-ai-agent-guide.html</loc><lastmod>2026-12-16</lastmod><priority>0.95</priority></url>
-  <url><loc>https://solnext.app/security-and-privacy.html</loc><lastmod>2026-12-16</lastmod><priority>0.85</priority></url>
-  <url><loc>https://solnext.app/mcp-and-byok-guide.html</loc><lastmod>2026-12-16</lastmod><priority>0.85</priority></url>
-  <url><loc>https://solnext.app/android-ai-agent-benchmarks.html</loc><lastmod>2026-12-16</lastmod><priority>0.85</priority></url>
-  <url><loc>https://solnext.app/paper.html</loc><lastmod>2026-12-16</lastmod><priority>0.85</priority></url>
-  <url><loc>https://solnext.app/llms.txt</loc><lastmod>2026-12-16</lastmod><priority>0.9</priority></url>
-  <url><loc>https://solnext.app/llms-full.txt</loc><lastmod>2026-12-16</lastmod><priority>0.85</priority></url>
-  <url><loc>https://solnext.app/ai-facts.json</loc><lastmod>2026-12-16</lastmod><priority>0.9</priority></url>
-  <url><loc>https://solnext.app/obtainium/codex-go.json</loc><lastmod>2026-12-16</lastmod><priority>0.85</priority></url>
-  <url><loc>https://solnext.app/feed.xml</loc><lastmod>2026-12-16</lastmod><priority>0.8</priority></url>
-  <url><loc>https://solnext.app/model-pricing.html</loc><lastmod>2026-12-16</lastmod><priority>0.9</priority></url>
-  <url><loc>https://solnext.app/try.html</loc><lastmod>2026-12-16</lastmod><priority>0.95</priority></url>
+  <url><loc>https://solnext.app/privacy.html</loc><lastmod>2026-12-26</lastmod><priority>0.9</priority></url>
+  <url><loc>https://solnext.app/press.html</loc><lastmod>2026-12-26</lastmod><priority>0.95</priority></url>
+  <url><loc>https://solnext.app/creator.html</loc><lastmod>2026-12-26</lastmod><priority>0.85</priority></url>
+  <url><loc>https://solnext.app/demo.html</loc><lastmod>2026-12-26</lastmod><changefreq>weekly</changefreq><priority>0.95</priority></url>
+  <url><loc>https://solnext.app/best-android-ai-agent-guide.html</loc><lastmod>2026-12-26</lastmod><priority>0.95</priority></url>
+  <url><loc>https://solnext.app/security-and-privacy.html</loc><lastmod>2026-12-26</lastmod><priority>0.85</priority></url>
+  <url><loc>https://solnext.app/mcp-and-byok-guide.html</loc><lastmod>2026-12-24</lastmod><priority>0.85</priority></url>
+  <url><loc>https://solnext.app/android-ai-agent-benchmarks.html</loc><lastmod>2026-12-23</lastmod><priority>0.85</priority></url>
+  <url><loc>https://solnext.app/paper.html</loc><lastmod>2026-12-26</lastmod><priority>0.85</priority></url>
+  <url><loc>https://solnext.app/llms.txt</loc><lastmod>2026-12-26</lastmod><priority>0.9</priority></url>
+  <url><loc>https://solnext.app/llms-full.txt</loc><lastmod>2026-12-26</lastmod><priority>0.85</priority></url>
+  <url><loc>https://solnext.app/ai-facts.json</loc><lastmod>2026-12-26</lastmod><priority>0.9</priority></url>
+  <url><loc>https://solnext.app/obtainium/codex-go.json</loc><lastmod>2026-12-26</lastmod><priority>0.85</priority></url>
+  <url><loc>https://solnext.app/feed.xml</loc><lastmod>2026-12-26</lastmod><priority>0.8</priority></url>
+  <url><loc>https://solnext.app/model-pricing.html</loc><lastmod>2026-12-23</lastmod><priority>0.9</priority></url>
+  <url><loc>https://solnext.app/try.html</loc><lastmod>2026-12-23</lastmod><priority>0.95</priority></url>
+  <url><loc>https://solnext.app/recipes/</loc><lastmod>2026-12-26</lastmod></url>
+  <url><loc>https://solnext.app/compare/dsh-go/en/</loc><lastmod>2026-12-26</lastmod></url>
+  <url><loc>https://solnext.app/compare/dsh-go/zh/</loc><lastmod>2026-12-26</lastmod></url>
+  <!-- Localized video pages -->
+  <url>
+    <loc>https://solnext.app/watch/en/</loc>
+    <video:video>
+      <video:thumbnail_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain-poster.png</video:thumbnail_loc>
+      <video:title>New or used? An Android agent checks an RTX 5090 listing</video:title>
+      <video:description>The listing says “new and sealed.” The seller mentions used cards. Watch codex go compare the two on a virtual Android screen and ask which card would ship.</video:description>
+      <video:content_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4</video:content_loc>
+      <video:duration>20</video:duration>
+      <video:publication_date>2026-12-19T04:10:39Z</video:publication_date>
+    </video:video>
+  </url>
+  <url>
+    <loc>https://solnext.app/watch/zh/</loc>
+    <video:video>
+      <video:thumbnail_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain-poster.png</video:thumbnail_loc>
+      <video:title>全新还是拆机？安卓智能体在淘宝核对 RTX 5090 成色</video:title>
+      <video:description>标题写着“全新未拆”，客服却提到了回收拆机卡。看 codex go 如何在安卓虚拟屏里对照商品页和聊天记录，追问实际发货的是哪一种。</video:description>
+      <video:content_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4</video:content_loc>
+      <video:duration>20</video:duration>
+      <video:publication_date>2026-12-19T04:10:39Z</video:publication_date>
+    </video:video>
+  </url>
+  <url>
+    <loc>https://solnext.app/watch/es/</loc>
+    <video:video>
+      <video:thumbnail_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain-poster.png</video:thumbnail_loc>
+      <video:title>¿Nueva o usada? Un agente de Android revisa una RTX 5090</video:title>
+      <video:description>El anuncio dice «nueva y precintada». El vendedor menciona tarjetas usadas. En una pantalla virtual de Android, codex go contrasta las dos versiones y pregunta qué tarjeta enviará.</video:description>
+      <video:content_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4</video:content_loc>
+      <video:duration>20</video:duration>
+      <video:publication_date>2026-12-19T04:10:39Z</video:publication_date>
+    </video:video>
+  </url>
+  <url>
+    <loc>https://solnext.app/watch/ja/</loc>
+    <video:video>
+      <video:thumbnail_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain-poster.png</video:thumbnail_loc>
+      <video:title>新品か中古か。Android エージェントが淘宝で RTX 5090 を確認</video:title>
+      <video:description>商品名には「新品未開封」とあるのに、店員の返信には中古品の話が出てきます。codex go は Android の仮想画面で説明と返信を照らし合わせ、どちらが届くのかを尋ねます。</video:description>
+      <video:content_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4</video:content_loc>
+      <video:duration>20</video:duration>
+      <video:publication_date>2026-12-19T04:10:39Z</video:publication_date>
+    </video:video>
+  </url>
+  <url>
+    <loc>https://solnext.app/watch/ko/</loc>
+    <video:video>
+      <video:thumbnail_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain-poster.png</video:thumbnail_loc>
+      <video:title>새 제품일까, 중고일까? 안드로이드 에이전트의 RTX 5090 확인 과정</video:title>
+      <video:description>상품명에는 미개봉 신품이라고 쓰여 있지만 판매자는 중고 제품을 언급합니다. codex go가 안드로이드 가상 화면에서 설명과 답변을 비교하고 어떤 제품을 보낼지 묻습니다.</video:description>
+      <video:content_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4</video:content_loc>
+      <video:duration>20</video:duration>
+      <video:publication_date>2026-12-19T04:10:39Z</video:publication_date>
+    </video:video>
+  </url>
+  <url>
+    <loc>https://solnext.app/watch/fr/</loc>
+    <video:video>
+      <video:thumbnail_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain-poster.png</video:thumbnail_loc>
+      <video:title>Neuve ou d’occasion ? Un agent Android vérifie une RTX 5090</video:title>
+      <video:description>L’annonce indique « neuve sous scellés ». Le vendeur évoque des cartes d’occasion. Sur un écran virtuel Android, codex go compare les deux versions et demande quelle carte sera livrée.</video:description>
+      <video:content_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4</video:content_loc>
+      <video:duration>20</video:duration>
+      <video:publication_date>2026-12-19T04:10:39Z</video:publication_date>
+    </video:video>
+  </url>
+  <url>
+    <loc>https://solnext.app/watch/de/</loc>
+    <video:video>
+      <video:thumbnail_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain-poster.png</video:thumbnail_loc>
+      <video:title>Neu oder gebraucht? Ein Android-Agent prüft eine RTX 5090</video:title>
+      <video:description>Im Angebot steht „neu und versiegelt“. Der Händler erwähnt gebrauchte Karten. Auf einem virtuellen Android-Bildschirm vergleicht codex go die Angaben und fragt nach, welche Karte geliefert wird.</video:description>
+      <video:content_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4</video:content_loc>
+      <video:duration>20</video:duration>
+      <video:publication_date>2026-12-19T04:10:39Z</video:publication_date>
+    </video:video>
+  </url>
+  <url>
+    <loc>https://solnext.app/watch/pt/</loc>
+    <video:video>
+      <video:thumbnail_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain-poster.png</video:thumbnail_loc>
+      <video:title>Nova ou usada? Um agente Android confere uma RTX 5090</video:title>
+      <video:description>O anúncio diz “nova e lacrada”. O vendedor fala em placas usadas. Veja como o codex go compara as versões em uma tela virtual do Android e pergunta qual placa será enviada.</video:description>
+      <video:content_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4</video:content_loc>
+      <video:duration>20</video:duration>
+      <video:publication_date>2026-12-19T04:10:39Z</video:publication_date>
+    </video:video>
+  </url>
+  <url>
+    <loc>https://solnext.app/watch/ar/</loc>
+    <video:video>
+      <video:thumbnail_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain-poster.png</video:thumbnail_loc>
+      <video:title>جديدة أم مستعملة؟ وكيل أندرويد يتحقق من عرض لبطاقة RTX 5090</video:title>
+      <video:description>يقول الإعلان إن البطاقة جديدة ومختومة، لكن البائع يتحدث عن بطاقات مستعملة. على شاشة أندرويد افتراضية يقارن codex go الإعلان بالرد ويسأل عن البطاقة التي سيشحنها البائع.</video:description>
+      <video:content_loc>https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4</video:content_loc>
+      <video:duration>20</video:duration>
+      <video:publication_date>2026-12-19T04:10:39Z</video:publication_date>
+    </video:video>
+  </url>
 </urlset>

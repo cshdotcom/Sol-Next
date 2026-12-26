@@ -11,6 +11,7 @@ import ai.sol.next.core.net.SolInputImage
 import ai.sol.next.SolNextApp
 import ai.sol.next.bg.SolBgTaskService
 import ai.sol.next.core.chat.SolConversationStore
+import ai.sol.next.core.frontier.SolDeepResearchEngine
 import ai.sol.next.core.graph.SemanticIntent
 import ai.sol.next.core.graph.UnifiedInput
 import ai.sol.next.core.graph.CognitiveEvent
@@ -33,6 +34,7 @@ import ai.sol.next.interaction.SolTaskInteractionHub
 import ai.sol.next.core.graph.SolSystemReadIntent
 import ai.sol.next.core.net.SolMeshClient
 import ai.sol.next.os.SolNextWidgetProvider
+import ai.sol.next.superapp.SolSearchEngine
 import android.graphics.Bitmap
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -2190,19 +2192,20 @@ class SolSessionHub(private val app: SolNextApp) {
                 }.orEmpty()
                 val plazaPluginsBlock = runCatching { app.universalPlugins.formatEnabledPlazaPluginsForAgent() }.getOrDefault("")
                 val plazaSection = if (plazaPluginsBlock.isNotBlank()) "\n\n$plazaPluginsBlock" else ""
-                val webHits = if (
-                    !hasImage && !hasFile &&
-                    ai.sol.next.core.frontier.SolDeepResearchEngine.shouldAutoWebSearch(clean) &&
-                    ai.sol.next.settings.SolModelCredentials.hasBraveSearchKey()
-                ) {
+                val webSearchAttempted = !hasImage && !hasFile &&
+                    (SolDeepResearchEngine.shouldAutoWebSearch(clean) ||
+                        (clean.length <= 260 && SolSearchEngine.isHotelPriceQuery(clean)))
+                val firstSearch = if (webSearchAttempted) {
                     publishUpdate(current.copy(statusHint = "正在联网搜索最新信息…"))
-                    kotlinx.coroutines.withTimeoutOrNull(if (voiceMode) 1_600L else 6_500L) {
-                        app.deepResearch.quickWebSearch(clean, maxResults = if (voiceMode) 3 else 5)
-                    }.orEmpty()
-                } else {
-                    emptyList()
-                }
-                val liveWebBlock = ai.sol.next.core.frontier.SolDeepResearchEngine.formatQuickSearchContext(webHits)
+                    initialWebSearch(
+                        query = clean,
+                        voiceMode = voiceMode,
+                        liveSearch = { query, limit, budgetMs ->
+                            app.searchEngine.search(query, maxResults = limit, liveBudgetMs = budgetMs)
+                        },
+                        quickSearch = { query, limit -> app.deepResearch.quickWebSearch(query, maxResults = limit) },
+                    )
+                } else null
                 val basePrompt = if (speakReply || voiceMode) CHAT_SYSTEM_PROMPT else TEXT_CHAT_SYSTEM_PROMPT
                 val effectiveUserText = buildString {
                     append(clean)
@@ -2220,10 +2223,7 @@ class SolSessionHub(private val app: SolNextApp) {
                         append("\n\n【附带文件内容：${attachedFileName.orEmpty().ifBlank { "文档" }}】\n")
                         append(ai.sol.next.core.privacy.SolPrivacyRedactor.redact(attachedFileContent.orEmpty()).take(6_000))
                     }
-                    if (liveWebBlock.isNotBlank()) {
-                        append("\n\n")
-                        append(liveWebBlock)
-                    }
+                    if (firstSearch != null) append("\n\n").append(firstSearch.context(clean, todayLabel))
                 }
                 val shortContext=ai.sol.next.core.graph.ShortTaskContext.forModel(
                     clean,history,hasImage || hasFile,false)
@@ -2282,7 +2282,7 @@ class SolSessionHub(private val app: SolNextApp) {
                         prompt = displayIntent.take(120),
                     )
                 }
-                val searchTag = if (webHits.isNotEmpty()) " · 联网检索(${webHits.size})" else ""
+                val searchTag = firstSearch?.hits?.size?.takeIf { it > 0 }?.let { " · 联网检索($it)" }.orEmpty()
                 val agentTag = activeAgent?.let { " · ${it.name}" }.orEmpty()
                 val done = current.copy(
                     streamedReply = reply,
@@ -5091,6 +5091,59 @@ class SolSessionHub(private val app: SolNextApp) {
         private const val MAX_RICH_TURN_CACHE = 10
         private const val MAX_TURN_FLAG_HISTORY = 64
         private const val CONFIRMATION_TIMEOUT_MS = 90_000L
+
+        internal data class InitialWebSearch(
+            val hits: List<SolDeepResearchEngine.WebSource> = emptyList(),
+            val warnings: List<String> = emptyList(),
+        ) {
+            fun context(query: String, time: String): String = buildString {
+                append("【首轮联网检索已尝试：").append(query.take(400)).append("】")
+                append("\n【本轮首轮联网检索时间：").append(time).append("】")
+                if (warnings.isNotEmpty()) append("\n来源状态：").append(warnings.joinToString("；"))
+                if (hits.isEmpty()) {
+                    append("\n【首轮联网检索未返回可用结果或超时。不要重复原关键词，保留剩余查询预算。】")
+                } else {
+                    append('\n').append(SolDeepResearchEngine.formatQuickSearchContext(hits))
+                }
+            }
+        }
+
+        internal suspend fun initialWebSearch(
+            query: String,
+            voiceMode: Boolean,
+            liveSearch: suspend (String, Int, Long) -> SolSearchEngine.SearchResponse,
+            quickSearch: suspend (String, Int) -> List<SolDeepResearchEngine.WebSource>,
+        ): InitialWebSearch {
+            val limit = if (voiceMode) 3 else 5
+            return withTimeoutOrNull(if (voiceMode) 10_000L else 25_000L) {
+                if (!SolSearchEngine.isLivePriceQuery(query) && !SolSearchEngine.isHotelPriceQuery(query)) {
+                    return@withTimeoutOrNull InitialWebSearch(quickSearch(query, limit))
+                }
+                // Live search has already tried its public sources and filtered unrelated hits.
+                // A second generic search could retry a refused source or reintroduce city pages.
+                val response = try {
+                    liveSearch(query, limit, if (voiceMode) 8_500L else 14_000L)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    return@withTimeoutOrNull InitialWebSearch(warnings = listOf("本次实时检索失败"))
+                }
+                InitialWebSearch(
+                    hits = response.hits.mapIndexed { index, hit ->
+                        SolDeepResearchEngine.WebSource(
+                            index = index + 1,
+                            title = hit.title,
+                            url = hit.url,
+                            snippet = hit.snippet,
+                            source = hit.source,
+                            providerName = response.providerName,
+                            hotelEvidence = hit.hotelEvidence,
+                        )
+                    },
+                    warnings = (response.warnings + response.error).filter(String::isNotBlank).distinct(),
+                )
+            } ?: InitialWebSearch(warnings = listOf("首轮联网检索超时"))
+        }
 
         private val TRANSLATE_SCREEN_REGEX = Regex(
             """(?:读屏|截屏|截图|看屏|当前屏幕|当前页面|这个页面|这个屏幕|屏幕上?).{0,6}翻译|翻译.{0,6}(?:当前屏幕|当前页面|这个页面|这个屏幕|屏幕|页面)""",

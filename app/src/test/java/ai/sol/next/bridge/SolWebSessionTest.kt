@@ -432,7 +432,7 @@ class SolWebSessionTest {
         )
         assertFalse("Failed blank web fetch must return ok=false", failed.first)
         assertTrue(failed.second.contains("Direct HTTP 403"))
-        assertTrue(failed.second.contains("ANTI-BOT / DYNAMIC PAGE DETECTED"))
+        assertTrue(failed.second.contains("页面内容无法读取"))
 
         val clean = SolEmbeddedAgentRuntime.formatWebFetchToolResult(
             requestedUrl = "https://example.com/article",
@@ -447,7 +447,7 @@ class SolWebSessionTest {
         assertTrue(clean.first)
         assertTrue(clean.second.contains("【Clean Article】"))
         assertTrue(clean.second.contains("URL: https://example.com/article | 来源: Direct HTTP"))
-        assertFalse(clean.second.contains("ANTI-BOT / DYNAMIC PAGE DETECTED"))
+        assertFalse(clean.second.contains("页面内容无法读取"))
         assertTrue("Content must be bounded to 18,000 chars plus compact header", clean.second.length < 18_300)
 
         val antiBot = SolEmbeddedAgentRuntime.formatWebFetchToolResult(
@@ -461,7 +461,7 @@ class SolWebSessionTest {
             ),
         )
         assertTrue(antiBot.first)
-        assertTrue(antiBot.second.contains("ANTI-BOT / DYNAMIC PAGE DETECTED"))
+        assertTrue(antiBot.second.contains("页面内容无法读取"))
     }
 
     @Test fun webSearchToolResultReturnsAccurateOkStatusForFailureEmptyHitsAndSuccess() {
@@ -478,7 +478,7 @@ class SolWebSessionTest {
         assertFalse("Failed web search must return ok=false", failed.first)
         assertTrue(failed.second.contains("shenzhen flights"))
         assertTrue(failed.second.contains("Upstream HTTP 503"))
-        assertTrue(failed.second.contains("TRY ALTERNATE QUERIES OR BROWSER / VIRTUAL SCREEN"))
+        assertTrue(failed.second.contains("本次搜索没有可用结果"))
 
         val emptyHits = SolEmbeddedAgentRuntime.formatWebSearchToolResult(
             ai.sol.next.superapp.SolSearchEngine.SearchResponse(
@@ -492,7 +492,7 @@ class SolWebSessionTest {
         )
         assertFalse("Empty-hits web search must return ok=false", emptyHits.first)
         assertTrue(emptyHits.second.contains("extremely-rare-query-xyz"))
-        assertTrue(emptyHits.second.contains("TRY ALTERNATE QUERIES OR BROWSER / VIRTUAL SCREEN"))
+        assertTrue(emptyHits.second.contains("本次搜索没有可用结果"))
 
         val failedEvenWithHits = SolEmbeddedAgentRuntime.formatWebSearchToolResult(
             ai.sol.next.superapp.SolSearchEngine.SearchResponse(
@@ -530,6 +530,7 @@ class SolWebSessionTest {
         )
         assertTrue("Successful non-empty web search must return ok=true", success.first)
         assertTrue(success.second.contains("DeepSeek Search"))
+        assertTrue(success.second.contains("查询时间"))
         assertTrue(success.second.contains("1. Kotlin Coroutines Guide"))
         assertTrue(success.second.contains("Official guide to structured concurrency in Kotlin."))
         assertTrue(success.second.contains("https://kotlinlang.org/docs/coroutines-guide.html"))
@@ -1036,7 +1037,7 @@ class SolWebSessionTest {
         }
     }
 
-    @Test fun webSearchSchemaAndDeveloperInstructionsExposeDeepMultiChannelLookup() {
+    @Test fun webSearchSchemaAndDeveloperInstructionsExposeBoundedLivePriceComparison() {
         val searchTool = SolEmbeddedAgentRuntime.buildMcpToolsList()
             .mapNotNull { it as? kotlinx.serialization.json.JsonObject }
             .single { it["name"]?.jsonPrimitive?.content == "sol_web_search" }
@@ -1051,11 +1052,14 @@ class SolWebSessionTest {
             .chunked(2).map { it[1] }.single { it.startsWith("developer_instructions=") }
         val cliInstr = SolEmbeddedAgentRuntime.buildDeveloperInstructions("", "", "")
         for (instr in listOf(webInstr, cliInstr)) {
-            assertTrue("DEEP REAL-TIME LOOKUP & PRICE-CHECK PROTOCOL" in instr)
+            assertTrue("REAL-TIME PRICE LOOKUP" in instr)
+            assertTrue("never repeat an equivalent query" in instr)
+            assertTrue("Compare up to three OTA channels" in instr)
+            assertTrue("dated observations" in instr)
             assertTrue("sol_vscreen_skydive" in instr)
             assertTrue("sol_os_action(op='open_url' / 'browser_task')" in instr)
-            assertTrue("sol_web_search" in instr)
-            assertTrue("never attempt to bypass" in instr.lowercase(Locale.ROOT))
+            assertTrue("bypass captcha" in instr.lowercase(Locale.ROOT))
         }
+        assertTrue("sol_web_search" in cliInstr)
     }
 }

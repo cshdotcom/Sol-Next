@@ -1,17 +1,17 @@
 > **`codex go`가 마음에 드셨나요?** 1인 오픈소스·BYOK·루팅 불필요 프로젝트입니다. **[☆ GitHub Star](https://github.com/chongyangzhang92-hub/codex-go)**로 응원해 주시고 **[💬 공식 X 사용자 그룹](https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l)**([@sqr5u4](https://x.com/sqr5u4))에도 참여해 보세요!
 
 <h1 align="center">codex go</h1>
-<p align="center"><sub>Android · ARM64 · 0.3.8 · Build 1104</sub></p>
+<p align="center"><sub>Android · ARM64 · 0.3.8 · Build 1107</sub></p>
 
 <p align="center"><strong>안드로이드 휴대폰에서 직접 실행하는 Codex CLI</strong></p>
 
 
 <p align="center">💬 <a href="https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l"><strong>Join Official X User Group · 加入官方 X 用户交流群</strong></a> · <a href="https://x.com/sqr5u4">@sqr5u4</a></p>
 
-> **Android Build 1104** fixes the Build 1103 OTA update loop with runtime PackageManager version checks, Gradle BuildConfig cache invalidation, and an automated DEX bytecode release gate, preserves all Build 1103 composer model-name & reasoning-effort layout, foldable expanded/folded permission controls, live reloadless 67-language switching, and centered Chat Home off-Wi-Fi wireless debugging tip fixes, and includes 16 official and mainstream provider logins (with ChatGPT sign-in powering Official Native Skydive), single-model 6-task fallback, CC-Switch Studio, in-chat voice conversations, a desktop layout with a terminal and Git tools, and illustrated tips. Voice options depend on the device and provider.
+> **Android Build 1107** 중국어로 오늘 밤 묵을 호텔과 객실 유형을 알려 주세요. 요금을 더 빠르게 확인하고 세금과 수수료를 포함한 총액이 낮은 순으로 표시합니다. 이름이 같은 호텔이 여러 곳이면 도시나 지점명을 묻습니다.
 > - **Platform Scope (Important)**: Full background virtual-screen automation is **Android 10–17 only**. Native **iOS (SwiftUI, iOS 17+)** and **HarmonyOS (2/3/4 & NEXT 5.0+)** editions are now available — **note: iOS and HarmonyOS versions do not support virtual-screen tasks yet (`iOS 和鸿蒙版本暂不支持虚拟屏任务`)**.
 > - **Which File to Download & How to Install**:
->   - **Android 10–17 & HarmonyOS 2/3/4**: Download [`Sol-Next-v0.3.8-build.1104-arm64.apk`](https://dl.solnext.app/fast/) and tap to install directly.
+>   - **Android 10–17 & HarmonyOS 2/3/4**: Download [`Sol-Next-v0.3.8-build.1107-arm64.apk`](https://dl.solnext.app/fast/) and tap to install directly.
 >   - **iOS 17+**: Download prebuilt [`CodexGo-v0.3.8-build.1085-iOS.ipa`](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa) and sideload via AltStore / SideStore / Sideloadly / TrollStore, or build [`ios/`](../../ios/README.md) in Xcode 16+.
 >   - **HarmonyOS NEXT 5.0+**: Open [`harmonyos/`](../../harmonyos/README.md) in Huawei DevEco Studio 5.0+ with Automatic Signing to build/install `.hap`, or open the ARM64 `.apk` via Huawei EasyAbroad (卓易通).
 
@@ -25,7 +25,7 @@
     </td>
     <td>
       This earlier recording shows DeepSeek V4.1 Flash (1214) opening Douyin on a floating virtual screen. The main chat and keyboard stay visible.<br><br>
-      <a href="https://dl.solnext.app/fast/?lang=en"><strong>Download Build 1104 (Android ARM64)</strong></a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1104">Release Notes</a> · <a href="https://solnext.app/demo.html">All Real-Phone Demos</a>
+      <a href="https://dl.solnext.app/fast/?lang=en"><strong>Download Build 1107 (Android ARM64)</strong></a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1107">Release Notes</a> · <a href="https://solnext.app/demo.html">All Real-Phone Demos</a>
     </td>
   </tr>
 </table>
@@ -146,15 +146,15 @@
 
 <p>/assist로 도구 17개를 열고 /circle로 검색할 영역을 선택하세요. 독립적인 작업을 여러 가상 화면에서 동시에 처리할지 직접 결정할 수 있습니다.</p>
 
-## 다운로드 · v0.3.8 · ARM64 Build 1104
+## 다운로드 · v0.3.8 · ARM64 Build 1107
 
-[ARM64 · 1104](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/Sol-Next-v0.3.8-build.1104-arm64.apk) · [Universal · ARM64 + x86_64 · 이전 버전 1059 · 779.7 MiB · 수동 업데이트 전용](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 1107](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1107/Sol-Next-v0.3.8-build.1107-arm64.apk) · [Universal · ARM64 + x86_64 · 이전 버전 1059 · 779.7 MiB · 수동 업데이트 전용](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
 <p>기존 공식 버전을 삭제하지 않은 채 업데이트하세요. 일부 기능에는 권한이나 모델 설정이 필요합니다.</p>
 
-Android 10+ · ARM64 APK 1104 · [Apache-2.0](../../LICENSE) · [codex go](https://solnext.app/)
+Android 10+ · ARM64 APK 1107 · [Apache-2.0](../../LICENSE) · [codex go](https://solnext.app/)
 
-[출시 안내](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1104) · [테스트 및 제한 사항](../guides/v036-verification.md) · [커뮤니티](https://github.com/chongyangzhang92-hub/codex-go/discussions/19) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[출시 안내](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1107) · [테스트 및 제한 사항](../guides/v036-verification.md) · [커뮤니티](https://github.com/chongyangzhang92-hub/codex-go/discussions/19) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>이전 버전 시연</summary>

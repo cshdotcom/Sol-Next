@@ -157,6 +157,29 @@ class SkydiveVirtualCorePolishTest {
     }
 
     @Test
+    fun filterInstalledApps_hotelQueriesIncludeHotelGroupsAndExcludeRailAndMessagingApps() {
+        val installed = listOf(
+            "com.MobileTicket" to "铁路12306",
+            "com.tencent.mm" to "微信",
+            "com.htinns" to "华住会",
+            "com.atour.life" to "亚朵酒店",
+            "com.plateno.botaoota" to "锦江荟",
+            "ctrip.android.view" to "携程旅行",
+            "com.booking" to "Booking.com",
+            "com.airbnb.android" to "Airbnb",
+        )
+
+        val results = SkydiveVirtualCore.filterInstalledApps(installed, "住宿比价")
+
+        assertEquals(
+            listOf("com.htinns", "com.atour.life", "com.plateno.botaoota", "ctrip.android.view", "com.booking", "com.airbnb.android"),
+            results.map { it.first },
+        )
+        assertEquals(results.map { it.first }, SkydiveVirtualCore.filterInstalledApps(installed, "亚朵和美团比价").map { it.first })
+        assertEquals(results.map { it.first }, SkydiveVirtualCore.filterInstalledApps(installed, "東京のホテル料金比較").map { it.first })
+    }
+
+    @Test
     fun skydiveVirtualHud_idleRockingAndLuminanceRimBehaveCleanly() {
         val st = SkydiveVirtualHud.DisplayState()
         st.idleResumeAt = 0L

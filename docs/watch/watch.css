@@ -1,0 +1,121 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f8f8f3;
+  --ink: #142540;
+  --sub: #465876;
+  --accent: #294bb7;
+  --rule: #cdd4df;
+  --panel: #edf1ff;
+  --card: #fff;
+  --button: #2747aa;
+  --mono: ui-monospace, Menlo, Consolas, monospace;
+  font: 17px/1.55 system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101828;
+    --ink: #f5f6ff;
+    --sub: #bcc8df;
+    --accent: #aec4ff;
+    --rule: #384459;
+    --panel: #1a2b50;
+    --card: #142136;
+    --button: #345ace;
+  }
+}
+* { box-sizing: border-box }
+body { margin: auto; padding: 0 5vw; max-width: 1260px; overflow-wrap: anywhere }
+h1, h2, p, figure, ol { margin: 0 }
+h1 { font: 600 clamp(2.35rem,5.4vw,4.6rem)/1.08 Georgia, 'Songti SC', serif; letter-spacing: -.043em; text-wrap: balance }
+:lang(ar) h1 { letter-spacing: normal; line-height: 1.3 }
+h2 { font-size: 1.14rem; line-height: 1.4; margin-bottom: .6rem }
+a { color: var(--accent); text-underline-offset: .2em }
+a:not(:hover) { text-decoration: none }
+button, summary, .primary {
+  font: inherit;
+  font-size: .9rem;
+  font-weight: 600;
+  border: 1px solid var(--rule);
+  padding: .64rem 1rem;
+  color: var(--ink);
+  background: var(--card);
+  border-radius: 2rem;
+  cursor: pointer;
+  text-align: center;
+}
+button:hover, summary:hover { border-color: var(--accent) }
+a:focus-visible, button:focus-visible, summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px }
+header, footer, .brand, .actions { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap }
+header { justify-content: space-between; padding: 1rem 0; border-bottom: 1px solid var(--rule) }
+.brand { font-weight: 740; font-size: 1.23rem; color: inherit; letter-spacing: -.04em; gap: .52rem }
+.brand img { border-radius: 9px }
+details { position: relative }
+summary { list-style: none; padding: .5rem .84rem }
+summary::-webkit-details-marker { display: none }
+nav {
+  z-index: 2; position: absolute; inset: calc(100% + 8px) 0 auto auto; inset-inline: auto 0;
+  min-width: 154px; padding: 6px; border-radius: 18px; background: var(--card);
+  box-shadow: 0 12px 45px #0b17422b; border: 1px solid var(--rule);
+}
+nav a { display: block; padding: .56rem .85rem; font-size: .95rem; border-radius: 12px }
+nav a:hover, nav a[aria-current] { background: var(--panel) }
+article {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 40%);
+  column-gap: 5%; grid-template-areas: 'heading film' 'story film';
+  grid-template-rows: auto auto; padding: clamp(1.4rem,4vw,3.8rem) 0;
+}
+.heading { grid-area: heading; align-self: end }
+.eyebrow { color: var(--accent); font-weight: 650; margin-bottom: .6rem }
+.story { grid-area: story }
+.intro { color: var(--sub); max-width: 58ch; margin: 1rem 0 1.6rem; font-size: 1.08rem }
+figure { grid-area: film; align-self: center; text-align: center; min-width: 0 }
+video {
+  display: block; width: 100%; height: auto; aspect-ratio: 1080 / 1916;
+  max-width: min(375px, 43vh); margin: auto; background: #101114;
+  border: 5px solid #101114; border-radius: 27px; box-shadow: 0 15px 33px #0d1c3924;
+  scroll-margin-block: 1.2rem;
+}
+video::cue { font: 15px/1.3 system-ui, sans-serif; color: #fff; background-color: #091225eb }
+figcaption { margin-top: 1rem; color: var(--sub); font-size: .8rem }
+ol { padding: 0; list-style: none; border-bottom: 1px solid var(--rule) }
+li { border-top: 1px solid var(--rule) }
+li a { color: var(--ink); font-size: .93rem; display: flex; align-items: baseline; padding: .68rem .45rem; gap: .9rem }
+li a:hover, li a[aria-current] { background: var(--panel) }
+li bdi { flex: none; white-space: nowrap; color: var(--accent); font: 600 .82rem var(--mono) }
+.actions { margin-top: 1.4rem; font-size: .9rem }
+.primary { color: #fff; background: var(--button); border-color: transparent }
+section {
+  background: var(--panel); display: grid; grid-template-columns: 2fr 3fr;
+  align-items: center; gap: 6%; padding: clamp(1rem, 4vw, 3rem); border-radius: 26px;
+}
+section h2 { font-size: 1.5rem }
+section p { font-size: .96rem; color: var(--sub) }
+.example { padding: 1.35rem; border-radius: 18px; background: var(--card) }
+.example p { color: var(--ink); user-select: all }
+.example button { margin-top: 1rem; color: var(--accent) }
+footer { font-size: .8rem; margin: 2rem 0; color: var(--sub) }
+footer span { margin-inline-end: auto }
+#feedback { position: fixed; z-index: 3; bottom: 2vh; inset-inline: 5%; width: fit-content; max-width: 90%; margin: auto; background: var(--ink); color: var(--bg); padding: .8rem 1.25rem; border-radius: 1rem }
+#feedback textarea { display: block; width: 100%; min-height: 7rem; font: inherit }
+@media (max-width: 780px) {
+  article { grid-template-columns: 100%; grid-template-areas: 'heading' 'film' 'story'; padding-block: 1.3rem }
+  .heading { text-align: center }
+  h1 { font-size: clamp(1.9rem, 7.6vw, 3rem) }
+  .eyebrow { font-size: .88rem; margin-bottom: .35rem }
+  figure { margin-top: 1.2rem }
+  video { max-width: min(335px, max(234px, 34svh)) }
+  figcaption { margin-top: .65rem }
+  section { grid-template-columns: 100%; gap: 1.2rem }
+  .intro { margin: 1.2rem auto; font-size: 1rem }
+  .actions { justify-content: center }
+  header { padding: .75rem 0; gap: .36rem }
+  .brand { font-size: 1.05rem }
+  summary { font-size: .82rem; padding: .6rem .7rem }
+}
+@media (max-width: 340px) {
+  .brand img { width: 26px; height: 26px }
+  li a { padding-inline: 0; gap: .5rem }
+  summary span { display: none }
+}

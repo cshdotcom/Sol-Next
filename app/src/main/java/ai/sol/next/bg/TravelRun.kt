@@ -60,7 +60,7 @@ class TravelRun internal constructor(private val app:SolNextApp, val flow:Travel
                 owner!=app.auth.account.value?.uid -> "账号已切换"
                 flow.plan.clarifications.isNotEmpty() -> flow.plan.clarifications.first()
                 appName.isBlank() -> "需要明确应用"
-                pkg.isEmpty() || app.packageManager.getLaunchIntentForPackage(pkg)==null -> "未安装或无法打开$appName"
+                pkg.isEmpty() || app.packageManager.getLaunchIntentForPackage(pkg)==null -> TravelWorkflow.unavailableAppGuidance(appName)
                 !app.bgHelper.connected.value || !app.settings.backgroundVirtualDisplay.value -> "虚拟屏助手未就绪"
                 !app.hasConfiguredModelApi() -> "逐页操作需配置模型"
                 else -> null
@@ -140,6 +140,7 @@ class TravelRun internal constructor(private val app:SolNextApp, val flow:Travel
                     var previous=""
                     var repeated=0
                     var visual=false
+                    var validationError=""
                     for(i in 1..20) {
                         if(graph.row(node.id).state!=WorkGraph.State.RUNNING) continue@nodeLoop
                         if(!valid()) {
@@ -193,7 +194,12 @@ class TravelRun internal constructor(private val app:SolNextApp, val flow:Travel
                             }
                             break
                         }
-                        if(op=="unavailable") { graph.block(node.id,"当前应用未提供可验证选项"); break }
+                        if(op=="unavailable") {
+                            graph.block(node.id,if(query.kind==TravelWorkflow.Kind.HOTEL)
+                                "住宿待补全：当前 App 未提供同时显示酒店、每晚价格、入住人数、房间数、房型及税费/早餐/取消政策的可核对结果"
+                            else "当前应用未提供可验证选项")
+                            break
+                        }
                         if(op=="wait") { driver.awaitForegroundChange(220);visual=true;continue }
                         if(op=="scan") { visual=true;continue }
                         // Re-read after inference. Never use a control number issued for a different screen.
@@ -213,9 +219,13 @@ class TravelRun internal constructor(private val app:SolNextApp, val flow:Travel
                                 hint="结果行已变化，请用原文核验";continue
                             }
                             val values=list("values")
-                            val error=flow.validate(query,values,current.filterNot { it.editable }.joinToString("\n",transform=::label),
-                                group.joinToString("\n",transform=::label))
+                            val screen=current.filterNot { it.editable }.joinToString("\n",transform=::label)
+                            val selected=group.joinToString("\n",transform=::label)
+                            val error=if(query.kind==TravelWorkflow.Kind.HOTEL)
+                                TravelWorkflow.validateHotelObservation(flow,query,values,screen,current)
+                            else flow.validate(query,values,screen,selected)
                             if(error==null) { graph.finish(node.id,values);break }
+                            validationError=error
                             hint=error;visual=true;continue
                         }
                         val target=elements.singleOrNull { it.id==field("id").toIntOrNull() }
@@ -244,7 +254,10 @@ class TravelRun internal constructor(private val app:SolNextApp, val flow:Travel
                         visual=false
                         driver.awaitForegroundChange(90)
                     }
-                    if(graph.row(node.id).state==WorkGraph.State.RUNNING) graph.block(node.id,"缺少可核对的页面依据")
+                    if(graph.row(node.id).state==WorkGraph.State.RUNNING) graph.block(
+                        node.id,
+                        validationError.ifBlank { "缺少可核对的页面依据" },
+                    )
                 } catch(cancel:CancellationException) { throw cancel }
                 catch(_:Exception) { closeLane(lane,"应用查询中断，尚未取得结果") }
                 cancelBlockedReplies()

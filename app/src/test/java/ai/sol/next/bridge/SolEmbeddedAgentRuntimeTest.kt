@@ -1,6 +1,7 @@
 package ai.sol.next.bridge
 
 import ai.sol.next.core.net.SolMeshClient
+import ai.sol.next.core.frontier.SolWebLookupBudget
 import ai.sol.next.core.hyper.SolBuilderModelSelector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -118,6 +119,55 @@ class SolEmbeddedAgentRuntimeTest {
             }
         }.awaitAll()
         Unit
+    }
+
+    @Test fun responsesAndMcpMetadataSelectTheSamePerTurnLookupBudget() {
+        val request = Json.parseToJsonElement("""
+            {"client_metadata":{"x-codex-turn-metadata":{
+              "thread_id":"thread-a","session_id":"session-a","turn_id":"turn-a"}}}
+        """).jsonObject
+        assertEquals("turn-a", SolEmbeddedAgentRuntime.codexTurnIdFromResponsesMetadata(null, request))
+        assertEquals("turn-b", SolEmbeddedAgentRuntime.codexTurnIdFromResponsesMetadata(
+            """{"thread_id":"thread-b","turn_id":"turn-b"}""", request,
+        ))
+        assertEquals("turn-c", SolEmbeddedAgentRuntime.codexTurnIdFromResponsesMetadata(
+            """{"x-codex-turn-metadata":"{\"thread_id\":\"thread-c\",\"turn_id\":\"turn-c\"}"}""", request,
+        ))
+        assertNull(SolEmbeddedAgentRuntime.codexTurnIdFromResponsesMetadata(
+            """{"turn_id":null}""", Json.parseToJsonElement("{}").jsonObject,
+        ))
+
+        val registry = SolEmbeddedAgentRuntime.WebLookupBudgetRegistry()
+        val a = registry.begin("item-a", "查酒店", "turn-a")
+        val b = registry.begin("item-b", "查机票", "turn-b")
+        assertTrue(a === registry.forCodexTurn("turn-a"))
+        assertTrue(b === registry.forCodexTurn("turn-b"))
+        assertFalse(a === b)
+        assertEquals(SolWebLookupBudget.Claim.ALLOWED, a.claimSearch("杭州酒店入住日期"))
+        assertEquals(SolWebLookupBudget.Claim.DUPLICATE, a.claimSearch("杭州酒店入住日期"))
+        assertEquals(SolWebLookupBudget.Claim.ALLOWED, b.claimSearch("杭州酒店入住日期"))
+        assertTrue(registry.begin("item-a", "查酒店", "turn-a") === a)
+        val later = registry.begin("item-a", "查酒店", "turn-c")
+        assertFalse(a === later)
+        assertEquals(SolWebLookupBudget.Claim.ALLOWED, later.claimSearch("杭州酒店入住日期"))
+        assertTrue(registry.forCodexTurn("turn-a") === a)
+    }
+
+    @Test fun mcpExecutorReceivesOnlyTrustedCodexTurnId() {
+        fun call(meta: String): String? {
+            var received: String? = null
+            val req = """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":"sol_web_search","arguments":{"query":"hotel"},"_meta":$meta}}"""
+            SolEmbeddedAgentRuntime.scopedMcpJsonRpc(
+                req, Json, null,
+                toolExecutorWithTurnId = { _, _, _, _, turnId -> received = turnId; true to "ok" },
+                toolExecutor = { _, _, _, _ -> error("turn-aware executor should run") },
+            )
+            return received
+        }
+        assertEquals("turn1", call(turnMeta("low")))
+        assertNull(call(turnMeta("low").replace("\"thread_id\":\"t1\"", "\"thread_id\":\"other\"")))
+        assertNull(call(turnMeta("low").replace("\"turn_id\":\"turn1\"", "\"turn_id\":null")))
     }
 
     @Test fun explicitStepsKeepTheirOrderAcrossSplitAndDuplicateToolCalls() {
@@ -418,6 +468,20 @@ class SolEmbeddedAgentRuntimeTest {
             SolEmbeddedAgentRuntime.looksLikeAntiBotBlockedWebFetch(
                 "https://flights.ctrip.com/online/list/oneway-hmi-ckg",
                 "<html><body>Loading...</body></html>",
+            ),
+        )
+        assertFalse(
+            "A short valid OTA quote must remain usable",
+            SolEmbeddedAgentRuntime.looksLikeAntiBotBlockedWebFetch(
+                "https://hotel.example.test/room",
+                "双人标准间 · 2026-12-26 入住 · 一晚 ¥468/晚 · 含早 · 不可取消",
+            ),
+        )
+        assertTrue(
+            "A CAPTCHA stays blocked even when the interstitial repeats an amount",
+            SolEmbeddedAgentRuntime.looksLikeAntiBotBlockedWebFetch(
+                "https://hotel.example.test/room",
+                "访问前请完成安全验证 CAPTCHA。页面示例价 ¥468。",
             ),
         )
     }

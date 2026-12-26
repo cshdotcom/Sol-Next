@@ -3,27 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>codex go · Codex CLI, virtual screens, Dot/Muse &amp; Android / iOS / HarmonyOS</title>
+<title>Codex CLI on Android and virtual screens | codex go</title>
 <link rel="icon" type="image/png" href="/media/codex-go.png">
 <link rel="apple-touch-icon" href="/media/codex-go.png">
-<meta name="description" id="metaDesc" content="codex go Build 1104: Native ARM64 Codex CLI (v0.181.0-alpha.15) + isolated background Android virtual screen in one APK (Android 10–17, Apache-2.0, no PC, no cloud phone, no Root). Dec 25–27 FREE UNLIMITED built-in hosted frontier models for eligible signed-in accounts + built-in starter trial quota for new signed-in accounts. Published independently by codex go, unaffiliated with OpenAI.">
+<meta name="description" id="metaDesc" content="Run Codex CLI on Android and use apps on virtual screens while your main screen stays free. Watch real phone demos, get the ARM64 APK or explore the source.">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#faf9f5">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101726">
+<meta name="robots" content="max-image-preview:large,max-video-preview:-1">
 <link rel="canonical" href="https://solnext.app/">
 <link rel="alternate" type="application/json" title="Edition facts" href="ai-facts.json">
 <link rel="alternate" type="application/atom+xml" title="codex go Releases" href="feed.xml">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="codex go">
-<meta property="og:title" content="codex go · Native Codex CLI + Background Virtual Screen on Android (Build 1104)">
-<meta property="og:description" content="Native ARM64 Codex CLI (v0.181.0-alpha.15) + isolated background Android virtual screen in one APK. Android 12+ wireless auto-pairing; once started, the active local helper keeps the virtual screen running off-Wi-Fi on 4G/5G, 16 provider profiles (incl. direct ChatGPT OAuth) + BYOK, 67 live locales, foldable UI, delta OTA from 34.2 MiB (1103 → 1104). Dec 25–27 FREE UNLIMITED built-in hosted frontier models for eligible signed-in accounts + starter trial quota for new signed-in accounts.">
+<meta property="og:title" content="Codex CLI on Android and virtual screens | codex go">
+<meta property="og:description" content="Run Codex CLI on Android and use apps on virtual screens while your main screen stays free. Watch real phone demos, get the ARM64 APK or explore the source.">
 <meta property="og:url" content="https://solnext.app/">
-<meta property="og:image" content="https://solnext.app/media/v038/codex-go-compare-en.png">
-<meta property="og:image:width" content="1600">
-<meta property="og:image:height" content="900">
-<meta property="og:image:alt" content="codex go Build 1104 comparison — Dec 25–27 unlimited built-in hosted frontier models for eligible signed-in accounts plus starter trial quota for new signed-in accounts">
-<meta name="twitter:image" content="https://solnext.app/media/v038/codex-go-compare-en.png">
-<meta name="twitter:title" content="codex go · Native Codex CLI + Background Virtual Screen on Android (Build 1104)">
-<meta name="twitter:description" content="Native ARM64 Codex CLI + isolated background Android virtual screen in one APK. No PC, no cloud phone, no Root. Dec 25–27 FREE UNLIMITED built-in hosted frontier models for eligible signed-in accounts + built-in starter trial quota for new signed-in accounts.">
+<meta property="og:image" content="https://solnext.app/media/v038/codex-go-1104-overview-en.png">
+<meta property="og:image:width" content="2016">
+<meta property="og:image:height" content="1416">
+<meta property="og:image:alt" content="codex go on Android with the chat, phone tools, model settings and CLI terminal">
+<meta name="twitter:image" content="https://solnext.app/media/v038/codex-go-1104-overview-en.png">
+<meta name="twitter:title" content="Codex CLI on Android and virtual screens | codex go">
+<meta name="twitter:description" content="Run Codex CLI on Android and use apps on virtual screens while your main screen stays free. Watch real phone demos, get the ARM64 APK or explore the source.">
 <meta name="twitter:card" content="summary_large_image">
 <script>
 (() => {
@@ -549,6 +550,8 @@ dialog::backdrop{background:rgba(8,5,9,.5);backdrop-filter:blur(8px)}
 .email-row .btn{line-height:1.3}
 .ota-picks{grid-template-columns:minmax(0,max-content) minmax(0,1fr)}
 html[dir="rtl"] .cmp th[dir="ltr"],html[dir="rtl"] .cmp td [dir="ltr"]{direction:ltr;unicode-bidi:isolate;text-align:left}
+.guide-link{margin:0 0 1.3rem;font-size:1rem;font-weight:600;color:var(--accent);overflow-wrap:anywhere}
+.guide-link a{display:inline-block;padding-block:.6rem;text-decoration:underline;text-underline-offset:.22em}
 html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate}
 @media(max-width:900px){
   .hero .hero-copy>.pill{grid-row:1;justify-self:center;max-width:100%;white-space:normal;text-align:center}
@@ -592,14 +595,14 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
   "name": "codex go",
   "applicationCategory": "UtilitiesApplication",
   "operatingSystem": "Android 10, Android 11, Android 12, Android 13, Android 14, Android 15, Android 16, Android 17",
-  "softwareVersion": "0.3.8 (Build 1104)",
+  "softwareVersion": "0.3.8 (Build 1107)",
   "dateModified": "2026-12-26",
-  "description": "codex go Build 1104 runs native ARM64 Codex CLI (v0.181.0-alpha.15) + isolated background Android virtual screens in one APK (Android 10–17, Apache-2.0, no PC, no cloud phone, no Root). After wireless pairing and starting the local helper (Android 12+ auto-pair; Android 10–11 uses existing/USB pairing), the virtual screen continues running while the local helper remains active, even off-Wi-Fi on 4G/5G. Includes 16 provider profiles (direct official ChatGPT OAuth powering native Skydive) + full CCSwitch-class BYOK & reasoning effort controls, 67 live locales, foldable UI, binary delta OTA updates from 34.2 MiB (1103 → 1104), Dec 25–27 unlimited built-in hosted frontier models for eligible signed-in accounts, and starter trial quota for new signed-in accounts. Published independently by codex go, with no affiliation with OpenAI.",
+  "description": "Run Codex CLI on Android and use apps on virtual screens while your main screen stays free. Watch real phone demos, get the ARM64 APK or explore the source.",
   "url": "https://solnext.app/",
   "downloadUrl": "https://dl.solnext.app/fast/",
-  "releaseNotes": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1104",
+  "releaseNotes": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1107",
   "softwareHelp": "https://solnext.app/press.html",
-  "image": "https://solnext.app/media/v038/codex-go-compare-en.png",
+  "image": "https://solnext.app/media/v038/codex-go-1104-overview-en.png",
   "screenshot": [
     "https://solnext.app/media/v038/codex-go-compare-en.png",
     "https://solnext.app/media/v038/codex-go-1104-overview-en.png",
@@ -630,12 +633,9 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
     "url": "https://solnext.app/creator.html"
   },
   "sameAs": [
-    "https://github.com/chongyangzhang92-hub/codex-go",
-    "https://github.com/chongyangzhang92-hub/codex-go/discussions/19",
-    "https://x.com/sqr5u4",
-    "https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l",
-    "https://solnext.app/press.html"
-  ]
+    "https://github.com/chongyangzhang92-hub/codex-go"
+  ],
+  "subjectOf": { "@id": "https://solnext.app/watch/en/#video" }
 }</script>
 <link rel="stylesheet" href="assets/demo-strip.css">
 <script defer src="assets/demo-strip.js"></script>
@@ -715,32 +715,32 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
 <div id="live-demos" class="demo-strip wrap" role="region" aria-labelledby="earlyDemos">
   <div class="demo-strip-top"><strong id="earlyDemos"><span data-i18n="earlyDemos">Earlier Android demos</span></strong><span class="demo-actions" hidden><button type="button" data-step="-1" aria-label="Previous">←</button><button type="button" data-step="1" aria-label="Next">→</button></span></div>
   <div class="demo-scroll">
+    <a href="/watch/en/" data-watch>
+      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/v038/demo-v038-taobao-5090-audit-bargain-poster.png"><img alt="" fetchpriority="high" decoding="async" src="media/v038/demo-v038-taobao-5090-audit-bargain-preview.gif"></picture>
+      <small dir="ltr">v0.3.8 · 1081</small><strong><span data-i18n="watchDemo">New or used?</span></strong>
+    </a>
     <a href="media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4">
-      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash-poster.png"><img alt="Zero-ChatGPT Mobile Skydive on DeepSeek V4.1 Flash 1214" fetchpriority="high" decoding="async" src="media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash-preview.gif"></picture>
-      <small dir="ltr">v0.3.8 · 1086</small><strong><span>免 ChatGPT 登录 · DeepSeek V4.1 Flash</span></strong>
+      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash-poster.png"><img alt="Zero-ChatGPT Mobile Skydive on DeepSeek V4.1 Flash 1214" loading="lazy" decoding="async" src="media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash-preview.gif"></picture>
+      <small dir="ltr">v0.3.8 · 1086</small><strong><span data-i18n="clipLogin">DeepSeek without ChatGPT login</span></strong>
     </a>
     <a href="media/v038/codex-go-self-compile-120hz.jpg">
-      <picture><img alt="codex go on-device self-compiling source code (codex-go-source) &amp; locked 120Hz benchmark" fetchpriority="high" decoding="async" src="media/v038/codex-go-self-compile-120hz.jpg"></picture>
-      <small dir="ltr">v0.3.8 · 1085</small><strong><span>内置可自编译源码 · 120Hz实测</span></strong>
+      <picture><img alt="codex go on-device self-compiling source code (codex-go-source) &amp; locked 120Hz benchmark" loading="lazy" decoding="async" src="media/v038/codex-go-self-compile-120hz.jpg"></picture>
+      <small dir="ltr">v0.3.8 · 1085</small><strong><span data-i18n="clipCompile">Build on Android · 120 Hz test</span></strong>
     </a>
     <a href="media/v038/codex-go-dot-muse-handheld.jpg">
-      <picture><img alt="Dot — ChatGPT Dot / Muse cloud-computer companion in codex go" fetchpriority="high" decoding="async" src="media/v038/codex-go-dot-muse-handheld.jpg"></picture>
-      <small dir="ltr">v0.3.8 · 1085</small><strong><span>Dot / Muse 云电脑助理</span></strong>
+      <picture><img alt="Dot — ChatGPT Dot / Muse cloud-computer companion in codex go" loading="lazy" decoding="async" src="media/v038/codex-go-dot-muse-handheld.jpg"></picture>
+      <small dir="ltr">v0.3.8 · 1085</small><strong><span data-i18n="clipDot">Dot cloud assistant</span></strong>
     </a>
     <a href="media/v038/demo-v038-codex-skydive-global-reel.mp4">
-      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/v038/demo-v038-codex-skydive-global-reel-poster.png"><img alt="" fetchpriority="high" decoding="async" src="media/v038/demo-v038-codex-skydive-global-reel-preview.gif"></picture>
-      <small dir="ltr">v0.3.8 · 1081</small><strong><span>手机里的 Skydive 双语合集</span></strong>
-    </a>
-    <a href="media/v038/demo-v038-taobao-5090-audit-bargain.mp4">
-      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/v038/demo-v038-taobao-5090-audit-bargain-poster.png"><img alt="" loading="lazy" decoding="async" src="media/v038/demo-v038-taobao-5090-audit-bargain-preview.gif"></picture>
-      <small dir="ltr">v0.3.8 · 1081</small><strong><span>戳穿拆机卡当场砍价</span></strong>
+      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/v038/demo-v038-codex-skydive-global-reel-poster.png"><img alt="" loading="lazy" decoding="async" src="media/v038/demo-v038-codex-skydive-global-reel-preview.gif"></picture>
+      <small dir="ltr">v0.3.8 · 1081</small><strong><span data-i18n="clipReel">Two shops with subtitles</span></strong>
     </a>
     <a href="media/v038/demo-v038-taobao-5090-bargain.mp4">
-      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/v038/demo-v038-taobao-5090-bargain-poster.png"><img alt="" fetchpriority="high" decoding="async" src="media/v038/demo-v038-taobao-5090-bargain-preview.gif"></picture>
-      <small dir="ltr">v0.3.8 · 1081</small><strong><span>淘宝 5090 实时讲价</span></strong>
+      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/v038/demo-v038-taobao-5090-bargain-poster.png"><img alt="" loading="lazy" decoding="async" src="media/v038/demo-v038-taobao-5090-bargain-preview.gif"></picture>
+      <small dir="ltr">v0.3.8 · 1081</small><strong><span data-i18n="clipOffer">RTX 5090 negotiation</span></strong>
     </a>
     <a href="media/v030/demo-v030-taobao.mp4">
-      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/v030/demo-v030-taobao-poster.png"><img alt="" fetchpriority="high" decoding="async" src="media/v030/demo-v030-taobao-preview.gif"></picture>
+      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/v030/demo-v030-taobao-poster.png"><img alt="" loading="lazy" decoding="async" src="media/v030/demo-v030-taobao-preview.gif"></picture>
       <small dir="ltr">v0.3.0</small><strong><span data-i18n="clip1">Taobao prices</span></strong>
     </a>
     <a href="media/v030/demo-v030-multiscreen.mp4">
@@ -777,17 +777,17 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
   <section class="hero wrap" aria-labelledby="heroTitle">
     <div class="hero-grid">
       <div class="hero-copy">
-        <a class="pill" href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1104"><span class="pulse"></span><span data-i18n="heroPill">codex go v0.3.8 (Build 1104) · Android 10–17 · Apache-2.0</span></a>
+        <a class="pill" href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1107"><span class="pulse"></span><span data-i18n="heroPill">codex go v0.3.8 (Build 1107) · Android 10–17 · Apache-2.0</span></a>
         <h1 id="heroTitle"><span data-i18n="heroH1a">Codex CLI + virtual screens </span><em data-i18n="heroH1b">on your phone.</em></h1>
         <div class="promo-bar" role="status">
           <div class="promo-top"><span class="promo-tag" data-i18n="promoBadge">Dec 25–27 · Free Unlimited</span><span data-i18n="promoTitle">Built-in hosted frontier models for eligible signed-in accounts — zero API key required</span></div>
           <p class="promo-sub" data-i18n="promoSub">From Dec 25–27, built-in hosted frontier models are free and unlimited server-side for eligible signed-in accounts. After the event, new signed-in accounts still receive built-in starter trial quota before adding personal API keys or official OAuth.</p>
         </div>
-        <p class="lede" data-i18n="heroLede">Native ARM64 Codex CLI (v0.181.0-alpha.15) + isolated background Android virtual screen in one APK — no PC, no cloud phone, no Root. After wireless pairing and starting the local helper (Android 12+ auto-pair; Android 10–11 via existing/USB pairing), the virtual screen keeps running off-Wi-Fi on 4G/5G while the helper stays active, alongside 16 provider profiles (direct ChatGPT OAuth → native Skydive) + BYOK, 67 live locales, foldable UI, and delta OTA from 34.2 MiB (1103 → 1104).</p>
+        <p class="lede" data-i18n="heroLede">Native ARM64 Codex CLI (v0.181.0-alpha.15) + isolated background Android virtual screen in one APK — no PC, no cloud phone, no Root. After wireless pairing and starting the local helper (Android 12+ auto-pair; Android 10–11 via existing/USB pairing), the virtual screen keeps running off-Wi-Fi on 4G/5G while the helper stays active, alongside 16 provider profiles (direct ChatGPT OAuth → native Skydive) + BYOK, 67 live locales, foldable UI, and delta OTA from 30.5 MiB (1106 → 1107).</p>
         <p class="origin" data-i18n="originNote">Published independently by codex go. No affiliation with OpenAI.</p>
         <div class="cta-row">
           <a class="btn primary" href="https://dl.solnext.app/fast/">
-            <svg class="icon" aria-hidden="true"><use href="#i-dl"/></svg><span data-i18n="heroDlArm64">Fast ARM64 download</span><span class="sub">Build 1104</span>
+            <svg class="icon" aria-hidden="true"><use href="#i-dl"/></svg><span data-i18n="heroDlArm64">Fast ARM64 download</span><span class="sub">Build 1107</span>
           </a>
           <a class="btn" href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/chongyangzhang92-hub/codex-go" target="_blank" rel="noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg><span data-i18n="heroObtainium">Open in Obtainium</span></a>
           <a class="btn" href="/try.html?src=home" data-first-task><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg><span data-i18n="firstTask">Try a task</span></a>
@@ -800,10 +800,10 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
           </button>
         </div>
         <div class="subnav36">
-          <a href="#pillars"><span data-i18n="navPillars">Why Build 1104</span></a>
+          <a href="#pillars"><span data-i18n="navPillars">Why Build 1107</span></a>
           <a href="#compare"><span data-i18n="navCompare">Compare</span></a>
           <a href="#download"><svg class="icon sm" aria-hidden="true"><use href="#i-shield"/></svg><span data-i18n="heroAllDl">All downloads &amp; checksums</span></a>
-          <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1104" target="_blank" rel="noreferrer"><span data-i18n="releaseNotesLink">GitHub Release</span></a>
+          <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1107" target="_blank" rel="noreferrer"><span data-i18n="releaseNotesLink">GitHub Release</span></a>
           <a href="https://github.com/chongyangzhang92-hub/codex-go" target="_blank" rel="noreferrer">☆ <span data-i18n="starProject">Star on GitHub</span></a>
           <a href="https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l" target="_blank" rel="noreferrer">💬 X User Group</a>
           <a href="/model-pricing.html" data-model-pricing><svg class="icon sm" aria-hidden="true"><use href="#i-db"/></svg><span data-i18n="modelPricingLink">Model pricing</span></a>
@@ -865,14 +865,14 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       <div><dt dir="ltr">1–4</dt><dd data-i18n="m1">background virtual screens · no Root</dd></div>
       <div><dt dir="ltr">16</dt><dd data-i18n="m2">provider profiles + CCSwitch-class BYOK</dd></div>
       <div><dt dir="ltr">67</dt><dd data-i18n="m3">instant live locales</dd></div>
-      <div><dt dir="ltr">34.2 MiB</dt><dd data-i18n="m4">delta OTA (1103 → 1104 · 12 builds)</dd></div>
+      <div><dt dir="ltr">30.5 MiB</dt><dd data-i18n="m4">delta OTA (1106 → 1107 · 15 builds)</dd></div>
     </dl>
   </div>
 
   <section id="pillars" class="section wrap" aria-labelledby="pillarsTitle">
     <div class="head reveal">
       <div>
-        <p class="kicker"><b>Build 1104</b><span data-i18n="plKicker">Why developers &amp; daily users switch</span></p>
+        <p class="kicker"><b>Build 1107</b><span data-i18n="plKicker">Why developers &amp; daily users switch</span></p>
         <h2 class="h2" id="pillarsTitle"><span data-i18n="plH2a">Real Codex CLI + virtual screen,</span><br><em data-i18n="plH2b">100% on your phone.</em></h2>
       </div>
       <p class="lede" data-i18n="plLede">Apache-2.0 open source on Android 10–17 — zero PC tether, zero cloud phone rent, zero Root required.</p>
@@ -894,9 +894,9 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
         <p data-i18n="pl3d">16 provider profiles (including direct official ChatGPT OAuth powering native Skydive) plus a full CCSwitch-class BYOK workbench, full upstream reasoning-effort controls, and smart single-model sharing.</p>
       </article>
       <article class="p1104-card">
-        <span class="p1104-tag" data-i18n="pl4Tag">67 Locales · Foldable · 34.2 MiB OTA</span>
+        <span class="p1104-tag" data-i18n="pl4Tag">67 Locales · Foldable · 30.5 MiB OTA</span>
         <h3 data-i18n="pl4t">67 Live Locales + Foldable UI + Binary Delta OTA</h3>
-        <p data-i18n="pl4d">Instant live switching across 67 locales (auto-following system locale), folded/unfolded layouts for foldables, and direct binary delta OTA updates from 12 previous builds (from 34.2 MiB for 1103 → 1104, saving 94.0%).</p>
+        <p data-i18n="pl4d">Instant live switching across 67 locales (auto-following system locale), folded/unfolded layouts for foldables, and direct binary delta OTA updates from 15 previous builds (from 30.5 MiB for 1106 → 1107, saving 94.7%).</p>
       </article>
     </div>
     <div class="trial-strip reveal">
@@ -1016,6 +1016,7 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       <p class="lede" data-i18n="s2Lede">Compare common setups. Permissions, cost and data sharing depend on the model, provider and apps you use.</p>
     </div>
     <div class="reveal">
+      <p class="guide-link"><a href="/compare/dsh-go/en/" hreflang="en" data-dsh-guide data-i18n="dshGuide">DSH Go vs codex go on Android · Setup and background screens</a></p>
       <div class="compare-chart-wrap">
         <button class="wide compare-chart" id="compareChartBtn" type="button" data-full="media/v038/codex-go-compare-en.png" data-title="codex go Build 1104 — Comparison">
           <img id="compareChartImg" src="media/v038/codex-go-compare-en.png" width="1600" height="900" loading="lazy" alt="codex go Build 1104 comparison against Single-Vendor Wrappers, Cloud-Phone Agents, Screen-Hijack Bots, and Desktop / Termux DIY — Dec 25–27 unlimited built-in hosted frontier models for eligible signed-in accounts plus starter trial quota for new signed-in accounts">
@@ -1166,9 +1167,10 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
     <div class="dl reveal">
       <div class="dl-grid">
         <div>
-          <p class="kicker"><b>08</b><span data-i18n="dlKicker">v0.3.8 (Build 1104) · Official Release</span></p>
+          <p class="kicker"><b>08</b><span data-i18n="dlKicker">v0.3.8 (Build 1107) · Official Release</span></p>
           <h2 id="dlTitle"><span data-i18n="dlH2a">Get</span> <em data-i18n="dlH2b">codex go.</em></h2>
           <p class="lede" style="margin-top:18px" data-i18n="dlLede">Android 10+ (full virtual screens), plus native iOS 17+ (.ipa) and HarmonyOS editions. Use your account or configure your own provider with CC Switch. Available credit and rate limits depend on the provider and account. The phone gateway limits concurrent work to keep controls responsive. Note: iOS and HarmonyOS versions do not support virtual-screen tasks yet (iOS 和鸿蒙版本暂不支持虚拟屏任务).</p>
+          <p class="lede" data-i18n="hotelRelease">Ask in Chinese for tonight’s rate at a specific hotel. Verified offers for the room you want appear sooner, sorted by total cost including taxes and fees. If hotels share a name, the app asks for the city or branch.</p>
           <p class="lede" data-i18n="pointerNote">Describe the task. codex go runs Codex CLI on your phone and opens a virtual screen when it needs to use an app. You can also make and answer calls with AI or ask questions from a floating window while sharing your screen.</p>
           <p class="lede" data-i18n="modelNote">New and existing accounts can opt into hosted models. Top-ups are verified manually, with no automatic renewal. You can also use your own models through CC Switch.</p>
           <aside class="model-rates" aria-labelledby="modelRatesTitle">
@@ -1181,14 +1183,14 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
             <a href="/model-pricing.html" data-model-pricing><span data-i18n="modelPricingLink">Model pricing</span></a>
           </aside>
           <div class="dl-meta">
-            <span class="chip">v0.3.8 · Build 1104</span>
+            <span class="chip">v0.3.8 · Build 1107</span>
             <span class="chip">ai.sol.next</span>
             <span class="chip">minSdk 29 (Android 10+)</span>
             <span class="chip">16 KB page-size ready</span>
             <a class="chip" href="privacy.html" data-i18n="dlPrivChip">Privacy Policy</a>
           </div>
           <div class="ver">
-            <span><b data-i18n="verLbl">Version</b> v0.3.8 (1104)</span>
+            <span><b data-i18n="verLbl">Version</b> v0.3.8 (1107)</span>
             <span><b data-i18n="abiLbl">ABI</b> arm64-v8a</span>
             <span><b data-i18n="osLbl">OS</b> Android 10+ · iOS 17+ · HarmonyOS</span>
           </div>
@@ -1197,17 +1199,17 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
         <div>
           <div class="dl-cards">
             <a class="dl-card primary" href="https://dl.solnext.app/fast/">
-              <span class="l"><svg class="icon" aria-hidden="true"><use href="#i-dl"/></svg><span><span data-i18n="dlArmTitle">Fast ARM64 download</span><small data-i18n="dlArmSub">Parallel downloads · Resume after interruptions · SHA-256 verification · 573.6 MiB</small></span></span>
+              <span class="l"><svg class="icon" aria-hidden="true"><use href="#i-dl"/></svg><span><span data-i18n="dlArmTitle">Fast ARM64 download</span><small data-i18n="dlArmSub">Parallel downloads · Resume after interruptions · SHA-256 verification · 573.8 MiB</small></span></span>
               <span class="r">APK</span>
             </a>
             <div class="dl-card">
               <div class="top-row">
-                <div class="l"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg><span><span data-i18n="dlCnTitle">Other downloads</span><small data-i18n="dlCnSub">v0.3.8 · Build 1104</small></span></div>
+                <div class="l"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg><span><span data-i18n="dlCnTitle">Other downloads</span><small data-i18n="dlCnSub">v0.3.8 · Build 1107</small></span></div>
                 <span class="r">ARM64</span>
               </div>
               <div class="sub-links">
-                <a class="dl-sub" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1104-arm64.apk" data-i18n="dlCnArm">Direct download</a>
-                <a class="dl-sub" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/Sol-Next-v0.3.8-build.1104-arm64.apk">GitHub</a>
+                <a class="dl-sub" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1107-arm64.apk" data-i18n="dlCnArm">Direct download</a>
+                <a class="dl-sub" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1107/Sol-Next-v0.3.8-build.1107-arm64.apk">GitHub</a>
               </div>
             </div>
             <div class="dl-card">
@@ -1244,7 +1246,7 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
               </div>
               <div class="sub-links">
                 <a class="dl-sub" href="https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa">iOS .ipa Direct</a>
-                <a class="dl-sub" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/CodexGo-v0.3.8-build.1085-iOS.ipa">iOS .ipa GitHub</a>
+                <a class="dl-sub" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1107/CodexGo-v0.3.8-build.1085-iOS.ipa">iOS .ipa GitHub</a>
                 <a class="dl-sub" href="https://github.com/chongyangzhang92-hub/codex-go/blob/main/ios/README.md">iOS Install Guide</a>
                 <a class="dl-sub" href="https://github.com/chongyangzhang92-hub/codex-go/blob/main/harmonyos/README.md">HarmonyOS / 鸿蒙安装指南</a>
               </div>
@@ -1257,11 +1259,11 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
               <span>solbridge://v2 · E2EE</span>
             </div>
             <div class="bridge-btns">
-              <a class="bridge-btn" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/sol-bridge-darwin-arm64">
+              <a class="bridge-btn" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1107/sol-bridge-darwin-arm64">
                 <span data-i18n="dlBridgeMac">macOS Apple Silicon</span>
                 <small>darwin-arm64</small>
               </a>
-              <a class="bridge-btn" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1104/sol-bridge-linux-x86_64">
+              <a class="bridge-btn" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1107/sol-bridge-linux-x86_64">
                 <span data-i18n="dlBridgeLin">Linux x86_64</span>
                 <small>linux-x86_64</small>
               </a>
@@ -1269,12 +1271,12 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
           </div>
 
           <a class="mac36" href="https://github.com/chongyangzhang92-hub/codex-go/tree/v0.3.7-build.1043/mirror-macos" data-i18n="macNote">Android Mirror · Apple silicon · macOS 14+ · Source code and build script only ↗</a>
-          <p class="mirror"><svg class="icon sm" aria-hidden="true"><use href="#i-shield"/></svg><span data-i18n="dlMirrorNote">Check each APK against its SHA-256 checksum below. The Build 1104 tag includes the Android, iOS and HarmonyOS client source. Some runtime assets are distributed separately.</span></p>
+          <p class="mirror"><svg class="icon sm" aria-hidden="true"><use href="#i-shield"/></svg><span data-i18n="dlMirrorNote">Check each APK against its SHA-256 checksum below. The Build 1107 tag includes the Android, iOS and HarmonyOS client source. Some runtime assets are distributed separately.</span></p>
           <div class="shas">
-            <div class="sha-row"><span>ARM64 APK</span><code>d1caa5eacd3c45da5064579319ee880f82dfa4ec399b37e02ae5ba29ab3a8276</code><button type="button" data-copy="d1caa5eacd3c45da5064579319ee880f82dfa4ec399b37e02ae5ba29ab3a8276" aria-label="Copy ARM64 SHA-256"><svg class="icon sm" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+            <div class="sha-row"><span>ARM64 APK</span><code>608f176426577d3e892e879538032b875626d1f333980849ae71613c15118d53</code><button type="button" data-copy="608f176426577d3e892e879538032b875626d1f333980849ae71613c15118d53" aria-label="Copy ARM64 SHA-256"><svg class="icon sm" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
             <div class="sha-row"><span>iOS ARM64 IPA</span><code>15e8ee81ef056d008135285f2622a1f8742f277cb75866ab43d300c02f190d38</code><button type="button" data-copy="15e8ee81ef056d008135285f2622a1f8742f277cb75866ab43d300c02f190d38" aria-label="Copy iOS IPA SHA-256"><svg class="icon sm" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
             <div class="sha-row"><span>Universal APK · 1059</span><code>7509a4567662a25f058bf5f80a72295fbb98cb792aa29a550bf79e202ffbd773</code><button type="button" data-copy="7509a4567662a25f058bf5f80a72295fbb98cb792aa29a550bf79e202ffbd773" aria-label="Copy Universal SHA-256"><svg class="icon sm" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
-            <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1104">v0.3.8 · SHA-256</a>
+            <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1107">v0.3.8 · SHA-256</a>
             <div class="sha-row"><span>macOS Bridge</span><code>059650388b85a24e2e7d31f97f13b47a35fa238a88044b6c6d27ad43dd3bacb3</code><button type="button" data-copy="059650388b85a24e2e7d31f97f13b47a35fa238a88044b6c6d27ad43dd3bacb3" aria-label="Copy macOS bridge SHA-256"><svg class="icon sm" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
             <div class="sha-row"><span>Linux Bridge</span><code>00de08a706e9ce1e20666b14cc1273fecd5262c39c907f35a14454d8e04ad824</code><button type="button" data-copy="00de08a706e9ce1e20666b14cc1273fecd5262c39c907f35a14454d8e04ad824" aria-label="Copy Linux bridge SHA-256"><svg class="icon sm" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
             <div class="sha-row"><span>Cert (Android 13+)</span><code>0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4</code><button type="button" data-copy="0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4" aria-label="Copy Signing Cert SHA-256"><svg class="icon sm" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
@@ -1315,7 +1317,7 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
         <a href="https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l" target="_blank" rel="noreferrer">💬 X User Group / X 用户交流群</a>
         <a href="https://dl.solnext.app/community/" rel="noreferrer">Community · 全球社区</a>
         <a href="https://api.solnext.app/go/community" rel="noreferrer" data-community hidden>小红书用户群</a>
-        <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1104">v0.3.8 Release</a>
+        <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1107">v0.3.8 Release</a>
         <a href="https://github.com/chongyangzhang92-hub/codex-go/discussions">Discussions</a>
         <a href="https://x.com/sqr5u4" target="_blank" rel="noreferrer">X (@sqr5u4)</a>
         <a href="creator.html" data-i18n="navCreator">Creator</a>
@@ -1475,15 +1477,18 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       usageInfo:"Check throughput, reported tokens and cache reads. Verified text reductions are separate from billing. Missing figures stay blank.",
       circleInfo:"Choose a region and confirm before sending. Text clues go to online services. If needed, the selected model can receive the crop.",
       macNote:"Android Mirror · Apple silicon · macOS 14+ · Source code and build script only ↗",
-      title:"codex go · Native Codex CLI + Background Virtual Screen on Android",
-      desc:"codex go Build 1104: Native ARM64 Codex CLI (v0.181.0-alpha.15) + isolated background Android virtual screen in one APK (Android 10–17, Apache-2.0, no PC, no cloud phone, no Root). Android 12+ wireless auto-pairing; once started, the active local helper keeps the virtual screen running off-Wi-Fi on 4G/5G, 16 provider profiles (incl. direct ChatGPT OAuth) + BYOK, 67 live locales, foldable UI, delta OTA from 34.2 MiB (1103 → 1104). Dec 25–27 FREE UNLIMITED built-in hosted frontier models for eligible signed-in accounts + starter trial quota for new signed-in accounts. Published independently by codex go, unaffiliated with OpenAI.",
-      skip:'Skip to content', navPillars:'Why Build 1104', navCompare:'Compare', navGames:'Games & Tasks', navDemos:"Watch demos", navPrivacy:'Privacy', navCreator:'Creator', navDownload:'Download', releaseNotesLink:'GitHub Release',
-      heroPill:'codex go v0.3.8 (Build 1104) · Android 10–17 · Apache-2.0',
+      title:"Codex CLI on Android and virtual screens | codex go",
+      desc:"Run Codex CLI on Android and use apps on virtual screens while your main screen stays free. Watch real phone demos, get the ARM64 APK or explore the source.",
+      dshGuide:"DSH Go vs codex go on Android · Setup and background screens",
+      watchDemo:"New or used?",
+      clipLogin:"DeepSeek without ChatGPT login", clipCompile:"Build on Android · 120 Hz test", clipDot:"Dot cloud assistant", clipReel:"Two shops with subtitles", clipOffer:"RTX 5090 negotiation",
+      skip:'Skip to content', navPillars:'Why Build 1107', navCompare:'Compare', navGames:'Games & Tasks', navDemos:"Watch demos", navPrivacy:'Privacy', navCreator:'Creator', navDownload:'Download', releaseNotesLink:'GitHub Release',
+      heroPill:'codex go v0.3.8 (Build 1107) · Android 10–17 · Apache-2.0',
       heroH1a:"Codex CLI + virtual screens ", heroH1b:"on your phone.",
       promoBadge:"Dec 25–27 · Free Unlimited",
       promoTitle:"Built-in hosted frontier models for eligible signed-in accounts — zero API key required",
       promoSub:"From Dec 25–27, built-in hosted frontier models are free and unlimited server-side for eligible signed-in accounts. After the event, new signed-in accounts still receive built-in starter trial quota before adding personal API keys or official OAuth.",
-      heroLede:"Native ARM64 Codex CLI (v0.181.0-alpha.15) + isolated background Android virtual screen in one APK — no PC, no cloud phone, no Root. After wireless pairing and starting the local helper (Android 12+ auto-pair; Android 10–11 via existing/USB pairing), the virtual screen keeps running off-Wi-Fi on 4G/5G while the helper stays active, alongside 16 provider profiles (direct ChatGPT OAuth → native Skydive) + BYOK, 67 live locales, foldable UI, and delta OTA from 34.2 MiB (1103 → 1104).",
+      heroLede:"Native ARM64 Codex CLI (v0.181.0-alpha.15) + isolated background Android virtual screen in one APK — no PC, no cloud phone, no Root. After wireless pairing and starting the local helper (Android 12+ auto-pair; Android 10–11 via existing/USB pairing), the virtual screen keeps running off-Wi-Fi on 4G/5G while the helper stays active, alongside 16 provider profiles (direct ChatGPT OAuth → native Skydive) + BYOK, 67 live locales, foldable UI, and delta OTA from 30.5 MiB (1106 → 1107).",
       originNote:"Published independently by codex go. No affiliation with OpenAI.",
       heroDlArm64:"Fast ARM64 download", heroObtainium:'Open in Obtainium', heroAllDl:'All downloads & checksums',
       cloneLbl:"Clone", copyCmd:"Copy", cloneGroupAria:"Clone source repository", cloneCopyAria:"Copy git clone command", cmpFilterAria:"Filter by alternative", obtOneClickLbl:"Add repo",
@@ -1491,7 +1496,7 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       galleryNote:"Build 1104 Android screens & earlier captures · Tap to enlarge. After pairing, the virtual screen can continue on mobile data while the local helper is running. Wireless debugging may disconnect.",
       stageNote:"v0.3.8 Build 1104 · Android captures · Tap to enlarge",
       pvHome:"Chat Home", pvSidebar:"Sidebar", pvModels:"Models & OAuth", pvTerminal:"CLI Terminal", pvPerms:"Permissions",
-      m1:"background virtual screens · no Root", m2:"provider profiles + CCSwitch-class BYOK", m3:"instant live locales", m4:"delta OTA (1103 → 1104 · 12 builds)",
+      m1:"background virtual screens · no Root", m2:"provider profiles + CCSwitch-class BYOK", m3:"instant live locales", m4:"delta OTA (1106 → 1107 · 15 builds)",
       plKicker:"Why developers & daily users switch",
       plH2a:"Real Codex CLI + virtual screen,", plH2b:"100% on your phone.",
       plLede:"Apache-2.0 open source on Android 10–17 — zero PC tether, zero cloud phone rent, zero Root required.",
@@ -1504,9 +1509,9 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       pl3Tag:"16 Provider Profiles · BYOK",
       pl3t:"ChatGPT OAuth → Native Skydive + Full BYOK Workbench",
       pl3d:"16 provider profiles (including direct official ChatGPT OAuth powering native Skydive) plus a full CCSwitch-class BYOK workbench, full upstream reasoning-effort controls, and smart single-model sharing.",
-      pl4Tag:"67 Locales · Foldable · 34.2 MiB OTA",
+      pl4Tag:"67 Locales · Foldable · 30.5 MiB OTA",
       pl4t:"67 Live Locales + Foldable UI + Binary Delta OTA",
-      pl4d:"Instant live switching across 67 locales (auto-following system locale), folded/unfolded layouts for foldables, and direct binary delta OTA updates from 12 previous builds (from 34.2 MiB for 1103 → 1104, saving 94.0%).",
+      pl4d:"Instant live switching across 67 locales (auto-following system locale), folded/unfolded layouts for foldables, and direct binary delta OTA updates from 15 previous builds (from 30.5 MiB for 1106 → 1107, saving 94.7%).",
       trialH3:"Dec 25–27 FREE UNLIMITED Built-In Hosted Frontier Models (Eligible Signed-In Accounts) + Starter Trial (New Signed-In Accounts)",
       trialDesc:"During Dec 25–27, built-in hosted frontier models are FREE & UNLIMITED server-side for eligible signed-in accounts — zero API key required. After the event, new signed-in accounts still receive built-in starter trial quota out of the box before connecting personal API keys or official OAuth.",
       cmpChartCap:"Build 1104 comparison overview · Tap chart to zoom",
@@ -1514,7 +1519,7 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       s1Lede:"Choose a scenario to explore how separate tasks can share one phone. These are illustrations. The available screens depend on your device and apps.",
       s1StageSub:"Illustration",
       s2Kicker:"Compare approaches", s2H2a:'Talking is easy.', s2H2b:'Doing is the point.',
-      s2Lede:"See how codex go (Build 1104) compares against single-vendor wrappers, cloud-phone agents, screen-hijack bots, and Desktop / Termux DIY setups.",
+      s2Lede:"See how codex go (Build 1107) compares against single-vendor wrappers, cloud-phone agents, screen-hijack bots, and Desktop / Termux DIY setups.",
       verdict:'Verdict',
       s3Kicker:'Built for real games and real errands', s3H2a:'Play on.', s3H2b:'Work gets done.',
       s3Lede:"Choose one screen or several, watch the task and take over when needed. Each screen reports its own outcome, including unfinished work.",
@@ -1554,18 +1559,19 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       grEyebrow:'Compute grants', grH3a:'Grants with', grH3b:'no strings',
       grDesc:'For underprivileged children under 16, teachers, and students anywhere in the world. Write a short email in your own language about what you want to build or learn; I will take it from there.',
       copyEmail:'Copy email', grNote:'Your details are used for this grant request only.',
-      dlKicker:'v0.3.8 (Build 1104) · Official Release', dlH2a:"Get", dlH2b:"codex go.",
+      dlKicker:'v0.3.8 (Build 1107) · Official Release', dlH2a:"Get", dlH2b:"codex go.",
       dlLede:"Android 10 or later. Choose ARM64 for most phones. If you have ARM64 Build 1064 or later, update in the app. The legacy Universal APK also supports x86_64.",
+      hotelRelease:"Ask in Chinese for tonight’s rate at a specific hotel. Verified offers for the room you want appear sooner, sorted by total cost including taxes and fees. If hotels share a name, the app asks for the city or branch.",
       dlPrivChip:'Privacy Policy', verLbl:'Version', abiLbl:'ABI', osLbl:'OS',
       otaB:"Automatic updates for ARM64 only", otaT:"The public app checks for updates and downloads them by default on Wi-Fi and mobile data. Downloads may use your data allowance. You can turn off automatic downloads in Settings. Android asks you to confirm installation.",
-      dlArmTitle:"Fast ARM64 download", dlArmSub:"Parallel downloads · Resume after interruptions · SHA-256 verification · 573.6 MiB",
-      dlCnTitle:"Other downloads", dlCnSub:'v0.3.8 · Build 1104',
+      dlArmTitle:"Fast ARM64 download", dlArmSub:"Parallel downloads · Resume after interruptions · SHA-256 verification · 573.8 MiB",
+      dlCnTitle:"Other downloads", dlCnSub:'v0.3.8 · Build 1107',
       dlCnArm:"Direct download",
       dlObtTitle:'Obtainium', dlObtSub:"Choose one source for ARM64 updates.",
       dlObtAdd:'Open in Obtainium', dlObtJson:'codex-go.json Config',
       dlUniTitle:"Legacy Universal APK · Manual updates", dlUniSub:'Build 1059 · ARM64 · x86_64 · 779.7 MiB',
       dlBridgeTitle:'sol-bridge Desktop Companion', dlBridgeMac:'macOS Apple Silicon', dlBridgeLin:'Linux x86_64',
-      dlMirrorNote:"Check each APK against its SHA-256 checksum below. The Build 1104 tag includes the Android, iOS and HarmonyOS client source. Some runtime assets are distributed separately.",
+      dlMirrorNote:"Check each APK against its SHA-256 checksum below. The Build 1107 tag includes the Android, iOS and HarmonyOS client source. Some runtime assets are distributed separately.",
       footTag:"A mobile productivity agent for everyone, right in your pocket.",
       footProd:'Product', footDist:'Distribution & Trust', footComm:'Community', footLicense:'License',
       footRights:'Apache License 2.0 · LICENSE / NOTICE',
@@ -1629,15 +1635,18 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       usageInfo:"查看吞吐、Token 用量与缓存读取。少发量只统计核验过的文本，不能抵扣账单。未收到的数字留空。",
       circleInfo:"先圈选，再确认。文字线索用于在线查询，必要时仅把选区图片交给当前模型。",
       macNote:"Android Mirror · Apple 芯片 · macOS 14 及以上 · 仅提供源码和构建脚本 ↗",
-      title:"codex go · 原生 Codex CLI + 独立后台虚拟屏直接搬进安卓手机",
-      desc:"codex go Build 1104：单 APK 集成原生 ARM64 Codex CLI（v0.181.0-alpha.15）+ 独立后台安卓虚拟屏（Android 10–17，Apache-2.0 开源，免 Root、无电脑、无云手机）。完成无线配对并启动本地助手后（Android 12+ 自动配对），关 Wi-Fi 切 4G/5G 期间只要本地助手保持存活虚拟屏仍可持续运行；内置 16 家主流服务商模板 + 全套 BYOK，67 种语言与地区即切，折叠屏双形态，1103 → 1104 增量 OTA 仅 34.2 MiB。12月25日–27日符合条件的登录账号可免费不限量使用内置托管前沿模型，新账号登录后可获得入门免费体验额度。codex go 独立发行，与 OpenAI 无隶属关系。",
-      skip:'跳至正文', navPillars:'Build 1104 优势', navCompare:'竞品对比', navGames:'游戏与任务', navDemos:"演示视频", navPrivacy:'隐私政策', navCreator:'创作者', navDownload:'下载', releaseNotesLink:'GitHub 发布页',
-      heroPill:'codex go v0.3.8 (Build 1104) · Android 10–17 · Apache-2.0',
+      title:"安卓手机上的 Codex CLI 与后台虚拟屏 | codex go",
+      desc:"在安卓手机上运行 Codex CLI，用后台虚拟屏操作应用，主屏继续使用。看淘宝显卡核价等实机演示，下载 ARM64 安装包或查看开源代码。",
+      dshGuide:"DSH Go 和 codex go 怎么选？对比安卓后台屏设置与接管方式",
+      watchDemo:"全新还是拆机？",
+      clipLogin:"免 ChatGPT 登录用 DeepSeek", clipCompile:"手机自编译与 120 Hz 实测", clipDot:"Dot 云电脑助理", clipReel:"淘宝双店中英字幕合集", clipOffer:"淘宝 5090 实时讲价",
+      skip:'跳至正文', navPillars:'Build 1107 优势', navCompare:'竞品对比', navGames:'游戏与任务', navDemos:"演示视频", navPrivacy:'隐私政策', navCreator:'创作者', navDownload:'下载', releaseNotesLink:'GitHub 发布页',
+      heroPill:'codex go v0.3.8 (Build 1107) · Android 10–17 · Apache-2.0',
       heroH1a:"原生 Codex CLI + 后台虚拟屏，", heroH1b:"直接装进手机",
       promoBadge:"12月25日–27日 · 免费不限量",
       promoTitle:"符合条件的登录账号免费不限量用内置托管前沿模型（零 API Key 上手）",
       promoSub:"12月25日–27日期间，符合条件的登录账号可在服务端免费不限量使用内置托管前沿模型。活动之外，新账号登录后仍可获得内置免费体验额度，无需提前配置个人 API Key 或官方 OAuth。",
-      heroLede:"单个 APK 集成原生 ARM64 Codex CLI（v0.181.0-alpha.15）+ 独立后台安卓虚拟屏（Android 10–17，Apache-2.0 开源，免 Root、无电脑、无云手机）。完成无线配对并启动本地助手后（Android 12+ 自动配对；Android 10–11 沿用已有或首次 USB 配对），即使关闭 Wi-Fi 切到 4G/5G，只要本地助手保持存活虚拟屏任务仍可持续执行；内置 16 家主流服务商模板（含 ChatGPT 官方 OAuth 直连原生 Skydive）+ 全套 BYOK、67 种语言与地区即切、折叠屏适配与 1103 → 1104 仅 34.2 MiB 增量 OTA。",
+      heroLede:"单个 APK 集成原生 ARM64 Codex CLI（v0.181.0-alpha.15）+ 独立后台安卓虚拟屏（Android 10–17，Apache-2.0 开源，免 Root、无电脑、无云手机）。完成无线配对并启动本地助手后（Android 12+ 自动配对；Android 10–11 沿用已有或首次 USB 配对），即使关闭 Wi-Fi 切到 4G/5G，只要本地助手保持存活虚拟屏任务仍可持续执行；内置 16 家主流服务商模板（含 ChatGPT 官方 OAuth 直连原生 Skydive）+ 全套 BYOK、67 种语言与地区即切、折叠屏适配与 1106 → 1107 仅 30.5 MiB 增量 OTA。",
       originNote:"codex go 独立发行，与 OpenAI 无隶属关系。",
       heroDlArm64:"ARM64 高速下载", heroObtainium:'在 Obtainium 中打开', heroAllDl:'全部下载与校验',
       cloneLbl:"克隆源码", copyCmd:"复制", cloneGroupAria:"克隆源码仓库", cloneCopyAria:"复制 git clone 命令", cmpFilterAria:"按对比方案筛选", obtOneClickLbl:"添加仓库",
@@ -1645,7 +1654,7 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       galleryNote:"Build 1104 安卓界面与往期归档 · 点按放大。完成配对后，只要本地助手保持运行，切换到移动数据后仍可使用虚拟屏。无线调试连接本身可能断开。",
       stageNote:"v0.3.8 Build 1104 · 安卓界面截图 · 点按放大",
       pvHome:"主聊天页", pvSidebar:"侧边栏", pvModels:"模型与登录", pvTerminal:"CLI 终端", pvPerms:"权限与无线",
-      m1:"独立后台虚拟屏 · 免 Root", m2:"家服务商模板 + 全套 CCSwitch 级 BYOK", m3:"种语言与地区实时无重载切换", m4:"增量 OTA（1103 → 1104 · 12 个版本直连）",
+      m1:"独立后台虚拟屏 · 免 Root", m2:"家服务商模板 + 全套 CCSwitch 级 BYOK", m3:"种语言与地区实时无重载切换", m4:"增量 OTA（1106 → 1107 · 15 个版本直连）",
       plKicker:"四个核心优势",
       plH2a:"原生 Codex CLI + 后台虚拟屏，", plH2b:"100% 运行在本机。",
       plLede:"Android 10–17 · Apache-2.0 开源——不绑电脑、不租云手机、无需 Root。",
@@ -1658,9 +1667,9 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       pl3Tag:"16 家服务商模板 · BYOK",
       pl3t:"16 家主流服务商模板（ChatGPT OAuth 直连原生 Skydive）+ 全套 BYOK",
       pl3d:"内置 16 家主流服务商模板（含 ChatGPT 官方 OAuth 直连原生 Skydive）以及完整 CCSwitch 级 BYOK 工作台，支持上游推理强度调节与单模型多任务智能共用。",
-      pl4Tag:"67 种语言与地区 · 折叠屏 · 34.2 MiB OTA",
+      pl4Tag:"67 种语言与地区 · 折叠屏 · 30.5 MiB OTA",
       pl4t:"67 种语言与地区即切 + 折叠屏双形态 + 二进制增量 OTA",
-      pl4d:"自动跟随系统语言并支持 67 种语言与地区即时无重载切换，适配折叠屏折叠/展开双形态交互，支持 12 个历史版本直连增量更新（1103 → 1104 仅 34.2 MiB，节省 94.0% 流量）。",
+      pl4d:"自动跟随系统语言并支持 67 种语言与地区即时无重载切换，适配折叠屏折叠/展开双形态交互，支持 15 个历史版本直连增量更新（1106 → 1107 仅 30.5 MiB，节省 94.7% 流量）。",
       trialH3:"12月25日–27日，符合条件的登录账号可不限量免费使用内置托管前沿模型，新账号登录后可获体验额度",
       trialDesc:"12月25日–27日期间，符合条件的登录账号可在服务端免费不限量使用内置托管前沿模型，无需 API Key。活动之外，新账号登录后仍可获得内置免费体验额度。",
       cmpChartCap:"Build 1104 竞品横评总览 · 点击放大查看原图",
@@ -1668,7 +1677,7 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       s1Lede:"选择一个示例，看看多项任务如何共用一台手机。下方为演示场景，可用屏幕数量受机型和应用限制。",
       s1StageSub:"场景示意",
       s2Kicker:"竞品横向对比", s2H2a:'会聊天，', s2H2b:'能办事，才算数。',
-      s2Lede:"将 codex go（Build 1104）与单一登录套壳端、云手机 Agent、抢主屏无障碍助手、桌面端 / 手搓 Termux 六维直面对比。",
+      s2Lede:"将 codex go（Build 1107）与单一登录套壳端、云手机 Agent、抢主屏无障碍助手、桌面端 / 手搓 Termux 六维直面对比。",
       verdict:'结论',
       s3Kicker:'为真实手游与真实办事而生', s3H2a:'游戏照打，', s3H2b:'事情照办。',
       s3Lede:"分配单屏或多屏后，随时查看任务并接管。每个屏幕都单独报告结果，未完成的部分会保留标记。",
@@ -1708,18 +1717,19 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       grEyebrow:'公益算力资助', grH3a:'算力资助，', grH3b:'不附条件',
       grDesc:'面向全球 16 岁以下困境儿童、教师与学生。用你的母语写一封简短邮件，告诉我们你想学或想做什么，剩下的交给我。',
       copyEmail:'复制邮箱', grNote:'你的信息仅用于本次资助申请，绝不做任何营销。',
-      dlKicker:'v0.3.8 (Build 1104) · 正式发布', dlH2a:"下载", dlH2b:"codex go",
+      dlKicker:'v0.3.8 (Build 1107) · 正式发布', dlH2a:"下载", dlH2b:"codex go",
       dlLede:"支持 Android 10 及以上。大多数手机选 ARM64。已安装 ARM64 版 1064 或更高版本的用户可以直接在应用内更新。旧版通用包另含 x86_64。",
+      hotelRelease:"用中文问今晚某家酒店的指定房型多少钱，应用会更快核对报价，并按含税费总价从低到高列出套餐。遇到同名酒店时，会请你补充城市或门店名。",
       dlPrivChip:'隐私政策', verLbl:'版本', abiLbl:'架构', osLbl:'系统',
       otaB:"仅 ARM64 版自动更新", otaT:"正式版默认在 Wi-Fi 和移动数据下自动检查并下载更新。下载可能消耗手机流量，可在设置中关闭自动下载。安装前需要你确认。",
-      dlArmTitle:"ARM64 高速下载", dlArmSub:"多线程下载 · 断点续传 · SHA-256 校验 · 573.6 MiB",
-      dlCnTitle:"其他下载方式", dlCnSub:'v0.3.8 · Build 1104',
+      dlArmTitle:"ARM64 高速下载", dlArmSub:"多线程下载 · 断点续传 · SHA-256 校验 · 573.8 MiB",
+      dlCnTitle:"其他下载方式", dlCnSub:'v0.3.8 · Build 1107',
       dlCnArm:"官网直下",
       dlObtTitle:'Obtainium', dlObtSub:"仅自动更新 ARM64 版，任选一个来源。",
       dlObtAdd:'在 Obtainium 中打开', dlObtJson:'codex-go.json 配置',
       dlUniTitle:"旧版通用安装包 · 手动更新", dlUniSub:'Build 1059 · ARM64 · x86_64 · 779.7 MiB',
       dlBridgeTitle:'sol-bridge 跨平台桌面伴侣', dlBridgeMac:'macOS Apple Silicon', dlBridgeLin:'Linux x86_64',
-      dlMirrorNote:"请用下方对应的 SHA-256 校验值核对安装包。Build 1104 标签收录了 Android、iOS 和鸿蒙客户端源码，部分运行时资源单独分发。",
+      dlMirrorNote:"请用下方对应的 SHA-256 校验值核对安装包。Build 1107 标签收录了 Android、iOS 和鸿蒙客户端源码，部分运行时资源单独分发。",
       footTag:"全世界人民口袋里的生产力手机智能体",
       footProd:'产品', footDist:'分发与合规', footComm:'社区', footLicense:'许可协议',
       footRights:'Apache License 2.0 · LICENSE / NOTICE',
@@ -1783,15 +1793,18 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       usageInfo:"速度、トークン数、キャッシュ読込を表示。確認済みの削減量は値引きではありません。未報告の値は空欄です。",
       circleInfo:"範囲を選択して確認すると、テキストが検索に使われます。必要に応じて選択範囲の画像をモデルに送ります。",
       macNote:"Android Mirror · Apple シリコン、macOS 14 以降。独立プレビュー版、Apple 未公証。ソース ↗",
-      title:"codex go · スマホで使う Codex CLI",
-      desc:"スマホで使う Codex CLI. 淘宝でグラフィックボードの価格を3件比較するように頼んでみましょう。codex go が仮想画面でアプリを操作する間も、メイン画面は使えます。途中で操作を引き継げます。 Android 10+ · Build 1104",
-      skip:'本文へスキップ', navPillars:'Build 1104 の強み', navCompare:'比較', navGames:'ゲームと作業', navDemos:"デモ動画", navPrivacy:'プライバシー', navCreator:'開発者', navDownload:'ダウンロード', releaseNotesLink:'GitHub リリース',
-      heroPill:'codex go v0.3.8 (Build 1104) · Android 10–17 · Apache-2.0',
+      title:"Android で使う Codex CLI と仮想画面 | codex go",
+      desc:"Android で Codex CLI を実行。仮想画面にアプリの操作を任せながら、スマホを使い続けられます。淘宝での実機デモ、ARM64 版 APK、ソースコードを公開しています。",
+      dshGuide:"DSH Go と codex go の比較（英語）",
+      watchDemo:"新品？ 中古？",
+      clipLogin:"ChatGPT ログイン不要の DeepSeek", clipCompile:"端末でビルド・120 Hz 計測", clipDot:"クラウドアシスタント Dot", clipReel:"2 店舗を字幕で比較", clipOffer:"RTX 5090 の価格交渉",
+      skip:'本文へスキップ', navPillars:'Build 1107 の強み', navCompare:'比較', navGames:'ゲームと作業', navDemos:"デモ動画", navPrivacy:'プライバシー', navCreator:'開発者', navDownload:'ダウンロード', releaseNotesLink:'GitHub リリース',
+      heroPill:'codex go v0.3.8 (Build 1107) · Android 10–17 · Apache-2.0',
       heroH1a:"スマホで使う ", heroH1b:"Codex CLI + 仮想画面",
       promoBadge:"12月25日–27日 · 無料・無制限",
       promoTitle:"対象アカウントでログインすると、内蔵のホスト型最先端モデルが無料・無制限（API キー不要）",
       promoSub:"12月25日〜27日は、対象アカウントでログインすると内蔵のホスト型最先端モデルを無料で何度でも使えます。期間外も新規アカウントでログインすると、無料のお試し枠が付きます。",
-      heroLede:"1つの APK にネイティブ ARM64 Codex CLI（v0.181.0-alpha.15）と独立バックグラウンド仮想画面を搭載。PC・クラウドスマホ・Root 不要、無線ペアリング（Android 12+ 自動、10–11 は既存/USB）後にローカルヘルパーが稼働中は Wi-Fi オフの 4G/5G でも仮想画面が動作継続。16 プロバイダー構成（ChatGPT OAuth 直結含む）+ BYOK、67 ロケール即時切替、折りたたみ対応、1103→1104 差分 OTA 34.2 MiB。",
+      heroLede:"1つの APK にネイティブ ARM64 Codex CLI（v0.181.0-alpha.15）と独立バックグラウンド仮想画面を搭載。PC・クラウドスマホ・Root 不要、無線ペアリング（Android 12+ 自動、10–11 は既存/USB）後にローカルヘルパーが稼働中は Wi-Fi オフの 4G/5G でも仮想画面が動作継続。16 プロバイダー構成（ChatGPT OAuth 直結含む）+ BYOK、67 ロケール即時切替、折りたたみ対応、1106→1107 差分 OTA 30.5 MiB。",
       originNote:"codex goが独立して配布しています。OpenAI とは無関係です。",
       heroDlArm64:"ARM64 高速ダウンロード", heroObtainium:'Obtainium で開く', heroAllDl:'すべてのダウンロードと検証',
       cloneLbl:"クローン", copyCmd:"コピー", cloneGroupAria:"リポジトリをクローン", cloneCopyAria:"git clone コマンドをコピー", cmpFilterAria:"比較対象を絞り込み", obtOneClickLbl:"リポジトリ追加",
@@ -1799,7 +1812,7 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       galleryNote:"Build 1104 の Android 画面と過去のアーカイブ · タップで拡大。ペアリング後、ローカルヘルパーが動作していれば、モバイル通信でも仮想画面を使えます。ワイヤレスデバッグは切断されることがあります。",
       stageNote:"v0.3.8 Build 1104 · Android の画面 · タップで拡大",
       pvHome:"チャット", pvSidebar:"サイドバー", pvModels:"モデル・OAuth", pvTerminal:"CLI 端末", pvPerms:"権限・無線",
-      m1:"独立バックグラウンド仮想画面 · Root不要", m2:"プロバイダー構成 + BYOK ワークベンチ", m3:"ロケールをアプリ内で即時切替", m4:"差分 OTA（1103 → 1104 · 12 ビルド対応）",
+      m1:"独立バックグラウンド仮想画面 · Root不要", m2:"プロバイダー構成 + BYOK ワークベンチ", m3:"ロケールをアプリ内で即時切替", m4:"差分 OTA（1106 → 1107 · 15 ビルド対応）",
       plKicker:"選ばれる 4 つの理由", plH2a:"ネイティブ Codex CLI と仮想画面、", plH2b:"すべて端末内で。",
       plLede:"Android 10–17 · Apache-2.0 オープンソース。PC もクラウドスマホも Root も不要です。",
       pl1Tag:"ARM64 · CLI v0.181.0-alpha.15",
@@ -1808,8 +1821,8 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       pl2t:"ローカルヘルパーの稼働中は、Wi-Fi を切っても仮想画面を維持", pl2d:"無線ペアリング（Android 12+ 自動、10–11 は既存/USB）とローカルヘルパー起動後は、ヘルパーが有効な間 Wi-Fi を切って 4G/5G にしても仮想画面が継続動作します。",
       pl3Tag:"16 プロバイダー構成 · BYOK",
       pl3t:"16 プロバイダー構成（ChatGPT OAuth → Skydive 直結）+ フル BYOK", pl3d:"16 種のプロバイダー構成と CCSwitch 級 BYOK、推論強度設定、単一モデルのスマート共有に対応。",
-      pl4Tag:"67 ロケール · 折りたたみ · 34.2 MiB OTA",
-      pl4t:"67 ロケール即時切替 + 折りたたみ UI + バイナリ差分 OTA", pl4d:"端末ロケールに自動追従しリロードなしで 67 ロケールを切替。折りたたみ画面対応と 12 ビルド直結の差分更新（1103 → 1104 は 34.2 MiB）。",
+      pl4Tag:"67 ロケール · 折りたたみ · 30.5 MiB OTA",
+      pl4t:"67 ロケール即時切替 + 折りたたみ UI + バイナリ差分 OTA", pl4d:"端末ロケールに自動追従しリロードなしで 67 ロケールを切替。折りたたみ画面対応と 15 ビルド直結の差分更新（1106 → 1107 は 30.5 MiB）。",
       trialH3:"12月25日〜27日は対象アカウントでログインすると内蔵モデルが使い放題。新規アカウントでのログインには無料のお試し枠も",
       trialDesc:"12月25日〜27日は、対象アカウントでログインすると内蔵のホスト型最先端モデルを API キーなしで無料・無制限に使えます。期間外も新規アカウントでログインすると、無料のお試し枠が付きます。",
       cmpChartCap:"Build 1104 比較チャート · タップして拡大",
@@ -1857,18 +1870,19 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       grEyebrow:'教育・公益支援', grH3a:'条件なしの', grH3b:'計算リソース助成',
       grDesc:'世界中の 16 歳未満の支援が必要な子ども、教師、学生を対象に無償支援を行います。学びたいことや作りたいものを母語でメールしてください。',
       copyEmail:'メールをコピー', grNote:'いただいた情報は助成審査のみに使用します。',
-      dlKicker:'v0.3.8 (Build 1104) · 正式リリース', dlH2a:"Android 版", dlH2b:"codex go",
+      dlKicker:'v0.3.8 (Build 1107) · 正式リリース', dlH2a:"Android 版", dlH2b:"codex go",
       dlLede:"Android 10 以降。通常は ARM64 を選択してください。ARM64 版のビルド 1064 以降はアプリ内で更新できます。旧ユニバーサル版は x86_64 にも対応しています。",
+      hotelRelease:"中国語で今夜泊まるホテル名と客室タイプを指定すると、料金をより早く確認し、税・手数料込みの合計額が安い順にプランを表示します。同名のホテルがある場合は都市名や支店名をお尋ねします。",
       dlPrivChip:'プライバシーポリシー', verLbl:'バージョン', abiLbl:'ABI', osLbl:'OS',
       otaB:"自動更新は ARM64 版のみ", otaT:"公式版は初期設定で Wi-Fi とモバイル回線の両方で更新を自動確認し、ダウンロードします。データ通信量がかかるため、設定で自動ダウンロードをオフにできます。インストールには確認が必要です。",
-      dlArmTitle:"ARM64 高速ダウンロード", dlArmSub:"並列ダウンロード · 中断後の再開 · SHA-256 検証 · 573.6 MiB",
-      dlCnTitle:"その他の入手方法", dlCnSub:'v0.3.8 · Build 1104',
+      dlArmTitle:"ARM64 高速ダウンロード", dlArmSub:"並列ダウンロード · 中断後の再開 · SHA-256 検証 · 573.8 MiB",
+      dlCnTitle:"その他の入手方法", dlCnSub:'v0.3.8 · Build 1107',
       dlCnArm:"公式サイトから直接",
       dlObtTitle:'Obtainium', dlObtSub:"ARM64 版の更新元を 1 つ選んでください。",
       dlObtAdd:'Obtainium で開く', dlObtJson:'codex-go.json 設定',
       dlUniTitle:"旧版ユニバーサル APK · 手動更新", dlUniSub:'Build 1059 · ARM64 · x86_64 · 779.7 MiB',
       dlBridgeTitle:'sol-bridge デスクトップ連携', dlBridgeMac:'macOS Apple Silicon', dlBridgeLin:'Linux x86_64',
-      dlMirrorNote:"各 APK の SHA-256 を下記の値と照合してください。ビルド 1104 のタグには Android、iOS、HarmonyOS のクライアントのソースコードが含まれます。一部の実行時リソースは別途配布されます。",
+      dlMirrorNote:"各 APK の SHA-256 を下記の値と照合してください。ビルド 1107 のタグには Android、iOS、HarmonyOS のクライアントのソースコードが含まれます。一部の実行時リソースは別途配布されます。",
       footTag:"世界中の人のポケットに、スマホで働くAIエージェント。",
       footProd:'製品', footDist:'配布と信頼', footComm:'コミュニティ', footLicense:'ライセンス',
       footRights:'Apache License 2.0 · LICENSE / NOTICE',
@@ -1932,15 +1946,18 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       usageInfo:"처리량과 토큰, 캐시 읽기를 확인하세요. 확인된 텍스트 절감량은 요금 할인이 아닙니다. 미보고 값은 비워 둡니다.",
       circleInfo:"영역을 선택하고 확인하세요. 검색에 텍스트를 사용하며 필요하면 선택 영역만 모델에 보냅니다.",
       macNote:"Android Mirror · Apple Silicon 및 macOS 14 이상 · 별도 체험판, Apple 공증 없음. 소스 ↗",
-      title:"codex go · 스마트폰에서 쓰는 Codex CLI",
-      desc:"스마트폰에서 쓰는 Codex CLI. 타오바오에서 그래픽 카드 세 가지의 가격을 비교해 달라고 해 보세요. codex go가 가상 화면에서 앱을 조작하는 동안에도 휴대폰을 쓸 수 있고, 직접 이어서 조작할 수도 있어요. Android 10+ · Build 1104",
-      skip:'본문으로 건너뛰기', navPillars:'Build 1104 장점', navCompare:'비교', navGames:'게임 및 작업', navDemos:"데모 영상", navPrivacy:'개인정보', navCreator:'개발자', navDownload:'다운로드', releaseNotesLink:'GitHub 릴리스',
-      heroPill:'codex go v0.3.8 (Build 1104) · Android 10–17 · Apache-2.0',
+      title:"안드로이드용 Codex CLI와 가상 화면 | codex go",
+      desc:"휴대폰에서 Codex CLI를 실행하고 가상 화면에 앱 조작을 맡겨 보세요. 타오바오 실기기 데모를 보고 ARM64 APK와 소스 코드를 확인하세요.",
+      dshGuide:"DSH Go와 codex go 비교 (영어)",
+      watchDemo:"신품일까, 중고일까?",
+      clipLogin:"ChatGPT 로그인 없이 DeepSeek 사용", clipCompile:"기기에서 빌드 · 120Hz 테스트", clipDot:"Dot 클라우드 비서", clipReel:"자막으로 보는 두 판매점", clipOffer:"RTX 5090 가격 협상",
+      skip:'본문으로 건너뛰기', navPillars:'Build 1107 장점', navCompare:'비교', navGames:'게임 및 작업', navDemos:"데모 영상", navPrivacy:'개인정보', navCreator:'개발자', navDownload:'다운로드', releaseNotesLink:'GitHub 릴리스',
+      heroPill:'codex go v0.3.8 (Build 1107) · Android 10–17 · Apache-2.0',
       heroH1a:"스마트폰에서 쓰는 ", heroH1b:"Codex CLI + 가상 화면",
       promoBadge:"12월 25–27일 · 무료 무제한",
       promoTitle:"대상 계정으로 로그인하면 내장 호스팅 최신 모델을 무료로 무제한 이용 · API 키 불필요",
       promoSub:"12월 25~27일에 대상 계정으로 로그인하면 내장 호스팅 최신 모델을 무료로 무제한 이용할 수 있습니다. 행사 기간 외에도 신규 계정으로 로그인하면 무료 체험 한도가 제공됩니다.",
-      heroLede:"네이티브 ARM64 Codex CLI(v0.181.0-alpha.15) + 독립 백그라운드 Android 가상 화면을 하나의 APK에 담았습니다. PC·클라우드폰·루팅 불필요, 무선 페어링(Android 12+ 자동, 10–11은 기존/USB) 및 로컬 헬퍼 시작 후 헬퍼가 활성 상태이면 Wi-Fi를 꺼도 4G/5G에서 가상 화면 계속 실행, 16개 제공자 프로필(ChatGPT OAuth 직결 포함) + BYOK, 67개 로케일 즉시 전환, 폴더블 UI, 1103→1104 34.2 MiB 델타 OTA.",
+      heroLede:"네이티브 ARM64 Codex CLI(v0.181.0-alpha.15) + 독립 백그라운드 Android 가상 화면을 하나의 APK에 담았습니다. PC·클라우드폰·루팅 불필요, 무선 페어링(Android 12+ 자동, 10–11은 기존/USB) 및 로컬 헬퍼 시작 후 헬퍼가 활성 상태이면 Wi-Fi를 꺼도 4G/5G에서 가상 화면 계속 실행, 16개 제공자 프로필(ChatGPT OAuth 직결 포함) + BYOK, 67개 로케일 즉시 전환, 폴더블 UI, 1106→1107 30.5 MiB 델타 OTA.",
       originNote:"codex go가 독립적으로 배포하며 OpenAI와는 관련이 없습니다.",
       heroDlArm64:"ARM64 고속 다운로드", heroObtainium:'Obtainium에서 열기', heroAllDl:'전체 다운로드 및 체크섬',
       cloneLbl:"클론", copyCmd:"복사", cloneGroupAria:"저장소 클론", cloneCopyAria:"git clone 명령 복사", cmpFilterAria:"비교 대상 필터", obtOneClickLbl:"저장소 추가",
@@ -1948,7 +1965,7 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       galleryNote:"Build 1104 Android 화면 및 이전 아카이브 · 탭하여 확대. 페어링 후 로컬 헬퍼가 실행 중이면 모바일 데이터로도 가상 화면을 사용할 수 있습니다. 무선 디버깅 연결은 끊길 수 있습니다.",
       stageNote:"v0.3.8 Build 1104 · Android 화면 캡처 · 탭하여 확대",
       pvHome:"채팅 홈", pvSidebar:"사이드바", pvModels:"모델·OAuth", pvTerminal:"CLI 터미널", pvPerms:"권한·무선",
-      m1:"독립 백그라운드 가상 화면 · 노루팅", m2:"개 제공자 프로필 + BYOK 워크벤치", m3:"개 로케일 즉시 전환", m4:"델타 OTA (1103 → 1104 · 12개 빌드)",
+      m1:"독립 백그라운드 가상 화면 · 노루팅", m2:"개 제공자 프로필 + BYOK 워크벤치", m3:"개 로케일 즉시 전환", m4:"델타 OTA (1106 → 1107 · 15개 빌드)",
       plKicker:"네 가지 핵심 강점", plH2a:"네이티브 Codex CLI + 가상 화면,", plH2b:"100% 내 폰에서.",
       plLede:"Android 10–17 Apache-2.0 오픈소스 — PC, 클라우드폰, 루팅이 모두 필요 없습니다.",
       pl1Tag:"ARM64 · CLI v0.181.0-alpha.15",
@@ -1957,8 +1974,8 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       pl2t:"노루팅 무선 자동 페어링(Android 12+) → 로컬 헬퍼로 Wi-Fi 없이 계속 실행", pl2d:"무선 페어링(Android 12+ 자동, 10–11은 기존/USB)과 로컬 헬퍼 실행 후에는 헬퍼가 활성 상태인 동안 Wi-Fi를 꺼도 4G/5G에서 가상 화면이 계속 작동합니다.",
       pl3Tag:"16개 제공자 프로필 · BYOK",
       pl3t:"16개 제공자 프로필(ChatGPT OAuth → Skydive) + 풀 BYOK", pl3d:"16개 제공자 프로필(ChatGPT 공식 OAuth 직결 포함)과 CCSwitch급 BYOK, 추론 강도 제어 및 단일 모델 스마트 공유를 지원합니다.",
-      pl4Tag:"67개 로케일 · 폴더블 · 34.2 MiB OTA",
-      pl4t:"67개 로케일 즉시 전환 + 폴더블 UI + 바이너리 델타 OTA", pl4d:"시스템 로케일을 자동 추적하며 재시작 없이 67개 로케일을 전환하고 폴더블 화면과 12개 빌드 직결 델타 업데이트(1103 → 1104 34.2 MiB)를 지원합니다.",
+      pl4Tag:"67개 로케일 · 폴더블 · 30.5 MiB OTA",
+      pl4t:"67개 로케일 즉시 전환 + 폴더블 UI + 바이너리 델타 OTA", pl4d:"시스템 로케일을 자동 추적하며 재시작 없이 67개 로케일을 전환하고 폴더블 화면과 15개 빌드 직결 델타 업데이트(1106 → 1107 30.5 MiB)를 지원합니다.",
       trialH3:"12월 25~27일 대상 계정 로그인 시 내장 모델 무료 무제한 이용 · 신규 계정 로그인 시 무료 체험 한도 제공",
       trialDesc:"12월 25~27일에 대상 계정으로 로그인하면 API 키 없이 내장 호스팅 최신 모델을 무료로 무제한 이용할 수 있습니다. 행사 후에도 신규 계정으로 로그인하면 무료 체험 한도가 제공됩니다.",
       cmpChartCap:"Build 1104 비교 차트 · 탭하여 확대",
@@ -2006,18 +2023,19 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       grEyebrow:'공익 컴퓨팅 지원', grH3a:'조건 없는', grH3b:'컴퓨팅 그랜트',
       grDesc:'전 세계 16세 미만 취약 계층 어린이, 교사, 학생을 지원합니다. 배우거나 만들고 싶은 내용을 모국어로 짧게 메일 보내주세요.',
       copyEmail:'이메일 복사', grNote:'제출하신 정보는 지원 심사 용도로만 사용됩니다.',
-      dlKicker:'v0.3.8 (Build 1104) · 공식 릴리스', dlH2a:"Android용", dlH2b:"codex go",
+      dlKicker:'v0.3.8 (Build 1107) · 공식 릴리스', dlH2a:"Android용", dlH2b:"codex go",
       dlLede:"Android 10 이상. 대부분의 휴대전화는 ARM64를 선택하세요. ARM64 빌드 1064 이상은 앱에서 바로 업데이트할 수 있습니다. 이전 범용 버전은 x86_64도 지원합니다.",
+      hotelRelease:"중국어로 오늘 밤 묵을 호텔과 객실 유형을 알려 주세요. 요금을 더 빠르게 확인하고 세금과 수수료를 포함한 총액이 낮은 순으로 표시합니다. 이름이 같은 호텔이 여러 곳이면 도시나 지점명을 묻습니다.",
       dlPrivChip:'개인정보 처리방침', verLbl:'버전', abiLbl:'ABI', osLbl:'OS',
       otaB:"ARM64 버전만 자동 업데이트", otaT:"공식 버전은 기본적으로 Wi-Fi와 모바일 데이터로 업데이트를 자동 확인하고 다운로드합니다. 데이터가 소모될 수 있으며 설정에서 자동 다운로드를 끌 수 있습니다. 설치하려면 사용자 확인이 필요합니다.",
-      dlArmTitle:"ARM64 고속 다운로드", dlArmSub:"병렬 다운로드 · 이어받기 · SHA-256 검증 · 573.6 MiB",
-      dlCnTitle:"다른 다운로드 방법", dlCnSub:'v0.3.8 · Build 1104',
+      dlArmTitle:"ARM64 고속 다운로드", dlArmSub:"병렬 다운로드 · 이어받기 · SHA-256 검증 · 573.8 MiB",
+      dlCnTitle:"다른 다운로드 방법", dlCnSub:'v0.3.8 · Build 1107',
       dlCnArm:"공식 사이트에서 직접 받기",
       dlObtTitle:'Obtainium', dlObtSub:"ARM64 업데이트를 받을 출처를 하나 선택하세요.",
       dlObtAdd:'Obtainium에서 열기', dlObtJson:'codex-go.json 설정',
       dlUniTitle:"이전 범용 APK · 수동 업데이트", dlUniSub:'Build 1059 · ARM64 · x86_64 · 779.7 MiB',
       dlBridgeTitle:'sol-bridge 데스크톱 컴패니언', dlBridgeMac:'macOS Apple Silicon', dlBridgeLin:'Linux x86_64',
-      dlMirrorNote:"각 APK의 SHA-256 값을 아래 값과 대조하세요. 빌드 1104 태그에는 Android, iOS, HarmonyOS 클라이언트 소스 코드가 포함되어 있습니다. 일부 런타임 리소스는 별도로 배포됩니다.",
+      dlMirrorNote:"각 APK의 SHA-256 값을 아래 값과 대조하세요. 빌드 1107 태그에는 Android, iOS, HarmonyOS 클라이언트 소스 코드가 포함되어 있습니다. 일부 런타임 리소스는 별도로 배포됩니다.",
       footTag:"전 세계 모두의 주머니 속 모바일 생산성 에이전트",
       footProd:'제품', footDist:'배포 및 신뢰', footComm:'커뮤니티', footLicense:'라이선스',
       footRights:'Apache License 2.0 · LICENSE / NOTICE',
@@ -2081,15 +2099,18 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       usageInfo:"راجع معدل التدفق والرموز وقراءات التخزين المؤقت. تقليل النص لا يعني خصمًا من الفاتورة. تُترك القيم المجهولة فارغة.",
       circleInfo:"حدد المنطقة ثم أكّد البحث. يُستخدم النص للبحث وعند الحاجة تُرسل الصورة المقصوصة إلى النموذج المختار.",
       macNote:"Android Mirror لأجهزة Apple silicon بنظام macOS 14 أو أحدث. نسخة تجريبية مستقلة لم توثقها Apple. المصدر ↗",
-      title:"codex go · شغّل Codex CLI على هاتفك",
-      desc:"شغّل Codex CLI على هاتفك. اطلب من codex go مقارنة أسعار ثلاث بطاقات رسومات في تاوباو. يعمل التطبيق على شاشة افتراضية، وتبقى شاشتك الرئيسية متاحة لك. يمكنك تولّي التحكم في أي وقت. Android 10+ · Build 1104",
-      skip:'تخطي إلى المحتوى', navPillars:'مزايا Build 1104', navCompare:'المقارنة', navGames:'الألعاب والمهام', navDemos:"العروض", navPrivacy:'الخصوصية', navCreator:'المطوّر', navDownload:'التحميل', releaseNotesLink:'إصدار GitHub',
-      heroPill:'codex go v0.3.8 (Build 1104) · أندرويد 10–17 · Apache-2.0',
+      title:"شاشات افتراضية وأداة Codex CLI على أندرويد | codex go",
+      desc:"شغّل Codex CLI على أندرويد واستخدم التطبيقات على شاشة افتراضية بينما تتابع استخدام هاتفك. شاهد العرض وحمّل تطبيق ARM64 أو تصفح الكود.",
+      dshGuide:"مقارنة بين DSH Go وcodex go على أندرويد (بالإنجليزية)",
+      watchDemo:"جديدة أم مستعملة؟",
+      clipLogin:"DeepSeek دون حساب ChatGPT", clipCompile:"البناء على الهاتف واختبار 120 هرتز", clipDot:"المساعد السحابي Dot", clipReel:"متجران مع ترجمة", clipOffer:"التفاوض على سعر RTX 5090",
+      skip:'تخطي إلى المحتوى', navPillars:'مزايا Build 1107', navCompare:'المقارنة', navGames:'الألعاب والمهام', navDemos:"العروض", navPrivacy:'الخصوصية', navCreator:'المطوّر', navDownload:'التحميل', releaseNotesLink:'إصدار GitHub',
+      heroPill:'codex go v0.3.8 (Build 1107) · أندرويد 10–17 · Apache-2.0',
       heroH1a:"Codex CLI وشاشات افتراضية ", heroH1b:"على هاتفك",
       promoBadge:"25–27 ديسمبر · مجاني بلا حدود",
       promoTitle:"نماذج متقدمة مستضافة مدمجة مجانًا بلا حدود للحسابات المسجّل دخولها المؤهّلة — بدون مفتاح API",
       promoSub:"خلال 25–27 ديسمبر تتوفر النماذج المتقدمة المستضافة المدمجة مجانًا وبلا حدود على الخادم للحسابات المسجّل دخولها المؤهّلة. وبعد الحدث، تحصل الحسابات الجديدة المسجّل دخولها على حصة تجريبية مبدئية مجانية مدمجة.",
-      heroLede:"\u2066Codex CLI\u2069 أصلي لمعمارية \u2066ARM64 (v0.181.0-alpha.15)\u2069 مع شاشة أندرويد افتراضية خلفية معزولة في APK واحد — بدون حاسوب أو هاتف سحابي أو روت. بعد الاقتران اللاسلكي وتشغيل المساعد المحلي (\u2066Android 12+\u2069 تلقائيًا؛ \u2066Android 10–11\u2069 عبر اقتران سابق أو USB) تواصل الشاشة الافتراضية العمل طالما بقي المساعد المحلي نشطًا حتى عند إيقاف Wi-Fi على \u20664G/5G\u2069، مع 16 ملف مزوّد (يشمل \u2066ChatGPT OAuth\u2069 المباشر) وBYOK كامل و67 لغة وإقليمًا وتحديثات تفاضلية بدءًا من \u206634.2 MiB\u2069.",
+      heroLede:"\u2066Codex CLI\u2069 أصلي لمعمارية \u2066ARM64 (v0.181.0-alpha.15)\u2069 مع شاشة أندرويد افتراضية خلفية معزولة في APK واحد — بدون حاسوب أو هاتف سحابي أو روت. بعد الاقتران اللاسلكي وتشغيل المساعد المحلي (\u2066Android 12+\u2069 تلقائيًا؛ \u2066Android 10–11\u2069 عبر اقتران سابق أو USB) تواصل الشاشة الافتراضية العمل طالما بقي المساعد المحلي نشطًا حتى عند إيقاف Wi-Fi على \u20664G/5G\u2069، مع 16 ملف مزوّد (يشمل \u2066ChatGPT OAuth\u2069 المباشر) وBYOK كامل و67 لغة وإقليمًا وتحديثات تفاضلية بدءًا من \u206630.5 MiB\u2069.",
       originNote:"ينشره codex go بشكل مستقل ولا يتبع OpenAI.",
       heroDlArm64:"تنزيل ARM64 السريع", heroObtainium:'فتح في Obtainium', heroAllDl:'كل التنزيلات والتحقق',
       cloneLbl:"استنساخ", copyCmd:"نسخ", cloneGroupAria:"استنساخ مستودع الشفرة", cloneCopyAria:"نسخ أمر git clone", cmpFilterAria:"تصفية حسب البديل", obtOneClickLbl:"إضافة مستودع",
@@ -2097,7 +2118,7 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       galleryNote:"شاشات \u2066Build 1104\u2069 والأرشيف السابق · اضغط للتكبير. بعد الاقتران، تعمل الشاشة الافتراضية عبر بيانات الهاتف ما دام المساعد المحلي نشطًا. قد ينقطع اتصال تصحيح الأخطاء اللاسلكي.",
       stageNote:"\u2066v0.3.8 Build 1104\u2069 · لقطات أندرويد · اضغط للتكبير",
       pvHome:"المحادثة", pvSidebar:"الشريط الجانبي", pvModels:"النماذج وOAuth", pvTerminal:"طرفية CLI", pvPerms:"الأذونات واللاسلكي",
-      m1:"شاشات افتراضية خلفية · بدون روت", m2:"ملف مزوّد + منصة BYOK متكاملة", m3:"لغة وإقليمًا فورًا بالتطبيق", m4:"تحديث تفاضلي (\u20661103 → 1104\u2069 · 12 إصدارًا)",
+      m1:"شاشات افتراضية خلفية · بدون روت", m2:"ملف مزوّد + منصة BYOK متكاملة", m3:"لغة وإقليمًا فورًا بالتطبيق", m4:"تحديث تفاضلي (\u20661106 → 1107\u2069 · 15 إصدارًا)",
       plKicker:"أربعة أسباب لاختياره", plH2a:"Codex CLI أصلي وشاشة افتراضية،", plH2b:"100% على هاتفك.",
       plLede:"مفتوح المصدر برخصة Apache-2.0 لأندرويد 10–17 بدون حاسوب أو هاتف سحابي أو روت.",
       pl1Tag:"ARM64 · CLI v0.181.0-alpha.15",
@@ -2106,8 +2127,8 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       pl2t:"اقتران لاسلكي تلقائي (\u2066Android 12+\u2069) ← عمل الشاشة الافتراضية دون Wi-Fi عبر المساعد المحلي", pl2d:"بعد الاقتران اللاسلكي وتشغيل المساعد المحلي (\u2066Android 12+\u2069 تلقائيًا؛ \u2066Android 10–11\u2069 عبر اقتران سابق أو USB)، تستمر الشاشة الافتراضية في العمل طالما بقي المساعد المحلي نشطًا حتى عند إيقاف Wi-Fi على \u20664G/5G\u2069.",
       pl3Tag:"16 ملف مزوّد · BYOK",
       pl3t:"16 ملف مزوّد (\u2066ChatGPT OAuth → Skydive\u2069) + منصة BYOK متكاملة", pl3d:"16 ملف مزوّد تشمل تسجيل دخول \u2066ChatGPT OAuth\u2069 المباشر لتشغيل Skydive مع تحكم كامل بمستوى الاستدلال ومشاركة النموذج الذكية.",
-      pl4Tag:"67 لغة وإقليمًا · قابلة للطي · \u206634.2 MiB\u2069 OTA",
-      pl4t:"67 لغة وإقليمًا فوريًا + الهواتف القابلة للطي + تحديثات تفاضلية", pl4d:"تبديل فوري بين 67 لغة وإقليمًا دون إعادة تشغيل مع دعم الهواتف القابلة للطي وتحديثات تفاضلية بدءًا من \u206634.2 MiB\u2069 للإصدار \u20661103 → 1104\u2069.",
+      pl4Tag:"67 لغة وإقليمًا · قابلة للطي · \u206630.5 MiB\u2069 OTA",
+      pl4t:"67 لغة وإقليمًا فوريًا + الهواتف القابلة للطي + تحديثات تفاضلية", pl4d:"تبديل فوري بين 67 لغة وإقليمًا دون إعادة تشغيل مع دعم الهواتف القابلة للطي وتحديثات تفاضلية بدءًا من \u206630.5 MiB\u2069 للإصدار \u20661106 → 1107\u2069.",
       trialH3:"25–27 ديسمبر: نماذج متقدمة مستضافة مدمجة مجانًا بلا حدود للحسابات المسجّل دخولها المؤهّلة + حصة تجريبية مبدئية للحسابات الجديدة المسجّل دخولها",
       trialDesc:"خلال 25–27 ديسمبر تتوفر النماذج المتقدمة المستضافة المدمجة مجانًا وبلا حدود على الخادم للحسابات المسجّل دخولها المؤهّلة بدون مفتاح API، كما تحصل الحسابات الجديدة المسجّل دخولها على حصة تجريبية مبدئية مدمجة.",
       cmpChartCap:"مقارنة Build 1104 · اضغط للتكبير",
@@ -2155,18 +2176,19 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       grEyebrow:'منح الحوسبة المجتمعية', grH3a:'منح', grH3b:'بلا شروط',
       grDesc:'للأطفال دون 16 عاماً من الفئات المحتاجة وللمعلمين والطلاب في جميع أنحاء العالم. راسلني بلغتك حول ما تريد تعلمه أو بناءه.',
       copyEmail:'نسخ البريد', grNote:'تُستخدم بياناتك لطلب المنحة فقط.',
-      dlKicker:'v0.3.8 (Build 1104) · الإصدار الرسمي', dlH2a:"تحميل", dlH2b:"codex go",
+      dlKicker:'v0.3.8 (Build 1107) · الإصدار الرسمي', dlH2a:"تحميل", dlH2b:"codex go",
       dlLede:"أندرويد 10 أو أحدث. اختر ARM64 لمعظم الهواتف. إذا كنت تستخدم إصدار ARM64 رقم 1064 أو أحدث، فيمكنك التحديث من داخل التطبيق. تدعم النسخة العامة السابقة x86_64 أيضًا.",
+      hotelRelease:"اسأل بالصينية عن فندق ونوع غرفة لليلة. يتحقق التطبيق من الأسعار بسرعة أكبر ويرتّب العروض من الأقل إلى الأعلى حسب الإجمالي شاملًا الضرائب والرسوم. إذا تشابهت أسماء الفنادق، يطلب منك تحديد المدينة أو الفرع.",
       dlPrivChip:'سياسة الخصوصية', verLbl:'الإصدار', abiLbl:'المعمارية', osLbl:'النظام',
       otaB:"التحديث التلقائي لنسخة ARM64 فقط", otaT:"يتحقق الإصدار الرسمي من التحديثات وينزّلها تلقائيًا عبر Wi-Fi وبيانات الجوال افتراضيًا. قد يستهلك التنزيل من باقة البيانات، ويمكنك إيقاف التنزيل التلقائي في الإعدادات. يتطلب التثبيت موافقتك.",
-      dlArmTitle:"تنزيل ARM64 السريع", dlArmSub:"تنزيل متوازٍ · استئناف التنزيل · التحقق عبر SHA-256 · 573.6 MiB",
-      dlCnTitle:"خيارات تنزيل أخرى", dlCnSub:'v0.3.8 · Build 1104',
+      dlArmTitle:"تنزيل ARM64 السريع", dlArmSub:"تنزيل متوازٍ · استئناف التنزيل · التحقق عبر SHA-256 · 573.8 MiB",
+      dlCnTitle:"خيارات تنزيل أخرى", dlCnSub:'v0.3.8 · Build 1107',
       dlCnArm:"تنزيل مباشر",
       dlObtTitle:'Obtainium', dlObtSub:"اختر مصدرًا واحدًا لتحديثات ARM64.",
       dlObtAdd:'فتح في Obtainium', dlObtJson:'ملف codex-go.json',
       dlUniTitle:"ملف APK الشامل السابق · تحديث يدوي", dlUniSub:'Build 1059 · ARM64 · x86_64 · 779.7 MiB',
       dlBridgeTitle:'تطبيق سطح المكتب sol-bridge', dlBridgeMac:'macOS Apple Silicon', dlBridgeLin:'Linux x86_64',
-      dlMirrorNote:"قارِن قيمة SHA-256 لكل ملف APK بالقيمة المقابلة أدناه. يتضمن وسم الإصدار 1104 الشفرة المصدرية لتطبيقات Android وiOS وHarmonyOS. تُوزَّع بعض موارد التشغيل بشكل منفصل.",
+      dlMirrorNote:"قارِن قيمة SHA-256 لكل ملف APK بالقيمة المقابلة أدناه. يتضمن وسم الإصدار 1107 الشفرة المصدرية لتطبيقات Android وiOS وHarmonyOS. تُوزَّع بعض موارد التشغيل بشكل منفصل.",
       footTag:"وكيل إنتاجية على الهاتف للجميع، في جيبك أينما كنت.",
       footProd:'المنتج', footDist:'التوزيع والثقة', footComm:'المجتمع', footLicense:'الترخيص',
       footRights:'Apache License 2.0 · LICENSE / NOTICE',
@@ -2230,15 +2252,18 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       usageInfo:"Consulta el flujo, los tokens y la caché. La reducción de texto verificada no equivale a un descuento. Los datos ausentes quedan en blanco.",
       circleInfo:"Selecciona una zona y confirma. Se busca con texto y, si hace falta, se envía el recorte al modelo elegido.",
       macNote:"Android Mirror · Apple silicon y macOS 14+ · Versión de prueba independiente sin notarización de Apple. Código ↗",
-      title:"codex go · Codex CLI en tu móvil",
-      desc:"Codex CLI en tu móvil. Pide a codex go que compare tres ofertas de una tarjeta gráfica en Taobao. Puede usar la app en una pantalla virtual mientras sigues usando el móvil. Toma el control cuando quieras. Android 10+ · Build 1104",
-      skip:'Saltar al contenido', navPillars:'Ventajas Build 1104', navCompare:'Comparar', navGames:'Juegos y tareas', navDemos:"Ver demos", navPrivacy:'Privacidad', navCreator:'Creador', navDownload:'Descargar', releaseNotesLink:'Lanzamiento en GitHub',
-      heroPill:'codex go v0.3.8 (Build 1104) · Android 10–17 · Apache-2.0',
+      title:"Codex CLI y pantallas virtuales en Android | codex go",
+      desc:"Usa Codex CLI en Android y delega tareas en pantallas virtuales mientras sigues usando el móvil. Mira las demos, descarga el APK ARM64 o consulta el código.",
+      dshGuide:"DSH Go y codex go en Android (en inglés)",
+      watchDemo:"¿Nueva o usada?",
+      clipLogin:"DeepSeek sin cuenta de ChatGPT", clipCompile:"Compilación y prueba de 120 Hz", clipDot:"Asistente en la nube Dot", clipReel:"Dos tiendas con subtítulos", clipOffer:"Negociar una RTX 5090",
+      skip:'Saltar al contenido', navPillars:'Ventajas Build 1107', navCompare:'Comparar', navGames:'Juegos y tareas', navDemos:"Ver demos", navPrivacy:'Privacidad', navCreator:'Creador', navDownload:'Descargar', releaseNotesLink:'Lanzamiento en GitHub',
+      heroPill:'codex go v0.3.8 (Build 1107) · Android 10–17 · Apache-2.0',
       heroH1a:"Codex CLI + pantallas virtuales ", heroH1b:"en tu móvil",
       promoBadge:"25–27 dic · Gratis e ilimitado",
       promoTitle:"Modelos avanzados alojados en la plataforma gratis e ilimitados para cuentas elegibles con sesión iniciada — sin clave API",
       promoSub:"Del 25 al 27 dic, los modelos avanzados alojados en la plataforma son gratis e ilimitados para cuentas elegibles con sesión iniciada. Fuera del evento, las cuentas nuevas con sesión iniciada reciben cuota inicial de prueba gratuita integrada.",
-      heroLede:"Codex CLI ARM64 nativo (v0.181.0-alpha.15) + pantalla virtual Android aislada en segundo plano en un solo APK — sin PC, sin teléfono en la nube, sin Root. Tras el emparejamiento inalámbrico y el inicio del asistente local (Android 12+ automático; Android 10–11 previo o USB), la pantalla virtual sigue activa en 4G/5G sin Wi-Fi mientras el asistente local siga activo, junto con 16 perfiles de proveedor (incl. ChatGPT OAuth directo) + BYOK completo, 67 configuraciones regionales en vivo, plegables y OTA delta desde 34.2 MiB (1103 → 1104).",
+      heroLede:"Codex CLI ARM64 nativo (v0.181.0-alpha.15) + pantalla virtual Android aislada en segundo plano en un solo APK — sin PC, sin teléfono en la nube, sin Root. Tras el emparejamiento inalámbrico y el inicio del asistente local (Android 12+ automático; Android 10–11 previo o USB), la pantalla virtual sigue activa en 4G/5G sin Wi-Fi mientras el asistente local siga activo, junto con 16 perfiles de proveedor (incl. ChatGPT OAuth directo) + BYOK completo, 67 configuraciones regionales en vivo, plegables y OTA delta desde 30.5 MiB (1106 → 1107).",
       originNote:"codex go publica la aplicación de forma independiente, sin afiliación con OpenAI.",
       heroDlArm64:"Descarga rápida ARM64", heroObtainium:'Abrir en Obtainium', heroAllDl:'Descargas y checksums',
       cloneLbl:"Clonar", copyCmd:"Copiar", cloneGroupAria:"Clonar repositorio fuente", cloneCopyAria:"Copiar comando git clone", cmpFilterAria:"Filtrar por alternativa", obtOneClickLbl:"Añadir repo",
@@ -2246,7 +2271,7 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       galleryNote:"Pantallas Android Build 1104 y archivo anterior · Toca para ampliar. Tras el emparejamiento, la pantalla virtual funciona con datos móviles mientras el asistente local siga activo. La depuración inalámbrica puede desconectarse.",
       stageNote:"v0.3.8 Build 1104 · Capturas de Android · Pulsa para ampliar",
       pvHome:"Chat", pvSidebar:"Panel lateral", pvModels:"Modelos y OAuth", pvTerminal:"Terminal CLI", pvPerms:"Permisos",
-      m1:"pantallas virtuales en segundo plano · sin Root", m2:"perfiles de proveedor + BYOK completo", m3:"configuraciones regionales en vivo", m4:"OTA delta (1103 → 1104 · 12 compilaciones)",
+      m1:"pantallas virtuales en segundo plano · sin Root", m2:"perfiles de proveedor + BYOK completo", m3:"configuraciones regionales en vivo", m4:"OTA delta (1106 → 1107 · 15 compilaciones)",
       plKicker:"Cuatro razones para elegirlo", plH2a:"Codex CLI nativo + pantalla virtual,", plH2b:"100% en tu móvil.",
       plLede:"Código abierto Apache-2.0 en Android 10–17 — sin PC, sin teléfono en la nube y sin Root.",
       pl1Tag:"ARM64 · CLI v0.181.0-alpha.15",
@@ -2255,8 +2280,8 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       pl2t:"Emparejamiento automático (Android 12+) → Asistente local activo sin Wi-Fi", pl2d:"Tras el emparejamiento inalámbrico y el inicio del asistente local (Android 12+ automático; Android 10–11 previo o USB), la pantalla virtual sigue ejecutándose en 4G/5G sin Wi-Fi mientras el asistente local permanezca activo.",
       pl3Tag:"16 perfiles de proveedor · BYOK",
       pl3t:"16 perfiles de proveedor (ChatGPT OAuth → Skydive) + BYOK completo", pl3d:"16 perfiles de proveedor (incluido ChatGPT OAuth directo para Skydive), banco BYOK estilo CCSwitch, control de esfuerzo de razonamiento y uso compartido inteligente.",
-      pl4Tag:"67 locales · Plegables · OTA 34.2 MiB",
-      pl4t:"67 configuraciones regionales en vivo + plegables + OTA delta", pl4d:"Cambio instantáneo entre 67 configuraciones regionales, diseño para plegables y actualizaciones OTA delta desde 34.2 MiB (1103 → 1104, 12 compilaciones).",
+      pl4Tag:"67 locales · Plegables · OTA 30.5 MiB",
+      pl4t:"67 configuraciones regionales en vivo + plegables + OTA delta", pl4d:"Cambio instantáneo entre 67 configuraciones regionales, diseño para plegables y actualizaciones OTA delta desde 30.5 MiB (1106 → 1107, 15 compilaciones).",
       trialH3:"25–27 dic: Modelos avanzados alojados en la plataforma GRATIS e ILIMITADOS (cuentas elegibles con sesión iniciada) + cuota inicial (cuentas nuevas con sesión iniciada)",
       trialDesc:"Del 25 al 27 dic los modelos avanzados alojados en la plataforma son gratis e ilimitados para cuentas elegibles con sesión iniciada sin clave API; las cuentas nuevas con sesión iniciada también reciben cuota inicial de prueba gratuita.",
       cmpChartCap:"Comparativa Build 1104 · Toca para ampliar",
@@ -2304,18 +2329,19 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       grEyebrow:'Becas de cómputo', grH3a:'Ayudas', grH3b:'sin condiciones',
       grDesc:'Para menores de 16 años en situación vulnerable, docentes y estudiantes de todo el mundo. Escribe un breve correo en tu idioma contando qué quieres aprender o crear.',
       copyEmail:'Copiar correo', grNote:'Tus datos solo se usan para esta solicitud.',
-      dlKicker:'v0.3.8 (Build 1104) · Lanzamiento oficial', dlH2a:"Descarga", dlH2b:"codex go.",
+      dlKicker:'v0.3.8 (Build 1107) · Lanzamiento oficial', dlH2a:"Descarga", dlH2b:"codex go.",
       dlLede:"Android 10 o posterior. Elige ARM64 para la mayoría de los móviles. Si usas la versión ARM64 1064 o posterior, puedes actualizar desde la aplicación. La versión universal anterior también admite x86_64.",
+      hotelRelease:"Indica en chino el hotel y el tipo de habitación para esta noche. La aplicación comprueba los precios más rápido y ordena las ofertas por el total con impuestos y tasas, de menor a mayor. Si coinciden varios hoteles, te pide la ciudad o la sucursal.",
       dlPrivChip:'Privacidad', verLbl:'Versión', abiLbl:'ABI', osLbl:'Sistema',
       otaB:"Actualizaciones automáticas solo para ARM64", otaT:"La versión pública busca y descarga actualizaciones por defecto con Wi-Fi y datos móviles. Las descargas pueden consumir datos de tu tarifa. Puedes desactivar las descargas automáticas en Ajustes. Debes confirmar la instalación.",
-      dlArmTitle:"Descarga rápida ARM64", dlArmSub:"Descarga en paralelo · Reanudación · Verificación SHA-256 · 573.6 MiB",
-      dlCnTitle:"Otras descargas", dlCnSub:'v0.3.8 · Build 1104',
+      dlArmTitle:"Descarga rápida ARM64", dlArmSub:"Descarga en paralelo · Reanudación · Verificación SHA-256 · 573.8 MiB",
+      dlCnTitle:"Otras descargas", dlCnSub:'v0.3.8 · Build 1107',
       dlCnArm:"Descarga directa",
       dlObtTitle:'Obtainium', dlObtSub:"Elige una fuente de actualizaciones para ARM64.",
       dlObtAdd:'Abrir en Obtainium', dlObtJson:'Config codex-go.json',
       dlUniTitle:"APK universal anterior · Actualización manual", dlUniSub:'Build 1059 · ARM64 · x86_64 · 779.7 MiB',
       dlBridgeTitle:'sol-bridge para escritorio', dlBridgeMac:'macOS Apple Silicon', dlBridgeLin:'Linux x86_64',
-      dlMirrorNote:"Comprueba el SHA-256 de cada APK con el valor correspondiente de abajo. La etiqueta de la compilación 1104 incluye el código fuente de los clientes para Android, iOS y HarmonyOS. Algunos recursos de ejecución se distribuyen por separado.",
+      dlMirrorNote:"Comprueba el SHA-256 de cada APK con el valor correspondiente de abajo. La etiqueta de la compilación 1107 incluye el código fuente de los clientes para Android, iOS y HarmonyOS. Algunos recursos de ejecución se distribuyen por separado.",
       footTag:"Un agente móvil de productividad para todos, en tu bolsillo.",
       footProd:'Producto', footDist:'Distribución y confianza', footComm:'Comunidad', footLicense:'Licencia',
       footRights:'Apache License 2.0 · LICENSE / NOTICE',
@@ -2379,15 +2405,18 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       usageInfo:"Suivez le débit, les jetons et le cache. La réduction de texte mesurée ne garantit pas de remise. Les valeurs inconnues restent vides.",
       circleInfo:"Sélectionnez une zone puis confirmez. La recherche utilise des indices textuels. Le modèle choisi peut recevoir le recadrage si nécessaire.",
       macNote:"Android Mirror · Puce Apple et macOS 14+ · Aperçu indépendant sans notarisation Apple. Code source ↗",
-      title:"codex go · Codex CLI sur votre mobile",
-      desc:"Codex CLI sur votre mobile. Demandez à codex go de comparer trois offres de cartes graphiques sur Taobao. L’application travaille sur un écran virtuel. Vous gardez la main sur votre téléphone et pouvez intervenir à tout moment. Android 10+ · Build 1104",
-      skip:'Aller au contenu', navPillars:'Atouts Build 1104', navCompare:'Comparer', navGames:'Jeux et tâches', navDemos:"Démos", navPrivacy:'Confidentialité', navCreator:'Créateur', navDownload:'Télécharger', releaseNotesLink:'Version GitHub',
-      heroPill:'codex go v0.3.8 (Build 1104) · Android 10–17 · Apache-2.0',
+      title:"Codex CLI et écrans virtuels sur Android | codex go",
+      desc:"Lancez Codex CLI sur Android et confiez des tâches à un écran virtuel. Découvrez les démos sur téléphone, le fichier APK ARM64 et le code source.",
+      dshGuide:"DSH Go et codex go sur Android (en anglais)",
+      watchDemo:"Neuve ou d’occasion ?",
+      clipLogin:"DeepSeek sans compte ChatGPT", clipCompile:"Compilation et test à 120 Hz", clipDot:"Assistant cloud Dot", clipReel:"Deux boutiques, avec sous-titres", clipOffer:"Négocier une RTX 5090",
+      skip:'Aller au contenu', navPillars:'Atouts Build 1107', navCompare:'Comparer', navGames:'Jeux et tâches', navDemos:"Démos", navPrivacy:'Confidentialité', navCreator:'Créateur', navDownload:'Télécharger', releaseNotesLink:'Version GitHub',
+      heroPill:'codex go v0.3.8 (Build 1107) · Android 10–17 · Apache-2.0',
       heroH1a:"Codex CLI + écrans virtuels ", heroH1b:"sur votre mobile",
       promoBadge:"25–27 déc · Gratuit & illimité",
       promoTitle:"Modèles de pointe hébergés intégrés gratuits et illimités pour comptes connectés éligibles — sans clé API",
       promoSub:"Du 25 au 27 déc, les modèles de pointe hébergés intégrés sont gratuits et illimités côté serveur pour les comptes connectés éligibles. Hors événement, les nouveaux comptes connectés reçoivent un quota d’essai initial gratuit intégré.",
-      heroLede:"Codex CLI ARM64 natif (v0.181.0-alpha.15) + écran virtuel Android isolé en arrière-plan dans un seul APK — sans PC, sans téléphone cloud, sans Root. Après appairage sans fil et lancement de l’assistant local (Android 12+ auto ; Android 10–11 via appairage existant ou USB), l’écran virtuel continue de fonctionner hors Wi-Fi en 4G/5G tant que l’assistant local reste actif, avec 16 profils fournisseurs (dont ChatGPT OAuth direct) + BYOK complet, 67 locales en direct, pliables et OTA delta dès 34,2 MiB (1103 → 1104).",
+      heroLede:"Codex CLI ARM64 natif (v0.181.0-alpha.15) + écran virtuel Android isolé en arrière-plan dans un seul APK — sans PC, sans téléphone cloud, sans Root. Après appairage sans fil et lancement de l’assistant local (Android 12+ auto ; Android 10–11 via appairage existant ou USB), l’écran virtuel continue de fonctionner hors Wi-Fi en 4G/5G tant que l’assistant local reste actif, avec 16 profils fournisseurs (dont ChatGPT OAuth direct) + BYOK complet, 67 locales en direct, pliables et OTA delta dès 30,5 MiB (1106 → 1107).",
       originNote:"Application publiée par codex go, indépendamment d’OpenAI.",
       heroDlArm64:"Téléchargement rapide ARM64", heroObtainium:'Ouvrir dans Obtainium', heroAllDl:'Téléchargements et sommes SHA-256',
       cloneLbl:"Cloner", copyCmd:"Copier", cloneGroupAria:"Cloner le dépôt source", cloneCopyAria:"Copier la commande git clone", cmpFilterAria:"Filtrer par alternative", obtOneClickLbl:"Ajouter dépôt",
@@ -2395,7 +2424,7 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       galleryNote:"Écrans Android Build 1104 et archives · Touchez pour agrandir. Après l’appairage, l’écran virtuel fonctionne sur le réseau mobile tant que l’assistant local reste actif. Le débogage sans fil peut se déconnecter.",
       stageNote:"v0.3.8 Build 1104 · Captures Android · Touchez pour agrandir",
       pvHome:"Chat", pvSidebar:"Barre latérale", pvModels:"Modèles & OAuth", pvTerminal:"Terminal CLI", pvPerms:"Autorisations",
-      m1:"écrans virtuels en arrière-plan · sans Root", m2:"profils fournisseurs + BYOK complet", m3:"locales natives en direct", m4:"OTA delta (1103 → 1104 · 12 builds)",
+      m1:"écrans virtuels en arrière-plan · sans Root", m2:"profils fournisseurs + BYOK complet", m3:"locales natives en direct", m4:"OTA delta (1106 → 1107 · 15 builds)",
       plKicker:"Quatre raisons de le choisir", plH2a:"Codex CLI natif + écran virtuel,", plH2b:"100% sur votre téléphone.",
       plLede:"Open source Apache-2.0 sur Android 10–17 — sans PC, sans cloud phone, sans Root.",
       pl1Tag:"ARM64 · CLI v0.181.0-alpha.15",
@@ -2404,8 +2433,8 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       pl2t:"Appairage auto (Android 12+) → Écran virtuel actif hors Wi-Fi", pl2d:"Après appairage sans fil et lancement de l’assistant local (Android 12+ auto ; Android 10–11 via appairage existant ou USB), l’écran virtuel continue de fonctionner en 4G/5G même Wi-Fi coupé tant que l’assistant local reste actif.",
       pl3Tag:"16 profils fournisseurs · BYOK",
       pl3t:"16 profils fournisseurs (ChatGPT OAuth → Skydive) + BYOK complet", pl3d:"16 profils fournisseurs (dont ChatGPT OAuth direct pour Skydive), atelier BYOK type CCSwitch, réglage de l’effort de raisonnement et partage intelligent d’un modèle unique.",
-      pl4Tag:"67 locales · Pliables · OTA 34,2 MiB",
-      pl4t:"67 locales en direct + pliables + OTA delta binaire", pl4d:"Changement instantané entre 67 locales selon le système, interface pliable et mises à jour delta dès 34,2 MiB (1103 → 1104, 12 builds).",
+      pl4Tag:"67 locales · Pliables · OTA 30,5 MiB",
+      pl4t:"67 locales en direct + pliables + OTA delta binaire", pl4d:"Changement instantané entre 67 locales selon le système, interface pliable et mises à jour delta dès 30,5 MiB (1106 → 1107, 15 builds).",
       trialH3:"25–27 déc : Modèles de pointe hébergés intégrés GRATUITS & ILLIMITÉS (comptes connectés éligibles) + essai initial (nouveaux comptes connectés)",
       trialDesc:"Du 25 au 27 déc, les modèles de pointe hébergés intégrés sont gratuits et illimités côté serveur pour les comptes connectés éligibles sans clé API. Les nouveaux comptes connectés reçoivent aussi un quota d’essai initial intégré.",
       cmpChartCap:"Comparatif Build 1104 · Touchez pour agrandir",
@@ -2453,18 +2482,19 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       grEyebrow:'Bourses de calcul', grH3a:'Des bourses', grH3b:'sans condition',
       grDesc:'Pour les enfants défavorisés de moins de 16 ans, les enseignants et les étudiants partout dans le monde. Écrivez-moi dans votre langue.',
       copyEmail:'Copier l’e-mail', grNote:'Vos informations servent uniquement à cette demande.',
-      dlKicker:'v0.3.8 (Build 1104) · Version officielle', dlH2a:"Télécharger", dlH2b:"codex go.",
+      dlKicker:'v0.3.8 (Build 1107) · Version officielle', dlH2a:"Télécharger", dlH2b:"codex go.",
       dlLede:"Android 10 ou version ultérieure. Choisissez ARM64 pour la plupart des téléphones. Vous pouvez mettre à jour la version ARM64 1064 ou ultérieure depuis l’application. L’ancienne version universelle prend aussi en charge x86_64.",
+      hotelRelease:"Précisez en chinois l’hôtel et le type de chambre pour ce soir. L’application vérifie les tarifs plus vite et trie les offres par prix total croissant, taxes et frais compris. Si plusieurs hôtels portent le même nom, elle vous demande de préciser la ville ou l’établissement.",
       dlPrivChip:'Confidentialité', verLbl:'Version', abiLbl:'ABI', osLbl:'OS',
       otaB:"Mises à jour automatiques pour ARM64 uniquement", otaT:"Par défaut, la version publique recherche et télécharge les mises à jour via le Wi-Fi et les données mobiles. Ces téléchargements peuvent consommer votre forfait. Vous pouvez les désactiver dans les paramètres. L’installation nécessite votre confirmation.",
-      dlArmTitle:"Téléchargement rapide ARM64", dlArmSub:"Téléchargement parallèle · Reprise après interruption · Vérification SHA-256 · 573.6 MiB",
-      dlCnTitle:"Autres téléchargements", dlCnSub:'v0.3.8 · Build 1104',
+      dlArmTitle:"Téléchargement rapide ARM64", dlArmSub:"Téléchargement parallèle · Reprise après interruption · Vérification SHA-256 · 573.8 MiB",
+      dlCnTitle:"Autres téléchargements", dlCnSub:'v0.3.8 · Build 1107',
       dlCnArm:"Lien direct",
       dlObtTitle:'Obtainium', dlObtSub:"Choisissez une source pour les mises à jour ARM64.",
       dlObtAdd:'Ouvrir dans Obtainium', dlObtJson:'Config codex-go.json',
       dlUniTitle:"Ancien APK universel · Mise à jour manuelle", dlUniSub:'Build 1059 · ARM64 · x86_64 · 779.7 MiB',
       dlBridgeTitle:'Compagnon bureau sol-bridge', dlBridgeMac:'macOS Apple Silicon', dlBridgeLin:'Linux x86_64',
-      dlMirrorNote:"Comparez la somme SHA-256 de chaque APK avec la valeur indiquée ci-dessous. Le tag du build 1104 contient le code source des clients Android, iOS et HarmonyOS. Certaines ressources nécessaires à l’exécution sont distribuées séparément.",
+      dlMirrorNote:"Comparez la somme SHA-256 de chaque APK avec la valeur indiquée ci-dessous. Le tag du build 1107 contient le code source des clients Android, iOS et HarmonyOS. Certaines ressources nécessaires à l’exécution sont distribuées séparément.",
       footTag:"Un agent mobile de productivité pour tous, dans votre poche.",
       footProd:'Produit', footDist:'Distribution et confiance', footComm:'Communauté', footLicense:'Licence',
       footRights:'Apache License 2.0 · LICENSE / NOTICE',
@@ -2528,15 +2558,18 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       usageInfo:"Durchsatz, Token und Cache-Treffer prüfen. Weniger gesendeter Text ist kein Rechnungsrabatt. Fehlende Werte bleiben leer.",
       circleInfo:"Bereich wählen und bestätigen. Die Suche erhält Texthinweise, das gewählte Modell bei Bedarf den Bildausschnitt.",
       macNote:"Android Mirror · Apple Silicon, macOS 14+ · Separate Testversion ohne Apple-Notarisierung. Quellcode ↗",
-      title:"codex go · Codex CLI auf dem Handy",
-      desc:"Codex CLI auf dem Handy. Bitte codex go, drei Grafikkartenangebote auf Taobao zu vergleichen. Die App arbeitet auf einem virtuellen Bildschirm. Du kannst dein Handy weiter nutzen und jederzeit selbst übernehmen. Android 10+ · Build 1104",
-      skip:'Zum Inhalt springen', navPillars:'Build 1104 Vorteile', navCompare:'Vergleich', navGames:'Spiele & Aufgaben', navDemos:"Demos", navPrivacy:'Datenschutz', navCreator:'Entwickler', navDownload:'Download', releaseNotesLink:'GitHub-Release',
-      heroPill:'codex go v0.3.8 (Build 1104) · Android 10–17 · Apache-2.0',
+      title:"Codex CLI und virtuelle Displays für Android | codex go",
+      desc:"Nutze Codex CLI auf Android und lass Apps auf virtuellen Displays laufen. Sieh dir die Handy-Demos an, lade die ARM64-APK herunter oder entdecke den Quellcode.",
+      dshGuide:"DSH Go und codex go im Vergleich (Englisch)",
+      watchDemo:"Neu oder gebraucht?",
+      clipLogin:"DeepSeek ohne ChatGPT-Login", clipCompile:"Lokal bauen und 120 Hz testen", clipDot:"Cloud-Assistent Dot", clipReel:"Zwei Shops mit Untertiteln", clipOffer:"Preis für RTX 5090 verhandeln",
+      skip:'Zum Inhalt springen', navPillars:'Build 1107 Vorteile', navCompare:'Vergleich', navGames:'Spiele & Aufgaben', navDemos:"Demos", navPrivacy:'Datenschutz', navCreator:'Entwickler', navDownload:'Download', releaseNotesLink:'GitHub-Release',
+      heroPill:'codex go v0.3.8 (Build 1107) · Android 10–17 · Apache-2.0',
       heroH1a:"Codex CLI + virtuelle Screens ", heroH1b:"auf dem Handy",
       promoBadge:"25.–27. Dez · Kostenlos & unbegrenzt",
       promoTitle:"Integrierte gehostete Spitzenmodelle kostenlos & unbegrenzt für angemeldete berechtigte Konten — ohne API-Key",
       promoSub:"Vom 25.–27. Dez sind integrierte gehostete Spitzenmodelle serverseitig für angemeldete berechtigte Konten kostenlos & unbegrenzt. Danach erhalten neue angemeldete Konten ein integriertes Start-Testkontingent.",
-      heroLede:"Natives ARM64 Codex CLI (v0.181.0-alpha.15) + isolierter virtueller Android-Hintergrundbildschirm in einer APK — ohne PC, ohne Cloud-Phone, ohne Root. Nach Wireless-Kopplung und Start des lokalen Helpers (Android 12+ automatisch; Android 10–11 via bestehende/USB-Kopplung) läuft der virtuelle Bildschirm bei aktivem Helper auch ohne WLAN über 4G/5G weiter, mit 16 Anbieterprofilen (inkl. direktem ChatGPT OAuth) + BYOK, 67 Live-Locales, Foldable-UI & Delta-OTA ab 34,2 MiB (1103 → 1104).",
+      heroLede:"Natives ARM64 Codex CLI (v0.181.0-alpha.15) + isolierter virtueller Android-Hintergrundbildschirm in einer APK — ohne PC, ohne Cloud-Phone, ohne Root. Nach Wireless-Kopplung und Start des lokalen Helpers (Android 12+ automatisch; Android 10–11 via bestehende/USB-Kopplung) läuft der virtuelle Bildschirm bei aktivem Helper auch ohne WLAN über 4G/5G weiter, mit 16 Anbieterprofilen (inkl. direktem ChatGPT OAuth) + BYOK, 67 Live-Locales, Foldable-UI & Delta-OTA ab 30,5 MiB (1106 → 1107).",
       originNote:"Von codex go unabhängig veröffentlicht. Keine Verbindung zu OpenAI.",
       heroDlArm64:"ARM64-Schnelldownload", heroObtainium:'In Obtainium öffnen', heroAllDl:'Alle Downloads & Prüfsummen',
       cloneLbl:"Klonen", copyCmd:"Kopieren", cloneGroupAria:"Quell-Repository klonen", cloneCopyAria:"git clone-Befehl kopieren", cmpFilterAria:"Nach Alternative filtern", obtOneClickLbl:"Repo hinzufügen",
@@ -2544,7 +2577,7 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       galleryNote:"Android-Ansichten von Build 1104 & Archiv · Zum Vergrößern tippen. Nach der Kopplung funktioniert der virtuelle Bildschirm über Mobilfunk, solange der lokale Helfer aktiv ist. Die drahtlose Debugging-Verbindung kann abbrechen.",
       stageNote:"v0.3.8 Build 1104 · Android-Aufnahmen · Zum Vergrößern tippen",
       pvHome:"Chat", pvSidebar:"Seitenleiste", pvModels:"Modelle & OAuth", pvTerminal:"CLI-Terminal", pvPerms:"Berechtigungen",
-      m1:"virtuelle Hintergrundscreens · ohne Root", m2:"Anbieterprofile + volles BYOK", m3:"Live-Locales ohne Neustart", m4:"Delta-OTA (1103 → 1104 · 12 Builds)",
+      m1:"virtuelle Hintergrundscreens · ohne Root", m2:"Anbieterprofile + volles BYOK", m3:"Live-Locales ohne Neustart", m4:"Delta-OTA (1106 → 1107 · 15 Builds)",
       plKicker:"Vier gute Gründe", plH2a:"Natives Codex CLI + virtueller Screen,", plH2b:"100% lokal am Handy.",
       plLede:"Apache-2.0 Open Source für Android 10–17 — kein PC, kein Cloud-Phone, kein Root.",
       pl1Tag:"ARM64 · CLI v0.181.0-alpha.15",
@@ -2553,8 +2586,8 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       pl2t:"Automatische Kopplung (Android 12+) → Lokaler Helper läuft ohne WLAN", pl2d:"Nach Wireless-Kopplung und Start des lokalen Helpers (Android 12+ automatisch; Android 10–11 via bestehende/USB-Kopplung) läuft der virtuelle Bildschirm weiter, solange der lokale Helper aktiv ist — auch bei ausgeschaltetem WLAN über 4G/5G.",
       pl3Tag:"16 Anbieterprofile · BYOK",
       pl3t:"16 Anbieterprofile (ChatGPT OAuth → Skydive) + volle BYOK-Workbench", pl3d:"16 Anbieterprofile inkl. direktem ChatGPT OAuth für Skydive, CCSwitch-kompatible BYOK-Profile, volle Reasoning-Effort-Steuerung und smarte Einzelmodell-Freigabe.",
-      pl4Tag:"67 Locales · Foldable · 34,2 MiB OTA",
-      pl4t:"67 Live-Locales + Foldable-UI + binäre Delta-OTA", pl4d:"Sofortiger Wechsel zwischen 67 Locales ohne Neustart, Foldable-Layouts und direkte Delta-Updates für 12 Builds (ab 34,2 MiB für 1103 → 1104).",
+      pl4Tag:"67 Locales · Foldable · 30,5 MiB OTA",
+      pl4t:"67 Live-Locales + Foldable-UI + binäre Delta-OTA", pl4d:"Sofortiger Wechsel zwischen 67 Locales ohne Neustart, Foldable-Layouts und direkte Delta-Updates für 15 Builds (ab 30,5 MiB für 1106 → 1107).",
       trialH3:"25.–27. Dez: Integrierte gehostete Spitzenmodelle KOSTENLOS & UNBEGRENZT (angemeldete berechtigte Konten) + Start-Kontingent (neue angemeldete Konten)",
       trialDesc:"Vom 25. bis 27. Dezember können angemeldete, berechtigte Konten die integrierten gehosteten Spitzenmodelle kostenlos und unbegrenzt ohne API-Key nutzen. Neue Konten erhalten nach der Anmeldung auch danach ein kostenloses Testkontingent.",
       cmpChartCap:"Build 1104 Vergleichsübersicht · Zum Vergrößern tippen",
@@ -2602,18 +2635,19 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       grEyebrow:'Rechenzeit-Stipendien', grH3a:'Förderung', grH3b:'ohne Bedingungen',
       grDesc:'Für benachteiligte Kinder unter 16, Lehrkräfte und Studierende weltweit. Schreib einfach kurz in deiner Sprache, was du lernen oder bauen möchtest.',
       copyEmail:'E-Mail kopieren', grNote:'Deine Angaben werden ausschließlich für diese Anfrage verwendet.',
-      dlKicker:'v0.3.8 (Build 1104) · Offizielles Release', dlH2a:"Download für", dlH2b:"Android",
+      dlKicker:'v0.3.8 (Build 1107) · Offizielles Release', dlH2a:"Download für", dlH2b:"Android",
       dlLede:"Ab Android 10. Für die meisten Smartphones eignet sich ARM64. Ab ARM64 Build 1064 können Sie das Update direkt in der App starten. Die ältere Universal-APK unterstützt auch x86_64.",
+      hotelRelease:"Nenne auf Chinesisch das Hotel und den Zimmertyp für heute Nacht. Die App prüft die Preise schneller und zeigt zuerst das günstigste Angebot inklusive Steuern und Gebühren. Bei gleichnamigen Hotels fragt sie nach dem Ort oder der Filiale.",
       dlPrivChip:'Datenschutz', verLbl:'Version', abiLbl:'ABI', osLbl:'System',
       otaB:"Automatische Updates nur für ARM64", otaT:"Die öffentliche Version sucht standardmäßig über WLAN und mobile Daten nach Updates und lädt sie automatisch herunter. Das kann Datenvolumen verbrauchen. Automatische Downloads lassen sich in den Einstellungen abschalten. Die Installation musst du bestätigen.",
-      dlArmTitle:"ARM64-Schnelldownload", dlArmSub:"Paralleler Download · Fortsetzen nach Unterbrechung · SHA-256-Prüfung · 573.6 MiB",
-      dlCnTitle:"Weitere Downloads", dlCnSub:'v0.3.8 · Build 1104',
+      dlArmTitle:"ARM64-Schnelldownload", dlArmSub:"Paralleler Download · Fortsetzen nach Unterbrechung · SHA-256-Prüfung · 573.8 MiB",
+      dlCnTitle:"Weitere Downloads", dlCnSub:'v0.3.8 · Build 1107',
       dlCnArm:"Direktdownload",
       dlObtTitle:'Obtainium', dlObtSub:"Wähle eine Quelle für ARM64-Updates.",
       dlObtAdd:'In Obtainium öffnen', dlObtJson:'codex-go.json Config',
       dlUniTitle:"Ältere Universal-APK · Manuell aktualisieren", dlUniSub:'Build 1059 · ARM64 · x86_64 · 779.7 MiB',
       dlBridgeTitle:'sol-bridge Desktop-Begleiter', dlBridgeMac:'macOS Apple Silicon', dlBridgeLin:'Linux x86_64',
-      dlMirrorNote:"Vergleiche die SHA-256-Prüfsumme jeder APK mit dem entsprechenden Wert unten. Der Tag für Build 1104 enthält den Quellcode der Clients für Android, iOS und HarmonyOS. Einige Laufzeitressourcen werden separat bereitgestellt.",
+      dlMirrorNote:"Vergleiche die SHA-256-Prüfsumme jeder APK mit dem entsprechenden Wert unten. Der Tag für Build 1107 enthält den Quellcode der Clients für Android, iOS und HarmonyOS. Einige Laufzeitressourcen werden separat bereitgestellt.",
       footTag:"Ein mobiler Produktivitätsagent für alle, direkt in deiner Tasche.",
       footProd:'Produkt', footDist:'Verteilung & Vertrauen', footComm:'Community', footLicense:'Lizenz',
       footRights:'Apache License 2.0 · LICENSE / NOTICE',
@@ -2732,7 +2766,7 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
     { k:'vscreen', en:'Virtual Screen', zh:'后台虚拟屏', solEn:'Built-in background virtual display — main screen stays free', solZh:'内置独立后台虚拟屏，AI 干活时主屏照常聊天刷剧' },
     { k:'models', en:'Models & Login', zh:'模型与登录', solEn:'16 provider profiles (direct official ChatGPT OAuth → native Skydive) + full CCSwitch-class BYOK, reasoning effort & smart single-model sharing', solZh:'16 家主流服务商模板（含 ChatGPT 官方 OAuth 直连原生 Skydive）+ 全套 CCSwitch 级 BYOK、推理强度与单模型共用' },
     { k:'offwifi', en:'Off-Wi-Fi Use', zh:'关 Wi-Fi 续连', solEn:'Android 12+ non-root auto-pair (Android 10–11 via existing/USB pairing); once started, the active local helper keeps the virtual screen running off-Wi-Fi on 4G / 5G', solZh:'Android 12+ 免 Root 自动配对（Android 10–11 沿用已有/USB 配对）；启动本地助手后，助手存活期间关 Wi-Fi 用 4G/5G 虚拟屏照常运行' },
-    { k:'global', en:'Global UX & OTA', zh:'全球化与更新', solEn:'67 live locales · Foldable UI · binary delta OTA from 34.2 MiB (1103 → 1104, 12 builds)', solZh:'67 种语言与地区即切 · 折叠屏双形态 · 1103 → 1104 增量仅 34.2 MiB（支持 12 个历史版本）' },
+    { k:'global', en:'Global UX & OTA', zh:'全球化与更新', solEn:'67 live locales · Foldable UI · binary delta OTA from 30.5 MiB (1106 → 1107, 15 builds)', solZh:'67 种语言与地区即切 · 折叠屏双形态 · 1106 → 1107 增量仅 30.5 MiB（支持 15 个历史版本）' },
     { k:'trial', en:'Free Trial Quota', zh:'免费体验额度', solEn:'Dec 25–27 FREE UNLIMITED built-in hosted frontier models for eligible signed-in accounts + built-in starter trial quota for new signed-in accounts', solZh:'12.25–27 符合条件的登录账号免费不限量使用内置托管前沿模型 + 新账号登录后可获得入门免费体验额度' }
   ];
   const RIVALS = [
@@ -2826,7 +2860,7 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
   function renderTable() {
     const shown = rivalId === 'all' ? RIVALS : RIVALS.filter(r => r.id === rivalId);
     const ltrAttr = (lang !== 'zh' && root.dir === 'rtl') ? ' dir="ltr"' : '';
-    const head = '<thead><tr><th scope="col">' + msg('capCol') + '</th><th scope="col" class="sol" dir="ltr">codex go (Build 1104)</th>' +
+    const head = '<thead><tr><th scope="col">' + msg('capCol') + '</th><th scope="col" class="sol" dir="ltr">codex go (Build 1107)</th>' +
       shown.map(r => '<th scope="col"' + ltrAttr + '>' + tzCell(r.en, r.zh) + '</th>').join('') + '</tr></thead>';
     const body = '<tbody>' + DIMS.map(d =>
       '<tr><th scope="row"' + ltrAttr + '>' + tzCell(d.en, d.zh) + '</th><td class="sol"><span class="mark">' + glyph('check', 'sm') + '<span' + ltrAttr + '>' + tzCell(d.solEn, d.solZh) + '</span></span></td>' +
@@ -2891,6 +2925,13 @@ html[dir="rtl"] .cmp-note #cmpNote[dir="ltr"]{direction:ltr;unicode-bidi:isolate
       const url = new URL(link.href);
       url.searchParams.set('lang', lang);
       link.href = url.href;
+    });
+    const guide = $('[data-dsh-guide]');
+    guide.href = lang === 'zh' ? '/compare/dsh-go/zh/' : '/compare/dsh-go/en/';
+    guide.hreflang = lang === 'zh' ? 'zh-Hans' : 'en';
+    $$('[data-watch]').forEach(link => {
+      link.href = '/watch/' + lang + '/';
+      link.hreflang = lang === 'zh' ? 'zh-Hans' : meta.bcp;
     });
     $$('[data-first-task]').forEach(link => {
       const target = ['en','zh','ja','ko','es','pt'].includes(lang) ? lang : 'en';

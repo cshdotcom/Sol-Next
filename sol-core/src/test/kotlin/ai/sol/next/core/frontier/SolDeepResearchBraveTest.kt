@@ -10,6 +10,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SolDeepResearchBraveTest {
+    @Test
+    fun quickSearchContextKeepsProviderAndHotelQuoteProvenance() {
+        val evidence = ai.sol.next.core.travel.HotelQuoteEvidence.extract(
+            "2026-12-26 2026-12-27 大床房 2人 ¥468/晚",
+            source = "Bing",
+            hotelName = "重庆佳宇英皇酒店",
+        )
+        val context = SolDeepResearchEngine.formatQuickSearchContext(
+            listOf(
+                SolDeepResearchEngine.WebSource(
+                    index = 1,
+                    title = "重庆佳宇英皇酒店",
+                    url = "https://hotel.example.test/rooms",
+                    snippet = "Room rates vary by date.",
+                    source = "Bing",
+                    providerName = "Sol Built-in",
+                    hotelEvidence = evidence,
+                ),
+            ),
+        )
+
+        assertTrue(context.contains("搜索来源：Bing"))
+        assertTrue(context.contains("检索渠道：Sol Built-in"))
+        assertTrue(context.contains("公开报价线索（尚未验证可订）"))
+        assertTrue(context.contains("2026-12-26"))
+        assertTrue(context.contains("观察时间"))
+    }
+
 
     @Test
     fun parsesBraveSearchJsonAndSendsSubscriptionTokenHeader() = runBlocking {
@@ -60,8 +88,13 @@ class SolDeepResearchBraveTest {
     @Test
     fun shouldAutoWebSearchDetectsRealtimeQueriesAccurately() {
         assertTrue(SolDeepResearchEngine.shouldAutoWebSearch("查一下今天上海天气"))
+        assertTrue(SolDeepResearchEngine.shouldAutoWebSearch("佳宇英皇酒店哪个软件便宜"))
+        assertTrue(SolDeepResearchEngine.shouldAutoWebSearch("重庆住宿房价"))
         assertTrue(SolDeepResearchEngine.shouldAutoWebSearch("搜索 2026 最新 AI 手机发布"))
         assertTrue(SolDeepResearchEngine.shouldAutoWebSearch("latest DeepSeek release news"))
+        assertTrue(SolDeepResearchEngine.shouldAutoWebSearch("東京のホテル料金を調べて"))
+        assertTrue(SolDeepResearchEngine.shouldAutoWebSearch("서울 호텔 요금 비교"))
+        assertTrue(SolDeepResearchEngine.shouldAutoWebSearch("tarif hôtel Paris"))
         assertFalse(SolDeepResearchEngine.shouldAutoWebSearch("你好"))
         assertFalse(SolDeepResearchEngine.shouldAutoWebSearch("帮我写一段 Kotlin 排序函数"))
     }
