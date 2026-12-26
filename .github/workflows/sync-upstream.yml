@@ -31,7 +31,7 @@ jobs:
 
       - name: Sync from upstream
         run: |
-          git remote add upstream https://github.com/chongyangzhang92-hub/Sol-Next.git
+          git remote add upstream https://github.com/chongyangzhang92-hub/codex-go.git
           # --force：发行 job 经 API 建的 tag 与上游 tag 对象可能暂时不一致，避免 fetch 报 would clobber existing tag
           git fetch upstream main --tags --force
           # GITHUB_TOKEN 无法推送包含 .github/workflows/ 变更的 ref（github-actions[bot] 无 workflows 权限），
