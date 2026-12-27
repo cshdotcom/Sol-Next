@@ -37,15 +37,15 @@ dl_assets() {
     else
       echo "$2" >> "$1/failed.txt"
     fi
-  ' sh "$DIR"
+  ' sh "$DIR" {}
   if [ -f "$DIR/failed.txt" ]; then
-    echo "  首轮失败 $(wc -l < "$DIR/failed.txt") 个，串行断点续传..."
+    echo "  首轮失败 $(grep -c . "$DIR/failed.txt") 个，串行断点续传..."
     while read -r u; do
+      [ -z "$u" ] && continue
       curl "${CURL_OPTS[@]}" -C - -o "$DIR/$(basename "$u")" "$u" 2>>"$DIR/dl-errors.log" \
         || echo "  仍失败: $u"
       sleep 2
     done < "$DIR/failed.txt"
-    rm -f "$DIR/failed.txt"
     tail -5 "$DIR/dl-errors.log" 2>/dev/null || true
   fi
 }
