@@ -8,7 +8,7 @@ on:
       max_releases:
         description: "本次最多镜像几个上游 Release（默认 1，补历史积压可调大）"
         required: false
-        default: "1"
+        default: "3"
 
 permissions:
   contents: write
@@ -139,7 +139,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           UPSTREAM: chongyangzhang92-hub/codex-go
           FORK: cshdotcom/Sol-Next
-          MAX_RELEASES: ${{ github.event.inputs.max_releases || '1' }}
+          MAX_RELEASES: ${{ github.event.inputs.max_releases || '3' }}
           WORKDIR: ${{ runner.temp }}/mirror-assets
         run: |
           mkdir -p "$WORKDIR"
