@@ -129,7 +129,7 @@ jobs:
     needs: [sync, ota-release, source-divergence]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 300
     steps:
       - name: Checkout
         uses: actions/checkout@v4
