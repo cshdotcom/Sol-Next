@@ -74,25 +74,39 @@ for TAG in "${TAGS[@]}"; do
   echo "需下载/上传 ${#TODO[@]} 个: ${TODO[*]}"
 
   mkdir -p "$ASSET_DIR/$TAG"
-  # 并行下载缺失资产（4 并发，重试 3 次）
+  df -h "$ASSET_DIR" | tail -1
+  # 并行下载缺失资产（3 并发；单个失败不炸全局，记入 failed.txt 二次重试）
   jq -r --argjson names "$(printf '%s\n' "${TODO[@]}" | jq -R . | jq -s .)" \
     '.assets[] | select(.name as $n | $names | index($n)) | .browser_download_url' \
-    "$UP_JSON" | xargs -P4 -I{} sh -c 'curl -sfL --retry 3 --retry-delay 5 -o "$1/$2" "{}" || exit 1' sh "$ASSET_DIR/$TAG"
-  ls -lh "$ASSET_DIR/$TAG"
+    "$UP_JSON" | xargs -P3 -I{} sh -c '
+      f="$1/$(basename "$2")"
+      curl -fL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 \
+        -o "$f" "$2" 2>>"$1/dl-errors.log" || echo "$2" >> "$1/failed.txt"
+    ' sh "$ASSET_DIR/$TAG"
+  if [ -f "$ASSET_DIR/$TAG/failed.txt" ]; then
+    echo "首轮失败 $(wc -l < "$ASSET_DIR/$TAG/failed.txt") 个，串行重试..."
+    while read -r u; do
+      curl -fL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 \
+        -o "$ASSET_DIR/$TAG/$(basename "$u")" "$u" 2>>"$ASSET_DIR/$TAG/dl-errors.log" \
+        || echo "仍失败: $u"
+      sleep 2
+    done < "$ASSET_DIR/$TAG/failed.txt"
+    tail -5 "$ASSET_DIR/$TAG/dl-errors.log" 2>/dev/null || true
+  fi
 
-  # 上传（重试 3 次，--clobber 允许覆盖同名未完成资产；fork-<tag> 存在则两边都传）
-  UPLOADED=0
-  for attempt in 1 2 3; do
-    if gh release upload "$TAG" "$ASSET_DIR/$TAG"/* --repo "$FORK" --clobber \
-       && { [ -z "$FTAG" ] || gh release upload "$FTAG" "$ASSET_DIR/$TAG"/* --repo "$FORK" --clobber; }; then
-      UPLOADED=1; break
+  # 上传已下载的资产（排除诊断文件；--clobber 允许覆盖同名未完成资产；fork-<tag> 存在则两边都传）
+  UP_FILES=(find "$ASSET_DIR/$TAG" -maxdepth 1 -type f ! -name "dl-errors.log" ! -name "failed.txt")
+  if $UP_FILES | grep -q .; then
+    $UP_FILES -print0 | xargs -0 -r gh release upload "$TAG" --repo "$FORK" --clobber
+    if [ -n "$FTAG" ]; then
+      $UP_FILES -print0 | xargs -0 -r gh release upload "$FTAG" --repo "$FORK" --clobber
     fi
-    echo "上传失败（第 $attempt 次），重试..."
-    sleep 10
-  done
-  [ "$UPLOADED" -eq 1 ] || { echo "❌ $TAG 资产上传失败，已下载文件保留在 $ASSET_DIR/$TAG（artifact 供续传）"; exit 1; }
+  fi
 
-  echo "✅ $TAG 镜像完成（${#TODO[@]} 个资产${FTAG:+，含 $FTAG}）"
+  # 上传核验：列出两边实际资产数
+  UP_COUNT=${#UP_ASSETS[@]}
+  GOT=$(gh release view "$TAG" --repo "$FORK" --json assets --jq '.assets | length')
+  echo "✅ $TAG: fork 现有 $GOT/$UP_COUNT 个资产（缺的下次运行自动续补）"
   rm -rf "$ASSET_DIR/$TAG"   # 成功即清理，避免 runner 磁盘被多 release 累积撑爆
   MIRRORED=$((MIRRORED+1))
 done
