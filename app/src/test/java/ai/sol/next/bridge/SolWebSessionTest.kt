@@ -806,6 +806,36 @@ class SolWebSessionTest {
         }
     }
 
+    @Test fun rejectedLevelCannotFallBackToAnUnlistedLevelInEitherProtocol() {
+        val route = SolMeshClient.PrimaryRouteSnapshot("https://relay.invalid/v1", "fixture", "relay", "openai_responses")
+        val session = SolEmbeddedAgentRuntime.ResponsesSession(route)
+        val metadata = ai.sol.next.core.net.SolProviderGateway.ModelMetadata("relay", reasoningEfforts = listOf("max", "medium"))
+        val req = buildJsonObject {
+            put("input", "hello")
+            put("reasoning", buildJsonObject { put("effort", "max") })
+        }
+        val seen = mutableListOf<String?>()
+        repeat(2) {
+            assertTrue(session.forward(req, route, ByteArrayOutputStream(), true, metadata) { request ->
+                val body = okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+                val effort = Json.parseToJsonElement(body).jsonObject["reasoning"]?.jsonObject?.get("effort")?.jsonPrimitive?.content
+                seen += effort
+                val error = effort == "max"
+                val reply = if (error) """{"error":{"message":"Unsupported value 'max' for reasoning.effort"}}"""
+                    else "data: {\"type\":\"response.completed\"}\n\n"
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(if (error) 400 else 200).message("fixture")
+                    .header("Content-Type", if (error) "application/json" else "text/event-stream")
+                    .body(reply.toResponseBody()).build()
+            })
+        }
+        assertEquals(listOf("max", null, null), seen)
+        assertEquals(SolEmbeddedAgentRuntime.ChatEffortDecision.Omit,
+            session.handleChatEffortRejection(route, "max", "Unsupported value 'max'", metadata.supportedLevels))
+        assertEquals(SolEmbeddedAgentRuntime.ChatEffortDecision.Omit,
+            session.resolveChatEffortDecision(route, "max", metadata.supportedLevels))
+    }
+
     @Test fun nativeResponsesForwardAutoDowngradesRejectedReasoningEffortBeforeStreaming() {
         val route = SolMeshClient.PrimaryRouteSnapshot(
             baseUrl = "https://relay.invalid/v1",

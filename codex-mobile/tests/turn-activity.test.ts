@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { EventEmitter, once } from "node:events";
 import { spawn as launch } from "node:child_process";
-import { createHash } from "node:crypto";
-import { PassThrough } from "node:stream";
+import { createHash, randomUUID } from "node:crypto";
+import { PassThrough, Transform } from "node:stream";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
@@ -10,11 +10,14 @@ import { runInNewContext } from "node:vm";
 const source = readFileSync(new URL("../android/boot.cjs", import.meta.url), "utf8");
 const exclude = 'shell_environment_policy.exclude=["SOL_RT_PROXY_TOKEN", "SOL_WEB_*", "CODEX_WEB_*"]';
 
-function boot(parent = "4242", realPipe = false) {
+function boot(parent = "4242", realPipe = false, apiKey = "") {
+  const apiArgs = ["-c", 'cli_auth_credentials_store="ephemeral"', "-c", 'forced_login_method="api"',
+    "-c", 'model_provider="openai"'];
   const env = {
     HOME: "/home", CODEX_HOME: "/home/.codex", CODEX_WEB_WORKSPACE: "/work",
     CODEX_WEB_USER_DATA: "/data", CODEX_CLI_PATH: "/bin/codex",
-    SOL_WEB_ARGS: JSON.stringify(["-c", exclude]),
+    SOL_WEB_ARGS: JSON.stringify(["-c", exclude, ...(apiKey ? apiArgs : [])]),
+    SOL_WEB_OPENAI_KEY: apiKey,
     SOL_WEB_PARENT: parent,
   };
   const hostStdout: string[]=[];
@@ -24,13 +27,14 @@ function boot(parent = "4242", realPipe = false) {
       // Exercise Bun's actual subprocess streams with a local echo process.
       if(realPipe)return launch(process.execPath,["-e","process.stdin.pipe(process.stdout)"],
         {stdio:["pipe","pipe","pipe"],env:{}}) as any;
+      const raw = new PassThrough();
       return Object.assign(new EventEmitter(), {
-        file, argv, opts, stdout:new PassThrough(), killed: false, kill() { this.killed = true; },
+        file, argv, opts, raw, stdin:new PassThrough(), stdout:raw, killed: false, kill() { this.killed = true; },
       });
     },
   };
   const modules: Record<string,unknown> = {
-    "node:child_process": cp, "node:path": path, "node:crypto": {createHash},
+    "node:child_process": cp, "node:path": path, "node:crypto": {createHash,randomUUID}, "node:stream": {Transform},
     "node:os": { availableParallelism: () => 4 },
     "node:fs": { existsSync: () => true, mkdirSync() {} }, "./access.cjs": { seedAccess() {} },
     "./src/server/mobile-config.ts": { mobileAppServerArgs: (a: string[]) => a, seedMobileBrowserPreference() {} },
@@ -39,8 +43,8 @@ function boot(parent = "4242", realPipe = false) {
   let parsed = 0;
   const codec = { stringify: JSON.stringify, parse: (s:string)=>{parsed++;return JSON.parse(s)} };
   runInNewContext(source, { process:host, require: (id: string) => modules[id], console, Buffer, JSON:codec,
-    setInterval:()=>({unref(){}}) });
-  return { spawn: cp.spawn, hostStdout, console, parsed:()=>parsed };
+    setTimeout, clearTimeout, setInterval:()=>({unref(){}}) });
+  return { spawn: cp.spawn, env, hostStdout, console, parsed:()=>parsed };
 }
 
 const notification=(method:string,threadId:string,turnId:string,items:unknown[]=[]) =>
@@ -187,4 +191,51 @@ test("the existing transport gets byte-identical output on actual Bun stdio pipe
   expect((await closed)[0]).toBe(0);
   expect(Buffer.concat(chunks).equals(packet)).toBe(true);
   expect(hostStdout).toEqual(["SOL_APP_SERVER","SOL_TURN_ACTIVE","SOL_TURN_IDLE"]);
+});
+
+test("official API holds fragmented initialization until private login completes", async () => {
+  const key = "dummy-private-key";
+  const {spawn, env, hostStdout} = boot("4242", false, key);
+  const child = spawn("codex", ["app-server"], {env: {SOL_WEB_OPENAI_KEY:key}});
+  const output: string[] = [];
+  child.stdout.on("data", (data: Buffer) => output.push(data.toString()));
+  expect(env.SOL_WEB_OPENAI_KEY).toBeUndefined();
+  expect(JSON.stringify([child.opts, child.argv])).not.toContain(key);
+  const init = JSON.stringify({id:0, result:{userAgent:"test"}})+"\n";
+  const event = '{"method":"account/updated"}\n';
+  const written = once(child.stdin, "data");
+  child.raw.write(init.slice(0,5));
+  child.raw.write(init.slice(5)+event);
+  const rpc = JSON.parse((await written)[0].toString());
+  expect(rpc.method).toBe("account/login/start");
+  expect(rpc.params).toEqual({type:"apiKey",apiKey:key});
+  expect(output).toEqual([]);
+  const login = JSON.stringify({id:rpc.id,result:{type:"apiKey"}})+"\n";
+  child.raw.write(login.slice(0,15));
+  child.raw.write(login.slice(15)+event);
+  child.raw.write(event);
+  child.raw.end();
+  await once(child.stdout, "end");
+  expect(output.join("")).toBe(init+event+event+event);
+  expect(hostStdout.join(" ")).not.toContain(key);
+  expect(child.killed).toBe(false);
+});
+
+test("failed API initialization never forwards private RPC or falls back to persisted login", async () => {
+  const {spawn, hostStdout} = boot("4242", false, "private-key");
+  expect(() => spawn("codex", ["app-server","--listen","ws://127.0.0.1:1"])).toThrow();
+  const child = spawn("codex", ["app-server"]);
+  const output: string[] = [];
+  child.stdout.on("data", (data: Buffer) => output.push(data.toString()));
+  const written = once(child.stdin,"data");
+  child.raw.write('{"id":1,"result":{"userAgent":"test"}}\n');
+  const rpc = JSON.parse((await written)[0].toString());
+  child.raw.write(JSON.stringify({id:rpc.id, error:{message:"private-key"}})+"\n");
+  child.raw.end("null\n");
+  await once(child.stdout, "end");
+  child.emit("close");
+  expect(child.killed).toBe(true);
+  expect(output).toEqual([]);
+  expect(hostStdout.filter(line => line==="SOL_API_LOGIN_ERROR")).toHaveLength(1);
+  expect(hostStdout.join(" ")).not.toContain("private-key");
 });

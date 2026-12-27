@@ -135,7 +135,7 @@ private class CircleWords(val lang:String) {
 }
 
 @Composable internal fun CircleSearchSheet(
-    bitmap:Bitmap,initialQuery:String,onDismiss:()->Unit,onSearch:(Rect,String,String)->Unit,
+    bitmap:Bitmap,initialQuery:String,onDismiss:()->Unit,forTask:Boolean=false,onSearch:(Rect,String,String)->Unit,
 ) {
     key(bitmap) {
         val context=LocalContext.current.applicationContext
@@ -208,7 +208,8 @@ private class CircleWords(val lang:String) {
         }
 
         Dialog(onDismissRequest=::dismiss,properties=DialogProperties(
-            usePlatformDefaultWidth=false,decorFitsSystemWindows=false,dismissOnClickOutside=false)) {
+            usePlatformDefaultWidth=false,decorFitsSystemWindows=false,dismissOnClickOutside=false,
+            securePolicy=if(forTask)androidx.compose.ui.window.SecureFlagPolicy.SecureOn else androidx.compose.ui.window.SecureFlagPolicy.Inherit)) {
             OrbitWorkspaceTheme(palette) {
                 val focus=LocalFocusManager.current
                 val colors=MaterialTheme.colorScheme
@@ -243,7 +244,7 @@ private class CircleWords(val lang:String) {
                             Row(Modifier.fillMaxWidth().heightIn(min=44.dp),verticalAlignment=Alignment.CenterVertically,
                                 horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                 OrbitIcon(OrbitIconKind.SEARCH,palette.blue,21.dp)
-                                Text(t.title,Modifier.weight(1f),fontFamily=FontFamily.Serif,
+                                Text(if(forTask) "圈选目标" else t.title,Modifier.weight(1f),fontFamily=FontFamily.Serif,
                                     fontSize=if(short)18.sp else 22.sp,fontWeight=FontWeight.SemiBold,
                                     color=palette.ink,maxLines=2,overflow=TextOverflow.Ellipsis)
                                 TextButton(onClick=::dismiss,enabled=!finished,modifier=Modifier.testTag("circle-cancel")){Text(t.cancel)}
@@ -293,7 +294,7 @@ private class CircleWords(val lang:String) {
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
                                     horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                                     OutlinedTextField(query,{query=it},enabled=!finished,
-                                        label={Text(t("搜索指令","Search instruction","Что искать"),maxLines=1)},
+                                        label={Text(if(forTask) "目标与要求" else t("搜索指令","Search instruction","Что искать"),maxLines=1)},
                                         minLines=1,maxLines=if(short)1 else 2,
                                         keyboardOptions=KeyboardOptions(imeAction=ImeAction.Done),
                                         keyboardActions=KeyboardActions(onDone={focus.clearFocus()}),
@@ -301,12 +302,12 @@ private class CircleWords(val lang:String) {
                                     TextButton(onClick={focus.clearFocus();relocate()},enabled=selectable && (!state.locating || dirty),
                                         modifier=Modifier.widthIn(max=108.dp).testTag("circle-locate")) {Text(t.find)}
                                 }
-                                Text(t.privacy,style=MaterialTheme.typography.bodySmall,color=palette.ink2)
+                                Text(if(forTask) "仅截取所选区域。下一步可以补充语音并确认用途。" else t.privacy,style=MaterialTheme.typography.bodySmall,color=palette.ink2)
                                 Button(onClick={focus.clearFocus();submit()},enabled=selectable && selected?.largeEnough==true && !invalidStroke,
                                     modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("circle-submit")) {
                                     OrbitIcon(OrbitIconKind.SEARCH,palette.onBlue,18.dp)
                                     Spacer(Modifier.width(8.dp))
-                                    Text(t("搜索选区","Search selection","Искать в области"))
+                                    Text(if(forTask) "使用选区" else t("搜索选区","Search selection","Искать в области"))
                                 }
                             }
                         }

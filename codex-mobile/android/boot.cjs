@@ -6,6 +6,9 @@ const path = require("node:path");
 const env = process.env;
 const args = JSON.parse(env.SOL_WEB_ARGS);
 delete env.SOL_WEB_ARGS;
+// Only the isolated app-server login RPC receives the key, never the desktop renderer or shell.
+const openaiKey = env.SOL_WEB_OPENAI_KEY;
+delete env.SOL_WEB_OPENAI_KEY;
 const bearer = env.SOL_RT_PROXY_TOKEN;
 delete env.SOL_RT_PROXY_TOKEN;
 env.SOL_MOBILE="1";
@@ -266,14 +269,79 @@ function appServerWorkers() {
   const cpus = os.availableParallelism?.() || os.cpus()?.length || 1;
   return String(Math.min(4, Math.max(1, Math.ceil(cpus / 2))));
 }
+// Wait for the native initialize response, then complete account/login/start
+// before exposing readiness to the desktop. Do not cache a key in auth.json.
+function signInApiServer(child) {
+  const { Transform } = require("node:stream");
+  const id = require("node:crypto").randomUUID();
+  const source = child.stdout;
+  let pending = Buffer.alloc(0), held = [], size = 0, ready = false;
+  let failed = false;
+  const timeout = setTimeout(fail, 25_000);
+  function fail() {
+    if (ready || failed) return;
+    failed = true;
+    clearTimeout(timeout);
+    console.log("SOL_API_LOGIN_ERROR");
+    child.kill();
+  }
+  const output = new Transform({
+    transform(chunk, _, done) {
+      if (failed) return done();
+      if (ready) return done(null, chunk);
+      size += chunk.length;
+      if (size > 2_097_152) { fail(); return done(); }
+      pending = Buffer.concat([pending, chunk]);
+      for (;;) {
+        const end = pending.indexOf(10);
+        if (end < 0) return done();
+        const line = pending.subarray(0, end + 1);
+        pending = pending.subarray(end + 1);
+        let rpc;
+        try { rpc = JSON.parse(line.toString("utf8")); }
+        catch { fail(); return done(); }
+        if (!rpc || typeof rpc !== "object" || Array.isArray(rpc)) { fail(); return done(); }
+        if (rpc.id === id) {
+          if (rpc.result?.type !== "apiKey" || rpc.error) { fail(); return done(); }
+          clearTimeout(timeout);
+          ready = true;
+          for (const part of held) this.push(part);
+          held = [];
+          this.push(pending);
+          pending = Buffer.alloc(0);
+          return done();
+        }
+        if (held.length) held.push(line);
+        else if (rpc.id != null && typeof rpc.result?.userAgent === "string") {
+          held.push(line);
+          try {
+            child.stdin.write(JSON.stringify({id,method:"account/login/start",
+              params:{type:"apiKey",apiKey:openaiKey}})+"\n");
+          } catch { fail(); return done(); }
+        } else this.push(line);
+      }
+    },
+  });
+  child.once("close", fail);
+  child.stdin.once("error", fail);
+  source.on("error", fail);
+  Object.defineProperty(child, "stdout", {value:output,configurable:true});
+  source.pipe(output);
+}
 cp.spawn = function(file,argv,opts) {
-  let observe=false;
+  let observe=false, apiLogin=false;
   if(Array.isArray(argv) && argv.includes("app-server") && (file===cli || path.basename(file)==="codex")){
     observe=!!env.SOL_WEB_PARENT && observers.size<MAX_TURN_OBSERVERS &&
       isStdioServer(argv,opts?.stdio);
     argv = [...mobileAppServerArgs(args),...argv];
     file = cli;
+    apiLogin = !!openaiKey && isStdioServer(argv, opts?.stdio);
+    if (openaiKey && (!apiLogin || !argv.includes('cli_auth_credentials_store="ephemeral"') ||
+        !argv.includes('forced_login_method="api"') || !argv.includes('model_provider="openai"'))) {
+      throw Error("Official API sign-in requires an ephemeral stdio server");
+    }
     const childEnv={...opts?.env,...process.env,SOL_RT_PROXY_TOKEN:bearer};
+    delete childEnv.SOL_WEB_OPENAI_KEY;
     const workers=[opts?.env?.TOKIO_WORKER_THREADS,env.TOKIO_WORKER_THREADS]
       .find(value=>/^\d+$/.test(value) && Number.isSafeInteger(+value) && +value>0);
     childEnv.TOKIO_WORKER_THREADS=workers ?? appServerWorkers();
@@ -288,6 +356,7 @@ cp.spawn = function(file,argv,opts) {
   }
   const sub=spawn.call(cp,file,argv,opts);
   children.add(sub);
+  if (apiLogin) signInApiServer(sub);
   const detach=observe && sub.stdout ? observeTurns(sub) : null;
   const forget=()=>{if(children.delete(sub))detach?.()};
   sub.once("exit",forget);
@@ -306,7 +375,7 @@ const originalLog = console.log;
 if (env.SOL_WEB_PARENT) {
   for(const level of ["log","info","warn","error","debug"])console[level]=(...entry)=>{
     const line=String(entry[0]??"");
-    if (/^SOL_(?:LISTEN [0-9]+|APP_SERVER|WINDOW_READY)$/.test(line)) originalLog(line);
+    if (/^SOL_(?:LISTEN [0-9]+|APP_SERVER|WINDOW_READY|API_LOGIN_ERROR)$/.test(line)) originalLog(line);
     else if(line.includes("Codex CLI initialized")) originalLog("SOL_CLI_READY");
     else if(line.includes("Desktop bootstrap failed")) originalLog("SOL_BOOT_ERROR");
   };

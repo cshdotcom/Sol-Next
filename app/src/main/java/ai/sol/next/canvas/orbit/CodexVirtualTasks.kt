@@ -422,6 +422,8 @@ internal fun CodexVirtualTasks(
         if (handled.size > 128) handled.remove(handled.first())
         val text = req.text.trim()
         val control = req.textControl(liveTarget, manual)
+        val startError = if (!manual && !running && control == null)
+            app.workbenchRuntime.mobileScreens.composerStartRejection() else null
         if (!active || creating || reconnecting || text.isEmpty()) {
             resolve(req.id, false)
         } else if (!app.bgHelper.connected.value) {
@@ -432,6 +434,9 @@ internal fun CodexVirtualTasks(
             resolve(req.id, false)
         } else if (control != null && !req.canControlTask(liveTarget, selected, slot, slot)) {
             error = "当前没有可控制的运行中任务，已保留草稿"
+            resolve(req.id, false)
+        } else if (startError != null) {
+            error = "$startError 已保留草稿"
             resolve(req.id, false)
         } else if (slot == null) {
             if (pool.snapshot.value.slots.any { it.isVirtual() }) {

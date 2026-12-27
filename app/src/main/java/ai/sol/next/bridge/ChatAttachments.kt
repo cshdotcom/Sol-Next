@@ -8,6 +8,7 @@ import java.nio.ByteBuffer
 import java.util.Base64
 import java.util.Locale
 import kotlinx.serialization.json.*
+import ai.sol.next.core.net.SolProviderGateway
 
 /** Request-local conversion only. The original thread and its files are never changed.
  * No path, remote file, URL or provider file handle is dereferenced on the phone. */
@@ -45,13 +46,44 @@ internal class ChatAttachments(
             else -> emptyList()
         }
         fun hasMedia(content:JsonElement?) = parts(content).any { it.str("type") in media }
+        // The CLI also uses role=user for in-turn context and worker notifications.
+        // Only a standalone, completely framed context block can be skipped. A real
+        // follow-up (including "stop" or an uploaded file) always retires old frames.
+        private val contextTags = listOf("subagent_notification", "agent_message_board_notification",
+            "environment_context", "internal_model_context", "current_time_reminder")
+        fun contextOnly(msg: JsonObject): Boolean {
+            fun framed(value: String): Boolean {
+                val text = value.trim()
+                return text.startsWith('<') && contextTags.any { tag ->
+                    text.startsWith("<$tag>") && text.endsWith("</$tag>") &&
+                        text.indexOf("</$tag>") == text.length - tag.length - 3
+                }
+            }
+            fun wrapped(part: JsonObject) = part.str("type") in setOf("text", "input_text") &&
+                framed(part.str("text") ?: part.str("input_text") ?: "")
+            return when (val content = msg["content"]) {
+                is JsonPrimitive -> content.isString && framed(content.content)
+                is JsonArray -> content.isNotEmpty() && content.all { it is JsonObject && wrapped(it) }
+                is JsonObject -> wrapped(content)
+                else -> wrapped(msg)
+            }
+        }
         fun isUserTurn(el: JsonElement): Boolean {
             val msg = el as? JsonObject ?: return false
             val kind = msg.str("type")
             if (kind != null && kind !in setOf("message","input_text","text")) return false
-            return msg.str("role") == "user" || (msg.str("role")==null && (kind=="input_text" || kind=="text" || "content" in msg))
+            val user = msg.str("role") == "user" || (msg.str("role")==null && (kind=="input_text" || kind=="text" || "content" in msg))
+            return user && !contextOnly(msg)
         }
-        fun supportsToolImages(model:String):Boolean {
+        fun supportsToolImages(
+            model:String,
+            metadata: SolProviderGateway.ModelMetadata? = null,
+            protocolDefault: Boolean = false,
+        ):Boolean {
+            if (metadata != null && metadata.inputModalities.isNotEmpty()) return "image" in metadata.inputModalities
+            if (ai.sol.next.core.v2.SolAnyModelMasterEngine.isKnownTextOnlyModel(model)) return false
+            if (protocolDefault) return true
+            if (ai.sol.next.core.v2.SolAnyModelMasterEngine.isKnownVisionModel(model)) return true
             val id=model.lowercase(Locale.ROOT)
             return id.contains("deepseek") && id.contains("flash") && !id.contains("v3")
         }
@@ -60,12 +92,17 @@ internal class ChatAttachments(
     fun convert(role: String, content: JsonElement?, history: Boolean, linkedTool: Boolean = true): JsonElement? {
         if (!hasMedia(content)) return content
         val converted = mutableListOf<JsonObject>()
-        for (part in parts(content)) {
+        val blocks = parts(content)
+        val newestFirst = role == "tool" && !history
+        for (part in if (newestFirst) blocks.asReversed() else blocks) {
             val type = part.str("type")
             if (type !in media) {
                 // Do not stringify unknown binary objects, file handles or opaque provider fields.
                 if (type in setOf("text","input_text","output_text") || type == null) {
-                    (part.str("text") ?: part.str("input_text") ?: part.str("output_text"))?.let { converted += text(it) }
+                    (part.str("text") ?: part.str("input_text") ?: part.str("output_text"))?.let {
+                        val value = if (role == "tool" && history) it.replace("image=attached", "image=expired") else it
+                        converted += text(value)
+                    }
                 }
                 continue
             }
@@ -75,7 +112,7 @@ internal class ChatAttachments(
                 role != "user" && role != "tool" -> null
                 // Don't keep replaying old tool screenshots or unsupported media on every follow-up.
                 history && (role == "tool" || prioritizeLatest) -> null
-                type == "input_file" || type == "file" -> file(part,maySee,history)
+                type == "input_file" || type == "file" -> file(part,maySee,history,role)
                 type == "input_image" || type == "image_url" -> {
                     val block = part["image_url"] as? JsonObject
                     val url = block?.str("url") ?: part.str("image_url")
@@ -85,20 +122,36 @@ internal class ChatAttachments(
                 else -> null
             }
             when {
-                !result.isNullOrEmpty() -> converted.addAll(result)
+                !result.isNullOrEmpty() -> converted.addAll(if (newestFirst) result.asReversed() else result)
+                history && role == "tool" -> converted += text("[历史工具画面已过期。若当前请求需要看屏，请用 read_screen 读取原虚拟屏，勿按旧坐标操作或使用系统截屏。]")
                 history -> converted += text("[此前附件未重新发送。需要查看原件时，请用户重新选择。]")
-                role == "tool" -> converted += text("[工具附件未能读取。不要猜测内容，请改用可用的文字、界面节点或本地文件工具。]")
+                role == "tool" && (imageSlots == 0 || remaining <= 0) && type in setOf("input_image", "image_url") ->
+                    converted += text("[本次请求省略了一张工具截图。请依据最新画面和文字回执继续，勿重复已执行的操作。]")
+                role == "tool" -> converted += text("[本次未传递工具图片。请依据当前文字、界面节点和 OCR 判断。看不清时只读刷新，禁止猜测坐标或系统截屏。]")
                 role != "user" -> converted += text("[此条非用户消息的附件已省略。]")
                 type=="input_audio" || type=="input_video" -> reject("这个接口无法直接读取音视频附件。请改发文字、字幕或关键帧，后续可直接继续对话。")
                 part.str("file_id")!=null || type=="file_url" -> reject("附件只有文件编号或链接，当前接口无法读取。请从手机重新选择原文件，或直接继续提问。")
                 else -> reject("无法读取这份附件。请用清晰图片，或重新选择 5 MB 以内、未加密的文本、PDF、DOCX、XLSX 或 PPTX。可直接发文字继续。")
             }
         }
+        if (newestFirst) {
+            converted.reverse()
+            // An evicted frame or a text-only route must never advertise visible pixels.
+            if (converted.none { it.str("type") == "input_image" }) {
+                for (i in converted.indices) {
+                    val value = converted[i].str("text") ?: continue
+                    if ("image=attached" in value) converted[i] = text(value.replace("image=attached", "image=omitted"))
+                }
+            }
+        }
         return JsonArray(converted)
     }
 
     private fun image(raw:String, detail:String?, role:String, history:Boolean):JsonObject? {
-        if (imageSlots <= 0) return null
+        if (imageSlots <= 0) {
+            if (!history && role == "user") reject("当前接口单次最多接收 ${if (managed) 6 else 16} 张图片（含文档图片页）。本条未发送，请分批添加，原对话已保留。")
+            return null
+        }
         val prefix=inlineImage.find(raw)
         val source = when {
             prefix != null && raw.length > prefix.value.length -> {
@@ -167,7 +220,7 @@ internal class ChatAttachments(
         } catch (_: Exception) { null }
     }
 
-    private fun file(part: JsonObject, vision:Boolean, history:Boolean):List<JsonObject>? {
+    private fun file(part: JsonObject, vision:Boolean, history:Boolean, role:String):List<JsonObject>? {
         val file = part["file"] as? JsonObject ?: part
         val raw = file.str("file_data") ?: return null
         if ("file_id" in file && file["file_id"] !is JsonNull) return null
@@ -177,11 +230,14 @@ internal class ChatAttachments(
         val mime = if (data) header.substringAfter("data:").substringBefore(";") else file.str("mime_type").orEmpty()
         val ext = (mimeExt[mime] ?: file.str("filename")?.substringAfterLast('.',"").orEmpty()).lowercase(Locale.ROOT)
         if (vision && inlineImage.containsMatchIn(raw)) {
-            return image(raw, null, "user", history)?.let { listOf(it) }
+            return image(raw, null, role, history)?.let { listOf(it) }
         }
         // A supported current file must not lose its processing budget to historical documents.
         if (history && (raw.length > 32_768 || ext in office || ext=="pdf" || characters<56_000)) return null
-        if (!history && ++documents > 6) return null
+        if (!history && ++documents > 6) {
+            if (role == "user") reject("当前接口单次最多处理 6 份文档。本条未发送，请分批添加，原对话已保留。")
+            return null
+        }
         val bytes = decode(if (data) raw.substring(header.length+1) else raw) ?: return null
         val pages = try {
             when {
@@ -202,7 +258,7 @@ internal class ChatAttachments(
         val out = mutableListOf<JsonObject>()
         for (value in pages) {
             if (ext=="pdf" && value.startsWith("data:image/jpeg;base64,")) {
-                image(value,null,"user",history)?.let { out += it }
+                image(value,null,role,history)?.let { out += it }
                     ?: return null
             } else if (value.isNotBlank()) {
                 val count=minOf(value.length, if(history) minOf(characters,8192) else characters)

@@ -430,6 +430,11 @@ class SolVirtualDisplay(
         _lastLumaHash.get() to lastLumaGrid?.copyOf()
     }
 
+    internal fun chatFrame(): VirtualScreenFeed.Frame = synchronized(lumaGridLock) {
+        val active = displayState.value == DisplayContentState.ACTIVE && lastNonBlackFrameMs > 0L
+        VirtualScreenFeed.Frame(frameEpoch, if (active) lastNonBlackFrameMs else 0L, if (active) lastLumaGrid?.copyOf() else null)
+    }
+
     /** Skydive ripple-immune adaptive settle using live 8x8 luminance grid + optional Accessibility window sig. */
     suspend fun skydiveSettle(
         beforeHash: Long,
@@ -661,14 +666,25 @@ class SolVirtualDisplay(
         producer > (launchFence?.producer ?: 0L) && gpuTee?.acceptsProducer(producer) != false
 
     /** Called under frameLock only after a non-black image was copied successfully. */
-    private fun acceptFrame(producer: Long, nowMs: Long) {
+    private fun acceptFrame(producer: Long, nowMs: Long, sampledGrid: Boolean = false, lumaHash: Long = 0L) {
         if (producer <= lastCopiedProducer) return
         lastCopiedProducer = producer
         launchAwaitingFirstFrameSinceMs = 0L
         _firstInteractionSinceFreshFrameMs.set(0L)
         _lastFreshFrameMs.set(nowMs)
-        _lastNonBlackFrameMs.set(nowMs)
-        _frameEpoch.incrementAndGet()
+        // Publish the grid only after the bitmap copy succeeded. Keep the epoch,
+        // timestamp and sample together, including GPU frames with no CPU grid.
+        synchronized(lumaGridLock) {
+            if (sampledGrid) {
+                val dst = lastLumaGrid ?: ByteArray(SkydiveFrameGrid.GRID_SIZE).also { lastLumaGrid = it }
+                System.arraycopy(lumaGridScratch, 0, dst, 0, SkydiveFrameGrid.GRID_SIZE)
+            } else {
+                lastLumaGrid = null
+            }
+            _lastLumaHash.set(lumaHash)
+            _lastNonBlackFrameMs.set(nowMs)
+            _frameEpoch.incrementAndGet()
+        }
         livenessEscalator.onFreshFrameArrived()
         stage3Notified.set(false)
         _displayState.value = DisplayContentState.ACTIVE
@@ -2379,13 +2395,6 @@ class SolVirtualDisplay(
         val rawHash = SolDisplayGeometry.computeRawRgbaPixelHash(src, targetW, targetH, rowStride, pixelStride)
         val sampledGrid = SkydiveFrameGrid.sampleRgbaBuffer(src, targetW, targetH, rowStride, pixelStride, lumaGridScratch)
         val lumaHash = if (sampledGrid) SkydiveFrameGrid.hashGrid(lumaGridScratch) else 0L
-        if (sampledGrid) {
-            synchronized(lumaGridLock) {
-                val dst = lastLumaGrid ?: ByteArray(SkydiveFrameGrid.GRID_SIZE).also { lastLumaGrid = it }
-                System.arraycopy(lumaGridScratch, 0, dst, 0, SkydiveFrameGrid.GRID_SIZE)
-                _lastLumaHash.set(lumaHash)
-            }
-        }
         val padded = pixelStride == 4 && rowStride % 4 == 0 &&
             rowStride / 4 >= targetW && src.remaining() >= rowStride.toLong() * targetH
         val strideWidth = if (padded) rowStride / 4 else targetW
@@ -2434,7 +2443,7 @@ class SolVirtualDisplay(
             lastSecureProbeResult = false
             lastSecureProbeAtMs = 0L
             _lastPixelHash.set(rawHash)
-            acceptFrame(producer, nowMs)
+            acceptFrame(producer, nowMs, sampledGrid, lumaHash)
             return CpuCopyOutcome.COPIED
         }
     }

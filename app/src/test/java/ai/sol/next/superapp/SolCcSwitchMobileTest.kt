@@ -1,6 +1,7 @@
 // Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
 package ai.sol.next.superapp
 
+import ai.sol.next.core.net.SolProviderGateway
 import ai.sol.next.settings.SolSettingsStore.CustomModelProfile
 import ai.sol.next.superapp.SolCcSwitchStore.CcSwitchState
 import ai.sol.next.superapp.SolCcSwitchStore.ProviderProfile
@@ -12,6 +13,16 @@ import kotlinx.serialization.encodeToString
 class SolCcSwitchMobileTest {
     private val primary = ProviderProfile(id = "user", name = "Primary", kind = "custom",
         baseUrl = "https://first.test/v1", apiKey = "test-only", chatModel = "m1")
+
+    @Test fun selectedModelsBeyondCacheLimitKeepTheirReturnedMetadata() {
+        val returned = (1..100).map { "model-$it" }
+        val current = primary.copy(chatModel = "model-100", agentModel = "model-99")
+        val metadata = returned.map { SolProviderGateway.ModelMetadata(it, reasoningEfforts = listOf("low", "high")) }
+        val saved = SolCcSwitchStore.applyCatalogResult(current, current, true, returned, 10L, "", metadata)!!
+        assertEquals(setOf("model-100", "model-99"), saved.cachedModels.take(2).toSet())
+        assertEquals(setOf("model-100", "model-99"), saved.modelMetadata.map { it.id }.take(2).toSet())
+        assertEquals(80, saved.cachedModels.size)
+    }
 
     @Test fun probeOfOldProviderCannotPopulateNewAccountOrReplaceManualModel() {
         val before = primary.copy(chatModel = "")

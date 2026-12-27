@@ -16,17 +16,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CodexMobileHostTest {
+    @Test fun changingTheActiveSelectionRequiresReconnectButPromptEditsCanWait() {
+        val active = byteArrayOf(1, 2)
+        val full = byteArrayOf(3, 4)
+        val endpoint = CodexMobileHost.Endpoint(12345, "test", "model", File("."), full, selectionFingerprint = active)
+        with(CodexMobileHost) {
+            assertEquals(CodexMobileHost.RouteChange.NONE, endpoint.routeChange(active.copyOf(), full.copyOf()))
+            assertEquals(CodexMobileHost.RouteChange.OPTIONAL, endpoint.routeChange(active, byteArrayOf(9)))
+            assertEquals(CodexMobileHost.RouteChange.REQUIRED, endpoint.routeChange(byteArrayOf(9), full))
+        }
+    }
+
     private fun session() = SolEmbeddedAgentRuntime.WebSession(
         emptyMap(), emptyList(), "test", File("."), release = {},
     )
 
     // The process ignores graceful shutdown and keeps the reader blocked until forced out.
-    private class StuckProcess : Process() {
+    private class StuckProcess(val loginFailure: Boolean = false) : Process() {
         private val stdout = PipedInputStream()
         private val writer = PipedOutputStream(stdout)
         var terminated = false
         var forced = false
-        init { writer.write("SOL_LISTEN 12345\nSOL_WINDOW_READY\n".toByteArray()) }
+        fun failLogin() {
+            writer.write("SOL_API_LOGIN_ERROR\n".toByteArray())
+            writer.flush()
+        }
+        init {
+            if (loginFailure) failLogin()
+            writer.write("SOL_LISTEN 12345\nSOL_WINDOW_READY\n".toByteArray()) }
         override fun getInputStream() = stdout
         override fun getErrorStream() = ByteArrayInputStream(byteArrayOf())
         override fun getOutputStream() = ByteArrayOutputStream()
@@ -38,6 +55,25 @@ class CodexMobileHostTest {
             forced = true
             writer.close()
             return this
+        }
+    }
+
+    @Test
+    fun apiLoginFailureIsReportedBeforeOrAfterRendererStarts() = runBlocking {
+        for (early in listOf(true, false)) {
+            val child = StuckProcess(loginFailure = early)
+            var published = false
+            val failure = runCatching {
+                withTimeout(3_000) {
+                    CodexMobileHost.serve(session(), "test", { true }, {
+                        published = true
+                        child.failLogin()
+                    }) { child }
+                }
+            }.exceptionOrNull()
+            assertEquals(!early, published)
+            assertTrue(failure?.message.orEmpty().contains("API 登录"))
+            assertTrue(child.forced)
         }
     }
 

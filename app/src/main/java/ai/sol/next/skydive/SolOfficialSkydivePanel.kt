@@ -49,8 +49,47 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+@Composable
+internal fun SolOfficialSkydiveState.accountBadge(): String = when {
+    connecting -> solTr("连接中", "Connecting")
+    connected -> solTr("已连接 · Skydive", "Connected · Skydive")
+    else -> solTr("已登录", "Signed in")
+}
+
+@Composable
+internal fun OfficialSkydiveStatus(state: SolOfficialSkydiveState, accent: Color, error: Color) {
+    if (state.canStop) {
+        Text(
+            text = state.statusText,
+            color = accent,
+            fontSize = 12.sp,
+        )
+    } else if (state.lastError != null) {
+        Text(text = state.lastError, color = error, fontSize = 12.sp)
+        // Starting the fallback service can still fail before it acquires a virtual screen.
+        val universalOnScreen by remember {
+            SolUniversalSkydiveService.state.map { it.active && it.activeSlotId != null }.distinctUntilChanged()
+        }.collectAsState(initial = false)
+        if (universalOnScreen) {
+            Text(
+                text = solTr("当前使用全模型虚拟屏模式", "Universal mode is running on the virtual screen"),
+                color = accent,
+                fontSize = 12.sp,
+            )
+        }
+    } else {
+        Text(
+            text = solTr("启动时检查官方 Skydive 访问权限", "Skydive access is checked when you start a session"),
+            color = accent,
+            fontSize = 12.sp,
+        )
+    }
+}
 
 /**
  * Dual-mode Voice Screen Control panel inside `codex go`:
@@ -416,14 +455,11 @@ fun SolOfficialSkydivePanel(
                         Text(
                             text = if (signedIn) {
                                 val ws = workspaceId?.take(12)?.let { " · $it" }.orEmpty()
-                                solTr(
-                                    "已连接 ChatGPT 官方账号 · 已直接启用官方原生 Skydive",
-                                    "ChatGPT official account connected · Official Native Skydive ready",
-                                ) + ws
+                                solTr("ChatGPT 已登录", "Signed in to ChatGPT") + ws
                             } else {
                                 solTr(
-                                    "使用 ChatGPT 官方账号一键登录，登录后直接支持并用于官方原生 Skydive 实时语音与屏幕操控",
-                                    "Sign in with your official ChatGPT account to directly unlock Official Native Skydive live voice & screen control",
+                                    "登录 ChatGPT 后可尝试启动官方 Skydive 实时语音与屏幕操控",
+                                    "Sign in to ChatGPT to try Skydive voice and screen control",
                                 )
                             },
                             color = mutedInkColor,
@@ -439,12 +475,8 @@ fun SolOfficialSkydivePanel(
                     }
                 }
 
-                if (skydiveState.statusText.isNotBlank()) {
-                    Text(
-                        text = skydiveState.statusText,
-                        color = if (skydiveState.lastError != null) Color(0xFFD93025) else accentColor,
-                        fontSize = 12.5.sp,
-                    )
+                if (signedIn) {
+                    OfficialSkydiveStatus(skydiveState, accentColor, Color(0xFFD93025))
                 }
 
                 val failedHomes = authSyncResult?.failedHomes.orEmpty()
@@ -470,8 +502,8 @@ fun SolOfficialSkydivePanel(
                             )
                             Text(
                                 text = solTr(
-                                    "原生 Skydive 仍可使用，可点击重试同步以修复 Codex CLI/Web 登录态。",
-                                    "Native Skydive still works. Tap Retry sync to restore Codex CLI/Web auth.",
+                                    "点击重试同步以修复 Codex CLI/Web 登录态。",
+                                    "Tap Retry sync to restore Codex CLI/Web sign-in.",
                                 ),
                                 color = mutedInkColor,
                                 fontSize = 11.5.sp,
@@ -518,7 +550,7 @@ fun SolOfficialSkydivePanel(
                         Text(solTr("官方 ChatGPT 一键登录（浏览器 PKCE）", "Sign In with ChatGPT (Browser PKCE)"))
                     }
                 } else {
-                    if (!skydiveState.active) {
+                    if (!skydiveState.canStop) {
                         OutlinedTextField(
                             value = taskDraft,
                             onValueChange = { taskDraft = it.take(1000) },
@@ -616,8 +648,8 @@ fun SolOfficialSkydivePanel(
                 HorizontalDivider(color = mutedInkColor.copy(alpha = 0.14f))
                 Text(
                     text = solTr(
-                        "说明：完成 ChatGPT 官方登录后即可直接用于官方原生 Skydive 实时模式；其他模型用户可直接使用上方「语音指挥后台虚拟屏」与全模型 Skydive。",
-                        "Note: Signing in with your official ChatGPT account directly powers Official Native Skydive live mode. Other model users can use Universal Skydive and Voice-Command Virtual Screens above.",
+                        "官方 Skydive 需要当前工作区具备访问权限。也可使用上方的全模型 Skydive。",
+                        "Your workspace needs Skydive access. You can also use Universal Skydive above.",
                     ),
                     color = mutedInkColor,
                     fontSize = 11.5.sp,

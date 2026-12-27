@@ -125,7 +125,10 @@ internal fun Instrumentation.verifyPhoneBrowserReload(activity: Activity, result
                     window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 }
                 host.setContent {
-                    PhoneBrowser(target, visible = true, dark = false, resumePath = "/",
+                    PhoneBrowser(activity.application as SolNextApp, target,
+                        composerBounds = androidx.compose.runtime.remember {
+                            androidx.compose.runtime.mutableStateOf(ai.sol.next.canvas.ComposerSpace())
+                        }, visible = true, dark = false, resumePath = "/",
                         onView = { browser = it },
                         onInteractive = { interactive.offer(documents) },
                         onFailure = { events.offer(JSONObject().put("type", "failure")) },

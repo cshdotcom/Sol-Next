@@ -7,7 +7,6 @@ package ai.sol.next.core.hyper
 
 import ai.sol.next.core.net.SolMeshClient
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -64,6 +63,8 @@ class SolWorkbenchCliEngine(
             onToken: (String) -> Unit,
         ) -> NativeAgentRunResult?
     )? = null,
+    private val webSearchResultPort: (suspend (String, Int) -> Pair<Boolean, String>)? = null,
+    private val webFetchResultPort: (suspend (String) -> Pair<Boolean, String>)? = null,
 ) {
     data class NativeAgentRunResult(
         val reply: String,
@@ -196,7 +197,7 @@ class SolWorkbenchCliEngine(
         val touchedFiles = linkedSetOf<String>()
         val generatedMedia = mutableListOf<GeneratedMediaAttachment>()
         var toolCount = 0
-        val webLookupBudget = ai.sol.next.core.frontier.SolWebLookupBudget(
+        val webLookupBudget = ai.sol.next.core.frontier.SolWebLookupBudget.forTask(
             initialSearchAlreadyDone = userText.contains("已完成首轮联网检索") ||
                 userText.contains("首轮联网检索时间") || userText.contains("首轮联网检索已尝试"),
             initialSearchQuery = userText.substringAfter("【首轮联网检索已尝试：", "")
@@ -325,7 +326,7 @@ class SolWorkbenchCliEngine(
                 append("4. `workbench_exec`：全权限执行工作区命令（command）、精准数学计算（expr）、工作区检查（op=stat/wc/head/tail/tree），或在电脑端在线时联动远端工程（remote_task）。\n")
                 append("5. `workbench_media`：直接调用用户已配置的生图模型（generate_image）与生视频模型（generate_video），自动保存到文件助手、相册及项目目录。\n")
                 append("6. `workbench_os`：设备与浏览器联动（open_url/browser_task/open_app/export_file/device_info/car_connect/run_phone_task；后台虚拟屏忙碌时自动避让主虚拟屏）。\n")
-                append("7. `workbench_web`：实时联网检索与抓取网页正文。本轮最多检索三次、读取四个不同网页；已有首轮检索结果时最多再检索两次。同一关键词或网址不得重复请求，受限或验证页面不得重试。\n")
+                append("7. `workbench_web`：实时联网检索与抓取网页正文。复用已有结果。仅为尚未核实的目标查找新来源，取得有效结果后按需继续。勿重复请求同一关键词或网址，勿重试受限或验证页面。单个工具受限时继续其他可完成的步骤，明确标注未核实项。\n")
                 append("实时酒店/出行/商品报价应并列核实来源、查询时间、适用日期、规格或房型、入住人数、优惠资格、税费及最终支付总价、取消/退款条件、评分与评价量。只按相同条件排序，未核实的字段明确留空，不推测价格变动。\n")
                 append("8. `workbench_miniapp`：一键制作可立即运行的独立交互式手机小应用/软件（完整单文件 HTML5/CSS/JS，可导出原生 Android 工程）。\n")
                 append("9. `workbench_ask_user`：仅当关键需求存在歧义且影响最终交付时向用户简洁确认。\n")
@@ -748,54 +749,26 @@ class SolWorkbenchCliEngine(
                     val op = args.str("op").lowercase()
                     val query = args.str("query")
                     val url = args.str("url")
-                    val fetchPort = webFetchPort
-                    val searchPort = webSearchPort
                     when {
-                        (op == "fetch" || url.isNotBlank()) && fetchPort != null -> {
+                        (op == "fetch" || url.isNotBlank()) && (webFetchResultPort != null || webFetchPort != null) -> {
                             val ssrfBlocked = SolBrowserSafetyGuard.validateUrl(url)
                             if (ssrfBlocked != null) {
                                 "🛡️ 安全策略拦截不安全网址（${ssrfBlocked.kind}）：${ssrfBlocked.reason}"
                             } else {
-                                when (webLookupBudget.claimFetch(url)) {
-                                    ai.sol.next.core.frontier.SolWebLookupBudget.Claim.ALLOWED -> Unit
-                                    ai.sol.next.core.frontier.SolWebLookupBudget.Claim.DUPLICATE ->
-                                        return "本轮已读取过该网页，请复用已有内容。"
-                                    ai.sol.next.core.frontier.SolWebLookupBudget.Claim.LIMIT_REACHED ->
-                                        return "本轮网页读取次数已达上限，请整理已有来源并说明未核实项。"
-                                    ai.sol.next.core.frontier.SolWebLookupBudget.Claim.TIME_LIMIT_REACHED ->
-                                        return "本轮联网查询总时限已到，请汇总已验证来源和未核实项目。"
-                                }
-                                onStatus("正在读取网页：${url.take(30)}")
-                                try {
-                                    withTimeoutOrNull(webLookupBudget.remainingMillis()) { fetchPort.invoke(url) }
-                                        ?: "本轮联网查询总时限已到，已停止网页读取。"
-                                } catch (ce: CancellationException) {
-                                    throw ce
-                                } catch (t: Throwable) {
-                                    "网页读取失败：${t.message ?: t.javaClass.simpleName}"
-                                }
+                                webLookupBudget.fetch(url) {
+                                    onStatus("正在读取网页：${url.take(30)}")
+                                    webFetchResultPort?.invoke(url)
+                                        ?: checkNotNull(webFetchPort)(url).let { it.isNotBlank() to it }
+                                }.second
                             }
                         }
-                        query.isNotBlank() && searchPort != null -> {
-                            when (webLookupBudget.claimSearch(query)) {
-                                ai.sol.next.core.frontier.SolWebLookupBudget.Claim.ALLOWED -> Unit
-                                ai.sol.next.core.frontier.SolWebLookupBudget.Claim.DUPLICATE ->
-                                    return "本轮已检索过相同关键词，请复用已有结果或换一个尚未检查的来源。"
-                                ai.sol.next.core.frontier.SolWebLookupBudget.Claim.LIMIT_REACHED ->
-                                    return "本轮联网搜索次数已达上限，请汇总现有结果并说明未核实项。"
-                                ai.sol.next.core.frontier.SolWebLookupBudget.Claim.TIME_LIMIT_REACHED ->
-                                    return "本轮联网查询总时限已到，请汇总已验证来源和未核实项目。"
-                            }
+                        query.isNotBlank() && (webSearchResultPort != null || webSearchPort != null) -> {
                             val maxR = (args.intVal("max_results") ?: 5).coerceIn(1, 8)
-                            onStatus("正在联网检索：${query.take(22)}")
-                            try {
-                                withTimeoutOrNull(webLookupBudget.remainingMillis()) { searchPort.invoke(query, maxR) }
-                                    ?: "本轮联网查询总时限已到，已停止搜索。"
-                            } catch (ce: CancellationException) {
-                                throw ce
-                            } catch (t: Throwable) {
-                                "联网检索失败：${t.message ?: t.javaClass.simpleName}"
-                            }
+                            webLookupBudget.search(query) {
+                                onStatus("正在联网检索：${query.take(22)}")
+                                webSearchResultPort?.invoke(query, maxR)
+                                    ?: checkNotNull(webSearchPort)(query, maxR).let { it.isNotBlank() to it }
+                            }.second
                         }
                         else -> "当前未启用联网检索或未提供有效 query/url。"
                     }

@@ -50,7 +50,19 @@ data class SolOfficialSkydiveState(
     val lastError: String? = null,
     val voiceLevels: List<Float> = List(5) { 0f },
     val activeSlotId: String? = null,
-)
+) {
+    // The foreground service is active before the peer connects. Workspace reconnects
+    // can also be pending while the previous service has already stopped.
+    internal val connected: Boolean get() = active && !connecting
+    internal val canStop: Boolean get() = active || connecting
+
+    internal fun ended(reason: String?, timedOut: Boolean): SolOfficialSkydiveState =
+        SolOfficialSkydiveState(
+            voiceMode = voiceMode,
+            statusText = reason ?: "官方 Skydive 会话已结束",
+            lastError = reason?.takeUnless { timedOut },
+        )
+}
 
 /** Window navigation policy preventing remote commands from clicking permission/installer dialogs or self. */
 object SolSkydiveNavigationGuard {
@@ -133,6 +145,10 @@ class SolOfficialSkydiveService : Service() {
         private val sessionSequence = java.util.concurrent.atomic.AtomicLong()
         private val _state = MutableStateFlow(SolOfficialSkydiveState())
         val state: StateFlow<SolOfficialSkydiveState> = _state.asStateFlow()
+
+        internal fun clearIdleStatus() {
+            _state.update { if (it.canStop) it else SolOfficialSkydiveState() }
+        }
 
         private val ZERO_LEVELS = List(5) { 0f }
         private val _voiceLevels = MutableStateFlow(ZERO_LEVELS)
@@ -219,9 +235,10 @@ class SolOfficialSkydiveService : Service() {
             timedOut: Boolean,
             accessDenied: Boolean,
             reason: String?,
+            startupFailed: Boolean = false,
         ): Boolean {
             if (!virtualScreenMode || timedOut || reason == null) return false
-            if (accessDenied || !everConnected) return true
+            if (startupFailed || accessDenied || !everConnected) return true
             return reason.contains("握手失败") ||
                 reason.contains("启动失败") ||
                 reason.contains("连接超时") ||
@@ -268,7 +285,7 @@ class SolOfficialSkydiveService : Service() {
     private val transport get() = timing.getJSONObject("transport")
     val handshakeMs: Int get() = transport.getInt("skydiveHandshakeMs")
 
-    private val deadlineTask = Runnable { end("官方 Skydive 连接超时，请检查网络与账号权限") }
+    private val deadlineTask = Runnable { end("官方 Skydive 连接超时，请检查网络", startupFailed = true) }
     private var sessionId = 0L
     private var lastSessionActivityAtMs = 0L
     @Volatile private var lastMicActivityRefreshAtMs = 0L
@@ -352,7 +369,7 @@ class SolOfficialSkydiveService : Service() {
         )
         val note = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_sol_next)
-            .setContentTitle("codex go · 官方 Skydive 实时模式运行中")
+            .setContentTitle("codex go · 官方 Skydive 实时模式")
             .setContentText("点击此通知可立即停止屏幕共享与操控")
             .setContentIntent(stopPending)
             .setOngoing(true)
@@ -517,6 +534,11 @@ class SolOfficialSkydiveService : Service() {
                             vd.startComponent(SolSkydiveHomeActivity.COMPONENT_NAME)
                         }
                     }
+                }
+                if (active !== this@SolOfficialSkydiveService) return@launch
+                if (!ownsDisplay()) {
+                    end("虚拟屏已断开或由你接管", allowUniversalFallback = false)
+                    return@launch
                 }
                 vd.requestImmediateFrame()
                 screen = Rect(0, 0, vd.inputWidth.coerceAtLeast(360), vd.inputHeight.coerceAtLeast(640))
@@ -1408,6 +1430,7 @@ class SolOfficialSkydiveService : Service() {
         accessDenied: Boolean = false,
         timedOut: Boolean = false,
         allowUniversalFallback: Boolean = true,
+        startupFailed: Boolean = false,
     ) {
         if (active !== this) return
         active = null
@@ -1419,7 +1442,9 @@ class SolOfficialSkydiveService : Service() {
         val previousMuted = microphone?.muted == true
         val retiringSlot = boundSlotId
         val retiringDisplay = boundVd
-        val eligibleFallback = allowUniversalFallback && !taskActionStarted && !slotHumanTakenOver &&
+        val app = application as? ai.sol.next.SolNextApp
+        val subscription = app?.settings?.usesCodexSubscription(app.auth.account.value?.uid.orEmpty()) == true
+        val eligibleFallback = allowUniversalFallback && !subscription && !taskActionStarted && !slotHumanTakenOver &&
             (retiringDisplay == null || ownsDisplay())
         generation = -1L
         boundVd = null
@@ -1439,17 +1464,13 @@ class SolOfficialSkydiveService : Service() {
             timedOut = timedOut,
             accessDenied = accessDenied,
             reason = reason,
+            startupFailed = startupFailed,
         )
         val pendingTask = virtualTaskArg
-        val message = reason ?: "官方 Skydive 会话已结束"
-        _state.value = SolOfficialSkydiveState(
-            active = false,
-            connecting = false,
-            voiceMode = _state.value.voiceMode,
-            muted = false,
-            statusText = message,
-            lastError = if (reason != null && !timedOut && !fallbackToUniversal) reason else null,
-        )
+        // Keep the official result independent of whether the other service can start.
+        val ended = _state.value.ended(reason, timedOut)
+        _state.value = ended
+        val message = ended.statusText
         lastSpectrumZero = true
         _voiceLevels.value = ZERO_LEVELS
         if (fallbackToUniversal) {
@@ -1458,20 +1479,18 @@ class SolOfficialSkydiveService : Service() {
                 val slotAvailable = retiringDisplay == null || (retiringSlot != null &&
                     (application as? ai.sol.next.SolNextApp)?.vscreenPool?.ownsSkydiveDisplay(retiringSlot, retiringDisplay) == true)
                 if (sessionSequence.get() == fallbackId && active == null && SolUniversalSkydiveService.active == null && slotAvailable) {
-                    runCatching {
+                    val requested = runCatching {
                         SolUniversalSkydiveService.startOnVirtualScreen(applicationContext, pendingTask,
                             slotId = retiringSlot, muted = previousMuted)
-                    }
-                        .onSuccess {
-                            Toast.makeText(applicationContext, "官方 Skydive 暂不可用，已切换全模型虚拟屏实时语音", Toast.LENGTH_SHORT).show()
-                        }
-                        .onFailure { _state.update { it.copy(lastError = message) } }
+                    }.isSuccess
+                    val notice = if (requested) "正在尝试全模型模式" else "全模型模式启动失败"
+                    Toast.makeText(applicationContext, "$message\n$notice", Toast.LENGTH_LONG).show()
                 }
             }
             if (retiringPeer == null) main.post { fallback() } else retiringPeer.release(fallback)
         } else {
             retiringPeer?.close()
-            if (reason != null && !pillShown && !accessDenied) {
+            if (reason != null && !pillShown) {
                 main.post { Toast.makeText(applicationContext, reason, Toast.LENGTH_SHORT).show() }
             }
         }

@@ -18,6 +18,8 @@ import ai.sol.next.settings.SolSettingsStore
 import ai.sol.next.skydive.SolOfficialSkydiveService
 import ai.sol.next.skydive.SolOpenAiPkceLogin
 import ai.sol.next.skydive.SolSkydiveLaunchActivity
+import ai.sol.next.skydive.OfficialSkydiveStatus
+import ai.sol.next.skydive.accountBadge
 import ai.sol.next.ui.graphics.Sol3DFloatingPill
 import ai.sol.next.ui.graphics.Sol3DSegmentedTrack
 import ai.sol.next.ui.graphics.Sol3DSpatialCard
@@ -902,6 +904,7 @@ internal fun OrbitAddCustomModelDialog(
         subscriptionProvider: String,
         protocol: String,
         cachedModels: List<String>,
+        modelMetadata: List<SolProviderGateway.ModelMetadata>,
     ) -> Unit,
 ) {
     val context = LocalContext.current
@@ -959,7 +962,7 @@ internal fun OrbitAddCustomModelDialog(
         mutableStateOf(extractCloudflareAccountId(editingProfile?.baseUrl.orEmpty()))
     }
     var protocol by remember(editingProfile?.id) {
-        mutableStateOf(SolProviderGateway.PROTO_AUTO)
+        mutableStateOf(SolProviderGateway.normalizeProtocol(editingProfile?.protocol))
     }
     var selectedPresetId by remember(editingProfile?.id) {
         mutableStateOf(
@@ -972,13 +975,32 @@ internal fun OrbitAddCustomModelDialog(
         )
     }
     var fetchedCatalog by remember(baseUrl, apiKey, protocol) { mutableStateOf<List<String>?>(null) }
+    var fetchedModelMetadata by remember(baseUrl, apiKey, protocol) {
+        mutableStateOf<List<SolProviderGateway.ModelMetadata>?>(null)
+    }
+    val commonEfforts = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max")
     val discoveredModels = fetchedCatalog ?: editingProfile?.takeIf {
-        it.baseUrl == baseUrl && it.apiKey == apiKey
+        it.baseUrl == baseUrl && it.apiKey == apiKey && it.protocol == protocol
     }?.cachedModels.orEmpty()
+    val discoveredModelMetadata = fetchedModelMetadata ?: editingProfile?.takeIf {
+        it.baseUrl == baseUrl && it.apiKey == apiKey && it.protocol == protocol
+    }?.modelMetadata.orEmpty()
+    val catalogId = SolProviderGateway.catalogId(modelId, baseUrl)
+    val selectedModelMetadata = discoveredModelMetadata.firstOrNull { it.id == catalogId }
+    val reportedEfforts = selectedModelMetadata?.supportedLevels.orEmpty()
+    val availableEfforts = when {
+        reportedEfforts.isNotEmpty() -> reportedEfforts
+        selectedModelMetadata?.supportsReasoning == false -> listOf("none")
+        else -> commonEfforts
+    }
     var modelSearch by remember { mutableStateOf("") }
     var importRaw by remember { mutableStateOf("") }
     var showSecret by remember { mutableStateOf(false) }
     var effort by remember(editingProfile?.id) { mutableStateOf(editingProfile?.effort ?: ai.sol.next.settings.defaultChatEffort) }
+    val effectiveEffort = selectedModelMetadata?.preferredEffort(effort) ?: effort
+    var customThinkingLevel by remember(editingProfile?.id) {
+        mutableStateOf(editingProfile?.effort?.takeUnless { it in commonEfforts }.orEmpty())
+    }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     var fetchingModels by remember { mutableStateOf(false) }
@@ -1173,8 +1195,8 @@ internal fun OrbitAddCustomModelDialog(
                 "subscription" -> {
                     Text(
                         text = solTr(
-                            "选择官方账号或订阅登录（支持 ChatGPT 官方一键登录与 OAuth）",
-                            "Choose an official account or subscription login (1-tap ChatGPT OAuth & mainstream providers)",
+                            "选择官方账号或 API 接入（ChatGPT 支持官方一键登录）",
+                            "Choose an official account or API connection (ChatGPT supports one-tap sign-in)",
                         ),
                         style = SolType.Micro.copy(fontSize = 12.5.sp),
                         color = palette.ink3,
@@ -1232,7 +1254,7 @@ internal fun OrbitAddCustomModelDialog(
                                     val badgeConnected = isChatGptRow && chatGptSignedIn
                                     Text(
                                         text = if (badgeConnected) {
-                                            solTr("已连接 · Skydive", "Connected · Skydive")
+                                            skydiveState.accountBadge()
                                         } else {
                                             solTr(spec.badge, spec.badgeEn)
                                         },
@@ -1262,20 +1284,21 @@ internal fun OrbitAddCustomModelDialog(
                                 Text(
                                     text = if (chatGptSignedIn) {
                                         val ws = chatGptWorkspaceId?.take(12)?.let { " · $it" }.orEmpty()
-                                        solTr(
-                                            "已连接 ChatGPT 官方账号 · 已直接启用官方原生 Skydive",
-                                            "ChatGPT official account connected · Official Native Skydive ready",
-                                        ) + ws
+                                        solTr("ChatGPT 已登录", "Signed in to ChatGPT") + ws
                                     } else {
                                         solTr(
-                                            "使用 ChatGPT 官方账号一键 PKCE 登录，无需手动填写 API Key，登录后直接支持并用于官方原生 Skydive。",
-                                            "Sign in with your official ChatGPT account via 1-tap PKCE OAuth (no manual API key) — directly unlocks Official Native Skydive.",
+                                            "浏览器一键登录，启动时检查官方 Skydive 访问权限",
+                                            "Sign in via browser. Skydive access is checked when you start a session.",
                                         )
                                     },
                                     style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
                                     color = if (chatGptSignedIn) palette.green else palette.ink2,
                                 )
 
+                                if (chatGptSignedIn) {
+                                    if (solApp != null) CodexSubscriptionChoice(solApp, palette, onLaunchedExternalOAuth)
+                                    OfficialSkydiveStatus(skydiveState, palette.blue, palette.red)
+                                }
                                 val failedHomes = authSyncResult?.failedHomes.orEmpty()
                                 if (chatGptSignedIn && failedHomes.isNotEmpty()) {
                                     val warnBg = if (palette.isDark) Color(0xFF2D2212) else Color(0xFFFFF4E5)
@@ -1297,8 +1320,8 @@ internal fun OrbitAddCustomModelDialog(
                                             )
                                             Text(
                                                 text = solTr(
-                                                    "原生 Skydive 仍可使用，可点击重试同步以修复 Codex CLI/Web 登录态。",
-                                                    "Native Skydive still works. Tap Retry sync to restore Codex CLI/Web auth.",
+                                                    "点击重试同步以修复 Codex CLI/Web 登录态。",
+                                                    "Tap Retry sync to restore Codex CLI/Web sign-in.",
                                                 ),
                                                 style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
                                                 color = palette.ink2,
@@ -1342,8 +1365,8 @@ internal fun OrbitAddCustomModelDialog(
                                             SolSkydiveLaunchActivity.launchSignIn(context, switchWorkspace = false)
                                             onLaunchedExternalOAuth(
                                                 trMsg(
-                                                    "正在打开 ChatGPT 官方登录，完成后将直接启用官方原生 Skydive",
-                                                    "Opening ChatGPT official sign-in — Official Native Skydive will activate automatically",
+                                                    "正在打开 ChatGPT 官方登录",
+                                                    "Opening ChatGPT sign-in",
                                                 ),
                                             )
                                         },
@@ -1362,7 +1385,7 @@ internal fun OrbitAddCustomModelDialog(
                                 } else {
                                     Sol3DFloatingPill(
                                         onClick = {
-                                            if (skydiveState.active) {
+                                            if (skydiveState.canStop) {
                                                 SolOfficialSkydiveService.stop(context)
                                                 onLaunchedExternalOAuth(
                                                     trMsg("已停止官方原生 Skydive", "Official Native Skydive stopped"),
@@ -1376,9 +1399,6 @@ internal fun OrbitAddCustomModelDialog(
                                                 when {
                                                     helperConnected && micGranted && solApp != null -> {
                                                         SolOfficialSkydiveService.startOnVirtualScreen(solApp)
-                                                        onLaunchedExternalOAuth(
-                                                            trMsg("已启动官方原生 Skydive 实时模式", "Official Native Skydive live mode started"),
-                                                        )
                                                     }
                                                     helperConnected -> {
                                                         context.startActivity(
@@ -1403,7 +1423,7 @@ internal fun OrbitAddCustomModelDialog(
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         Text(
-                                            text = if (skydiveState.active) {
+                                            text = if (skydiveState.canStop) {
                                                 solTr("停止官方原生 Skydive", "Stop Official Native Skydive")
                                             } else {
                                                 solTr("启动官方原生 Skydive", "Start Official Native Skydive")
@@ -1458,8 +1478,8 @@ internal fun OrbitAddCustomModelDialog(
                                         )
                                     } else {
                                         trMsg(
-                                            "已打开官方登录页面，获取访问令牌后粘贴到下方即可",
-                                            "Opened official sign-in portal — paste your access token below",
+                                            "已打开官方 API 页面，获取访问令牌后粘贴到下方即可",
+                                            "Opened the official API page — paste your access token below",
                                         )
                                     }
                                     onLaunchedExternalOAuth(tip)
@@ -1482,7 +1502,7 @@ internal fun OrbitAddCustomModelDialog(
                                 text = if (selectedSub.supportsDirectPkce) {
                                     solTr("一键网页 OAuth 登录", "1-Tap Web OAuth Sign-In") + " · " + selectedSubName
                                 } else {
-                                    solTr("前往官方登录获取令牌", "Open Official Sign-In Portal") + " · " + selectedSubName
+                                    solTr("打开官方 API 页面获取令牌", "Get a token from the official API page") + " · " + selectedSubName
                                 },
                                 style = SolType.BodyStrong.copy(fontSize = 14.sp),
                                 maxLines = 1,
@@ -1743,8 +1763,11 @@ internal fun OrbitAddCustomModelDialog(
                                                 return@launch
                                             }
                                             fetchModelsMsg = res.message
-                                            fetchedCatalog = res.models
-                                            if (modelId.isBlank() && res.models.isNotEmpty()) modelId = res.models.first()
+                                            if (res.catalogReceived) {
+                                                fetchedCatalog = res.models
+                                                fetchedModelMetadata = res.modelMetadata
+                                                if (modelId.isBlank() && res.models.isNotEmpty()) modelId = res.models.first()
+                                            }
                                         }
                                     },
                                     enabled = !fetchingModels,
@@ -1783,7 +1806,7 @@ internal fun OrbitAddCustomModelDialog(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     candidateModels.forEach { mdl ->
-                                        val selected = modelId.trim() == mdl
+                                        val selected = catalogId == mdl
                                         Surface(
                                             onClick = { modelId = mdl },
                                             shape = SolShapes.Pill,
@@ -1810,30 +1833,74 @@ internal fun OrbitAddCustomModelDialog(
                 }
             }
 
+            selectedModelMetadata?.let { metadata ->
+                val facts = buildList {
+                    metadata.contextWindow?.let { size ->
+                        add(if (size >= 1_000_000) "${size / 100_000 / 10.0}M context" else "${size / 1_000}K context")
+                    }
+                    if ("image" in metadata.inputModalities) add(solTr("支持图片输入", "Image input"))
+                    if (metadata.supportsReasoning == true) add(solTr("支持推理", "Reasoning"))
+                    if (metadata.reasoningEfforts.isNotEmpty()) add(metadata.reasoningEfforts.joinToString(" / "))
+                }
+                if (facts.isNotEmpty()) Text(facts.joinToString(" · "), style = SolType.Micro, color = palette.ink2)
+            }
+
             if (modeTab != "import" && !isChatGptOfficial) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(solTr("响应模式：", "Mode:"), style = SolType.Micro.copy(fontSize = 12.5.sp), color = palette.ink2, maxLines = 1, softWrap = false)
-                    FilterChip(
-                        selected = effort != "medium" && effort != "high" && effort != "max",
-                        onClick = { effort = "low" },
-                        label = { Text(solTr("极速模式", "Fast"), fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text(
+                        solTr("思考强度（优先使用上游支持的等级）", "Thinking level (uses the provider's supported values)"),
+                        style = SolType.Micro.copy(fontSize = 12.5.sp),
+                        color = palette.ink2,
                     )
-                    FilterChip(
-                        selected = effort == "medium",
-                        onClick = { effort = "medium" },
-                        label = { Text(solTr("标准模式", "Balanced"), fontSize = 12.sp, maxLines = 1, softWrap = false) },
-                    )
-                    FilterChip(
-                        selected = effort == "high" || effort == "max",
-                        onClick = { effort = "high" },
-                        label = { Text(solTr("深度模式", "Deep"), fontSize = 12.sp, maxLines = 1, softWrap = false) },
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        availableEfforts.forEach { level ->
+                            val label = when (level) {
+                                "none" -> solTr("关闭", "None")
+                                "minimal" -> solTr("极轻", "Minimal")
+                                "low" -> solTr("快速", "Fast")
+                                "medium" -> solTr("均衡", "Balanced")
+                                "high" -> solTr("深度", "High")
+                                "xhigh" -> "XHigh"
+                                else -> level
+                            }
+                            FilterChip(
+                                selected = customThinkingLevel.isBlank() && effectiveEffort == level,
+                                onClick = { effort = level; customThinkingLevel = "" },
+                                label = { Text(label, fontSize = 11.5.sp, maxLines = 1, softWrap = false) },
+                            )
+                        }
+                    }
+                    if (reportedEfforts.isNotEmpty() && customThinkingLevel.isBlank() && effort != effectiveEffort) {
+                        Text(
+                            solTr("该模型将使用 $effectiveEffort 等级。", "This model will use $effectiveEffort."),
+                            style = SolType.Micro,
+                            color = palette.ink2,
+                        )
+                    }
+                    if (selectedModelMetadata?.supportsReasoning == false) {
+                        Text(
+                            solTr("服务商报告此模型不支持思考等级。", "The provider reports that this model does not support adjustable reasoning."),
+                            style = SolType.Micro,
+                            color = palette.ink3,
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = customThinkingLevel,
+                            onValueChange = { customThinkingLevel = it.take(64) },
+                            label = { Text(solTr("上游自定义等级（可选）", "Provider-specific value (optional)")) },
+                            placeholder = { Text("reasoning level") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            supportingText = {
+                                Text(solTr("仅接受字母、数字、点、下划线和连字符。", "Use letters, digits, dots, underscores, or hyphens."))
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("orbit-thinking-level-custom"),
+                        )
+                    }
                 }
 
                 // 1-Tap Live Connectivity, Latency & New API / Sub2API Balance Probe
@@ -2007,16 +2074,34 @@ internal fun OrbitAddCustomModelDialog(
                                 errorMsg = if (isSub) "请粘贴订阅授权令牌，或先点击上方一键网页登录" else "请填写 API Key（本机或局域网私有推理服务可留空）"
                                 return@Sol3DFloatingPill
                             }
+                            val requestedThinkingLevel = if (selectedModelMetadata?.supportsReasoning == false) "none"
+                                else customThinkingLevel.trim().ifBlank { effort }
+                            if (SolProviderGateway.validEffort(requestedThinkingLevel) == null) {
+                                errorMsg = trMsg(
+                                    "思考等级只能包含字母、数字、点、下划线或连字符",
+                                    "Use only letters, digits, dots, underscores, or hyphens for the thinking level.",
+                                )
+                                return@Sol3DFloatingPill
+                            }
+                            val normalizedThinkingLevel = ai.sol.next.settings.normalizeModelThinkingLevel(requestedThinkingLevel)
+                            val matched = selectedModelMetadata?.matchEffort(requestedThinkingLevel)
+                            if (customThinkingLevel.isNotBlank() && reportedEfforts.isNotEmpty() && matched == null) {
+                                errorMsg = trMsg("自定义等级不在服务商目录中，请选择支持的等级。", "Choose a reasoning level supported by the provider.")
+                                return@Sol3DFloatingPill
+                            }
+                            val cleanThinkingLevel = matched ?: selectedModelMetadata?.preferredEffort(normalizedThinkingLevel)
+                                ?: normalizedThinkingLevel
                             onSave(
                                 displayName.trim().ifBlank { if (isSub) trMsg(selectedSub.name, selectedSub.nameEn) else cleanModel.ifBlank { trMsg("自定义模型", "Custom Model") } },
                                 cleanUrl,
                                 cleanModel,
                                 cleanKey,
-                                effort,
+                                cleanThinkingLevel,
                                 if (isSub) "subscription_oauth" else "api_key",
                                 if (isSub) selectedSub.id else "",
                                 effectiveProtocol,
                                 discoveredModels,
+                                if (isSub) emptyList() else discoveredModelMetadata,
                             )
                         },
                         containerColor = palette.blue,

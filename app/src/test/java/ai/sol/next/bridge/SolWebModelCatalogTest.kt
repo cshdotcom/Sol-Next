@@ -2,6 +2,7 @@
 package ai.sol.next.bridge
 
 import ai.sol.next.core.net.SolMeshClient
+import ai.sol.next.core.net.SolProviderGateway
 import java.io.File
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -81,6 +82,63 @@ class SolWebModelCatalogTest {
             if (turn != null) put("reasoning", buildJsonObject { put("effort", turn) })
         }
         return SolEmbeddedAgentRuntime.translateResponsesRequestToChat(input, model, configured)
+    }
+
+    private fun providerEntry(metadata: SolProviderGateway.ModelMetadata, level: String, native: Boolean): JsonObject {
+        val home = temp.root.canonicalFile
+        val binding = SolWebModelCatalog.install(home, metadata.id, level, native, !native,
+            modelMetadata = metadata) { File(assets, it).readText() }
+        val args = SolEmbeddedAgentRuntime.webOverrides(metadata.id, binding.defaultEffort, 23456, home, modelCatalog = binding.file)
+        assertTrue("model_reasoning_effort=\"${binding.defaultEffort}\"" in args)
+        val entry = Json.parseToJsonElement(binding.file.readText()).jsonObject.getValue("models").jsonArray.single().jsonObject
+        assertEquals(JsonPrimitive(binding.defaultEffort), entry["default_reasoning_level"])
+        return entry
+    }
+
+    @Test fun providerEffortsMatchAcrossPickerCliAndRequests() {
+        val levels = listOf("off", "high", "xhigh", "max", "ultra", "persistent", "vendor.deep")
+        for (native in listOf(true, false)) {
+            val model = if (native) "gpt-6.3-astra" else "relay-1"
+            val metadata = SolProviderGateway.ModelMetadata(model, reasoningEfforts = levels + listOf(" bad value", " HIGH "))
+            for (level in levels + "none") {
+                val expected = if (level == "none") "off" else level
+                val entry = providerEntry(metadata, level, native)
+                assertEquals(levels, options(entry))
+                assertEquals(JsonPrimitive(expected), entry["default_reasoning_level"])
+                val req = buildJsonObject { put("reasoning", buildJsonObject { put("effort", level) }) }
+                assertEquals(expected, SolWebModelCatalog.chatEffort(req, model, "high", metadata))
+                val response = SolWebModelCatalog.nativeRequest(req, model, true, metadata)
+                assertEquals(JsonPrimitive(expected), response.getValue("reasoning").jsonObject["effort"])
+            }
+            val single = providerEntry(metadata.copy(reasoningEfforts = listOf("low")), "high", native)
+            assertEquals(JsonPrimitive(false), single["supports_reasoning_effort_updates"])
+        }
+        assertEquals(JsonPrimitive("vendor.deep"), catalog("custom", "vendor.deep")["default_reasoning_level"])
+        assertEquals(JsonPrimitive("vendor.deep"), translate("custom", null, "vendor.deep")["reasoning_effort"])
+    }
+
+    @Test fun textOnlyAndReasoningDisabledOverrideKnownModelAndProtocolDefaults() {
+        val req = Json.parseToJsonElement("""{"reasoning":{"effort":"high"},"max_output_tokens":4096}""").jsonObject
+        for (native in listOf(true, false)) {
+            val model = "gpt-6.3-astra"
+            val metadata = SolProviderGateway.ModelMetadata(model, maxOutputTokens = 512,
+                inputModalities = listOf("text","file","video"), supportsReasoning = false, reasoningEfforts = listOf("high"))
+            val entry = providerEntry(metadata, "high", native)
+            assertEquals(listOf("none"), options(entry))
+            assertEquals(JsonPrimitive(false), entry["supports_reasoning_summary_parameter"])
+            assertEquals(listOf(JsonPrimitive("text")), entry.getValue("input_modalities").jsonArray.toList())
+            assertFalse(ChatAttachments.supportsToolImages(model, metadata, protocolDefault = true))
+            assertTrue(ChatAttachments.supportsToolImages("custom", metadata.copy(inputModalities = listOf("image"))))
+            assertNull(SolWebModelCatalog.chatEffort(req, model, "high", metadata))
+            val payload = SolWebModelCatalog.nativeRequest(req, model, true, metadata)
+            assertFalse("reasoning" in payload)
+            assertEquals(JsonPrimitive(512), payload["max_output_tokens"])
+            assertEquals(512, SolEmbeddedAgentRuntime.cappedOutputTokens(req, metadata, null))
+            val small = buildJsonObject { put("max_output_tokens", 123) }
+            assertEquals(123, SolEmbeddedAgentRuntime.cappedOutputTokens(small, metadata, 512))
+            assertEquals(JsonPrimitive(123), SolWebModelCatalog.nativeRequest(small, model, true, metadata)["max_output_tokens"])
+        }
+        assertNull(SolWebModelCatalog.chatEffort(req, "gpt-image-1", "high", SolProviderGateway.ModelMetadata("gpt-image-1", supportsReasoning = true)))
     }
 
     @Test fun changingEffortRefreshesTheCliButKeyRotationDoesNot() {

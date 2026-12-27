@@ -235,7 +235,7 @@ class SolSubscriptionOAuthManager(context: Context? = null) {
             SubscriptionProviderSpec(
                 id = "chatgpt_plus",
                 name = "ChatGPT / OpenAI 官方登录",
-                subtitle = "一键浏览器 PKCE 官方登录，登录后直接支持并用于官方原生 Skydive 实时看屏与语音",
+                subtitle = "浏览器一键登录，启动时检查官方 Skydive 访问权限",
                 baseUrl = "https://api.openai.com/v1",
                 defaultModel = "gpt-5.3-codex",
                 authPortalUrl = "https://auth.openai.com",
@@ -243,7 +243,7 @@ class SolSubscriptionOAuthManager(context: Context? = null) {
                 badge = "一键官方登录 · Skydive",
                 protocol = SolProviderGateway.PROTO_OPENAI,
                 nameEn = "ChatGPT / OpenAI Official",
-                subtitleEn = "1-tap PKCE browser sign-in — directly unlocks & powers Official Native Skydive live screen & voice",
+                subtitleEn = "Sign in via browser. Skydive access is checked when you start a session.",
                 badgeEn = "1-Tap OAuth · Skydive",
                 supportsOfficialSkydive = true,
                 category = "direct_oauth",

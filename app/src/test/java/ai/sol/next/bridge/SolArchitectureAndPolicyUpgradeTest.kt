@@ -157,6 +157,18 @@ class SolArchitectureAndPolicyUpgradeTest {
         assertTrue(SolProviderGateway.isAllowedDeepSeekModel("deepseek-flash"))
         assertTrue(SolProviderGateway.isAllowedDeepSeekModel("deepseek-v4.1-flash"))
         assertTrue(SolProviderGateway.isAllowedDeepSeekModel("deepseek/deepseek-v4.1-flash"))
+        val versionedFlashIds = listOf(
+            "deepseek-v4.1-flash-1214",
+            "deepseek-v4.1-flash-20261227",
+            "deepseek-v41-flash-20261227",
+            "deepseek-v4-1-flash-20261227",
+            "deepseek-flash-20261227",
+            "router/deepseek-v4.1-flash-20261227:free",
+        )
+        for (model in versionedFlashIds) {
+            assertTrue("Expected V4.1 Flash model ID to remain allowed: $model", SolProviderGateway.isAllowedDeepSeekModel(model))
+            assertEquals(model, SolProviderGateway.enforceDeepSeekV41Flash(model))
+        }
         assertEquals("deepseek-flash", SolProviderGateway.enforceDeepSeekV41Flash("deepseek-flash", "https://api.deepseek.com/v1"))
         assertEquals("deepseek-v4.1-flash", SolProviderGateway.enforceDeepSeekV41Flash("deepseek-v4.1-flash", "https://openrouter.ai/api/v1"))
 
@@ -198,6 +210,10 @@ class SolArchitectureAndPolicyUpgradeTest {
             "https://relay.example.com/v1",
         )
         assertEquals(listOf("gpt-5.4", "deepseek-flash", "claude-sonnet-4-6"), filtered)
+        assertEquals(
+            versionedFlashIds.take(5),
+            SolProviderGateway.filterAllowedModels(versionedFlashIds.take(5), "https://relay.example.com/v1"),
+        )
 
         // All built-in presets & BYOK defaults comply with DeepSeek V4.1 Flash exclusive policy
         assertEquals("deepseek-flash", SolSettingsStore.DEFAULT_BYOK_MODEL)

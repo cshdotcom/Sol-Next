@@ -18,6 +18,8 @@ import ai.sol.next.settings.SolSettingsStore
 import ai.sol.next.skydive.SolOfficialSkydiveService
 import ai.sol.next.skydive.SolOpenAiPkceLogin
 import ai.sol.next.skydive.SolSkydiveLaunchActivity
+import ai.sol.next.skydive.OfficialSkydiveStatus
+import ai.sol.next.skydive.accountBadge
 import ai.sol.next.superapp.SolCcSwitchExtrasStore
 import ai.sol.next.superapp.SolCcSwitchStore
 import ai.sol.next.superapp.SolJevBrowserEngine
@@ -28,9 +30,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -244,7 +249,9 @@ private fun SolCcSwitchStudioSheetLoaded(
     val ccStorageFailed = remember(ccState, ccLoadGen) { ccStore.isStorageLoadFailed() }
     var confirmResetCcGen by remember { mutableStateOf<Long?>(null) }
     val managedChoice by app.managedModelChoice.collectAsState()
-    val selectedService = managedChoice?.takeIf { it.isCurrent(app) }
+    val subscription = codexSubscriptionSelected(app)
+    val selectedService = managedChoice?.takeIf { !subscription && it.isCurrent(app) }
+    val externalChat = subscription || selectedService != null
     val serviceName = ai.sol.next.auth.SolModelServiceProtocol.DISPLAY_MODEL
     val publicView = remember(ccState) { ccStore.toPublicView() }
     val language = LocalSolLanguage.current
@@ -300,7 +307,22 @@ private fun SolCcSwitchStudioSheetLoaded(
     var quickSwapProfile by remember { mutableStateOf<SolCcSwitchStore.ProviderProfile?>(null) }
     var officialLoginSpec by remember { mutableStateOf<SolSubscriptionOAuthManager.SubscriptionProviderSpec?>(null) }
     var importDialogOpen by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
     var importDraft by remember { mutableStateOf("") }
+    var importFileUri by remember { mutableStateOf<Uri?>(null) }
+    var importFileName by remember { mutableStateOf("") }
+    var importErrorDetail by remember { mutableStateOf<String?>(null) }
+    val importFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        importFileUri = uri
+        importFileName = if (uri == null) "" else runCatching {
+            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0).orEmpty() else "" }.orEmpty()
+        }.getOrDefault("")
+        if (uri != null) {
+            importDraft = ""
+            importErrorDetail = null
+        }
+    }
     var trialSheetOpen by remember { mutableStateOf(false) }
     var deleteProfile by remember { mutableStateOf<SolCcSwitchStore.PublicProfileView?>(null) }
     var addingMcp by remember { mutableStateOf(false) }
@@ -331,6 +353,9 @@ private fun SolCcSwitchStudioSheetLoaded(
     fun closeImport() {
         focus.clearFocus(force = true)
         importDraft = ""
+        importFileUri = null
+        importFileName = ""
+        importErrorDetail = null
         importDialogOpen = false
     }
 
@@ -353,7 +378,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                 editingProfile = null
                 addingNewProfile = false
             }
-            importDialogOpen -> closeImport()
+            importDialogOpen -> if (!importing) closeImport()
             confirmResetCcGen != null -> confirmResetCcGen = null
             deleteProfile != null -> deleteProfile = null
             trialSheetOpen -> trialSheetOpen = false
@@ -519,6 +544,8 @@ private fun SolCcSwitchStudioSheetLoaded(
                                 p.imageModel.contains(q, ignoreCase = true) ||
                                 p.videoModel.contains(q, ignoreCase = true) ||
                                 p.baseUrl.contains(q, ignoreCase = true) ||
+                                p.endpoints.any { it.contains(q, ignoreCase = true) } ||
+                                p.sourceApp.contains(q, ignoreCase = true) ||
                                 p.kind.contains(q, ignoreCase = true)
                             matchesFilter && matchesQuery
                         }
@@ -607,7 +634,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                                 onToast = onToast,
                             )
                             // ── Single-Model Sharing Status & Rule Banner ──
-                            val singleSharingActive = publicView.singleAutoProfileId.isNotBlank()
+                            val singleSharingActive = !externalChat && publicView.singleAutoProfileId.isNotBlank()
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
                                 color = if (singleSharingActive) {
@@ -678,9 +705,12 @@ private fun SolCcSwitchStudioSheetLoaded(
                                                 color = palette.ink,
                                             )
                                             Text(
-                                                text = if (selectedService != null)
-                                                    solTr("仅适用于自有配置。codex go 模型服务不会自动切换到自有模型。", "Only applies to your own profiles. The codex go model service never switches to them automatically.")
-                                                else solTr("自有模型限流或超时时，尝试其他可用配置。", "Try another profile if your model times out or reaches its rate limit."),
+                                                text = if (externalChat)
+                                                    solTr("仅适用于自有配置。当前对话不会自动切换到自有模型。", "This only applies to your profiles. The current chat will not switch to them automatically.")
+                                                else if (ccState.routingMode == "aggregation")
+                                                    solTr("在下方配置卡片中选择要聚合的模型。对话中选哪家就用哪家，不会自动切换。", "Choose profiles below. Chats stay on the selected provider without automatic failover.")
+                                                else solTr("自有云模型新对话限流时，按顺序切到已授权的备用服务。已开始回复或超时不会重发。",
+                                                    "Only new cloud chats can switch to opted-in backups on rate limits. No replay after output or a timeout."),
                                                 style = SolType.Micro.copy(fontSize = 11.5.sp),
                                                 color = palette.ink3,
                                             )
@@ -769,8 +799,14 @@ private fun SolCcSwitchStudioSheetLoaded(
                                             )
                                         }
                                     }
-                                    if (orderedConfigured.isNotEmpty()) {
-                                        val orderPreview = orderedConfigured.mapIndexed { idx, p ->
+                                    val backups = remember(ccState) {
+                                        val primary = ccState.profiles.firstOrNull { it.id == ccState.activeChatProfileId }
+                                        if (primary == null) emptyList() else ai.sol.next.bridge.CcSwitchChatFailover.backups(
+                                            ccState, ai.sol.next.bridge.CcSwitchChatFailover.snapshot(primary),
+                                        )
+                                    }
+                                    if (backups.isNotEmpty() && !externalChat) {
+                                        val orderPreview = backups.mapIndexed { idx, p ->
                                             "#${idx + 1} ${providerName(p.id, p.name)}"
                                         }.joinToString(" · ")
                                         Text(
@@ -950,8 +986,8 @@ private fun SolCcSwitchStudioSheetLoaded(
                         val orderList = if (pv.hasKey) configuredOrderIds else allOrderIds
                         val pos = orderList.indexOf(pv.id)
                         CcSwitchProviderCard(
-                            pv = if (selectedService == null) pv else pv.copy(isActiveChat = false),
-                            isSingleAutoShared = selectedService == null && publicView.singleAutoProfileId == pv.id,
+                            pv = if (!externalChat) pv else pv.copy(isActiveChat = false),
+                            isSingleAutoShared = !externalChat && publicView.singleAutoProfileId == pv.id,
                             canMoveUp = pos > 0,
                             canMoveDown = pos in 0 until orderList.lastIndex,
                             palette = palette,
@@ -1011,6 +1047,16 @@ private fun SolCcSwitchStudioSheetLoaded(
                                     val (ok, msg) = ccStore.testAndSyncProfile(pv.id)
                                     busyMessage = ""
                                     onToast(safeReport(if (ok && !msg.startsWith("✓")) "✓ $msg" else msg))
+                                }
+                            },
+                            onAggregationChange = if (ccState.routingMode != "aggregation" || pv.isActiveChat ||
+                                !pv.hasKey || pv.chatModel.isBlank() || ai.sol.next.bridge.OfficialCodex.apiEndpoint(pv.baseUrl)
+                            ) null else {
+                                {
+                                    scope.launch {
+                                        val ok = withContext(Dispatchers.IO) { ccStore.setAggregationMember(pv.id, !pv.inAggregation) }
+                                        if (!ok) onToast(ccSwitchPersistFailureMessage("保存失败，请重试", "Save failed. Try again."))
+                                    }
                                 }
                             },
                             onMoveUp = {
@@ -1371,7 +1417,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                                     val explicitConfigured = explicitAssigned?.takeIf { app.ccSwitch.isProfileConfigured(it) }
                                     val effectiveAssigned = SolCcSwitchStore.resolveExplicitOrSingleAutoModule(ccState, modKey)
                                     val assigned = effectiveAssigned ?: explicitAssigned
-                                    val serviceChat = modKey == "chat" && selectedService != null
+                                    val serviceChat = modKey == "chat" && externalChat
                                     val managed = serviceChat || assigned?.id == SolTrialGatewayClient.TRIAL_PROFILE_ID
                                     val isExplicit = !serviceChat && (explicitConfigured != null || (explicitAssigned != null && effectiveAssigned == null))
                                     val isAutoShared = !serviceChat && !isExplicit && effectiveAssigned != null && singleAuto != null
@@ -1402,6 +1448,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                                             },
                                             title = modTitle,
                                             providerName = when {
+                                                serviceChat && subscription -> solTr("ChatGPT 订阅", "ChatGPT subscription")
                                                 serviceChat -> solTr("官方托管服务", "Managed service")
                                                 assigned != null && isAutoShared -> providerName(assigned.id, assigned.name) + " · " + solTr("单模型共用", "Shared")
                                                 assigned != null && isExplicit -> providerName(assigned.id, assigned.name) + " · " + solTr("手动指定", "Manual") +
@@ -1410,6 +1457,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                                                 else -> solTr("未指定（空白）", "Unassigned (blank)")
                                             },
                                             modelId = when {
+                                                serviceChat && subscription -> solTr("由 Codex 选择", "Codex model picker")
                                                 serviceChat -> serviceName
                                                 isBlank -> solTr("空白", "Blank")
                                                 currentModel.isBlank() -> solTr("默认", "Default")
@@ -1469,11 +1517,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                                                     val hasK = p.apiKey.isNotBlank() || SolCcSwitchStore.isLocalEndpoint(p.baseUrl)
                                                     Surface(
                                                         onClick = {
-                                                            val targetDefaultModel = p.chatModel.trim().ifBlank {
-                                                                p.cachedModels.firstOrNull { it.isNotBlank() }.orEmpty().ifBlank {
-                                                                    ai.sol.next.settings.SolSettingsStore.defaultModelForBaseUrl(p.baseUrl)
-                                                                }
-                                                            }
+                                                            val targetDefaultModel = p.chatModel.trim()
                                                             val nextModel = when (modKey) {
                                                                 "agent" -> p.agentModel.trim().ifBlank { targetDefaultModel }
                                                                 "vision" -> p.visionModel.trim().ifBlank { targetDefaultModel }
@@ -1496,8 +1540,8 @@ private fun SolCcSwitchStudioSheetLoaded(
                                                                 else -> targetDefaultModel
                                                             }
                                                             modelOverrideDraft = nextModel
-                                                            if (serviceChat && (!app.ccSwitch.isProfileConfigured(p) || nextModel.isBlank())) {
-                                                                editRoute(p, "chat")
+                                                            if (!app.ccSwitch.isProfileConfigured(p) || (modKey != "voice" && nextModel.isBlank())) {
+                                                                editRoute(p, modKey)
                                                                 return@Surface
                                                             }
                                                             val modelArg = nextModel.takeIf { it.isNotBlank() && p.id != SolTrialGatewayClient.TRIAL_PROFILE_ID }
@@ -1764,6 +1808,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                             ccState = ccState,
                             extrasState = extrasState,
                             selectedService = selectedService,
+                            subscription = subscription,
                             toolsSubTab = toolsSubTab,
                             onSelectSubTab = { focus.clearFocus(force = true); toolsSubTab = it },
                             catalogQuery = catalogQuery,
@@ -1918,6 +1963,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                 palette = palette,
                 ed = ed,
                 existing = editingProfile,
+                ccState = ccState,
                 initialPurpose = if (editingProfile != null) editingFor else if (setup && activeChatModel.isBlank()) "chat" else "",
                 onDismiss = {
                     focus.clearFocus(force = true)
@@ -1948,7 +1994,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                 },
                 onApply = { newModel, onError ->
                     val targetId = target.id
-                    val isActiveChat = ccState.activeChatProfileId == targetId
+                    val isActiveChat = !externalChat && ccState.activeChatProfileId == targetId
                     scope.launch {
                         val (updated, persistErr) = withContext(Dispatchers.IO) {
                             val swapped = ccStore.quickSwapModelId(targetId, newModel)
@@ -2163,9 +2209,8 @@ private fun SolCcSwitchStudioSheetLoaded(
             val importedLinkMsg = solTr("已导入模型配置链接", "Imported profile link")
             val importedProfilesMsg = solTr("已导入模型配置备份", "Imported profiles backup")
             val importedExtrasMsg = solTr("已导入 MCP 与提示词备份", "Imported MCP & prompts backup")
-            val badFormat = solTr("无法导入，请检查链接或 JSON 格式", "Check the link or JSON format")
-            var importing by remember(importDialogOpen) { mutableStateOf(false) }
-            var importErrorDetail by remember(importDialogOpen) { mutableStateOf<String?>(null) }
+            val badFormat = solTr("无法导入，请检查链接、JSON 或 CC Switch 备份是否完整", "Check the link, JSON, or CC Switch backup.")
+            val canImport = !importing && (importDraft.isNotBlank() || importFileUri != null)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -2194,10 +2239,33 @@ private fun SolCcSwitchStudioSheetLoaded(
                             style = SolType.Title.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.ink,
                         )
+                        Surface(
+                            onClick = { importFilePicker.launch(arrayOf("*/*")) },
+                            enabled = !importing,
+                            shape = RoundedCornerShape(12.dp),
+                            color = ed.segmentTrack,
+                            border = BorderStroke(0.7.dp, hairline),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = if (importFileUri == null) {
+                                    solTr("选择 CC Switch SQL / SQLite 备份或配置 JSON", "Choose a CC Switch SQL / SQLite backup or profile JSON")
+                                } else {
+                                    solTr("已选择：${importFileName.ifBlank { "CC Switch 备份" }}", "Selected: ${importFileName.ifBlank { "CC Switch backup" }}")
+                                },
+                                style = SolType.Micro,
+                                color = palette.ink,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         StudioLabeledField(
-                            label = solTr("支持 ccswitch:// 或 solnext:// 链接、模型 JSON 或 MCP/提示词备份", "Supports ccswitch:// or solnext:// links, profile JSON, or MCP & prompts backup"),
+                            label = solTr("也可粘贴 ccswitch:// / solnext:// 链接、模型 JSON 或 SQL 备份", "Or paste a ccswitch:// or solnext:// link, profile JSON, or SQL backup"),
                             value = importDraft,
-                            onValueChange = { importDraft = it; importErrorDetail = null },
+                            readOnly = importing,
+                            singleLine = false,
+                            onValueChange = { importDraft = it; importFileUri = null; importFileName = ""; importErrorDetail = null },
                             placeholder = solTr("ccswitch://v1/import?... 或 {...}", "ccswitch://v1/import?... or {...}"),
                             secret = true,
                             palette = palette,
@@ -2231,11 +2299,12 @@ private fun SolCcSwitchStudioSheetLoaded(
                                 }
                             }
                             Surface(
-                                enabled = !importing && importDraft.isNotBlank(),
+                                enabled = canImport,
                                 onClick = {
                                     if (importing) return@Surface
-                                    val raw = importDraft.trim()
-                                    if (raw.isEmpty()) return@Surface
+                                    var raw = importDraft.trim().removePrefix("\uFEFF").trimStart()
+                                    val selectedUri = importFileUri
+                                    if (raw.isEmpty() && selectedUri == null) return@Surface
                                     importing = true
                                     importErrorDetail = null
                                     scope.launch {
@@ -2244,6 +2313,67 @@ private fun SolCcSwitchStudioSheetLoaded(
                                                 "${message("跳过", "Skipped")} ${r.skippedCount} · " +
                                                 "${message("失败", "Failed")} ${r.failedCount} · " +
                                                 "${message("中止", "Aborted")} ${r.abortedCount}"
+                                        if (selectedUri != null) {
+                                            val fileOutcome = runCatching {
+                                                withContext(Dispatchers.IO) {
+                                                    val file = File.createTempFile("ccswitch-import-", ".bin", context.cacheDir)
+                                                    try {
+                                                        val input = context.contentResolver.openInputStream(selectedUri)
+                                                            ?: throw IllegalArgumentException("无法读取所选备份文件")
+                                                        input.use { source ->
+                                                            java.io.FileOutputStream(file).use { output ->
+                                                                val buffer = ByteArray(65_536)
+                                                                var total = 0L
+                                                                while (true) {
+                                                                    val count = source.read(buffer)
+                                                                    if (count < 0) break
+                                                                    total += count
+                                                                    require(total <= 64L * 1024 * 1024) { "备份文件超过 64 MiB" }
+                                                                    output.write(buffer, 0, count)
+                                                                }
+                                                            }
+                                                        }
+                                                        val magic = ByteArray(16)
+                                                        val read = java.io.FileInputStream(file).use { it.read(magic) }
+                                                        val isSqlite = read >= 16 && String(magic, Charsets.US_ASCII) == "SQLite format 3\u0000"
+                                                        if (isSqlite) {
+                                                            null to ccStore.importCcSwitchDatabaseDetailed(file)
+                                                        } else {
+                                                            file.readText(Charsets.UTF_8).trim().removePrefix("\uFEFF").trimStart() to null
+                                                        }
+                                                    } finally {
+                                                        file.delete()
+                                                    }
+                                                }
+                                            }.getOrElse { error ->
+                                                importing = false
+                                                val detail = safeReport(error.message.orEmpty().ifBlank { badFormat })
+                                                importErrorDetail = detail
+                                                onToast(detail)
+                                                return@launch
+                                            }
+                                            raw = fileOutcome.first.orEmpty()
+                                            val fileImport = fileOutcome.second
+                                            if (fileImport != null) {
+                                                importing = false
+                                                if (fileImport.ok) {
+                                                    closeImport()
+                                                    onToast(safeReport(importedProfilesMsg + " · " + formatProfileCounts(fileImport)))
+                                                } else {
+                                                    val detail = safeReport(fileImport.message.ifBlank { badFormat } + " · " + formatProfileCounts(fileImport))
+                                                    importErrorDetail = detail
+                                                    onToast(detail)
+                                                }
+                                                return@launch
+                                            }
+                                        }
+                                        if (raw.isBlank()) {
+                                            importing = false
+                                            val detail = safeReport(badFormat)
+                                            importErrorDetail = detail
+                                            onToast(detail)
+                                            return@launch
+                                        }
                                         fun formatExtrasCounts(r: SolCcSwitchExtrasStore.ExtrasImportResult): String {
                                             val totalImported = r.importedMcpCount + r.importedPromptCount
                                             return "${message("导入", "Imported")} $totalImported " +
@@ -2274,6 +2404,8 @@ private fun SolCcSwitchStudioSheetLoaded(
                                         }
                                         val hasExtras = jsonObj != null && (jsonObj.has("mcpServers") || jsonObj.has("prompts"))
                                         val hasProfiles = jsonObj != null && jsonObj.has("profiles")
+                                        val hasCcProvider = !hasProfiles && jsonObj != null &&
+                                            listOf("settingsConfig", "settings_config", "env", "auth", "baseUrl", "baseURL", "base_url", "endpoint", "options").any(jsonObj::has)
                                         when {
                                             hasExtras && hasProfiles -> {
                                                 val (profRes, extrasRes) = withContext(Dispatchers.IO) {
@@ -2335,6 +2467,20 @@ private fun SolCcSwitchStudioSheetLoaded(
                                                     onToast(message("工具配置导入未全部成功，请查看详情", "Tools import had errors. See details."))
                                                 }
                                             }
+                                            hasCcProvider -> {
+                                                val result = withContext(Dispatchers.IO) {
+                                                    ccStore.importProviderJsonDetailed(raw)
+                                                }
+                                                importing = false
+                                                if (result.ok) {
+                                                    closeImport()
+                                                    onToast(safeReport(result.message.ifBlank { importedProfilesMsg }))
+                                                } else {
+                                                    val detail = safeReport(result.message.ifBlank { badFormat })
+                                                    importErrorDetail = detail
+                                                    onToast(detail)
+                                                }
+                                            }
                                             else -> {
                                                 val profRes = withContext(Dispatchers.IO) {
                                                     ccStore.importProfilesJsonDetailed(raw)
@@ -2359,14 +2505,14 @@ private fun SolCcSwitchStudioSheetLoaded(
                                     }
                                 },
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (!importing && importDraft.isNotBlank()) ed.obsidianBg else ed.segmentTrack,
+                                color = if (canImport) ed.obsidianBg else ed.segmentTrack,
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
                                     Text(
                                         text = if (importing) solTr("导入中…", "Importing…") else solTr("导入", "Import"),
                                         style = SolType.Micro.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (!importing && importDraft.isNotBlank()) ed.obsidianFg else palette.ink3,
+                                        color = if (canImport) ed.obsidianFg else palette.ink3,
                                     )
                                 }
                             }
@@ -2387,9 +2533,8 @@ private fun SolCcSwitchStudioSheetLoaded(
 }
 
 /**
- * Prominent Official Account Sign-In Hub at the top of Model Configuration:
- * 1. Featured **ChatGPT / OpenAI Official Login** banner — 1-tap PKCE sign-in that immediately
- *    unlocks & powers Official Native Skydive live screen & voice plus Codex CLI / Web.
+ * Prominent official account and API access hub at the top of Model Configuration:
+ * 1. ChatGPT sign-in for Codex CLI / Web with separate Skydive connection status.
  * 2. Rich **15 Official Provider Logins** strip / expandable grid (OpenRouter 1-tap OAuth,
  *    GitHub Copilot, Google Gemini, Claude, DeepSeek, xAI Grok, Qwen, Kimi, Zhipu GLM,
  *    Volcengine Ark/Doubao, MiniMax, Mistral AI, Groq, Cloudflare Workers AI, SiliconFlow).
@@ -2480,14 +2625,14 @@ private fun OfficialAccountLoginHubCard(
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = solTr("官方账号登录", "Official Account Sign-In"),
+                        text = solTr("官方账号与 API 接入", "Official Account & API Access"),
                         style = SolType.Body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.ink,
                     )
                     Text(
                         text = solTr(
-                            "支持 ChatGPT 官方一键登录与主流 AI 官方直连",
-                            "1-tap ChatGPT official login & mainstream AI official sign-ins",
+                            "ChatGPT 支持官方账号一键登录，其他服务可前往官方 API 页面接入",
+                            "Sign in to ChatGPT with one tap. Connect other providers through their official API pages.",
                         ),
                         style = SolType.Micro.copy(fontSize = 11.5.sp),
                         color = palette.ink3,
@@ -2517,7 +2662,7 @@ private fun OfficialAccountLoginHubCard(
                         )
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = solTr("ChatGPT / OpenAI 官方登录", "ChatGPT / OpenAI Official Sign-In"),
+                                text = "ChatGPT / OpenAI",
                                 style = SolType.Body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                                 color = palette.ink,
                                 maxLines = 1,
@@ -2525,15 +2670,12 @@ private fun OfficialAccountLoginHubCard(
                             )
                             Text(
                                 text = if (chatGptSignedIn) {
-                                    val ws = workspaceId?.take(12)?.let { " · $it" }.orEmpty()
-                                    solTr(
-                                        "已直接启用官方原生 Skydive 实时模式",
-                                        "Official Native Skydive ready & active",
-                                    ) + ws
+                                    if (workspaceId.isNullOrBlank()) solTr("ChatGPT 官方账号", "ChatGPT account")
+                                    else solTr("工作区", "Workspace") + " · " + workspaceId.take(12)
                                 } else {
                                     solTr(
-                                        "一键浏览器 PKCE 登录，登录后直接支持并用于官方原生 Skydive 实时看屏与语音",
-                                        "1-tap PKCE sign-in — directly unlocks & powers Official Native Skydive live screen & voice",
+                                        "浏览器一键登录，启动时检查官方 Skydive 访问权限",
+                                        "Sign in via browser. Skydive access is checked when you start a session.",
                                     )
                                 },
                                 style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
@@ -2546,7 +2688,7 @@ private fun OfficialAccountLoginHubCard(
                         ) {
                             Text(
                                 text = if (chatGptSignedIn) {
-                                    solTr("已连接 · Skydive", "Connected · Skydive")
+                                    skydiveState.accountBadge()
                                 } else {
                                     solTr("一键 OAuth", "1-Tap OAuth")
                                 },
@@ -2557,12 +2699,9 @@ private fun OfficialAccountLoginHubCard(
                         }
                     }
 
-                    if (chatGptSignedIn && skydiveState.active && skydiveState.statusText.isNotBlank()) {
-                        Text(
-                            text = skydiveState.statusText,
-                            style = SolType.Micro.copy(fontSize = 11.5.sp),
-                            color = if (skydiveState.lastError != null) palette.red else palette.blue,
-                        )
+                    if (chatGptSignedIn) {
+                        CodexSubscriptionChoice(app, palette, onToast)
+                        OfficialSkydiveStatus(skydiveState, palette.blue, palette.red)
                     }
 
                     val failedSyncHomes = authSyncResult?.failedHomes.orEmpty()
@@ -2586,8 +2725,8 @@ private fun OfficialAccountLoginHubCard(
                                 )
                                 Text(
                                     text = solTr(
-                                        "原生 Skydive 仍可使用，可点击重试同步以修复 Codex CLI/Web 登录态。",
-                                        "Native Skydive still works. Tap Retry sync to restore Codex CLI/Web auth.",
+                                        "点击重试同步以修复 Codex CLI/Web 登录态。",
+                                        "Tap Retry sync to restore Codex CLI/Web sign-in.",
                                     ),
                                     style = SolType.Micro.copy(fontSize = 11.sp, lineHeight = 15.5.sp),
                                     color = palette.ink2,
@@ -2653,7 +2792,7 @@ private fun OfficialAccountLoginHubCard(
                     } else {
                         Surface(
                             onClick = {
-                                if (skydiveState.active) {
+                                if (skydiveState.canStop) {
                                     SolOfficialSkydiveService.stop(context)
                                     onToast(message("已停止官方原生 Skydive", "Official Native Skydive stopped"))
                                 } else {
@@ -2664,7 +2803,6 @@ private fun OfficialAccountLoginHubCard(
                                     when {
                                         helperConnected && micGranted -> {
                                             SolOfficialSkydiveService.startOnVirtualScreen(app)
-                                            onToast(message("已启动官方原生 Skydive 实时模式", "Official Native Skydive live mode started"))
                                         }
                                         helperConnected -> {
                                             context.startActivity(
@@ -2689,7 +2827,7 @@ private fun OfficialAccountLoginHubCard(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = if (skydiveState.active) {
+                                    text = if (skydiveState.canStop) {
                                         solTr("停止官方原生 Skydive", "Stop Official Native Skydive")
                                     } else {
                                         solTr("启动官方原生 Skydive", "Start Official Native Skydive")
@@ -2739,7 +2877,7 @@ private fun OfficialAccountLoginHubCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = solTr("更多官方模型登录", "More Official Provider Logins"),
+                    text = solTr("更多官方 API 接入", "More Official API Providers"),
                     style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.ink2,
                 )
@@ -2963,7 +3101,7 @@ private fun OfficialProviderLoginOverlay(
 
     val existingSettings = remember(spec.id) {
         app.settings.customModelProfiles.value.firstOrNull {
-            it.subscriptionProvider.equals(spec.id, ignoreCase = true)
+            it.subscriptionProvider.equals(spec.id, ignoreCase = true) && ccOrigin(it.baseUrl) == ccOrigin(spec.baseUrl)
         }
     }
     val existingCc = remember(spec.id, existingSettings?.id) {
@@ -2971,7 +3109,8 @@ private fun OfficialProviderLoginOverlay(
             app.ccSwitch.state.value.profiles.firstOrNull { it.id == "settings_$sid" }
         }
         bySettings ?: app.ccSwitch.state.value.profiles.firstOrNull {
-            it.id == "official_${spec.id}" || it.kind.equals(spec.id, ignoreCase = true)
+            (it.id == "official_${spec.id}" || it.kind.equals(spec.id, ignoreCase = true)) &&
+                ccOrigin(it.baseUrl) == ccOrigin(spec.baseUrl)
         }
     }
     val needsAccountId = spec.id == "cloudflare_workers_ai" || spec.baseUrl.contains("{account_id}", ignoreCase = true)
@@ -3062,8 +3201,8 @@ private fun OfficialProviderLoginOverlay(
                         if (ok) {
                             onToast(
                                 message(
-                                    "已打开官方登录页，获取令牌后粘贴到下方保存即可",
-                                    "Opened official sign-in portal — paste your token below to save",
+                                    "已打开服务商官方 API 页面，获取 API Key 或访问令牌后粘贴到下方保存",
+                                    "Opened the provider's official API page. Paste its API key or access token below to save.",
                                 ),
                             )
                         } else {
@@ -3079,7 +3218,7 @@ private fun OfficialProviderLoginOverlay(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = solTr("前往官方登录获取令牌", "Open Official Sign-In Portal"),
+                            text = solTr("打开官方 API 页面获取 Key / 令牌", "Get an API key or token from the official API page"),
                             style = SolType.Body.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.onBlueContainer,
                         )
@@ -3205,7 +3344,8 @@ private fun OfficialProviderLoginOverlay(
                                 return@Surface
                             }
                             val cleanKey = SolSettingsStore.normalizeApiKey(tokenDraft).ifBlank {
-                                existingCc?.apiKey.orEmpty().ifBlank { existingSettings?.apiKey.orEmpty() }
+                                existingCc?.takeIf { ccOrigin(it.baseUrl) == ccOrigin(cleanUrl) }?.apiKey.orEmpty()
+                                    .ifBlank { existingSettings?.takeIf { ccOrigin(it.baseUrl) == ccOrigin(cleanUrl) }?.apiKey.orEmpty() }
                             }
                             if (cleanKey.isBlank()) {
                                 errorMsg = message("请先粘贴官方访问令牌或 API Key", "Paste your official access token or API key first")
@@ -3215,6 +3355,10 @@ private fun OfficialProviderLoginOverlay(
                                 modelDraft.trim().ifBlank { spec.defaultModel },
                                 cleanUrl,
                             )
+                            if (cleanModel.isBlank() || cleanModel.any { it.isISOControl() }) {
+                                errorMsg = message("请填写有效的模型 ID", "Enter a valid model ID")
+                                return@Surface
+                            }
                             val providerDisplayName = message(spec.name, spec.nameEn)
                             saving = true
                             errorMsg = null
@@ -3240,7 +3384,8 @@ private fun OfficialProviderLoginOverlay(
                                         activateFor = "chat",
                                     )
                                     val ccErr = app.ccSwitch.lastPersistError.value
-                                    if (ccErr.isNullOrBlank()) {
+                                    // A new mobile profile has a single source of truth. Keep pre-existing Settings mirrors in sync.
+                                    if (ccErr.isNullOrBlank() && (existingSettings != null || !BuildConfig.SOL_CODEX_MOBILE)) {
                                         val savedSettings = if (existingSettings != null) {
                                             app.settings.updateCustomModelProfile(
                                                 profileId = existingSettings.id,
@@ -3296,7 +3441,7 @@ private fun OfficialProviderLoginOverlay(
                                     onToast(err)
                                 } else {
                                     app.activeManagedModel()?.let(app::clearManagedModel)
-                                    onSaved(message("已连接并启用", "Connected & activated") + " · $providerDisplayName")
+                                    onSaved(message("已保存并用于对话", "Saved for chat") + " · $providerDisplayName")
                                 }
                             }
                         },
@@ -3332,6 +3477,7 @@ private fun CcSwitchProviderCard(
     onActivateAll: () -> Unit,
     onSwapModel: () -> Unit,
     onTestSync: () -> Unit,
+    onAggregationChange: (() -> Unit)?,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onClone: () -> Unit,
@@ -3429,6 +3575,9 @@ private fun CcSwitchProviderCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
             ) {
+                if (pv.isSourceCurrent) BadgeTag(solTr("桌面当前", "Desktop selection") + " · " + pv.sourceApp, false, ed, palette)
+                if (pv.endpoints.isNotEmpty()) BadgeTag(solTr("备用地址", "Alternates") + " · " + pv.endpoints.size, false, ed, palette)
+                if (pv.inFailoverQueue) BadgeTag(solTr("已加入备用队列", "In failover queue"), false, ed, palette)
                 if (isSingleAutoShared) {
                     Surface(shape = RoundedCornerShape(8.dp), color = palette.greenSoft) {
                         Text(
@@ -3488,6 +3637,12 @@ private fun CcSwitchProviderCard(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (onAggregationChange != null) {
+                        CompactUtilityPill(
+                            label = if (pv.inAggregation) solTr("移出聚合", "Remove from list") else solTr("加入聚合", "Add to list"),
+                            bg = ed.segmentTrack, fg = palette.ink, onClick = onAggregationChange,
+                        )
+                    }
                     CompactUtilityPill(
                         label = solTr("上移", "Up"),
                         bg = ed.segmentTrack,
@@ -3560,12 +3715,13 @@ private fun CompactUtilityPill(
 
 private fun ccOrigin(value: String): String? {
     val url = SolProviderGateway.normalizeGatewayBaseUrl(value).toHttpUrlOrNull() ?: return null
-    if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+    if (url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null) return null
     return "${url.scheme}://${url.host}:${url.port}"
 }
 
 private fun validCcEndpoint(value: String): Boolean =
-    ccOrigin(value) != null && !isPlaceholderOrTemplateUrl(value)
+    ccOrigin(value) != null && !isPlaceholderOrTemplateUrl(value) &&
+        (value.startsWith("https://", true) || SolCcSwitchStore.isLocalEndpoint(value))
 
 private fun displayCcEndpoint(value: String): String {
     if (isPlaceholderOrTemplateUrl(value)) return ""
@@ -3586,10 +3742,72 @@ private fun protocolLabel(value: String): String = when (SolProviderGateway.norm
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun CcEndpointOptions(
+    primary: String, draft: String, queued: Boolean, palette: OrbitPalette, ed: OrbitEditorialPalette,
+    hairline: Color, onEdit: (String) -> Unit, onQueue: (Boolean) -> Unit, onSelect: (String, String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val options = remember(primary, draft) { SolCcSwitchStore.safeImportedEndpoints(primary, draft.lines()) }
+    val title = solTr("备用地址与故障切换", "Alternate URLs and failover")
+    val count = options?.size ?: 0
+    Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(if (count == 0) title else "$title · $count", style = SolType.Micro,
+            color = palette.ink2, modifier = Modifier.weight(1f))
+        Text(if (expanded) solTr("收起", "Hide") else solTr("展开", "Show"), style = SolType.Micro, color = palette.ink)
+    }
+    if (!expanded) return
+    StudioMultilineField(
+        solTr("备用接口，每行一个", "Alternate URLs, one per line"), draft, onEdit,
+        "https://…/v1", minHeightDp = 58, palette = palette, hairline = hairline,
+    )
+    if (options == null) {
+        Text(solTr("请检查备用地址，远程接口需要 HTTPS，不能带账号、密码或参数。",
+            "Use HTTPS for remote URLs and remove credentials and query parameters."), style = SolType.Micro, color = palette.red)
+    } else if (options.isNotEmpty()) {
+        Text(solTr("点选地址设为主接口。切换到其他来源需重新填写密钥。", "Tap to make primary. A different origin requires its own key."),
+            style = SolType.Micro, color = palette.ink3)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            options.forEach { next ->
+                CompactUtilityPill(next, ed.segmentTrack, palette.ink) {
+                    val previous = SolCcSwitchStore.safeImportedEndpoints(next, listOf(primary)).orEmpty()
+                    onSelect(next, (previous + (options - next)).distinct().joinToString("\n"))
+                }
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(solTr("允许其他模型限流时将新对话发到此配置", "Allow this provider to receive new chats on rate limits"),
+            style = SolType.Micro, color = palette.ink2, modifier = Modifier.weight(1f))
+        Switch(checked = queued, onCheckedChange = onQueue)
+    }
+}
+
+@Composable
 private fun CcProtocolPicker(
     value: String, baseUrl: String, chatModel: String,
     palette: OrbitPalette, ed: OrbitEditorialPalette, onChange: (String) -> Unit,
 ) {
+    val normalized = SolProviderGateway.normalizeProtocol(value)
+    var expanded by remember { mutableStateOf(false) }
+    val auto = normalized == SolProviderGateway.PROTO_AUTO
+    val effectiveProtocol = SolProviderGateway.resolveCodexWireProtocol(baseUrl, normalized, chatModel)
+    val protocolTitle = if (auto) {
+        solTr("自动识别 · ", "Auto · ") + SolProviderGateway.protocolDisplayLabel(effectiveProtocol)
+    } else {
+        protocolLabel(normalized)
+    }
+    val protocolDetail = if (auto) {
+        solTr(
+            "根据服务地址和模型自动选择 ${SolProviderGateway.protocolDisplayLabel(effectiveProtocol)} 协议。",
+            "Infers ${SolProviderGateway.protocolDisplayLabel(effectiveProtocol)} from the endpoint and model.",
+        )
+    } else {
+        solTr(
+            "使用此配置指定的协议。更换服务时可恢复自动识别。",
+            "Uses the selected protocol. You can switch back to automatic detection.",
+        )
+    }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -3601,22 +3819,33 @@ private fun CcProtocolPicker(
                 color = palette.ink,
             )
             Surface(
+                onClick = { expanded = !expanded },
                 shape = RoundedCornerShape(12.dp),
                 color = ed.obsidianBg,
             ) {
                 Text(
-                    solTr("自动识别", "Auto"),
+                    protocolTitle + if (expanded) " ▴" else " ▾",
                     color = ed.obsidianFg,
                     style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                 )
             }
         }
+        if (expanded) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(SolProviderGateway.PROTO_AUTO, SolProviderGateway.PROTO_OPENAI_RESPONSES,
+                    SolProviderGateway.PROTO_OPENAI, SolProviderGateway.PROTO_ANTHROPIC,
+                    SolProviderGateway.PROTO_GEMINI, SolProviderGateway.PROTO_NEWAPI,
+                    SolProviderGateway.PROTO_SUB2API).forEach { option ->
+                    CompactUtilityPill(protocolLabel(option), ed.segmentTrack, palette.ink) {
+                        if (option != normalized) onChange(option)
+                        expanded = false
+                    }
+                }
+            }
+        }
         Text(
-            solTr(
-                "已统一设为自动识别，自动兼容 Responses、Chat Completions、Claude、Gemini 及各类中转网关，无需手动选择。",
-                "Always set to Auto. Automatically adapts to Responses, Chat Completions, Claude, Gemini, and relays.",
-            ),
+            protocolDetail,
             style = SolType.Micro.copy(fontSize = 12.sp),
             color = palette.ink2,
         )
@@ -3629,6 +3858,10 @@ private data class CcSwitchEditorPreset(
     val url: String,
     val protocol: String,
     val defaultChatModel: String,
+    val sourceClients: List<String> = emptyList(),
+    val searchAliases: List<String> = emptyList(),
+    val modelAliases: List<String> = emptyList(),
+    val modelMetadata: SolProviderGateway.ModelMetadata? = null,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -3638,6 +3871,7 @@ private fun CcSwitchProfileEditorOverlay(
     palette: OrbitPalette,
     ed: OrbitEditorialPalette,
     existing: SolCcSwitchStore.ProviderProfile?,
+    ccState: SolCcSwitchStore.CcSwitchState,
     initialPurpose: String,
     onDismiss: () -> Unit,
     onSaved: (String) -> Unit,
@@ -3645,11 +3879,28 @@ private fun CcSwitchProfileEditorOverlay(
 ) {
     val scope = rememberCoroutineScope()
     var name by remember(existing?.id) { mutableStateOf(existing?.name ?: "") }
-    var kind by remember(existing?.id) { mutableStateOf(existing?.kind ?: "newapi") }
-    var baseUrl by remember(existing?.id) { mutableStateOf(existing?.baseUrl?.let(::displayCcEndpoint) ?: "https://api.openai.com/v1") }
-    var protocol by remember(existing?.id) { mutableStateOf(SolProviderGateway.PROTO_AUTO) }
+    var kind by remember(existing?.id) { mutableStateOf(existing?.kind ?: "custom") }
+    var baseUrl by remember(existing?.id) { mutableStateOf(existing?.baseUrl?.let(::displayCcEndpoint).orEmpty()) }
+    var endpointDraft by remember(existing?.id) { mutableStateOf(existing?.endpoints.orEmpty().joinToString("\n")) }
+    var inQueue by remember(existing?.id) { mutableStateOf(existing?.inFailoverQueue ?: false) }
+    var protocol by remember(existing?.id) {
+        mutableStateOf(SolProviderGateway.normalizeProtocol(existing?.protocol))
+    }
     var apiKey by remember(existing?.id) { mutableStateOf("") }
     var chatModel by remember(existing?.id) { mutableStateOf(existing?.chatModel ?: "") }
+    val commonThinkingEfforts = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max")
+    val initialThinkingEffort = remember(existing?.id) {
+        val mirrorId = existing?.id?.takeIf { it.startsWith("settings_") }?.removePrefix("settings_")
+        app.settings.customModelProfiles.value.firstOrNull { it.id == mirrorId }?.effort
+            ?: existing?.thinkingEffort
+            ?: ai.sol.next.settings.defaultChatEffort
+    }
+    var thinkingEffort by remember(existing?.id) {
+        mutableStateOf(initialThinkingEffort)
+    }
+    var customThinkingEffort by remember(existing?.id) {
+        mutableStateOf(initialThinkingEffort.takeUnless { it in commonThinkingEfforts }.orEmpty())
+    }
     var imageModel by remember(existing?.id) { mutableStateOf(existing?.imageModel ?: "") }
     var videoModel by remember(existing?.id) { mutableStateOf(existing?.videoModel ?: "") }
     var agentModel by remember(existing?.id) { mutableStateOf(existing?.agentModel.orEmpty()) }
@@ -3665,9 +3916,11 @@ private fun CcSwitchProfileEditorOverlay(
         "image" to solTr("生图", "Image"),
         "video" to solTr("视频", "Video"),
     )
-    val configuredUserCount = remember(existing?.id) {
-        val st = app.ccSwitch.state.value
-        st.profiles.count {
+    val subscription = codexSubscriptionSelected(app)
+    val managed by app.managedModelChoice.collectAsState()
+    val externalChat = subscription || managed?.isCurrent(app) == true
+    val configuredUserCount = remember(ccState.profiles) {
+        ccState.profiles.count {
             it.id != SolTrialGatewayClient.TRIAL_PROFILE_ID &&
                 app.ccSwitch.isProfileConfigured(it) &&
                 SolCcSwitchStore.primaryModelId(it).isNotBlank()
@@ -3677,7 +3930,7 @@ private fun CcSwitchProfileEditorOverlay(
         mutableStateOf(
             when {
                 initialPurpose.isNotBlank() -> initialPurpose
-                existing == null -> if (configuredUserCount == 0) "chat" else ""
+                !externalChat && configuredUserCount == 0 -> "chat"
                 else -> ""
             },
         )
@@ -3711,6 +3964,18 @@ private fun CcSwitchProfileEditorOverlay(
     var fetchStatusMsg by remember(existing?.id) { mutableStateOf<Pair<Boolean, String>?>(null) }
     var saveErrorMsg by remember(existing?.id) { mutableStateOf<String?>(null) }
     var fetchedModels by remember(existing?.id) { mutableStateOf(existing?.cachedModels.orEmpty()) }
+    var fetchedModelMetadata by remember(existing?.id) { mutableStateOf(existing?.modelMetadata.orEmpty()) }
+    var catalogLoaded by remember(existing?.id) { mutableStateOf(false) }
+    val primarySlot = if (purpose.isEmpty() || purpose == "all") "chat" else purpose
+    val modelId = SolProviderGateway.catalogId(modelFor(primarySlot), baseUrl)
+    val selectedModelMetadata = fetchedModelMetadata.firstOrNull { it.id == modelId }
+    val reportedEfforts = selectedModelMetadata?.supportedLevels.orEmpty()
+    val effectiveEffort = selectedModelMetadata?.preferredEffort(thinkingEffort) ?: thinkingEffort
+    val availableThinkingEfforts = when {
+        reportedEfforts.isNotEmpty() -> reportedEfforts
+        selectedModelMetadata?.supportsReasoning == false -> listOf("none")
+        else -> commonThinkingEfforts
+    }
     val oldOrigin = remember(existing?.id) { existing?.baseUrl?.let(::ccOrigin) }
     var selectedPreset by remember { mutableStateOf<CcSwitchEditorPreset?>(null) }
     val keyNeedsReplacement = !existing?.apiKey.isNullOrBlank() &&
@@ -3718,13 +3983,22 @@ private fun CcSwitchProfileEditorOverlay(
     val language = LocalSolLanguage.current
     fun message(zh: String, en: String) = SolZeroBlindspotLocalizer.tr(language, zh, en)
     val keyWarning = solTr("服务已更改，请重新输入 API Key", "Provider changed. Enter a new API key.")
-    fun resolvedKey() = apiKey.trim().ifBlank {
+    fun resolvedKey() = SolSettingsStore.normalizeApiKey(apiKey).ifBlank {
         if (selectedPreset == null && oldOrigin != null && ccOrigin(baseUrl) == oldOrigin) existing?.apiKey.orEmpty() else ""
     }
-    fun changeEndpoint(next: String) {
+    fun changeEndpoint(next: String, preset: CcSwitchEditorPreset? = null) {
         if (ccOrigin(baseUrl) != ccOrigin(next)) apiKey = ""
+        if (baseUrl != next && preset == null) protocol = SolProviderGateway.PROTO_AUTO
         baseUrl = next
+        selectedPreset = preset
         fetchedModels = emptyList()
+        fetchedModelMetadata = emptyList()
+        if (preset != null) {
+            endpointDraft = ""
+            fetchedModels = listOf(preset.defaultChatModel)
+            fetchedModelMetadata = listOfNotNull(preset.modelMetadata)
+        }
+        catalogLoaded = false
         fetchStatusMsg = null
         saveErrorMsg = null
     }
@@ -3735,14 +4009,38 @@ private fun CcSwitchProfileEditorOverlay(
         if (BuildConfig.SOL_CODEX_MOBILE) {
             official = withContext(Dispatchers.IO) {
                 ai.sol.next.superapp.SolCcSwitchPresets.load(app).map {
-                    CcSwitchEditorPreset(it.name, it.kind, it.baseUrl, SolProviderGateway.PROTO_AUTO, it.model)
+                    CcSwitchEditorPreset(
+                        label = it.name,
+                        kind = it.kind,
+                        url = it.baseUrl,
+                        protocol = SolProviderGateway.normalizeProtocol(it.protocol),
+                        defaultChatModel = it.model,
+                        sourceClients = it.sourceClients,
+                        searchAliases = it.searchAliases,
+                        modelAliases = it.modelAliases,
+                        modelMetadata = it.modelMetadata.takeIf { metadata ->
+                            metadata.contextWindow != null || metadata.maxOutputTokens != null ||
+                                metadata.reasoning != null || metadata.inputModalities.isNotEmpty() ||
+                                metadata.outputModalities.isNotEmpty() || metadata.reasoningEfforts.isNotEmpty()
+                        }?.let { metadata ->
+                            SolProviderGateway.ModelMetadata(
+                                id = it.model,
+                                contextWindow = metadata.contextWindow?.toLong(),
+                                maxOutputTokens = metadata.maxOutputTokens?.toLong(),
+                                inputModalities = metadata.inputModalities,
+                                supportsReasoning = metadata.reasoning,
+                                reasoningEfforts = metadata.reasoningEfforts,
+                                outputModalities = metadata.outputModalities,
+                            )
+                        },
+                    )
                 }
             }
         }
     }
     val presets = remember(official) { (listOf(
-        CcSwitchEditorPreset("标准中转", "newapi", "https://api.openai.com/v1", SolProviderGateway.PROTO_AUTO, "deepseek-flash"),
-        CcSwitchEditorPreset("聚合中转", "sub2api", "https://api.openai.com/v1", SolProviderGateway.PROTO_AUTO, "claude-sonnet-4-6"),
+        CcSwitchEditorPreset("标准中转", "newapi", "", SolProviderGateway.PROTO_AUTO, "deepseek-flash"),
+        CcSwitchEditorPreset("聚合中转", "sub2api", "", SolProviderGateway.PROTO_AUTO, "claude-sonnet-4-6"),
         CcSwitchEditorPreset("OpenAI", "openai", "https://api.openai.com/v1", SolProviderGateway.PROTO_AUTO, "gpt-4o-mini"),
         CcSwitchEditorPreset("Gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta/openai", SolProviderGateway.PROTO_AUTO, "gemini-2.5-flash"),
         CcSwitchEditorPreset("通义万相", "qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", SolProviderGateway.PROTO_AUTO, "qwen-plus"),
@@ -3760,7 +4058,8 @@ private fun CcSwitchProfileEditorOverlay(
     val filteredPresets = remember(presets, presetQuery) {
         val query = presetQuery.trim()
         presets.filter { p ->
-            query.isBlank() || listOf(p.label, p.kind, p.url, p.protocol, p.defaultChatModel).any { it.contains(query, ignoreCase = true) }
+            query.isBlank() || (listOf(p.label, p.kind, p.url, p.protocol, p.defaultChatModel) +
+                p.searchAliases + p.modelAliases + p.sourceClients).any { it.contains(query, ignoreCase = true) }
         }
     }
     val bg = if (palette.isDark) Color(0xFF141414) else Color.White
@@ -3826,6 +4125,17 @@ private fun CcSwitchProfileEditorOverlay(
                         }
                     }
                 }
+                if (purpose.isBlank()) {
+                    val editingActive = !externalChat && existing?.id == ccState.activeChatProfileId
+                    Text(
+                        when {
+                            editingActive -> solTr("此配置正在用于对话。保存后，对话将使用更新后的设置。", "This chat uses this profile. Saving updates its settings.")
+                            externalChat || configuredUserCount > 0 -> solTr("保留当前对话选择。要立即切换，请选“对话”。", "Keeps the current chat selection. Choose Chat to switch now.")
+                            else -> solTr("首个可用模型会自动用于对话和未指定的用途。", "Your first model covers chat and unassigned tasks.")
+                        },
+                        style = SolType.Micro, color = palette.ink2,
+                    )
+                }
                 StudioLabeledField(
                     label = solTr("服务预设", "Provider presets") + "  ${filteredPresets.size}",
                     value = presetQuery,
@@ -3845,14 +4155,13 @@ private fun CcSwitchProfileEditorOverlay(
                         Surface(
                             onClick = {
                                 if (sel) return@Surface
+                                val changedProvider = ccOrigin(baseUrl) != ccOrigin(preset.url)
                                 apiKey = ""
-                                selectedPreset = preset
                                 kind = preset.kind
                                 if (name.isBlank() || presets.any { it.label == name }) name = preset.label
-                                changeEndpoint(preset.url)
-                                protocol = SolProviderGateway.PROTO_AUTO
+                                changeEndpoint(preset.url, preset)
                                 if ((purpose == "chat" || purpose == "all" || purpose.isBlank()) && (chatModel.isBlank() ||
-                                        (existing == null && presets.any { it.defaultChatModel == chatModel }))) {
+                                        (changedProvider && presets.any { it.defaultChatModel == chatModel }))) {
                                     chatModel = preset.defaultChatModel
                                 }
                                 saveErrorMsg = null
@@ -3868,6 +4177,29 @@ private fun CcSwitchProfileEditorOverlay(
                                 val detail = preset.defaultChatModel.ifBlank { preset.url.toHttpUrlOrNull()?.host.orEmpty() }
                                 if (detail.isNotBlank()) Text(detail, style = SolType.Micro,
                                     color = if (sel) ed.obsidianFg else palette.ink2)
+                                if (preset.sourceClients.isNotEmpty()) {
+                                    val shownClients = preset.sourceClients.take(3).joinToString(" · ")
+                                    val remainingClients = preset.sourceClients.size - 3
+                                    Text(
+                                        solTr("来源客户端 ", "Clients ") + shownClients +
+                                            if (remainingClients > 0) " · +$remainingClients" else "",
+                                        style = SolType.Micro.copy(fontSize = 10.sp),
+                                        color = if (sel) ed.obsidianFg else palette.ink3,
+                                    )
+                                }
+                                val modelFacts = buildList {
+                                    preset.modelMetadata?.contextWindow?.let { add("${it / 1000}K context") }
+                                    preset.modelMetadata?.maxOutputTokens?.let { add("${it / 1000}K output") }
+                                    if ("image" in preset.modelMetadata?.inputModalities.orEmpty()) add("Vision")
+                                    if ("image" in preset.modelMetadata?.outputModalities.orEmpty()) add("Image output")
+                                    if ("video" in preset.modelMetadata?.outputModalities.orEmpty()) add("Video output")
+                                    if (preset.modelMetadata?.supportsReasoning == true) add("Reasoning")
+                                }.joinToString(" · ")
+                                if (modelFacts.isNotBlank()) Text(
+                                    modelFacts,
+                                    style = SolType.Micro.copy(fontSize = 10.sp),
+                                    color = if (sel) ed.obsidianFg else palette.ink3,
+                                )
                             }
                         }
                     }
@@ -3879,9 +4211,22 @@ private fun CcSwitchProfileEditorOverlay(
 
                 StudioLabeledField(solTr("配置名称", "Profile name"), name, { name = it; saveErrorMsg = null }, solTr("例如，我的工作模型", "My work model"), palette = palette, hairline = hairline)
                 StudioLabeledField(solTr("接口地址", "Base URL"), baseUrl, ::changeEndpoint, "https://.../v1", palette = palette, hairline = hairline)
+                CcEndpointOptions(
+                    baseUrl, endpointDraft, inQueue, palette, ed, hairline,
+                    onEdit = { endpointDraft = it; saveErrorMsg = null },
+                    onQueue = { inQueue = it },
+                    onSelect = { next, rest ->
+                        val selectedProtocol = protocol
+                        changeEndpoint(next)
+                        protocol = selectedProtocol
+                        endpointDraft = rest
+                    },
+                )
                 CcProtocolPicker(protocol, baseUrl, chatModel, palette, ed) { next ->
                     protocol = next
                     fetchedModels = emptyList()
+                    fetchedModelMetadata = emptyList()
+                    catalogLoaded = false
                     fetchStatusMsg = null
                     saveErrorMsg = null
                 }
@@ -3892,14 +4237,13 @@ private fun CcSwitchProfileEditorOverlay(
                         else -> solTr("API Key（本机私有服务可留空）", "API Key (optional for local)")
                     },
                     value = apiKey,
-                    onValueChange = { apiKey = it; fetchedModels = emptyList(); saveErrorMsg = null; fetchStatusMsg = null },
+                    onValueChange = { apiKey = it; fetchedModels = emptyList(); fetchedModelMetadata = emptyList(); catalogLoaded = false; saveErrorMsg = null; fetchStatusMsg = null },
                     placeholder = "sk-...",
                     secret = true,
                     palette = palette,
                     hairline = hairline,
                 )
 
-                val primarySlot = if (purpose.isEmpty() || purpose == "all") "chat" else purpose
                 val primaryLabel = purposes.firstOrNull { it.first == primarySlot }?.second ?: solTr("对话", "Chat")
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.weight(1f)) {
@@ -3916,6 +4260,10 @@ private fun CcSwitchProfileEditorOverlay(
                                 return@Surface
                             }
                             val fetchKey = resolvedKey()
+                            if (fetchKey.isBlank() && !SolCcSwitchStore.isLocalEndpoint(cleanBase)) {
+                                fetchStatusMsg = false to message("请先填写 API Key。", "Enter an API key first.")
+                                return@Surface
+                            }
                             if (keyNeedsReplacement && fetchKey.isBlank()) {
                                 fetchStatusMsg = false to keyWarning
                                 return@Surface
@@ -3938,11 +4286,22 @@ private fun CcSwitchProfileEditorOverlay(
                                 fetchingModels = false
                                 if (cleanBase != SolProviderGateway.normalizeGatewayBaseUrl(baseUrl) ||
                                     fetchProtocol != protocol || fetchKey != resolvedKey()) return@launch
-                                if (res.ok && res.models.isNotEmpty()) {
+                                if (res.catalogReceived) {
                                     fetchedModels = res.models
+                                    fetchedModelMetadata = res.modelMetadata
+                                    catalogLoaded = true
+                                }
+                                if (res.ok && res.models.isNotEmpty()) {
                                     fetchStatusMsg = true to (message("请选择模型", "Choose a model") + " · ${res.models.size}")
                                 } else {
-                                    fetchStatusMsg = false to message("无法获取模型，请检查接口地址和 API Key。", "Could not load models. Check the endpoint and API key.")
+                                    val code = Regex("HTTP ([0-9]{3})").find(res.message)?.groupValues?.get(1)?.toIntOrNull()
+                                    fetchStatusMsg = false to when (code) {
+                                        401, 403 -> message("无权读取模型目录，请核对密钥和项目权限。", "Check your key and project permissions.")
+                                        404, 405 -> message("接口未提供模型目录，请核对地址或手填模型 ID。", "Check the endpoint or enter the model ID manually.")
+                                        429 -> message("请求受限，请检查配额或稍后重试。", "Check quota or try again later.")
+                                        in 500..599 -> message("模型服务暂不可用，请稍后重试。", "Provider unavailable. Try again later.")
+                                        else -> message("未能获取模型，请检查网络、接口地址或手填模型 ID。", "Check the connection and endpoint or enter a model ID manually.")
+                                    } + (code?.let { " (HTTP $it)" } ?: "")
                                 }
                             }
                         },
@@ -3967,11 +4326,42 @@ private fun CcSwitchProfileEditorOverlay(
                     )
                 }
 
+                val studio = remember(baseUrl) { ai.sol.next.bridge.AiStudioInference.isStudio(baseUrl) }
+                if (studio && modelId.isNotEmpty()) {
+                    val active by app.settings.primaryRouteConfig.collectAsState()
+                    val otherId = SolProviderGateway.catalogId(active.model, active.baseUrl).takeIf {
+                        !externalChat && primarySlot == "chat" && it.isNotEmpty() && it != modelId &&
+                            ccOrigin(active.baseUrl) == ccOrigin(baseUrl)
+                    }
+                    if (otherId != null) {
+                        Text(solTr(
+                            "当前对话配置使用 $otherId。要切换到 $modelId，请选择「对话」后保存。",
+                            "Chat currently uses $otherId. Choose Chat and save to use $modelId."),
+                            style = SolType.Micro, color = palette.ink2)
+                    }
+                    if (modelId !in fetchedModels && fetchedModels.isNotEmpty()) {
+                        Text(solTr("当前 ID 不在返回的目录中，请核对完整名称。手填的 ID 会原样保留。", "ID missing from the returned list. Check the exact name. Your entry will be kept."),
+                            style = SolType.Micro, color = palette.ink2)
+                    } else if (otherId == null && fetchedModels.isEmpty()) {
+                        Text(solTr("请使用 AI Studio 返回的完整模型 ID。可先获取模型再选择。", "Use the exact ID from AI Studio. Load models to select one."),
+                            style = SolType.Micro, color = palette.ink2)
+                    }
+                }
                 if (fetchedModels.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(fetchedModels.size) { index ->
-                            val m = fetchedModels[index]
-                            val sel = modelFor(primarySlot) == m
+                    var modelQuery by remember(fetchedModels, primarySlot) { mutableStateOf("") }
+                    if (fetchedModels.size > 6) {
+                        StudioLabeledField(solTr("筛选模型", "Filter models"), modelQuery, { modelQuery = it },
+                            solTr("输入模型关键词", "Search models"), palette = palette, hairline = hairline)
+                    }
+                    val matches = remember(fetchedModels, modelQuery) {
+                        fetchedModels.filter { it.contains(modelQuery.trim(), ignoreCase = true) }
+                    }
+                    if (matches.isEmpty()) Text(solTr("没有匹配的模型", "No matching models"), style = SolType.Micro, color = palette.ink2)
+                    val modelScroll = androidx.compose.runtime.key(modelQuery, primarySlot) { androidx.compose.foundation.lazy.rememberLazyListState() }
+                    LazyRow(state = modelScroll, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(matches.size) { index ->
+                            val m = matches[index]
+                            val sel = modelId == m
                             Surface(
                                 onClick = { setModel(primarySlot, m); saveErrorMsg = null },
                                 shape = CircleShape,
@@ -3986,6 +4376,80 @@ private fun CcSwitchProfileEditorOverlay(
                             }
                         }
                     }
+                }
+                selectedModelMetadata?.let { metadata ->
+                    val facts = buildList {
+                        metadata.contextWindow?.let { size ->
+                            add(if (size >= 1_000_000) "${size / 100_000 / 10.0}M context" else "${size / 1_000}K context")
+                        }
+                        if ("image" in metadata.inputModalities) add(solTr("支持图片输入", "Image input"))
+                        if (metadata.supportsReasoning == true) add(solTr("支持推理", "Reasoning"))
+                        if (metadata.reasoningEfforts.isNotEmpty()) add(metadata.reasoningEfforts.joinToString(" / "))
+                    }
+                    if (facts.isNotEmpty()) {
+                        Text(facts.joinToString(" · "), style = SolType.Micro, color = palette.ink2)
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        solTr("思考强度", "Thinking level"),
+                        style = SolType.Body.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                        color = palette.ink,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        availableThinkingEfforts.forEach { level ->
+                            val label = when (level) {
+                                "none" -> solTr("关闭", "None")
+                                "minimal" -> solTr("极轻", "Minimal")
+                                "low" -> solTr("快速", "Fast")
+                                "medium" -> solTr("均衡", "Balanced")
+                                "high" -> solTr("深度", "High")
+                                "xhigh" -> "XHigh"
+                                else -> level
+                            }
+                            Surface(
+                                onClick = { thinkingEffort = level; customThinkingEffort = ""; saveErrorMsg = null },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (customThinkingEffort.isBlank() && effectiveEffort == level) ed.obsidianBg else ed.segmentTrack,
+                            ) {
+                                Text(
+                                    label,
+                                    style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                                    color = if (customThinkingEffort.isBlank() && effectiveEffort == level) ed.obsidianFg else palette.ink,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (reportedEfforts.isNotEmpty() && customThinkingEffort.isBlank() && effectiveEffort != thinkingEffort) {
+                        Text(
+                            solTr("该模型将使用 $effectiveEffort 等级。", "This model will use $effectiveEffort."),
+                            style = SolType.Micro,
+                            color = palette.ink2,
+                        )
+                    }
+                    if (selectedModelMetadata?.supportsReasoning == false) {
+                        Text(
+                            solTr("服务商报告此模型不支持思考等级。", "The provider reports that this model does not support adjustable reasoning."),
+                            style = SolType.Micro,
+                            color = palette.ink3,
+                        )
+                    } else {
+                        StudioLabeledField(
+                            label = solTr("上游自定义等级（可选）", "Provider-specific value (optional)"),
+                            value = customThinkingEffort,
+                            onValueChange = { customThinkingEffort = it.take(64); saveErrorMsg = null },
+                            placeholder = "reasoning level",
+                            palette = palette,
+                            hairline = hairline,
+                        )
+                    }
+                    Text(
+                        solTr("仅在当前模型支持该等级时生效。", "Used when the selected model supports the value."),
+                        style = SolType.Micro,
+                        color = palette.ink3,
+                    )
                 }
 
                 Text(
@@ -4017,14 +4481,20 @@ private fun CcSwitchProfileEditorOverlay(
                 }
 
                 Surface(
-                    enabled = !savingProfile,
+                    enabled = !savingProfile && !fetchingModels,
                     onClick = {
-                        if (savingProfile) return@Surface
+                        if (savingProfile || fetchingModels) return@Surface
                         val cleanUrl = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
                         if (!validCcEndpoint(cleanUrl)) {
-                            saveErrorMsg = message("请填写有效的接口地址，不能使用示例地址。", "Enter a valid endpoint. Example URLs are not supported.")
+                            saveErrorMsg = message("请使用真实的 HTTPS 地址，本机或局域网可用 HTTP。", "Use a real HTTPS endpoint. HTTP is allowed on local networks.")
                             return@Surface
                         }
+                        val submitEndpoints = SolCcSwitchStore.safeImportedEndpoints(cleanUrl, endpointDraft.lines())
+                        if (submitEndpoints == null) {
+                            saveErrorMsg = message("备用地址请每行填写一个，远程接口需使用 HTTPS，不能附带凭据或查询参数。", "Use one alternate per line. Use HTTPS for remote hosts and omit credentials and query parameters.")
+                            return@Surface
+                        }
+                        val submitQueue = inQueue
                         val preservedKey = resolvedKey()
                         if (keyNeedsReplacement && preservedKey.isBlank()) {
                             saveErrorMsg = keyWarning
@@ -4035,20 +4505,53 @@ private fun CcSwitchProfileEditorOverlay(
                             saveErrorMsg = message("请填写 API Key。本机或局域网服务可留空。", "Enter an API key. This is optional for local services.")
                             return@Surface
                         }
-                        if (purpose.isNotBlank() && modelFor(purpose).isBlank()) {
-                            saveErrorMsg = message("请填写模型 ID", "Enter a model ID") + " (" + selectedLabel + ")"
+                        if (listOf(chatModel, agentModel, visionModel, voiceModel, imageModel, videoModel).any { id ->
+                                id.trim().any { it.isISOControl() } || (studio && id.trim() == "models/")
+                            }) {
+                            saveErrorMsg = message("请检查模型 ID，不能包含换行或只有前缀。", "Check model IDs for line breaks or a missing name.")
+                            return@Surface
+                        }
+                        if (catalogLoaded && modelId.isNotEmpty() && !SolProviderGateway.selectableModel(modelId, cleanUrl, fetchedModels)) {
+                            saveErrorMsg = message("此目录不包含所选的 DeepSeek V4.1 Flash 模型，请重新获取模型。", "The selected DeepSeek V4.1 Flash model is unavailable. Reload the list.")
+                            return@Surface
+                        }
+                        val submittedThinkingEffort = if (selectedModelMetadata?.supportsReasoning == false) "none"
+                            else customThinkingEffort.trim().ifBlank { thinkingEffort }
+                        if (!submittedThinkingEffort.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}"))) {
+                            saveErrorMsg = message(
+                                "思考等级只能包含字母、数字、点、下划线或连字符。",
+                                "Use only letters, digits, dots, underscores, or hyphens for the thinking level.",
+                            )
+                            return@Surface
+                        }
+                        if (modelFor(purpose).isBlank() && (purpose.isNotBlank() || !existing?.chatModel.isNullOrBlank() ||
+                            listOf(agentModel, visionModel, voiceModel, imageModel, videoModel).all { it.isBlank() })) {
+                            saveErrorMsg = message("请填写模型 ID", "Enter a model ID") + " (" + primaryLabel + ")"
+                            return@Surface
+                        }
+                        if (customThinkingEffort.isNotBlank() && reportedEfforts.isNotEmpty() &&
+                            selectedModelMetadata?.matchEffort(submittedThinkingEffort) == null) {
+                            saveErrorMsg = message("自定义等级不在服务商目录中，请选择支持的等级。", "Choose a reasoning level supported by the provider.")
                             return@Surface
                         }
                         saveErrorMsg = null
                         savingProfile = true
                         val submitName = name.ifBlank { kind.uppercase() }
                         val submitKind = kind
-                        val submitCategory = existing?.category ?: purpose.ifBlank { "all" }
+                        val submitCategory = when {
+                            purpose == "all" || (purpose == "chat" && existing != null && existing.category != "chat") -> "all"
+                            else -> existing?.category ?: purpose.ifBlank { "all" }
+                        }
                         val submitProtocol = protocol
                         val submitChat = chatModel.trim()
+                        val requestedEffort = ai.sol.next.settings.normalizeModelThinkingLevel(submittedThinkingEffort)
+                        val submitThinkingEffort = selectedModelMetadata?.matchEffort(submittedThinkingEffort)
+                            ?: selectedModelMetadata?.preferredEffort(requestedEffort) ?: requestedEffort
                         val submitAgent = agentModel.trim()
                         val submitVision = visionModel.trim()
                         val submitVoice = voiceModel.trim()
+                        val submitCatalog = fetchedModels.takeIf { catalogLoaded || selectedPreset != null }
+                        val submitMetadata = fetchedModelMetadata.takeIf { catalogLoaded || selectedPreset != null }
                         val submitImage = imageModel.trim()
                         val submitVideo = videoModel.trim()
                         val submitPurpose = purpose
@@ -4071,6 +4574,11 @@ private fun CcSwitchProfileEditorOverlay(
                                     imageModel = submitImage,
                                     videoModel = submitVideo,
                                     activateFor = submitPurpose,
+                                    fetchedModels = submitCatalog,
+                                    modelMetadata = submitMetadata,
+                                    thinkingEffort = submitThinkingEffort,
+                                    endpoints = submitEndpoints,
+                                    inFailoverQueue = submitQueue,
                                 )
                                 val err = app.ccSwitch.lastPersistError.value
                                 // Keep Settings custom profile mirror in sync when editing a `settings_*` route!
@@ -4084,9 +4592,11 @@ private fun CcSwitchProfileEditorOverlay(
                                         modelId = upserted.chatModel,
                                         apiKey = upserted.apiKey,
                                         protocol = upserted.protocol,
-                                        effort = mirror?.effort ?: ai.sol.next.settings.defaultChatEffort,
+                                        effort = submitThinkingEffort,
                                         authMode = mirror?.authMode ?: "api_key",
                                         subscriptionProvider = mirror?.subscriptionProvider.orEmpty(),
+                                        cachedModels = submitCatalog,
+                                        modelMetadata = submitMetadata,
                                         activateNow = submitPurpose == "chat" || submitPurpose == "all",
                                     )
                                 }
@@ -4099,10 +4609,12 @@ private fun CcSwitchProfileEditorOverlay(
                                 onToast(err)
                                 return@launch
                             }
-                            if ((submitPurpose == "chat" || submitPurpose == "all" || app.ccSwitch.singleAutoProfile()?.id == saved.id) &&
+                            if ((submitPurpose == "chat" || submitPurpose == "all") &&
                                 SolCcSwitchStore.primaryModelId(saved).isNotBlank() &&
                                 app.ccSwitch.isProfileConfigured(saved)) previousService?.let(app::clearManagedModel)
-                            val effectiveMsg = if (app.ccSwitch.singleAutoProfile()?.id == saved.id && submitPurpose != "all") {
+                            val effectiveMsg = if (submitPurpose.isBlank() && externalChat) {
+                                message("已保存，当前对话选择不变", "Saved. Chat selection unchanged.")
+                            } else if (app.ccSwitch.singleAutoProfile()?.id == saved.id && submitPurpose != "all") {
                                 message("已保存，未指定的用途自动共用此模型", "Saved. Unassigned tasks now share this model.")
                             } else savedMessage
                             onSaved(effectiveMsg)
@@ -4125,6 +4637,34 @@ private fun CcSwitchProfileEditorOverlay(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun codexSubscriptionSelected(app: SolNextApp): Boolean {
+    val account by app.auth.account.collectAsState()
+    val owner by app.settings.codexSubscriptionOwner.collectAsState()
+    return owner.isNotBlank() && owner == SolSettingsStore.modelReviewId(account?.uid.orEmpty())
+}
+
+@Composable
+internal fun CodexSubscriptionChoice(app: SolNextApp, palette: OrbitPalette, onToast: (String) -> Unit) {
+    val account by app.auth.account.collectAsState()
+    val uid = account?.uid?.takeIf { it.isNotBlank() } ?: return
+    val selected = codexSubscriptionSelected(app)
+    val message = solTr("已切换到 ChatGPT 订阅", "Switched to ChatGPT subscription")
+    StudioMiniToolButton(
+        label = if (selected) solTr("当前对话使用 ChatGPT 订阅", "Using ChatGPT subscription")
+            else solTr("对话使用 ChatGPT 订阅", "Use ChatGPT subscription for chat"),
+        bg = if (selected) palette.greenSoft else palette.blue,
+        fg = if (selected) palette.green else Color.White,
+        modifier = Modifier.fillMaxWidth(),
+        enabled = !selected,
+    ) {
+        if (app.auth.account.value?.uid == uid) {
+            app.selectCodexSubscription(uid)
+            onToast(message)
         }
     }
 }
@@ -4254,6 +4794,7 @@ private fun StudioLabeledField(
     placeholder: String,
     secret: Boolean = false,
     readOnly: Boolean = false,
+    singleLine: Boolean = true,
     palette: OrbitPalette,
     hairline: Color,
 ) {
@@ -4275,7 +4816,8 @@ private fun StudioLabeledField(
                 value = value,
                 onValueChange = { if (!readOnly) onValueChange(it) },
                 readOnly = readOnly,
-                singleLine = true,
+                singleLine = singleLine,
+                maxLines = if (singleLine) 1 else 4,
                 keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text),
                 visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
                 textStyle = SolType.Body.copy(fontSize = 13.5.sp, color = if (readOnly) palette.ink3 else palette.ink),
@@ -4401,6 +4943,7 @@ private fun CcSwitchToolsTabContent(
     ccState: SolCcSwitchStore.CcSwitchState,
     extrasState: SolCcSwitchExtrasStore.ExtrasState,
     selectedService: ai.sol.next.auth.ModelServiceSelection?,
+    subscription: Boolean,
     toolsSubTab: Int,
     onSelectSubTab: (Int) -> Unit,
     catalogQuery: String,
@@ -5379,9 +5922,9 @@ private fun CcSwitchToolsTabContent(
                     } else {
                         val visibleCatalog = filteredCatalog.take(60)
                         visibleCatalog.forEachIndexed { idx, (profile, modelId) ->
-                            val isCurrent = selectedService == null &&
+                            val isCurrent = !subscription && selectedService == null &&
                                 ccState.activeChatProfileId == profile.id &&
-                                profile.chatModel.equals(modelId, ignoreCase = true)
+                                profile.chatModel == modelId
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -5410,15 +5953,8 @@ private fun CcSwitchToolsTabContent(
                                     onClick = {
                                         scope.launch {
                                             val (swapped, persistErr) = withContext(Dispatchers.IO) {
-                                                val s = app.ccSwitch.quickSwapModelId(profile.id, modelId)
-                                                val errAfterSwap = app.ccSwitch.lastPersistError.value
-                                                if (s != null && errAfterSwap.isNullOrBlank()) {
-                                                    val act = app.ccSwitch.activateProfile(profile.id, "chat")
-                                                    val errAfterAct = app.ccSwitch.lastPersistError.value
-                                                    (if (act != null && errAfterAct.isNullOrBlank()) s else null) to errAfterAct
-                                                } else {
-                                                    null to errAfterSwap
-                                                }
+                                                app.ccSwitch.assignModuleSlot("chat", profile.id, modelId) to
+                                                    app.ccSwitch.lastPersistError.value
                                             }
                                             if (swapped != null && persistErr.isNullOrBlank()) {
                                                 selectedService?.let(app::clearManagedModel)

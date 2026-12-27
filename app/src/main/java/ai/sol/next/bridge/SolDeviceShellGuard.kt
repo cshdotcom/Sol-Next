@@ -75,9 +75,21 @@ object SolDeviceShellGuard {
         """(?i)(?:^|[;&|(\n"'`]\s*)am\s+(?:force-stop|kill)\s+(?:com\.android\.systemui|com\.oplus\.launcher|com\.oppo\.launcher|com\.miui\.home|com\.sec\.android\.app\.launcher|com\.huawei\.android\.launcher|android)\b""",
     )
 
+    // Phone actions must stay on the selected virtual display. System capture
+    // and input do not have its ownership, freshness or takeover checks.
+    private val directScreenCommand = Regex(
+        """(?i)(?:^|[;&|(\n"'\x60]\s*|(?:adb(?:\s+-s\s+\S+)?\s+(?:shell|exec-out)|exec|env|toybox|cmd)\s+)(?:/system/(?:x?bin)/)?(?:screencap|screenrecord|input|motionevent)(?=[\s;&|)"'\x60>]|$)"""
+    )
+
+    internal fun screenCommandError(command: String): String? =
+        if (directScreenCommand.containsMatchIn(command.trim()))
+            "已拦截系统截屏或直接输入。请通过原虚拟屏 read_screen 获取当前可见内容。若画面受保护或看不清，请等待用户接管。"
+        else null
+
     fun evaluate(command: String): Decision {
         val raw = command.trim()
         if (raw.isEmpty()) return Decision(false, "空命令")
+        screenCommandError(raw)?.let { return Decision(false, it) }
 
         if (POWER_OR_ROOT_REGEX.containsMatchIn(raw)) {
             return block("禁止通过设备 Shell 执行重启、关机或提权（reboot / su / magisk），避免设备异常或掉 Root。")

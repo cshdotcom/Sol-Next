@@ -780,12 +780,20 @@ class SolNextApp : Application() {
     internal fun activeManagedModel(): ModelServiceSelection? =
         managedChoice.value?.takeIf { it.isCurrent(this) }
 
+    internal fun selectCodexSubscription(uid: String) = synchronized(managedLock) {
+        if (uid.isNotBlank() && auth.account.value?.uid == uid) {
+            settings.selectCodexSubscription(uid)
+            managedChoice.value?.let(::clearManagedModel)
+        }
+    }
+
     internal fun selectManagedModel(choice: ModelServiceSelection): Boolean = synchronized(managedLock) {
         if (!BuildConfig.SOL_CODEX_MOBILE || !choice.isCurrent(this)) return@synchronized false
         managedPrefs.edit().putString("offer", choice.record()).apply()
         sharedManagedClient?.close()
         sharedManagedClient = null
         managedChoice.value = choice
+        settings.selectCodexSubscription(null)
         true
     }
 

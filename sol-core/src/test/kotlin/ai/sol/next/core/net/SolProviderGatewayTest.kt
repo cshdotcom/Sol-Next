@@ -1,15 +1,93 @@
 package ai.sol.next.core.net
 
 import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import java.util.Base64
 
 class SolProviderGatewayTest {
+    @Test fun modelIdsAndMetadataStripResourcePrefixesOnlyForGoogleCatalogs() {
+        val body = """{"models":[
+            {"id":"models/custom","context_length":8192},
+            {"name":"models/vision","input_modalities":["image"]},
+            "models/other"
+        ]}"""
+        val google = "https://generativelanguage.googleapis.com/v1beta"
+        for (base in listOf(google, "$google/openai", "https://relay.example/v1", "")) {
+            val prefix = if (base == google || base == "$google/openai") "" else "models/"
+            assertEquals(setOf(prefix + "custom", prefix + "vision", prefix + "other"),
+                SolProviderGateway.parseModelsResponse(body, base).toSet())
+            val metadata = SolProviderGateway.parseModelMetadataResponse(body, base).associateBy { it.id }
+            assertEquals(8192L, metadata.getValue(prefix + "custom").contextWindow)
+            assertEquals(listOf("image"), metadata.getValue(prefix + "vision").inputModalities)
+        }
+    }
+
+    @Test fun gatewayDiscoveryKeepsNamespacedAndBareModelsDistinct() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(
+                """{"data":[{"id":"models/custom","context_length":8192},{"id":"custom","context_length":4096}]}""",
+            ))
+            val result = SolProviderGateway.fetchGatewayModels(server.url("/v1").toString(), "fixture")
+            assertTrue(result.ok)
+            assertEquals(setOf("models/custom", "custom"), result.models.toSet())
+            assertEquals(mapOf("models/custom" to 8192L, "custom" to 4096L),
+                result.modelMetadata.associate { it.id to it.contextWindow })
+        }
+    }
+
+    @Test fun modelMetadataHonorsExplicitInputAndProviderEffortNames() {
+        val parsed = SolProviderGateway.parseModelMetadataResponse(
+            """{"data":[
+              {"id":"text-only","input_modalities":["text"],"supports_vision":true,
+               "supports_reasoning":false,"reasoning_efforts":["max","bad value"]},
+              {"id":"vision-fallback","supports_vision":false,"modalities":["text","image"],
+               "reasoning_efforts":["off","persistent","xhigh"]}
+            ]}""",
+        )
+        val textOnly = parsed.first { it.id == "text-only" }
+        assertEquals(listOf("text"), textOnly.inputModalities)
+        assertFalse(textOnly.supportsReasoning == true)
+        assertTrue(textOnly.reasoningEfforts.isEmpty())
+        val vision = parsed.first { it.id == "vision-fallback" }
+        assertEquals(listOf("text"), vision.inputModalities)
+        assertEquals("off", vision.matchEffort("none"))
+        assertEquals("xhigh", vision.matchEffort("max"))
+        assertEquals("persistent", vision.matchEffort("persistent"))
+    }
+    @Test fun officialCatalogUsesOnlyTheSelectedWireAuthentication() {
+        fun headers(base: String) = SolProviderGateway.catalogRequest(
+            ("https://" + base + "/models").toHttpUrl(), "fixture", "auto",
+        ).headers
+        for (base in listOf("api.openai.com/v1", "generativelanguage.googleapis.com/v1beta/openai")) {
+            val result = headers(base)
+            assertEquals("Bearer fixture", result["Authorization"])
+            assertEquals(null, result["x-goog-api-key"])
+            assertEquals(null, result["x-api-key"])
+            assertEquals(null, result["anthropic-version"])
+        }
+        val native = headers("generativelanguage.googleapis.com/v1beta")
+        assertEquals("fixture", native["x-goog-api-key"])
+        assertEquals(null, native["Authorization"])
+        assertEquals("fixture", headers("relay.example/v1")["x-api-key"])
+    }
+
+    @Test fun modelCatalogDoesNotSendVendorKeysToRedirectTargets() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/unexpected"))
+            server.enqueue(MockResponse().setBody("{}"))
+            val response = SolProviderGateway.fetchGatewayModels(server.url("/v1").toString(), "fixture")
+            assertTrue(!response.ok && "HTTP 302" in response.message)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
     @Test fun codexNegotiationRespectsExplicitWireModesAndNativeVendorPaths() {
         val gateway = SolProviderGateway
         val relay = "https://relay.example/v1"
@@ -61,6 +139,260 @@ class SolProviderGatewayTest {
         assertEquals(null, SolProviderGateway.parseCcSwitchImport(link.replace("v1/import", "v1/other")))
     }
 
+    @Test fun ccSwitchProviderJsonKeepsNativeRecordAndExtractsModelRoles() {
+        val raw = """{
+          "id":"desktop-provider-17",
+          "isCurrent":true,
+          "name":"Desktop route",
+          "appType":"claude",
+          "settingsConfig":{
+            "baseUrl":"https://first.test/v1,https://second.test/v1",
+            "env":{
+              "ANTHROPIC_AUTH_TOKEN":"fixture-token",
+              "ANTHROPIC_DEFAULT_SONNET_MODEL":"sonnet-route",
+              "ANTHROPIC_DEFAULT_OPUS_MODEL":"opus-route",
+              "ANTHROPIC_DEFAULT_HAIKU_MODEL":"haiku-route",
+              "CLAUDE_CODE_SUBAGENT_MODEL":"agent-route",
+              "IMAGE_MODEL":"image-route",
+              "VIDEO_MODEL":"video-route"
+            },
+            "visionModel":"vision-route",
+            "voiceModel":"voice-route"
+          },
+          "meta":{
+            "apiFormat":"openai_responses",
+            "providerType":"byok",
+            "custom_endpoints":{
+              "https://backup.test/v1":{"url":"https://backup.test/v1","addedAt":100},
+              "https://first.test/v1":{"url":"https://first.test/v1/","addedAt":101}
+            }
+          }
+        }"""
+
+        val parsed = requireNotNull(SolProviderGateway.parseCcSwitchImport(raw))
+        assertEquals("claude", parsed.app)
+        assertEquals("https://first.test/v1", parsed.baseUrl)
+        assertEquals("fixture-token", parsed.apiKey)
+        assertEquals("sonnet-route", parsed.modelId)
+        assertEquals(SolProviderGateway.PROTO_OPENAI_RESPONSES, parsed.protocol)
+        assertEquals("agent-route", parsed.agentModel)
+        assertEquals("vision-route", parsed.visionModel)
+        assertEquals("voice-route", parsed.voiceModel)
+        assertEquals("image-route", parsed.imageModel)
+        assertEquals("video-route", parsed.videoModel)
+        assertEquals(listOf("https://second.test/v1", "https://backup.test/v1"), parsed.endpoints)
+        assertEquals("desktop-provider-17", parsed.sourceId)
+        assertTrue(parsed.isCurrent)
+        assertTrue(parsed.nativeProviderJson.contains("opus-route"))
+        assertTrue(parsed.nativeProviderJson.contains("haiku-route"))
+        assertTrue(parsed.nativeProviderJson.contains("desktop-provider-17"))
+    }
+
+    @Test fun packedProviderDeepLinkPreservesNativeRecordOnSameOriginAndAppliesOuterOverrides() {
+        val provider = """{"id":"provider-9","is_current":1,"name":"Packed","appType":"codex","settingsConfig":{"auth":{"OPENAI_API_KEY":"fixture"},"config":"model = \"codex-model\"\nbase_url = \"https://inner.test/v1\"\nwire_api = \"responses\""}}"""
+        val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(provider.toByteArray())
+        val link = "ccswitch://v1/import?resource=provider&config=$encoded" +
+            "&endpoint=https%3A%2F%2Finner.test%3A443%2Fproxy%2Fv1%2Chttps%3A%2F%2Fouter-backup.test%2Fv1&agentModel=outer-agent"
+
+        val parsed = requireNotNull(SolProviderGateway.parseCcSwitchImport(link))
+        assertEquals("https://inner.test:443/proxy/v1", parsed.baseUrl)
+        assertEquals("fixture", parsed.apiKey)
+        assertTrue(parsed.isCurrent)
+        assertFalse(requireNotNull(SolProviderGateway.parseCcSwitchImport("$link&isCurrent=0")).isCurrent)
+        assertEquals(listOf("https://outer-backup.test/v1"), parsed.endpoints)
+        assertEquals("codex", parsed.app)
+        assertEquals("outer-agent", parsed.agentModel)
+        assertEquals("provider-9", parsed.sourceId)
+        assertEquals(SolProviderGateway.PROTO_OPENAI_RESPONSES, parsed.protocol)
+        assertTrue(parsed.nativeProviderJson.contains("inner.test"))
+        assertTrue(parsed.nativeProviderJson.contains("codex-model"))
+    }
+
+    @Test fun packedProviderCannotTransferInnerCredentialsToAnotherOrigin() {
+        val provider = """{"id":"original","settingsConfig":{"baseUrl":"https://inner.test/v1,https://inner-backup.test/v1","apiKey":"inner-only","model":"chat"}}"""
+        val packed = Base64.getUrlEncoder().withoutPadding().encodeToString(provider.toByteArray())
+        for (replacement in listOf("https://outer.test/v1", "http://inner.test/v1", "https://inner.test:9443/v1")) {
+            val link = "ccswitch://v1/import?mobileConfig=$packed&endpoint=$replacement,https://outer-backup.test/v1"
+            val parsed = requireNotNull(SolProviderGateway.parseCcSwitchImport(link))
+            assertEquals(replacement, parsed.baseUrl)
+            assertEquals("", parsed.apiKey)
+            assertEquals("", parsed.nativeProviderJson)
+            assertEquals(listOf("https://outer-backup.test/v1"), parsed.endpoints)
+            assertEquals("chat", parsed.modelId)
+            assertEquals("outer-only", SolProviderGateway.parseCcSwitchImport("$link&apiKey=outer-only")?.apiKey)
+        }
+    }
+
+    @Test fun desktopCurrentSelectionAcceptsBooleansAndIntegersOnly() {
+        for ((flag, expected) in mapOf("true" to true, "false" to false, "0" to false, "1" to true,
+                "2" to true, "\"1\"" to true, "\"false\"" to false, "null" to false, "\"invalid\"" to false)) {
+            val raw = """{"is_current":$flag,"settingsConfig":{"baseUrl":"https://relay.test"}}"""
+            assertEquals(flag, expected, requireNotNull(SolProviderGateway.parseCcSwitchImport(raw)).isCurrent)
+        }
+    }
+
+    @Test fun ccSwitchDeepLinkReturnsPrimaryAndAlternateEndpointsInInputOrder() {
+        val link = "ccswitch://v1/import?resource=provider&app=codex&name=Relay&apiKey=fixture" +
+            "&endpoint=https%3A%2F%2Fprimary.test%2Fv1%2Chttps%3A%2F%2Fbackup.test%2Fv1%2Chttps%3A%2F%2Fthird.test%2Fv1"
+        val parsed = requireNotNull(SolProviderGateway.parseCcSwitchImport(link))
+        assertEquals("https://primary.test/v1", parsed.baseUrl)
+        assertEquals(listOf("https://backup.test/v1", "https://third.test/v1"), parsed.endpoints)
+    }
+
+    @Test fun flatProviderPreservesAliasesAndNestedEndpointLists() {
+        val raw = """{
+            "id":"relay-1", "app_type":"agy", "is_current":1,
+            "endpoint":null, "baseUrl":"https://primary.test/v1", "apiKey":"", "api_key":"fixture",
+            "default_model":"chat", "agent_model":"agent", "image_model":"image",
+            "endpoints":["https://second.test",{"baseURL":"https://third.test/"}],
+            "meta":{"apiFormat":"openai_chat","customEndpoints":{"https://fourth.test":{},"a":{"url":"https://second.test/v1"}}}
+        }"""
+        val route = requireNotNull(SolProviderGateway.parseCcSwitchImport(raw))
+        assertEquals("relay-1", route.sourceId)
+        assertEquals("agy", route.app)
+        assertTrue(route.isCurrent)
+        assertEquals("https://primary.test/v1", route.baseUrl)
+        assertEquals("fixture", route.apiKey)
+        assertEquals("chat", route.modelId)
+        assertEquals("agent", route.agentModel)
+        assertEquals("image", route.imageModel)
+        assertEquals(SolProviderGateway.PROTO_OPENAI, route.protocol)
+        assertEquals(listOf("https://second.test/v1", "https://third.test/v1", "https://fourth.test/v1"), route.endpoints)
+        val link = "ccswitch://v1/import?app=agy&endpoint=https://one.test&endpoint=https://two.test" +
+            "&endpoints=https://three.test&endpoints=https://two.test&customEndpoints=https://four.test"
+        val deepLink = requireNotNull(SolProviderGateway.parseCcSwitchImport(link))
+        assertEquals("https://one.test/v1", deepLink.baseUrl)
+        assertEquals(SolProviderGateway.PROTO_GEMINI, deepLink.protocol)
+        assertEquals(listOf("https://two.test/v1", "https://three.test/v1", "https://four.test/v1"), deepLink.endpoints)
+    }
+
+    @Test fun embeddedSettingsUseAppDefaultsAndExplicitModelPrecedence() {
+        fun parse(app: String, json: String, extra: String = ""): SolProviderGateway.ImportedProvider {
+            val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray())
+            return requireNotNull(SolProviderGateway.parseCcSwitchImport("ccswitch://v1/import?app=$app&config=$encoded$extra"))
+        }
+        val agyJson = """{"env":{"GEMINI_API_KEY":"fixture","GOOGLE_GEMINI_BASE_URL":"https://gemini.test/v1beta","GEMINI_MODEL":"fallback"},"config":{"model":{"name":"selected"}}}"""
+        val agy = parse("agy", agyJson)
+        assertEquals("selected", agy.modelId)
+        assertEquals("fixture", agy.apiKey)
+        assertEquals("https://gemini.test/v1beta", agy.baseUrl)
+        assertEquals(SolProviderGateway.PROTO_GEMINI, agy.protocol)
+        assertEquals("outer", parse("agy", agyJson, "&model=outer").modelId)
+        val gateway = parse("agy", """{"gateway":{"models":["first","second"],"defaultModel":"second"}}""",
+            "&endpoint=https://gemini.test/v1beta&apiKey=outer")
+        assertEquals("second", gateway.modelId)
+        assertEquals("outer", gateway.apiKey)
+        val claude = parse("claude", """{"env":{"ANTHROPIC_BASE_URL":"https://claude.test","ANTHROPIC_AUTH_TOKEN":"fixture","ANTHROPIC_DEFAULT_SONNET_MODEL":"primary"}}""")
+        assertEquals(SolProviderGateway.PROTO_ANTHROPIC, claude.protocol)
+        assertEquals("primary", claude.modelId)
+        assertEquals("fixture", claude.apiKey)
+        val codex = parse("codex", """{"auth":{"OPENAI_API_KEY":"fixture"},"config":"model = 'chat'\n[model_providers.custom]\nbase_url = 'https://codex.test'\nwire_api = 'chat'"}""")
+        assertEquals(SolProviderGateway.PROTO_OPENAI, codex.protocol)
+        assertEquals("https://codex.test/v1", codex.baseUrl)
+        assertEquals("fixture", codex.apiKey)
+        val copilot = parse("copilot", """{"provider":{"baseUrl":"https://relay.test","bearerToken":"fixture"},"models":[{"id":"chat"}]}""")
+        assertEquals(SolProviderGateway.PROTO_OPENAI, copilot.protocol)
+        assertEquals("chat", copilot.modelId)
+        assertEquals("fixture", copilot.apiKey)
+    }
+
+    @Test fun tomlUsesOnlyTheSelectedProviderAndRejectsAmbiguousTables() {
+        val toml = """
+            model_provider = "selected"
+            model = "chat"
+            [model_providers.unrelated]
+            base_url = "https://unrelated.test/v1"
+            wire_api = "responses"
+            experimental_bearer_token = "unrelated"
+            [model_providers.selected]
+            base_url = "https://selected.test/v1"
+            wire_api = "chat"
+            experimental_bearer_token = "selected-only"
+            [agents]
+            default_subagent_model = "agent"
+        """.trimIndent()
+        fun parse(config: String, app: String = "codex"): SolProviderGateway.ImportedProvider? {
+            val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(config.toByteArray())
+            return SolProviderGateway.parseCcSwitchImport("ccswitch://v1/import?app=$app&configFormat=toml&config=$encoded")
+        }
+        val route = requireNotNull(parse(toml))
+        assertEquals("https://selected.test/v1", route.baseUrl)
+        assertEquals(SolProviderGateway.PROTO_OPENAI, route.protocol)
+        assertEquals("chat", route.modelId)
+        assertEquals("agent", route.agentModel)
+        assertEquals("selected-only", route.apiKey)
+        assertEquals(null, parse(toml.substringAfter('\n')))
+        assertEquals(null, parse(toml.replaceFirst("\"selected\"", "\"missing\"")))
+        val grok = requireNotNull(parse("[models]\ndefault = 'selected'\n[model.\"selected\"]\nmodel='chat'\nbase_url='https://grok.test'\napi_key='fixture'", "grokbuild"))
+        assertEquals(SolProviderGateway.PROTO_OPENAI_RESPONSES, grok.protocol)
+        assertEquals("chat", grok.modelId)
+        assertEquals("fixture", grok.apiKey)
+    }
+
+    @Test fun rejectedDesktopCardsCannotFallBackToFlatKeys() {
+        val invalid = listOf(
+            """{"settingsConfig":"broken","baseUrl":"https://fallback.test","apiKey":"fallback"}""",
+            """{"settingsConfig":{},"apiKey":"fallback"}""",
+            """{"settingsConfig":{"baseUrl":"https://relay.test"},"meta":{"providerType":"codex_oauth"},"token":"fallback"}""",
+            """{"settingsConfig":{"baseUrl":"https://relay.test","auth":{"auth_mode":"chatgpt","tokens":{}}}}""",
+            """{"baseUrl":"https://relay.test","resource":"mcp"}""",
+            "ccswitch://v1/import?config=broken&endpoint=https://fallback.test",
+            "ccswitch://v1/import?endpoint=ftp://relay.test&apiKey=fixture",
+            "ccswitch://v1/import?endpoint=https://primary.test,ftp://bad.test",
+            "ccswitch://v1/import?endpoint=https://primary.test&endpoints=https://user:password@bad.test",
+            """{"settingsConfig":{"baseUrl":"{env:RELAY}","apiKey":"fixture"}}""",
+            "solnext://v1/other?endpoint=https://fallback.test",
+        )
+        invalid.forEach { assertEquals(null, SolProviderGateway.parseCcSwitchImport(it)) }
+    }
+
+    @Test fun ccSwitchAppNativeProtocolFieldsAndExplicitProtocolPrecedenceAreRecognized() {
+        fun parse(json: String) = requireNotNull(SolProviderGateway.parseCcSwitchImport(json))
+
+        val openCode = parse(
+            """{"name":"OpenCode relay","appType":"opencode","settingsConfig":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"https://open-code.test/v1","apiKey":"open-code-key"},"models":{"vendor/chat":{"name":"Chat"}}}}""",
+        )
+        assertEquals(SolProviderGateway.PROTO_OPENAI, openCode.protocol)
+        assertEquals("https://open-code.test/v1", openCode.baseUrl)
+        assertEquals("open-code-key", openCode.apiKey)
+        assertEquals("vendor/chat", openCode.modelId)
+
+        val native = parse(
+            """{"name":"Claude card","appType":"claude","settingsConfig":{"api":"openai-completions","env":{"ANTHROPIC_AUTH_TOKEN":"key","ANTHROPIC_MODEL":"chat"}},"meta":{"apiFormat":"openai_responses"}}""",
+        )
+        assertEquals(SolProviderGateway.PROTO_OPENAI_RESPONSES, native.protocol)
+
+        val invalidTopLevelFallsBackToMetadata = parse(
+            """{"name":"Claude card","protocol":"future-mode","settingsConfig":{"env":{"ANTHROPIC_AUTH_TOKEN":"key","ANTHROPIC_MODEL":"chat"}},"meta":{"apiFormat":"anthropic"}}""",
+        )
+        assertEquals(SolProviderGateway.PROTO_ANTHROPIC, invalidTopLevelFallsBackToMetadata.protocol)
+
+        val rootApiFormatWins = parse(
+            """{"name":"Explicit format","protocol":"openai_chat","apiFormat":"openai_responses","settingsConfig":{"baseUrl":"https://relay.test/v1","apiKey":"key","model":"chat"},"meta":{"apiFormat":"anthropic"}}""",
+        )
+        assertEquals(SolProviderGateway.PROTO_OPENAI_RESPONSES, rootApiFormatWins.protocol)
+    }
+
+    @Test fun ccswitchProtocolAliasesCoverNativeAppValues() {
+        val expected = mapOf(
+            "openai-chat" to SolProviderGateway.PROTO_OPENAI,
+            "openai-completions" to SolProviderGateway.PROTO_OPENAI,
+            "@ai-sdk/openai-compatible" to SolProviderGateway.PROTO_OPENAI,
+            "openai-responses" to SolProviderGateway.PROTO_OPENAI_RESPONSES,
+            "codex_responses" to SolProviderGateway.PROTO_OPENAI_RESPONSES,
+            "anthropic-messages" to SolProviderGateway.PROTO_ANTHROPIC,
+            "google-generative-ai" to SolProviderGateway.PROTO_GEMINI,
+            "google-genai" to SolProviderGateway.PROTO_GEMINI,
+            "@ai-sdk/google" to SolProviderGateway.PROTO_GEMINI,
+        )
+        expected.forEach { (wire, protocol) ->
+            val parsed = requireNotNull(SolProviderGateway.parseCcSwitchImport(
+                "ccswitch://v1/import?resource=provider&endpoint=https%3A%2F%2Frelay.test%2Fv1&apiKey=key&protocol=$wire",
+            ))
+            assertEquals(wire, protocol, parsed.protocol)
+        }
+    }
+
     @Test fun importProtocolWinsOverProviderNameAndHostUnlessApiFormatIsSet() {
         val gateway = SolProviderGateway
         val link = "ccswitch://v1/import?endpoint=https%3A%2F%2Fsub2.test%2Fv1&app=claude"
@@ -89,7 +421,7 @@ class SolProviderGatewayTest {
             assertEquals(gateway.PROTO_OPENAI, selected.protocol)
             assertEquals("https://custom.test/proxy/v1", selected.baseUrl)
             assertEquals("vendor/model", selected.modelId)
-            assertEquals("test", selected.apiKey)
+            assertEquals("", selected.apiKey)
         }
     }
 

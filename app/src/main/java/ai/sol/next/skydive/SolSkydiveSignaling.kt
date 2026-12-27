@@ -36,7 +36,7 @@ class SolSkydiveSignaling(
         MACOS_EVALUATION("macos"),
     }
 
-    class Status(val code: Int, detail: InputStream?) : IOException("Skydive HTTP $code") {
+    class Status(val code: Int, detail: InputStream?, val retryAfter: String? = null) : IOException("Skydive HTTP $code") {
         val category: String = categorize(code, detail)
 
         fun accessDenied(): Boolean = code == 403 || (code == 400 && category == "entitlement")
@@ -105,12 +105,14 @@ class SolSkydiveSignaling(
 
     private fun remaining(deadline: Long): Int {
         val ms = deadline - clock()
-        if (closed || ms <= 0L) throw IOException("Skydive ended")
+        if (closed) throw IOException("Skydive ended")
+        if (ms <= 0L) throw java.net.SocketTimeoutException()
         return ms.toInt()
     }
 
+    private val deadline = clock() + budgetMs
+
     fun answer(sdp: String, ink: Boolean = true): Answer {
-        val deadline = clock() + budgetMs
         val body = buildOffer(sdp, DEFAULT_PLATFORM, ink).toString().toByteArray(StandardCharsets.UTF_8)
         val credential = login(remaining(deadline))
         val request = URL(ENDPOINT).openConnection() as HttpsURLConnection
@@ -134,7 +136,8 @@ class SolSkydiveSignaling(
             request.readTimeout = remaining(deadline)
             val status = request.responseCode
             if (status / 100 != 2) {
-                throw Status(status, if (status == 400 || status == 429) request.errorStream else null)
+                throw Status(status, if (status == 400 || status == 429) request.errorStream else null,
+                    request.getHeaderField("Retry-After"))
             }
             request.inputStream.use { stream ->
                 val bytes = ByteArrayOutputStream()
@@ -166,7 +169,45 @@ class SolSkydiveSignaling(
 
     companion object {
         const val ENDPOINT = "https://chatgpt.com/realtime/sd"
-        val DEFAULT_PLATFORM: Platform = Platform.MACOS_EVALUATION
+        val DEFAULT_PLATFORM: Platform = Platform.ANDROID
+
+        /** A single retry for an explicit temporary rejection or a failure before the POST. */
+        internal suspend fun <T> negotiate(
+            current: () -> Boolean,
+            pause: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+            exchange: (refresh: Boolean) -> T,
+        ): T {
+            var refreshed = false
+            var retried = false
+            var forceRefresh = false
+            while (current()) {
+                val refresh = forceRefresh
+                forceRefresh = false
+                try {
+                    return exchange(refresh)
+                } catch (e: IOException) {
+                    if (e is Status && e.code == 401 && !refreshed) {
+                        refreshed = true
+                        forceRefresh = true
+                        continue
+                    }
+                    // No retry on permission, usage, lost responses, or refresh uncertainty.
+                    if (retried || !current()) throw e
+                    val delayMs = when {
+                        e is Status && e.code == 503 -> when (e.retryAfter?.trim()) {
+                            null, "0" -> 650L
+                            "1", "2" -> e.retryAfter.trim().toLong() * 1000L
+                            else -> throw e
+                        }
+                        !refresh && (e is java.net.UnknownHostException || e is java.net.ConnectException) -> 650L
+                        else -> throw e
+                    }
+                    retried = true
+                    pause(delayMs)
+                }
+            }
+            throw SolOpenAiPkceLogin.AccountChangedException()
+        }
 
         fun authorize(request: HttpsURLConnection, credentials: SolChatCredentials) {
             if (credentials.token.isBlank()) throw IOException("Sign-in required")

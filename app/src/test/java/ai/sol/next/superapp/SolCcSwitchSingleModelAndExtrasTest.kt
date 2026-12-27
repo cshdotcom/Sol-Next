@@ -47,6 +47,90 @@ class SolCcSwitchSingleModelAndExtrasTest {
     // ── 1. Single-Model Shared Fallback Contract ─────────────────────────────────────────────
 
     @Test
+    fun fetchedCatalogSurvivesRestartWithoutChangingTheSelectedIdAndExpiresOnKeyRotation() {
+        val dir = tempFolder.newFolder("catalog")!!
+        val settings = SolSettingsStore(InMemoryPrefs())
+        val store = SolCcSwitchStore(dir, settings)
+        val url = "https://generativelanguage.googleapis.com/v1beta/openai"
+        store.upsertProfile("gem", "AI Studio", "gemini", "all", url, "auto", "key-a", "chosen",
+            fetchedModels = listOf("other", "other", "", "Case", "case"))
+        val restored = SolCcSwitchStore(dir, settings)
+        val p = restored.state.value.profiles.single { it.id == "gem" }
+        assertEquals("chosen", p.chatModel)
+        assertEquals(listOf("other", "Case", "case"), p.cachedModels)
+        val edited = restored.upsertProfile("gem", "Studio", "gemini", "all", url, "auto", "", "chosen")
+        assertEquals(p.cachedModels, edited.cachedModels)
+        val changed = restored.upsertProfile("gem", "Studio", "gemini", "all", url, "auto", "key-b", "chosen")
+        assertTrue(changed.cachedModels.isEmpty())
+    }
+
+    @Test fun catalogRetainsAllReturnedSlotsAndForgetsReplacedCapabilities() {
+        val dir = tempFolder.newFolder("catalog-large")!!
+        val settings = SolSettingsStore(InMemoryPrefs())
+        val store = SolCcSwitchStore(dir, settings)
+        val url = "https://generativelanguage.googleapis.com/v1beta/openai"
+        val returned = (1..100).map { "gemini-$it" }
+        val metadata = returned.map { SolProviderGateway.ModelMetadata(it, contextWindow = 200_000L) }
+        val profile = store.upsertProfile("large", "AI Studio", "gemini", "all", url, "auto", "fixture", "models/gemini-100",
+            agentModel = "gemini-99", visionModel = "gemini-98", voiceModel = "gemini-97", imageModel = "gemini-96",
+            videoModel = "gemini-95", fetchedModels = returned, modelMetadata = metadata)
+        assertEquals("models/gemini-100", profile.chatModel)
+        assertEquals(returned.takeLast(6).reversed(), profile.cachedModels.take(6))
+        assertEquals(profile.cachedModels, profile.modelMetadata.map { it.id })
+        val restarted = SolCcSwitchStore(dir, settings)
+        val current = restarted.state.value.profiles.single { it.id == "large" }
+        assertEquals(profile.modelMetadata, current.modelMetadata)
+        assertEquals(profile.modelMetadata, SolCcSwitchStore.applyCatalogResult(current, current, false, emptyList(), 0, "")!!.modelMetadata)
+        val replaced = restarted.upsertProfile("large", "AI Studio", "gemini", "all", url, "auto", "", "models/gemini-100",
+            fetchedModels = listOf("gemini-1"))
+        assertTrue(replaced.modelMetadata.isEmpty())
+        assertEquals(listOf("gemini-1"), replaced.cachedModels)
+        assertEquals("models/gemini-100", replaced.chatModel)
+    }
+
+    @Test
+    fun subscriptionSurvivesSaveOnlySpecialistEditsAndRestartUntilChatIsExplicitlyAssigned() {
+        val dir = tempFolder.newFolder("subscription")!!
+        val prefs = InMemoryPrefs()
+        val settings = SolSettingsStore(prefs)
+        val store = SolCcSwitchStore(dir, settings)
+        settings.selectCodexSubscription("owner")
+        assertFalse(settings.usesCodexSubscription("other"))
+        assertFalse(settings.usesCodexSubscription(""))
+        assertNotEquals("owner", settings.codexSubscriptionOwner.value)
+        val p = store.upsertProfile("gem", "AI Studio", "gemini", "all",
+            "https://generativelanguage.googleapis.com/v1beta/openai", "auto", "fixture", "gemini-4-helium")
+        assertTrue(settings.usesCodexSubscription("owner"))
+        assertNotNull(store.assignModuleSlot("vision", p.id, "vision-test"))
+        assertTrue(settings.usesCodexSubscription("owner"))
+        assertNull(store.assignModuleSlot("chat", "preset_openai"))
+        assertNull(store.assignModuleSlot("unknown", p.id))
+        val restarted = SolSettingsStore(prefs)
+        val restored = SolCcSwitchStore(dir, restarted)
+        assertTrue(restarted.usesCodexSubscription("owner"))
+        assertNotNull(restored.assignModuleSlot("chat", p.id, "gemini-helium"))
+        assertFalse(restarted.usesCodexSubscription("owner"))
+        assertEquals("gemini-helium", restarted.primaryRouteConfig.value.model)
+        assertEquals("vision-test", restored.activeVisionProfile()?.visionModel)
+        restarted.selectCodexSubscription("owner")
+        assertNotNull(restored.activateProfile(p.id, "all"))
+        assertFalse(restarted.usesCodexSubscription("owner"))
+    }
+
+    @Test
+    fun incompleteChatCannotReplacePreviousProfileOrInventAVendorDefault() {
+        val settings = SolSettingsStore(InMemoryPrefs())
+        val store = SolCcSwitchStore(tempFolder.newFolder("empty-chat"), settings)
+        val first = store.upsertProfile("one", "one", "custom", "chat", "https://one.invalid/v1",
+            "auto", "fixture", "known-model", activateFor = "chat")
+        val other = store.upsertProfile("two", "two", "custom", "voice", "https://two.invalid/v1",
+            "auto", "fixture2", "", voiceModel = "speech")
+        assertNull(store.activateProfile(other.id))
+        assertEquals(first.id, store.state.value.activeChatProfileId)
+        assertEquals("known-model", settings.primaryRouteConfig.value.model)
+    }
+
+    @Test
     fun singleConfiguredModelSharesAllSixSlotsAndHonorsManualOverrides() {
         val dir = tempFolder.newFolder("single_model_share")
         val settings = SolSettingsStore(InMemoryPrefs())
@@ -2716,7 +2800,7 @@ class SolCcSwitchSingleModelAndExtrasTest {
         else -> ""
     }
 
-    private class InMemoryPrefs : SharedPreferences {
+    internal class InMemoryPrefs : SharedPreferences {
         private val map = ConcurrentHashMap<String, Any>()
         override fun getAll(): MutableMap<String, *> = HashMap(map)
         override fun getString(key: String?, defValue: String?): String? =

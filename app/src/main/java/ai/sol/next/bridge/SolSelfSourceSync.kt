@@ -15,6 +15,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.CRC32
+import java.util.zip.CheckedInputStream
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipFile
 
@@ -206,17 +208,28 @@ class SolSelfSourceSync(
 
     private fun rehydrateLargeAssetsFromInstalledApk(stageDir: File) {
         val apkPath = context.applicationInfo?.sourceDir.orEmpty()
-        if (apkPath.isBlank()) return
-        val apkFile = File(apkPath)
-        if (!apkFile.isFile || !apkFile.canRead()) return
-        val assetMap = mapOf(
+        check(apkPath.isNotBlank()) { "Missing installed APK path for tokenizer resources" }
+        val optionalAssets = mapOf(
             "assets/tinyclip.onnx" to "app/src/main/assets/tinyclip.onnx",
             "assets/termux/python312_ensurepip.tar" to "app/src/codexMobile/assets/termux/python312_ensurepip.tar",
         )
-        runCatching {
-            ZipFile(apkFile).use { zip ->
-                for ((entryName, relDest) in assetMap) {
-                    val entry = zip.getEntry(entryName) ?: continue
+        ZipFile(apkPath).use { zip ->
+            // Fail before writing the sync stamp or replacing an existing editable source tree.
+            for (name in listOf("solusage/cl100k_base.ranks", "solusage/o200k_base.ranks")) {
+                val entry = checkNotNull(zip.getEntry(name)) { "Missing tokenizer resource in APK: $name" }
+                val dst = File(stageDir, "sol-core/src/main/resources/$name")
+                dst.parentFile?.mkdirs()
+                val crc = CRC32()
+                val bytes = CheckedInputStream(zip.getInputStream(entry), crc).use { input ->
+                    dst.outputStream().use { out -> input.copyTo(out, 65536) }
+                }
+                check(bytes > 0 && bytes == entry.size && crc.value == entry.crc) {
+                    "Invalid tokenizer resource in APK: $name"
+                }
+            }
+            for ((entryName, relDest) in optionalAssets) {
+                val entry = zip.getEntry(entryName) ?: continue
+                runCatching {
                     val dst = File(stageDir, relDest)
                     dst.parentFile?.mkdirs()
                     zip.getInputStream(entry).use { input ->
@@ -301,8 +314,10 @@ class SolSelfSourceSync(
                 appendLine("   ${sourceDir.absolutePath}")
                 appendLine("   (Also symlinked as `codex-go-source/` inside Codex workspace and \$HOME)")
                 appendLine()
-                appendLine("2. Full compressed source snapshot (this folder):")
+                appendLine("2. Compressed source snapshot (this folder):")
                 appendLine("   ${archiveDst.absolutePath}")
+                appendLine("   To restore tokenizer tables and runtime assets after unpacking, run")
+                appendLine("   SOL_INSTALLED_APK=/path/to/codex-go.apk bash scripts/self-build-on-device.sh --rehydrate-assets")
                 appendLine()
                 appendLine("3. Self-optimization & self-compilation commands (inside Codex Go):")
                 appendLine("   cd \"\$SOL_SOURCE_DIR\"")

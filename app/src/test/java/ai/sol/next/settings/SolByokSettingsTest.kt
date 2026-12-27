@@ -15,6 +15,51 @@ import org.junit.Test
 import java.net.URI
 
 class SolByokSettingsTest {
+    @Test fun explicitBuiltInSelectionLeavesSubscriptionAndPreservesSavedProfiles() {
+        val prefs = mapPrefs(mutableMapOf())
+        val store = SolSettingsStore(prefs)
+        val saved = store.addCustomModelProfile("test", "https://one.test/v1", "m", "fixture")
+        for (id in listOf(SolSettingsStore.BUILTIN_CHARITY_QUOTA,
+            SolSettingsStore.BUILTIN_DEEPSEEK_FLASH, SolSettingsStore.BUILTIN_DEEPSEEK_PRO)) {
+            store.selectCodexSubscription("owner")
+            assertTrue(store.usesCodexSubscription("owner"))
+            store.selectModelProfile(id)
+            assertEquals(id, store.activeModelProfileId.value)
+            assertFalse(store.usesCodexSubscription("owner"))
+            val restored = SolSettingsStore(prefs)
+            assertFalse(restored.usesCodexSubscription("owner"))
+            assertEquals(saved, restored.customModelProfiles.value.single())
+        }
+    }
+
+    @Test fun legacyEditsAndDeletesDoNotActivateAnOldAccount() {
+        val prefs = mapPrefs(mutableMapOf())
+        val store = SolSettingsStore(prefs)
+        val a = store.addCustomModelProfile("test", "https://one.test/v1", "m", "test-key", cachedModels = listOf("m2"))
+        val b = store.addCustomModelProfile("other", "https://two.test/v1", "n", "test2", activateNow = false)
+        store.selectCodexSubscription("owner")
+        assertNull(store.updateCustomModelProfile(a.id, "test", b.baseUrl, "m", "", activateNow = false))
+        assertEquals("test-key", store.primaryRouteConfig.value.apiKey)
+        val updated = store.updateCustomModelProfile(a.id, "test", b.baseUrl, "m3", "test3", activateNow = false)
+        assertEquals(listOf("m3"), updated?.cachedModels)
+        assertTrue(store.usesCodexSubscription("owner"))
+        store.deleteCustomModelProfile(a.id)
+        assertTrue(store.usesCodexSubscription("owner"))
+        assertTrue(SolSettingsStore(prefs).usesCodexSubscription("owner"))
+        store.selectModelProfile(b.id)
+        assertFalse(SolSettingsStore(prefs).usesCodexSubscription("owner"))
+        assertEquals("test2", store.primaryRouteConfig.value.apiKey)
+    }
+
+    @Test fun legacyEditCanMoveToKeylessLocalAndDropTheOldKey() {
+        val store = SolSettingsStore(mapPrefs(mutableMapOf()))
+        val a = store.addCustomModelProfile("test", "https://one.test/v1", "m", "test-key")
+        val local = store.updateCustomModelProfile(a.id, "local", "http://localhost:11434/v1", "m2", "")
+        assertEquals("", local?.apiKey)
+        assertEquals("", store.primaryRouteConfig.value.apiKey)
+    }
+
+
     @Test fun modelReviewIsBoundToTheLastConfirmedAccount() {
         val prefs = mapPrefs(mutableMapOf())
         val store = SolSettingsStore(prefs)

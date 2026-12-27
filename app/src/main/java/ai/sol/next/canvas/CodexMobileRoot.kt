@@ -381,7 +381,9 @@ internal fun CodexMobileRoot(
         }
     }
     var leftClient by remember { mutableStateOf(false) }
-    var applyRoute by remember { mutableStateOf(false) }
+    var routeChange by remember { mutableStateOf(CodexMobileHost.RouteChange.NONE) }
+    val applyRoute = routeChange != CodexMobileHost.RouteChange.NONE
+    var editingDraftForReconnect by remember(routeChange, native) { mutableStateOf(false) }
     var epoch by remember { mutableIntStateOf(0) }
     var endpoint by remember { mutableStateOf<CodexMobileHost.Endpoint?>(null) }
     var failedRenderer by remember { mutableStateOf<CodexMobileHost.Endpoint?>(null) }
@@ -907,6 +909,7 @@ internal fun CodexMobileRoot(
         if (state.owner != owner || owner == null) return@LaunchedEffect
         notice = state.notice
         if (endpoint !== state.endpoint || state.failure != null) {
+            routeChange = CodexMobileHost.RouteChange.NONE
             endpoint = state.endpoint
             failure = state.failure
             failedRenderer = null
@@ -921,7 +924,7 @@ internal fun CodexMobileRoot(
     fun reconnectHost() {
         if (owner != null && mobileService.reconnect(owner)) {
             failure = null
-            applyRoute = false
+            routeChange = CodexMobileHost.RouteChange.NONE
             notice = "正在重新连接"
         } else {
             Toast.makeText(context, busyReconnectHint, Toast.LENGTH_SHORT).show()
@@ -941,6 +944,7 @@ internal fun CodexMobileRoot(
     }
     fun update() {
         channel?.post(JSONObject().put("type","state").put("task",tasks).put("running",running)
+            .put("reconnectRequired", routeChange == CodexMobileHost.RouteChange.REQUIRED)
             .put("preview",!tasks && screens.isNotEmpty()).put("modelOffer",modelOffer)
             .put("chatVoice",speech.active && speech.phase != CodexConversationVoice.Phase.DESKTOP).put("chatPhase",speech.phase.name)
             .put("replyAnimation",replyAnimation).put("voiceActive",voiceActive)
@@ -953,7 +957,9 @@ internal fun CodexMobileRoot(
         update()
     }
     fun resolve(id:String,accepted:Boolean) {
-        if(request?.id==id)request=null
+        if(request?.id==id) {
+            request=null
+        }
         channel?.post(JSONObject().put("type","resolved").put("id",id).put("accepted",accepted))
         if(accepted)blur()
     }
@@ -969,7 +975,11 @@ internal fun CodexMobileRoot(
         if (rev > 0L && existing != null && rev < existing.revision) return false
         val nextRev = if (rev > 0L) rev else maxOf(latestDraftRev, existing?.revision ?: 0L) + 1L
         val storedText = if (truncated) "" else value.takeUnless { it.isBlank() }.orEmpty()
-        draft.update(normalized, value, rev = nextRev, isTruncated = truncated)
+        // A first-message acknowledgement may retire the home draft after navigation.
+        // Keep the WebView's reconnect path on the currently visible conversation.
+        if (chatPath.isEmpty() || normalized == chatPath) {
+            draft.update(normalized, value, rev = nextRev, isTruncated = truncated)
+        }
         pathDrafts[normalized] = NativePathDraft(text = storedText, revision = nextRev, truncated = truncated)
         if (pathDrafts.size > 32) {
             pathDrafts.entries.minByOrNull { it.value.revision }?.key?.let { pathDrafts.remove(it) }
@@ -1103,6 +1113,12 @@ internal fun CodexMobileRoot(
                 val text = if (event.has("draft")) event.optString("draft") else event.optString("text")
                 recordPathDraft(event.optString("path"), text, rev = rev, truncated = truncated)
             }
+            "reconnect-blocked" -> if (visible) {
+                // Keep editing available while the old composer is blocked from sending.
+                if (routeChange == CodexMobileHost.RouteChange.REQUIRED) editingDraftForReconnect = true
+                else routeChange = CodexMobileHost.RouteChange.NONE
+            }
+            "reconnect-required" -> editingDraftForReconnect = false
             "reconnect" -> if(visible && request==null) {
                 val rev = event.optLong("rev", 0L)
                 if(recordPathDraft(event.optString("path"), event.optString("draft"), rev = rev, truncated = false)) {
@@ -1146,7 +1162,8 @@ internal fun CodexMobileRoot(
                 val id=event.optString("id")
                 if(!id.matches(Regex("[a-zA-Z0-9_-]{1,64}")) || request?.id==id)return
                 val text=event.optString("text").trim()
-                if(!visible || !tasks || request!=null || failure!=null || text.length !in 1..12000 ||
+                if(!visible || !tasks || routeChange == CodexMobileHost.RouteChange.REQUIRED ||
+                    request!=null || failure!=null || text.length !in 1..12000 ||
                     targetToken.isBlank() || event.optString("target")!=targetToken) {
                     resolve(id,false)
                 } else {
@@ -1283,13 +1300,13 @@ internal fun CodexMobileRoot(
                 pendingPromptReconcile = false
                 reconnectHost()
             } else if (active != null && failure == null) {
-                val routeCurrent = withContext(Dispatchers.IO) {
-                    CodexMobileHost.isRouteCurrent(app, active)
+                val change = withContext(Dispatchers.IO) {
+                    CodexMobileHost.routeChange(app, active)
                 }
                 if (endpoint === active) {
                     leftClient = false
                     pendingPromptReconcile = false
-                    applyRoute = !routeCurrent
+                    routeChange = change
                 }
             } else if (returnedFromNative) {
                 leftClient = false
@@ -1298,7 +1315,7 @@ internal fun CodexMobileRoot(
     }
     val noVoiceContextHint = solTr("暂无可同步的语音记录", "No voice context to sync yet")
     LaunchedEffect(webDark) { onThemeChanged(webDark) }
-    LaunchedEffect(connected,channel,tasks,action,expanded,running,visible,targetToken,dark,preview,modelOffer,replyAnimation,voiceActive,speech.phase) { update() }
+    LaunchedEffect(connected,channel,routeChange,tasks,action,expanded,running,visible,targetToken,dark,preview,modelOffer,replyAnimation,voiceActive,speech.phase) { update() }
     val packAutoEligible = owner != null && account != null && interactive && failure == null &&
         lifecycle.value == Lifecycle.State.RESUMED && !mobileServiceState.busy
     LaunchedEffect(owner, packAutoEligible) {
@@ -1590,16 +1607,30 @@ internal fun CodexMobileRoot(
                 } },
             )
         }
-        if(applyRoute && visible && !mobileServiceState.busy) {
-            AlertDialog(onDismissRequest={applyRoute=false},title={Text(solTr("模型设置已更改", "Model settings changed"))},
-                text={Text(solTr("重新连接后使用新设置。当前会话和文字草稿会保留。", "Reconnect to apply the changes. Your chat and draft will be kept."))},
-                confirmButton={ TextButton(onClick={
-                    applyRoute=false
+        if (applyRoute && !editingDraftForReconnect && visible && !mobileServiceState.busy && request == null) {
+            val required = routeChange == CodexMobileHost.RouteChange.REQUIRED
+            AlertDialog(
+                onDismissRequest = { if (!required) routeChange = CodexMobileHost.RouteChange.NONE },
+                title = { Text(solTr("模型设置已更改", "Model settings changed")) },
+                text = {
+                    Text(if (required) solTr(
+                        "请重新连接后再发送，避免使用上一次的账号或模型。会话和文字草稿会保留。",
+                        "Reconnect before sending to avoid using the previous account or model. Your chat and draft will be kept.",
+                    ) else solTr("重新连接后使用新设置。当前会话和文字草稿会保留。", "Reconnect to apply the changes. Your chat and draft will be kept."))
+                },
+                confirmButton = { TextButton(onClick = {
                     val client = channel
-                    if (client?.acknowledged == true) client.post(JSONObject().put("type","reconnect"))
+                    if (client?.acknowledged == true) client.post(JSONObject().put("type","reconnect").put("settings", true))
                     else reconnectHost()
-                }) {Text(solTr("重新连接", "Reconnect"))} },
-                dismissButton={ TextButton(onClick={applyRoute=false}){Text(solTr("稍后", "Later"))} })
+                }) { Text(solTr("重新连接", "Reconnect")) } },
+                dismissButton = {
+                    if (required) TextButton(onClick = { onOpenNative("models") }) {
+                        Text(solTr("返回模型设置", "Model settings"))
+                    } else TextButton(onClick = { routeChange = CodexMobileHost.RouteChange.NONE }) {
+                        Text(solTr("稍后", "Later"))
+                    }
+                },
+            )
         }
         if (owner != null && visible && interactive && failure == null && !applyRoute && !tasks &&
             scheduleConsent == null && request == null && lifecycle.value == Lifecycle.State.RESUMED) {
@@ -2163,6 +2194,12 @@ private fun localizedMobileFailureText(raw: String): String {
             solTr("请先登录", "Please sign in first.")
         "请先在模型设置中配置可用的对话模型" ->
             solTr("请先在模型设置中配置可用的对话模型", "Please configure an available chat model in Model Settings first.")
+        "Codex 无法初始化 API 登录，请检查模型配置后重试" ->
+            solTr(trimmed, "Codex could not start API sign-in. Check your model settings and try again.")
+        "请先在模型设置中登录 ChatGPT 或配置可用的对话模型" ->
+            solTr(trimmed, "Sign in to ChatGPT or configure a chat model in Model Settings.")
+        "请重新登录 ChatGPT 或重试同步" ->
+            solTr(trimmed, "Sign in to ChatGPT again or retry syncing.")
         "当前模型不可用，请检查模型设置" ->
             solTr("当前模型不可用，请检查模型设置", "Current model is unavailable. Check Model Settings.")
         "本机工作区不可用" ->

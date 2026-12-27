@@ -3,7 +3,7 @@ Android open-source base · Apache-2.0 · https://github.com/chongyangzhang92-hu
 Components retain their own licenses. The desktop resources and third party plugins are separately licensed.
 OpenAI Codex CLI 0.181.0-alpha.15 · Apache-2.0 · https://github.com/openai/codex/tree/62279012702d49d41e4328aea02c0404ed4af7a8
 codex-web Android adaptations · MIT · https://github.com/0xcaff/codex-web/tree/704590431654ed216cb06d73d6a6771d0c5a9ae7
-CC Switch presets and mobile adaptations · MIT · https://github.com/farion1231/cc-switch/tree/82082b4c32a037206b04cfa071ebbde67ec785dd
+CC Switch 4.0.63 presets and mobile adaptations · MIT · https://github.com/farion1231/cc-switch/tree/8bd49eb5993e3e291353d111dc171e35b515ff4c
 Plugin catalog and local integrations · https://github.com/openai/plugins/tree/d420d13051bffe4543ed39e30fa46b87148e47dd
 Optional integrations require separate accounts and permissions. See each plugin for terms and notices.
 Android command line runtime and source projects

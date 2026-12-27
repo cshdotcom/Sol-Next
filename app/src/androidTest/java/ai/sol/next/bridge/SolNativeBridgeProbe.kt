@@ -15,7 +15,7 @@ import org.json.JSONObject
 
 /** Only the upstream model is synthetic. Runs the shipped CLI, HTTP adapter, MCP and device tool. */
 internal object SolNativeBridgeProbe {
-    suspend fun run(app: SolNextApp, screen: Boolean, timedFeed: Boolean = false, serial:Boolean=false): Bundle = withContext(Dispatchers.IO) {
+    suspend fun run(app: SolNextApp, screen: Boolean, timedFeed: Boolean = false, serial:Boolean=false, checkInstructions: Boolean = false): Bundle = withContext(Dispatchers.IO) {
         val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).apply { soTimeout=35000 }
         val url = "http://127.0.0.1:${server.localPort}/v1"
         val model = "gpt-5.4"
@@ -33,7 +33,7 @@ internal object SolNativeBridgeProbe {
         }
         val names = mutableListOf<String>()
         val upstream = async {
-            repeat(if(serial) 3 else 2) { n ->
+            repeat(if(checkInstructions) 1 else if(serial) 3 else 2) { n ->
                 server.accept().use { socket ->
                     socket.soTimeout=15000
                     val source=java.io.ByteArrayOutputStream()
@@ -61,7 +61,14 @@ internal object SolNativeBridgeProbe {
                     java.io.DataInputStream(input).readFully(bytes)
                     val body=JSONObject(String(bytes,Charsets.UTF_8))
                     check(body.getString("model")==model)
-                    val reply=if(n==0) {
+                    val reply=if (checkInstructions) {
+                        val messages = body.getJSONArray("messages").toString()
+                        val rule = SolWebInstructions.PARALLEL_AGENTS_INSTRUCTION
+                        check(messages.indexOf(rule) >= 0 && messages.indexOf(rule) == messages.lastIndexOf(rule)) {
+                            "Expected one copy of the global instruction in the model request"
+                        }
+                        """{"content":"SOL_DEVICE_RESULT_OK"}"""
+                    } else if(n==0) {
                         val tools=body.getJSONArray("tools")
                         for(i in 0 until tools.length())names+=tools.getJSONObject(i).getJSONObject("function").getString("name")
                         val name = names.singleOrNull { it.endsWith(if (screen) "sol_vscreen_exec" else "sol_hyper_context") }
@@ -109,6 +116,10 @@ internal object SolNativeBridgeProbe {
                 "reply=${res?.reply?.take(42)} events=${logs.size} trace=${trace.joinToString().takeLast(650)} tools=${names.take(24)}"
             }
             upstream.await()
+            if (checkInstructions) {
+                check(before == config.takeIf { it.exists() }?.readText())
+                return@withContext Bundle().apply { putString("nativeInstructionWire", "OK") }
+            }
             if (screen) {
                 check(logs.count { "虚拟屏执行内核返回" in it }==1)
                 withTimeout(3000) {

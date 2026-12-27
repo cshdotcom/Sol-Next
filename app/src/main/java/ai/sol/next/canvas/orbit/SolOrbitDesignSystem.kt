@@ -1537,6 +1537,11 @@ internal fun OrbitBottomComposer(
         val liveRaw = editTextRef?.text?.toString() ?: draftText
         val clean = liveRaw.trim()
         if (clean.isNotEmpty() || currentHasAttachment) {
+            // A permission/circle-search recovery can leave a pending restore
+            // token. Sending the current text consumes that token so a late
+            // recomposition cannot insert the just-sent prompt again.
+            photoDraft?.restoreText = null
+            photoDraft?.text = ""
             editTextRef?.let { et ->
                 SolImeFocusHelper.clearEditTextSafely(et)
             }

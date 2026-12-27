@@ -49,6 +49,40 @@ import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
 
+/** Show only known local labels, protocol categories and status codes. No raw response or exception text. */
+internal fun skydiveStartupError(stage: String, error: Exception): String = when (error) {
+    is SolSkydiveSignaling.Status -> {
+        val http = "HTTP ${error.code}"
+        when {
+            error.code == 401 -> "Skydive 身份验证失败，请重新登录 ChatGPT（$http）"
+            error.code == 403 -> "Skydive 服务拒绝了连接请求（$http）"
+            error.accessDenied() -> "当前工作区未获 Skydive 访问权限（$http）"
+            error.usageLimited() -> "官方 Skydive 使用已达上限（$http）"
+            error.code == 429 -> "Skydive 请求过于频繁，请稍后重试（$http）"
+            error.code in 500..599 -> "Skydive 服务暂时异常，请稍后重试（$http）"
+            else -> {
+                val detail = error.category.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                "官方 Skydive 握手失败（$http$detail）"
+            }
+        }
+    }
+    is SolOpenAiPkceLogin.SignInRequired -> "请重新登录 ChatGPT 后再启动 Skydive"
+    is SolOpenAiPkceLogin.ExchangeFailed -> "ChatGPT 登录状态刷新失败（HTTP ${error.status}）"
+    is SolOpenAiPkceLogin.AccountChangedException -> "账号已切换，请重新启动 Skydive"
+    is java.net.UnknownHostException -> "Skydive 域名解析失败，请检查网络"
+    is java.net.ConnectException -> "无法连接 Skydive 服务，请检查网络"
+    is javax.net.ssl.SSLException -> "Skydive 安全连接失败，请检查网络和系统时间"
+    is java.net.SocketTimeoutException, is kotlinx.coroutines.TimeoutCancellationException ->
+        "官方 Skydive 连接超时（$stage）"
+    else -> when (stage) {
+        "H.264" -> "Skydive 音视频初始化失败（H.264）"
+        "Offer" -> "Skydive 无法创建本地连接请求（WebRTC）"
+        "Signaling" -> "官方 Skydive 握手失败，请检查网络后重试"
+        "Answer" -> "Skydive 无法应用服务端连接参数（WebRTC）"
+        else -> "官方 Skydive 启动失败（WebRTC）"
+    }
+}
+
 internal open class SolPeerEvents : PeerConnection.Observer {
     val gathered = CompletableDeferred<Unit>()
     override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {
@@ -93,6 +127,7 @@ internal class SolSkydivePeer(
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "SolSkydive-WebRTC") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(worker + SupervisorJob())
     private val login = SolOpenAiPkceLogin(owner)
+    private val signInScope = login.captureCommitScope()
     private val voice = task.isEmpty()
     private val ink = true
     private var egl: EglBase? = null
@@ -131,8 +166,8 @@ internal class SolSkydivePeer(
         activity = owner::onPeerDataActivity,
     )
 
-    private fun finish(reason: String?, denied: Boolean = false) {
-        main.post { if (!closed) owner.end(reason, accessDenied = denied) }
+    private fun finish(reason: String?, denied: Boolean = false, startupFailed: Boolean = false) {
+        main.post { if (!closed) owner.end(reason, accessDenied = denied, startupFailed = startupFailed) }
     }
 
     private fun send(text: String) {
@@ -345,7 +380,11 @@ internal class SolSkydivePeer(
                 stage = "Offer"
                 val offer = SolSdpDescription().also { peer.createOffer(it, MediaConstraints()) }.await()!!
                 SolSdpDescription().also { peer.setLocalDescription(it, offer) }.await()
-                withTimeout(5000L) { events.gathered.await() }
+                stage = "ICE"
+                val gathered = kotlinx.coroutines.withTimeoutOrNull(5_000L) { events.gathered.await(); true } == true
+                if (!gathered && "a=candidate:" !in peer.localDescription.description) {
+                    throw java.net.SocketTimeoutException()
+                }
                 val sdp = peer.localDescription.description
                 check("H264/" in sdp)
                 if (closed) return@launch
@@ -353,17 +392,19 @@ internal class SolSkydivePeer(
                 val answer = withContext(Dispatchers.IO) {
                     var refresh = false
                     val signal = SolSkydiveSignaling(
-                        login = { login.access(refresh) },
+                        login = {
+                            login.access(refresh, expectedScope = signInScope).also {
+                                if (closed || login.captureCommitScope() != signInScope) throw SolOpenAiPkceLogin.AccountChangedException()
+                            }
+                        },
                         clock = SystemClock::elapsedRealtime,
                         budgetMs = owner.handshakeMs,
                         cleanup = Dispatchers.IO.asExecutor(),
                     ).also { exchange = it }
-                    if (closed) error("Stopped")
-                    try {
-                        signal.answer(sdp, ink)
-                    } catch (e: SolSkydiveSignaling.Status) {
-                        if (e.code != 401 || closed) throw e
-                        refresh = true
+                    SolSkydiveSignaling.negotiate(
+                        current = { !closed && login.captureCommitScope() == signInScope },
+                    ) { renew ->
+                        refresh = renew
                         signal.answer(sdp, ink)
                     }
                 }
@@ -373,15 +414,11 @@ internal class SolSkydivePeer(
                 SolSdpDescription().also {
                     peer.setRemoteDescription(it, SessionDescription(SessionDescription.Type.ANSWER, answer.sdp))
                 }.await()
-            } catch (e: SolSkydiveSignaling.Status) {
-                when {
-                    e.usageLimited() -> finish(USAGE_LIMIT_MESSAGE)
-                    e.accessDenied() -> finish("当前官方账号暂无 Skydive 资格（需支持地区的 ChatGPT Pro / 开通权限）", denied = true)
-                    else -> finish("官方 Skydive 握手失败 (HTTP ${e.code} ${e.category})".trimEnd())
-                }
             } catch (e: Exception) {
                 Log.w("SolSkydive", "$stage failed: ${e.javaClass.simpleName}")
-                finish("官方 Skydive 启动失败 ($stage)")
+                if (e is SolOpenAiPkceLogin.AccountChangedException) {
+                    main.post { if (!closed) owner.end(skydiveStartupError(stage, e), allowUniversalFallback = false) }
+                } else finish(skydiveStartupError(stage, e), startupFailed = true)
             }
         }
     }

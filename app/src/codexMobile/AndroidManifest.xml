@@ -30,7 +30,7 @@
     <application>
         <!-- The shared activity also accepts legacy social, car and desktop links.
              Keep Android sharing and the account and model-provider callbacks. -->
-        <activity android:name=".canvas.SolCanvasActivity">
+        <activity android:name=".canvas.SolCanvasActivity" android:exported="true">
             <intent-filter tools:node="removeAll" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

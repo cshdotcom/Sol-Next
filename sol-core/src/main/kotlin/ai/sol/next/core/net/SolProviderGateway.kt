@@ -7,11 +7,13 @@ package ai.sol.next.core.net
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.booleanOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.net.URI
@@ -19,6 +21,7 @@ import java.net.URLDecoder
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlinx.serialization.Serializable
 
 /**
  * Clean-room Apache-2.0 Gateway & Provider Protocol Adapter for Sol Next.
@@ -32,6 +35,9 @@ object SolProviderGateway {
 
     const val PROTO_AUTO = "auto"
     const val DEEPSEEK_V41_FLASH_MODEL = "deepseek-flash"
+    private val DEEPSEEK_V41_FLASH_ID = Regex(
+        "^deepseek-(?:flash|v4[.-]?1-?flash)(?:-\\d{4,12})?$",
+    )
 
     /** Returns true when [modelId] or [baseUrl] targets the DeepSeek model family. */
     fun isDeepSeekFamilyTarget(modelId: String, baseUrl: String = ""): Boolean {
@@ -48,13 +54,10 @@ object SolProviderGateway {
      */
     fun isAllowedDeepSeekModel(modelId: String, baseUrl: String = ""): Boolean {
         if (!isDeepSeekFamilyTarget(modelId, baseUrl)) return true
-        val bare = modelId.trim().lowercase(Locale.ROOT).substringAfterLast('/')
-        return bare == "deepseek-flash" ||
-            bare == "deepseek-v4.1-flash-1214" ||
-            bare == "deepseek-v4.1-flash" ||
-            bare == "deepseek-v41-flash" ||
-            bare == "deepseek-v4.1flash" ||
-            bare == "deepseek-v4-1-flash"
+        val bare = modelId.trim().lowercase(Locale.ROOT)
+            .substringAfterLast('/')
+            .removeSuffix(":free")
+        return DEEPSEEK_V41_FLASH_ID.matches(bare)
     }
 
     /**
@@ -112,6 +115,18 @@ object SolProviderGateway {
         val apiKey: String,
         val modelId: String,
         val protocol: String,
+        val agentModel: String = "",
+        val visionModel: String = "",
+        val voiceModel: String = "",
+        val imageModel: String = "",
+        val videoModel: String = "",
+        val app: String = "",
+        val nativeProviderJson: String = "",
+        val sourceId: String = "",
+        /** Alternate endpoints only. The primary endpoint remains [baseUrl]. */
+        val endpoints: List<String> = emptyList(),
+        /** Desktop selection metadata. Importing a link does not activate this provider. */
+        val isCurrent: Boolean = false,
     )
 
     data class ModelsFetchResult(
@@ -119,7 +134,63 @@ object SolProviderGateway {
         val models: List<String> = emptyList(),
         val latencyMs: Long = 0L,
         val message: String = "",
+        val modelMetadata: List<ModelMetadata> = emptyList(),
+        val catalogReceived: Boolean = ok,
     )
+
+    private val reasoningLevel = Regex("[a-z0-9][a-z0-9._-]{0,63}")
+
+    fun validEffort(raw: String): String? =
+        raw.trim().lowercase(Locale.ROOT).takeIf(reasoningLevel::matches)
+
+    /** Google lists resource names as models/<id>. Keep other providers' namespaces intact. */
+    fun catalogId(model: String, baseUrl: String): String {
+        val id = model.trim()
+        if (!id.startsWith("models/")) return id
+        val url = baseUrl.toHttpUrlOrNull()
+        return if (url?.isHttps == true && url.host == "generativelanguage.googleapis.com" && url.port == 443)
+            id.removePrefix("models/") else id
+    }
+
+    /** Public, provider-reported model capabilities. Unknown fields remain unknown. */
+    @Serializable
+    data class ModelMetadata(
+        val id: String,
+        val contextWindow: Long? = null,
+        val maxOutputTokens: Long? = null,
+        val inputModalities: List<String> = emptyList(),
+        val supportsReasoning: Boolean? = null,
+        val reasoningEfforts: List<String> = emptyList(),
+        val outputModalities: List<String> = emptyList(),
+    ) {
+        val supportedLevels: List<String>
+            get() = if (supportsReasoning == false) emptyList() else reasoningEfforts.mapNotNull(::validEffort).distinct()
+
+        /** Match exact vendor levels before considering aliases. Never invent a wire value. */
+        fun matchEffort(value: String): String? {
+            val requested = value.trim().lowercase(Locale.ROOT)
+            val levels = supportedLevels
+            if (requested in levels) return requested
+            val aliases = when (requested) {
+                "none", "off", "disabled", "0" -> listOf("none", "off", "disabled", "0")
+                "low", "fast", "lowest" -> listOf("low", "fast", "lowest")
+                "medium", "balanced", "med" -> listOf("medium", "balanced", "med")
+                "high", "deep" -> listOf("high", "deep")
+                "max", "ultra", "persistent" -> listOf("xhigh")
+                else -> emptyList()
+            }
+            return aliases.firstOrNull { it in levels }
+        }
+
+        fun preferredEffort(requested: String): String = when {
+            supportsReasoning == false -> "none"
+            supportedLevels.isEmpty() -> requested
+            else -> matchEffort(requested) ?: listOf("high", "medium", "low", "minimal", "none")
+                .firstOrNull { it in supportedLevels } ?: supportedLevels.first()
+        }
+
+        fun outputLimit(): Int? = maxOutputTokens?.takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt()
+    }
 
     // Null means discovery has not been requested. An empty result must never
     // resurrect a cached Flash entry after the server reports only Pro.
@@ -355,14 +426,26 @@ object SolProviderGateway {
     fun normalizeProtocol(raw: String?): String {
         val clean = raw?.trim()?.lowercase(Locale.ROOT)?.replace('-', '_').orEmpty()
         return when (clean) {
-            PROTO_OPENAI, "openai_chat", "openai_chat_completions", "chat", "chat_completions" -> PROTO_OPENAI
-            PROTO_OPENAI_RESPONSES, "responses", "codex" -> PROTO_OPENAI_RESPONSES
-            PROTO_ANTHROPIC, "claude", "messages" -> PROTO_ANTHROPIC
-            PROTO_GEMINI, "google", "google_gemini", "gemini_native" -> PROTO_GEMINI
+            PROTO_OPENAI, "openai_chat", "openai_chat_completions", "openai_completions", "openai_compatible",
+            "chat", "chat_completions" -> PROTO_OPENAI
+            PROTO_OPENAI_RESPONSES, "openai_responses_api", "responses", "codex", "codex_responses" -> PROTO_OPENAI_RESPONSES
+            PROTO_ANTHROPIC, "claude", "messages", "anthropic_messages" -> PROTO_ANTHROPIC
+            PROTO_GEMINI, "google", "google_gemini", "google_genai", "google_generative_ai", "gemini_native" -> PROTO_GEMINI
             PROTO_NEWAPI, "new_api", "oneapi", "one_api" -> PROTO_NEWAPI
             PROTO_SUB2API, "sub2_api", "sub2" -> PROTO_SUB2API
+            "completions" -> PROTO_OPENAI
+            "@ai_sdk/openai" -> PROTO_OPENAI_RESPONSES
+            "@ai_sdk/openai_compatible" -> PROTO_OPENAI
+            "@ai_sdk/anthropic" -> PROTO_ANTHROPIC
+            "@ai_sdk/google" -> PROTO_GEMINI
             else -> PROTO_AUTO
         }
+    }
+
+    private fun recognizedImportProtocol(raw: String?): String? {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        return normalizeProtocol(clean).takeUnless { it == PROTO_AUTO && !clean.equals(PROTO_AUTO, ignoreCase = true) }
     }
 
     fun protocolDisplayLabel(protocol: String): String = when (normalizeProtocol(protocol)) {
@@ -551,18 +634,13 @@ object SolProviderGateway {
         // Format 1: JSON object snippet (`{"name":"...", "baseUrl":"...", "apiKey":"...", "model":"..."}`)
         if (raw.startsWith("{") && raw.endsWith("}")) {
             val obj = runCatching { lenientJson.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
-            return parseFromMap(
-                obj.entries.associate { (k, v) ->
-                    k.lowercase(Locale.ROOT) to ((v as? JsonPrimitive)?.contentOrNull.orEmpty())
-                },
-            )
+            return parseProviderJson(obj)
         }
 
         // Format 2: Deep link `ccswitch://v1/import?...` or `solnext://v1/import?...`
-        val lower = raw.lowercase(Locale.ROOT)
-        if (!lower.startsWith("ccswitch://") && !lower.startsWith("solnext://")) return null
-        if (lower.startsWith("ccswitch://") && lower.substringBefore('?').trimEnd('/') != "ccswitch://v1/import") return null
-        val query = raw.substringAfter('?', "")
+        val prefix = raw.substringBefore('?').trimEnd('/').lowercase(Locale.ROOT)
+        if (prefix != "ccswitch://v1/import" && prefix != "solnext://v1/import") return null
+        val query = raw.substringAfter('?', "").substringBefore('#')
         if (query.isBlank()) return null
 
         val params = LinkedHashMap<String, String>()
@@ -570,35 +648,345 @@ object SolProviderGateway {
             val eq = pair.indexOf('=')
             if (eq <= 0) continue
             val k = decodeUrlParam(pair.substring(0, eq)).lowercase(Locale.ROOT)
-            val v = decodeUrlParam(pair.substring(eq + 1))
+            val v = decodeUrlParam(pair.substring(eq + 1)).trim()
             if (k.isNotEmpty() && v.isNotEmpty()) {
-                params[k] = v
+                params[k] = if (k in endpointListKeys || k == "endpoint") {
+                    listOfNotNull(params[k], v).joinToString(",")
+                } else v
             }
         }
 
         if (params["resource"]?.lowercase(Locale.ROOT)?.let { it != "provider" } == true) return null
-        // Some New API / Sub2API ccswitch links pack JSON inside a `config` / `data` base64 parameter
-        val packed = params["config"] ?: params["data"] ?: params["payload"]
+        // CC Switch deep links use config/data/payload. Codex Go adds a portable
+        // mobileConfig copy so unknown desktop fields can make a safe round trip.
+        val packed = params["mobileconfig"] ?: params["config"] ?: params["data"] ?: params["payload"]
         if (!packed.isNullOrBlank()) {
             val decoded = runCatching {
-                val b64 = packed.replace('-', '+').replace('_', '/')
+                val b64 = packed.replace('-', '+').replace('_', '/').replace(' ', '+')
                 val padded = b64 + "=".repeat((4 - b64.length % 4) % 4)
                 String(Base64.getDecoder().decode(padded), Charsets.UTF_8)
             }.getOrNull().orEmpty().trim()
-            if (decoded.startsWith("{")) {
-                parseCcSwitchImport(decoded)?.let { inner ->
+            val appHint = params["app"] ?: params["apptype"] ?: params["app_type"]
+            val config = when {
+                decoded.startsWith("{") -> runCatching { lenientJson.parseToJsonElement(decoded) as? JsonObject }.getOrNull()
+                params["configformat"].equals("toml", ignoreCase = true) && decoded.isNotEmpty() ->
+                    JsonObject(mapOf("config" to JsonPrimitive(decoded)))
+                else -> null
+            }
+            if (config != null) {
+                parseProviderJson(config, appHint, allowModelOnly = params.keys.any { it in importUrlKeys })?.let { inner ->
+                    fun outer(vararg keys: String): String? = keys.firstNotNullOfOrNull { key ->
+                        params[key]?.takeIf(String::isNotBlank)
+                    }
+                    val outerEndpoint = importUrlKeys.firstNotNullOfOrNull { params[it] }
+                    val outerUrls = outerEndpoint.orEmpty().split(',').map(String::trim).filter(String::isNotBlank)
+                    if (outerEndpoint != null && outerUrls.isEmpty()) return null
+                    val selectedBaseUrl = if (outerUrls.isEmpty()) inner.baseUrl
+                        else normalizeImportEndpoint(outerUrls.first()) ?: return null
+                    val keepOrigin = outerEndpoint == null || sameImportOrigin(inner.baseUrl, selectedBaseUrl)
+                    val outerChatModel = outer("model", "modelid", "model_id", "defaultmodel", "default_model")
+                    val outerClaudeTierFallback = outer("sonnetmodel", "opusmodel", "haikumodel")
                     return inner.copy(
-                        displayName = params["name"]?.takeIf { it.isNotBlank() } ?: inner.displayName,
-                        apiKey = params["apikey"] ?: params["api_key"] ?: params["key"] ?: params["token"] ?: inner.apiKey,
-                        baseUrl = (params["endpoint"] ?: params["baseurl"] ?: params["base_url"] ?: params["url"])?.substringBefore(',')
-                            ?.takeIf { it.isNotBlank() }?.let(::normalizeGatewayBaseUrl) ?: inner.baseUrl,
+                        displayName = outer("name") ?: inner.displayName,
+                        apiKey = importKeyAliases.firstNotNullOfOrNull { params[it] }?.let(::literalImportValue)
+                            ?: if (keepOrigin) inner.apiKey else "",
+                        baseUrl = selectedBaseUrl,
+                        modelId = outerChatModel?.trim()
+                            ?: inner.modelId.ifBlank { outerClaudeTierFallback.orEmpty().trim() },
+                        agentModel = outer("agentmodel", "agent_model", "subagentmodel", "subagent_model")
+                            ?: inner.agentModel,
+                        visionModel = outer("visionmodel", "vision_model") ?: inner.visionModel,
+                        voiceModel = outer("voicemodel", "voice_model") ?: inner.voiceModel,
+                        imageModel = outer("imagemodel", "image_model") ?: inner.imageModel,
+                        videoModel = outer("videomodel", "video_model") ?: inner.videoModel,
                         protocol = explicitImportProtocol(params) ?: inner.protocol,
+                        app = outer("app", "apptype", "app_type") ?: inner.app,
+                        sourceId = outer("sourceid", "source_id") ?: inner.sourceId,
+                        isCurrent = currentSelection(outer("iscurrent", "is_current")) ?: inner.isCurrent,
+                        // Native settings can contain an independent credential in env/auth/config.
+                        nativeProviderJson = if (keepOrigin) inner.nativeProviderJson else "",
+                        endpoints = mergeAlternateEndpoints(
+                            selectedBaseUrl,
+                            (if (keepOrigin) inner.endpoints else emptyList()) + outerUrls.drop(1) +
+                                listOfNotNull(params["endpoints"], params["custom_endpoints"], params["customendpoints"]),
+                        ) ?: return null,
                     )
                 }
             }
+            if ("mobileconfig" in params || "config" in params) return null
         }
 
         return parseFromMap(params)
+    }
+
+    private val endpointListKeys = setOf("endpoints", "custom_endpoints", "customendpoints")
+    private val importUrlKeys = listOf(
+        "endpoint", "baseurl", "base_url", "apiurl", "api_url", "url", "anthropic_base_url",
+        "openai_base_url", "openai_api_base", "google_gemini_base_url",
+    )
+    private val importKeyAliases = listOf(
+        "apikey", "api_key", "key", "token", "anthropic_auth_token", "anthropic_api_key",
+        "openai_api_key", "gemini_api_key", "google_api_key",
+    )
+
+    private fun literalImportValue(value: String): String = value.trim().takeUnless {
+        it.startsWith('$') || it.startsWith("env:", ignoreCase = true) || it.startsWith('!') ||
+            it.startsWith("{env:", ignoreCase = true) || it.startsWith("{file:", ignoreCase = true)
+    }.orEmpty()
+
+    private fun endpointValues(obj: JsonObject?): List<String> {
+        fun endpoint(item: JsonElement): String? = when (item) {
+            is JsonPrimitive -> item.takeIf { it.isString }?.contentOrNull
+            is JsonObject -> listOf("url", "baseUrl", "baseURL", "base_url", "endpoint")
+                .firstNotNullOfOrNull { (item[it] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+            else -> null
+        }
+        return obj?.entries.orEmpty().filter { it.key.lowercase(Locale.ROOT) in endpointListKeys }.flatMap { (_, values) ->
+            when (values) {
+                is JsonArray -> values.mapNotNull(::endpoint)
+                is JsonObject -> values.mapNotNull { (key, item) -> endpoint(item) ?: key.takeIf { "://" in it } }
+                else -> listOfNotNull(endpoint(values))
+            }
+        }
+    }
+
+    /** Accept a desktop Provider, the app-specific settings carried by config=, or a flat profile. */
+    private fun parseProviderJson(obj: JsonObject, appHint: String? = null, allowModelOnly: Boolean = false): ImportedProvider? {
+        val fields = obj.entries.mapNotNull { (key, element) ->
+            val value = (element as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+                ?: return@mapNotNull null
+            key.lowercase(Locale.ROOT) to value
+        }.toMap(linkedMapOf())
+        if (fields["resource"]?.equals("provider", ignoreCase = true) == false) return null
+        val metadata = obj["meta"] as? JsonObject
+        val providerType = (metadata?.get("providerType") ?: metadata?.get("provider_type")) as? JsonPrimitive
+        if (providerType?.contentOrNull?.contains("oauth", ignoreCase = true) == true ||
+            (fields["providertype"] ?: fields["provider_type"])?.contains("oauth", ignoreCase = true) == true) return null
+        val app = fields["app"] ?: fields["apptype"] ?: fields["app_type"] ?: fields["appid"] ?: fields["app_id"] ?: appHint
+        if (obj.containsKey("settingsConfig") || obj.containsKey("settings_config")) {
+            return parseCcSwitchProviderObject(obj, app, allowModelOnly)
+        }
+        if (obj["env"] is JsonObject || obj["auth"] is JsonObject || obj["options"] is JsonObject ||
+            obj["provider"] is JsonObject || obj["gateway"] is JsonObject || obj["config"] is JsonObject ||
+            (obj["config"] as? JsonPrimitive)?.isString == true
+        ) {
+            val record = JsonObject(mapOf("settingsConfig" to obj) +
+                obj.filterKeys { it in setOf("id", "name", "meta", "isCurrent", "is_current", "apiFormat", "protocol") } +
+                (app?.let { mapOf("appType" to JsonPrimitive(it)) } ?: emptyMap()))
+            return parseCcSwitchProviderObject(record, app, allowModelOnly)
+        }
+        if (app != null) fields["app"] = app
+        fields["sourceid"] = fields["sourceid"] ?: fields["source_id"] ?: fields["id"].orEmpty()
+        fields["protocol"] = explicitImportProtocol(fields)
+            ?: firstRecognizedImportProtocol(
+                (metadata?.get("apiFormat") as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                (metadata?.get("api_format") as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                fields["api"].orEmpty(), fields["api_mode"].orEmpty(), fields["wire_api"].orEmpty(), fields["npm"].orEmpty(),
+            )
+        fields["endpoints"] = (endpointValues(obj) + endpointValues(metadata)).joinToString(",")
+        return parseFromMap(fields, allowModelOnly)
+    }
+
+    private fun sameImportOrigin(original: String, replacement: String): Boolean {
+        val source = original.toHttpUrlOrNull() ?: return false
+        val target = replacement.toHttpUrlOrNull() ?: return false
+        return source.scheme == target.scheme && source.host == target.host && source.port == target.port &&
+            source.username.isEmpty() && source.password.isEmpty() && target.username.isEmpty() && target.password.isEmpty()
+    }
+
+    private fun currentSelection(raw: String?): Boolean? {
+        val value = raw?.trim() ?: return null
+        return value.lowercase(Locale.ROOT).toBooleanStrictOrNull() ?: value.toLongOrNull()?.let { it != 0L }
+    }
+
+    // Read only literal strings in the selected provider table and known model fields.
+    // Never pair an API key from one TOML table with a different table's URL.
+    private fun selectedTomlFields(text: String, grok: Boolean): Map<String, String>? {
+        if (text.isBlank()) return emptyMap()
+        val header = Regex("""^\[([^\[\]]+)]\s*(?:#.*)?$""")
+        val assignment = Regex("""^([A-Za-z0-9_-]+)\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?$""")
+        val top = mutableMapOf<String, String>()
+        val agents = mutableMapOf<String, String>()
+        val models = mutableMapOf<String, String>()
+        val providers = linkedMapOf<String, MutableMap<String, String>>()
+        val prefix = if (grok) "model." else "model_providers."
+        var section: MutableMap<String, String>? = top
+        for (raw in text.lineSequence()) {
+            val line = raw.trim()
+            if (line.isEmpty() || line.startsWith('#')) continue
+            if (line.contains("\"\"\"") || line.contains("'''")) return null
+            if (line.startsWith('[')) {
+                section = null
+                val name = header.matchEntire(line)?.groupValues?.get(1)?.trim().orEmpty()
+                section = when {
+                    name == "agents" -> agents
+                    name == "models" -> models
+                    name.startsWith(prefix) -> {
+                        val id = name.removePrefix(prefix).trim()
+                        val key = when {
+                            id.startsWith('"') && id.endsWith('"') -> id.removeSurrounding("\"")
+                            id.startsWith('\'') && id.endsWith('\'') -> id.removeSurrounding("'")
+                            '.' !in id -> id
+                            else -> continue
+                        }
+                        if (key.isEmpty() || key in providers) return null
+                        mutableMapOf<String, String>().also { providers[key] = it }
+                    }
+                    else -> null
+                }
+                continue
+            }
+            val values = section ?: continue
+            val match = assignment.matchEntire(line) ?: continue
+            val key = match.groupValues[1]
+            if (key in values) return null
+            values[key] = (match.groups[2]?.value ?: match.groupValues[3]).trim()
+        }
+        val selected = if (grok) models["default"] else top["model_provider"]
+        val route = when {
+            providers.isEmpty() -> top
+            !selected.isNullOrBlank() -> providers[selected] ?: return null
+            else -> providers.values.singleOrNull() ?: return null
+        }
+        return buildMap {
+            for (key in listOf("base_url", "wire_api", "experimental_bearer_token", "api_key")) {
+                route[key]?.let { put(key, it) }
+            }
+            (if (grok) route["model"] else top["model"])?.let { put("model", it) }
+            (agents["default_subagent_model"] ?: top["default_subagent_model"])?.let { put("default_subagent_model", it) }
+        }
+    }
+
+    /** Reads the portable fields from one CC Switch Provider record without importing its app database. */
+    private fun parseCcSwitchProviderObject(provider: JsonObject, app: String?, allowModelOnly: Boolean): ImportedProvider? {
+        val settings = (provider["settingsConfig"] ?: provider["settings_config"]) as? JsonObject ?: return null
+        val env = settings["env"] as? JsonObject
+        val auth = settings["auth"] as? JsonObject
+        val options = settings["options"] as? JsonObject
+        val nestedProvider = settings["provider"] as? JsonObject
+        val gateway = settings["gateway"] as? JsonObject
+        val configModel = (settings["config"] as? JsonObject)?.get("model") as? JsonObject
+        val metadata = provider["meta"] as? JsonObject
+        fun value(obj: JsonObject?, vararg keys: String): String = keys.firstNotNullOfOrNull { key ->
+            (obj?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+        }.orEmpty()
+        fun firstValue(vararg values: String): String = values.firstOrNull(String::isNotBlank).orEmpty()
+        fun firstConfiguredModel(): String {
+            val models = settings["models"] ?: gateway?.get("models")
+            val fromArray = (models as? JsonArray)?.firstNotNullOfOrNull { item ->
+                if (item is JsonPrimitive && item.isString) return@firstNotNullOfOrNull item.content.trim().takeIf(String::isNotBlank)
+                val obj = item as? JsonObject ?: return@firstNotNullOfOrNull null
+                value(obj, "id", "model", "modelId", "model_id").takeIf(String::isNotBlank)
+            }
+            val fromObject = (models as? JsonObject)?.entries?.firstNotNullOfOrNull { (id, item) ->
+                val obj = item as? JsonObject
+                value(obj, "model", "modelId", "model_id").ifBlank { id }
+            }
+            return firstValue(fromArray.orEmpty(), fromObject.orEmpty())
+        }
+
+        val providerType = value(metadata, "providerType", "provider_type").lowercase(Locale.ROOT)
+        // Official login owns its refresh tokens. Do not retain an auth.json account in a BYOK profile.
+        if (auth?.containsKey("tokens") == true || value(auth, "auth_mode").equals("chatgpt", true) ||
+            value(settings, "providerType", "provider_type").contains("oauth", true)) return null
+
+        val toml = selectedTomlFields(value(settings, "config"), app.equals("grokbuild", ignoreCase = true))
+            ?: return null
+        fun tomlString(key: String): String = toml[key].orEmpty()
+
+        val importedKey = value(settings, "apiKey", "api_key", "token")
+            .ifBlank { value(options, "apiKey", "api_key", "token") }
+            .ifBlank { value(nestedProvider, "apiKey", "api_key", "token", "bearerToken") }
+            .ifBlank {
+                value(env, "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
+            }.ifBlank { value(auth, "OPENAI_API_KEY", "apiKey", "api_key") }
+            .ifBlank { value(settings, "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY") }
+            .ifBlank { tomlString("experimental_bearer_token").ifBlank { tomlString("api_key") } }
+            .let(::literalImportValue)
+        val params = linkedMapOf(
+            "name" to value(provider, "name"),
+            "app" to app.orEmpty(),
+            "provider" to value(provider, "kind", "type", "provider")
+                .ifBlank { providerType },
+            "baseurl" to value(settings, "baseUrl", "baseURL", "base_url", "url", "endpoint", "GOOGLE_GEMINI_BASE_URL")
+                .ifBlank { value(options, "baseUrl", "baseURL", "base_url", "url") }
+                .ifBlank { value(nestedProvider, "baseUrl", "baseURL", "base_url", "url") }
+                .ifBlank {
+                    value(env, "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "OPENAI_API_BASE", "GOOGLE_GEMINI_BASE_URL")
+                }.ifBlank { tomlString("base_url") },
+            "apikey" to importedKey,
+            "model" to value(settings, "model", "modelId", "model_id", "defaultModel", "default_model")
+                .ifBlank {
+                    firstValue(
+                        value(configModel, "name"),
+                        value(env, "ANTHROPIC_MODEL", "OPENAI_MODEL", "GEMINI_MODEL", "GOOGLE_GEMINI_MODEL"),
+                        value(settings, "GEMINI_MODEL", "GOOGLE_GEMINI_MODEL"),
+                        value(gateway, "defaultModel", "default_model"),
+                        value(nestedProvider, "model", "modelId", "model_id"),
+                        value(options, "model", "modelId", "model_id"),
+                        // CC Switch Claude routes are tiered. Sonnet is the stable general chat default.
+                        value(settings, "sonnetModel", "sonnet_model"),
+                        value(env, "ANTHROPIC_DEFAULT_SONNET_MODEL"),
+                        value(settings, "opusModel", "opus_model"),
+                        value(env, "ANTHROPIC_DEFAULT_OPUS_MODEL"),
+                        value(settings, "haikuModel", "haiku_model"),
+                        value(env, "ANTHROPIC_DEFAULT_HAIKU_MODEL"),
+                        firstConfiguredModel(),
+                    )
+                }.ifBlank { tomlString("model") },
+            "protocol" to firstRecognizedImportProtocol(
+                value(provider, "apiFormat", "api_format"),
+                value(provider, "protocol"),
+                value(metadata, "apiFormat", "api_format"),
+                value(settings, "apiFormat", "api_format"),
+                value(settings, "protocol"),
+                value(settings, "wire_api", "wireApi"),
+                value(settings, "api"),
+                value(settings, "api_mode"),
+                value(settings, "npm"),
+                value(settings, "kind"),
+                value(options, "apiFormat", "api_format"),
+                value(options, "protocol"),
+                value(gateway, "apiFormat", "api_format"),
+                value(nestedProvider, "protocol"),
+                value(nestedProvider, "apiFormat", "api_format"),
+                value(nestedProvider, "type"),
+            ).orEmpty()
+                .ifBlank {
+                    when (tomlString("wire_api").lowercase(Locale.ROOT)) {
+                        "responses" -> PROTO_OPENAI_RESPONSES
+                        "chat", "chat_completions" -> PROTO_OPENAI
+                        else -> ""
+                    }
+                },
+        )
+        val parsed = parseFromMap(params, allowModelOnly) ?: return null
+
+        fun setting(vararg keys: String): String = firstValue(
+            value(settings, *keys),
+            value(options, *keys),
+            value(nestedProvider, *keys),
+            value(env, *keys),
+            value(auth, *keys),
+        )
+
+        val customEndpoints = endpointValues(provider) + endpointValues(settings) + endpointValues(metadata)
+
+        return parsed.copy(
+            agentModel = literalImportValue(setting(
+                "agentModel", "agent_model", "subagentModel", "subagent_model", "CLAUDE_CODE_SUBAGENT_MODEL",
+                "OPENAI_AGENT_MODEL", "CODEX_AGENT_MODEL",
+            ).ifBlank { tomlString("default_subagent_model") }),
+            visionModel = literalImportValue(setting("visionModel", "vision_model", "VISION_MODEL", "OPENAI_VISION_MODEL")),
+            voiceModel = literalImportValue(setting("voiceModel", "voice_model", "VOICE_MODEL", "OPENAI_VOICE_MODEL")),
+            imageModel = literalImportValue(setting("imageModel", "image_model", "IMAGE_MODEL", "OPENAI_IMAGE_MODEL")),
+            videoModel = literalImportValue(setting("videoModel", "video_model", "VIDEO_MODEL", "OPENAI_VIDEO_MODEL")),
+            app = params["app"].orEmpty(),
+            nativeProviderJson = provider.toString(),
+            sourceId = value(provider, "id"),
+            isCurrent = currentSelection(value(provider, "isCurrent", "is_current")) ?: false,
+            endpoints = mergeAlternateEndpoints(parsed.baseUrl, parsed.endpoints + customEndpoints) ?: return null,
+        )
     }
 
     // A recognized outer override wins over a packed profile. An unknown spelling
@@ -612,45 +1000,44 @@ object SolProviderGateway {
         return null
     }
 
-    private fun parseFromMap(params: Map<String, String>): ImportedProvider? {
+    private fun parseFromMap(params: Map<String, String>, allowModelOnly: Boolean = false): ImportedProvider? {
         // The mobile route has one origin. Never fan a provider key out to all
         // endpoints from a CC Switch link. Show the first URL for confirmation.
-        val rawUrl = params["endpoint"]?.substringBefore(',')?.trim()
-            ?: params["baseurl"]
-            ?: params["base_url"]
-            ?: params["apiurl"]
-            ?: params["api_url"]
-            ?: params["url"]
-            ?: params["anthropic_base_url"]
-            ?: params["openai_base_url"]
-            ?: ""
-        val apiKey = params["apikey"]
-            ?: params["api_key"]
-            ?: params["key"]
-            ?: params["token"]
-            ?: params["anthropic_auth_token"]
-            ?: params["openai_api_key"]
-            ?: ""
-        if (rawUrl.isBlank() && apiKey.isBlank()) return null
+        val rawUrl = importUrlKeys.firstNotNullOfOrNull { params[it]?.takeIf(String::isNotBlank) }.orEmpty()
+        val apiKey = literalImportValue(importKeyAliases.firstNotNullOfOrNull { params[it]?.takeIf(String::isNotBlank) }.orEmpty())
 
-        val cleanUrl = if (rawUrl.isNotBlank()) normalizeGatewayBaseUrl(rawUrl) else ""
+        val endpointParts = rawUrl.split(',').map(String::trim).filter(String::isNotBlank)
+        val cleanUrl = if (rawUrl.isBlank()) "" else endpointParts.firstOrNull()?.let(::normalizeImportEndpoint) ?: return null
         val modelId = params["model"]
             ?: params["modelid"]
             ?: params["model_id"]
             ?: params["defaultmodel"]
             ?: params["default_model"]
+            ?: params["anthropic_model"]
+            ?: params["openai_model"]
+            ?: params["gemini_model"]
+            ?: params["google_gemini_model"]
             ?: params["sonnetmodel"]
+            ?: params["sonnet_model"]
+            ?: params["anthropic_default_sonnet_model"]
             ?: params["opusmodel"]
+            ?: params["opus_model"]
+            ?: params["anthropic_default_opus_model"]
             ?: params["haikumodel"]
+            ?: params["haiku_model"]
+            ?: params["anthropic_default_haiku_model"]
             ?: ""
-        val rawType = params["type"] ?: params["app"] ?: params["provider"] ?: params["protocol"] ?: ""
+        if (cleanUrl.isBlank() && apiKey.isBlank() && !(allowModelOnly && modelId.isNotBlank())) return null
+        val rawType = listOf("type", "app", "apptype", "app_type", "provider", "protocol")
+            .firstNotNullOfOrNull { params[it]?.takeIf(String::isNotBlank) }.orEmpty().lowercase(Locale.ROOT)
         val protocol = explicitImportProtocol(params) ?: when {
             rawType.contains("sub2", ignoreCase = true) || cleanUrl.contains("sub2", ignoreCase = true) -> PROTO_SUB2API
             rawType.contains("newapi", ignoreCase = true) || rawType.contains("new-api", ignoreCase = true) ||
                 rawType.contains("oneapi", ignoreCase = true) -> PROTO_NEWAPI
             rawType.contains("claude", ignoreCase = true) || rawType.contains("anthropic", ignoreCase = true) -> PROTO_ANTHROPIC
-            rawType.contains("gemini", ignoreCase = true) || rawType.contains("google", ignoreCase = true) -> PROTO_GEMINI
-            rawType.contains("codex", ignoreCase = true) || rawType.contains("response", ignoreCase = true) -> PROTO_OPENAI_RESPONSES
+            rawType == "agy" || rawType.contains("gemini") || rawType.contains("google") -> PROTO_GEMINI
+            rawType == "grokbuild" || rawType.contains("codex") || rawType.contains("response") -> PROTO_OPENAI_RESPONSES
+            rawType in setOf("opencode", "openclaw", "hermes", "pi", "dsh", "mcode", "kimi", "omp", "copilot", "workbuddy", "zcode") -> PROTO_OPENAI
             else -> normalizeProtocol(rawType)
         }
         val hostTitle = runCatching { URI(cleanUrl).host.orEmpty() }.getOrDefault("")
@@ -668,16 +1055,87 @@ object SolProviderGateway {
             displayName = displayName.take(28),
             baseUrl = cleanUrl,
             apiKey = apiKey.trim(),
-            modelId = modelId.trim(),
+            modelId = literalImportValue(modelId),
             protocol = protocol,
+            agentModel = params["agentmodel"] ?: params["agent_model"] ?: params["subagentmodel"] ?: params["subagent_model"] ?: "",
+            visionModel = params["visionmodel"] ?: params["vision_model"] ?: "",
+            voiceModel = params["voicemodel"] ?: params["voice_model"] ?: "",
+            imageModel = params["imagemodel"] ?: params["image_model"] ?: "",
+            videoModel = params["videomodel"] ?: params["video_model"] ?: "",
+            app = params["app"] ?: params["apptype"] ?: params["app_type"] ?: "",
+            nativeProviderJson = params["nativeproviderjson"] ?: params["native_provider_json"] ?: "",
+            sourceId = params["sourceid"] ?: params["source_id"] ?: "",
+            isCurrent = currentSelection(params["iscurrent"] ?: params["is_current"]) ?: false,
+            endpoints = mergeAlternateEndpoints(
+                cleanUrl,
+                endpointParts.drop(1) + listOfNotNull(
+                    params["endpoints"], params["custom_endpoints"], params["customendpoints"],
+                ),
+            ) ?: return null,
         )
     }
+
+    // Validate before adding an https:// prefix. Otherwise an unsupported scheme can become a hostname.
+    private fun normalizeImportEndpoint(raw: String): String? {
+        val value = literalImportValue(raw)
+        if (value.isEmpty() || value.length > 4096 || value.any { it.isWhitespace() || it.isISOControl() } ||
+            '#' in value || '\\' in value || value.startsWith('/') ||
+            ("://" in value && !value.startsWith("https://", true) && !value.startsWith("http://", true))
+        ) return null
+        val normalized = normalizeGatewayBaseUrl(value)
+        val url = normalized.toHttpUrlOrNull() ?: return null
+        if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+        return normalized
+    }
+
+    private fun mergeAlternateEndpoints(primary: String, candidates: Iterable<String>): List<String>? {
+        val seen = mutableSetOf(primary.toHttpUrlOrNull())
+        val result = mutableListOf<String>()
+        for (entry in candidates) {
+            for (part in entry.split(',')) {
+                if (part.isBlank()) continue
+                val url = normalizeImportEndpoint(part) ?: return null
+                if (seen.add(url.toHttpUrlOrNull())) result += url
+            }
+        }
+        return result
+    }
+
+    private fun firstRecognizedImportProtocol(vararg values: String): String =
+        values.firstNotNullOfOrNull(::recognizedImportProtocol).orEmpty()
 
     private fun decodeUrlParam(raw: String): String =
         runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
 
     fun sanitizeHeaderValue(raw: String): String =
         raw.filter { ch -> ch == '\t' || ch in '\u0020'..'\u007E' }.trim()
+
+    internal fun catalogRequest(httpUrl: okhttp3.HttpUrl, cleanKey: String, protocol: String): Request {
+        val reqBuilder = Request.Builder()
+            .url(httpUrl)
+            .get()
+            .header("Accept", "application/json")
+        if (cleanKey.isNotEmpty()) {
+            val wire = resolveWireProtocol(httpUrl.toString().removeSuffix("/models"), protocol)
+            val reqHost = httpUrl.host.lowercase(Locale.ROOT)
+            val isAnthropicOfficial = reqHost == "api.anthropic.com" || reqHost.endsWith(".anthropic.com")
+            if (wire == PROTO_GEMINI) {
+                reqBuilder.header("x-goog-api-key", cleanKey)
+            } else if (isAnthropicOfficial) {
+                reqBuilder.header("x-api-key", cleanKey)
+                reqBuilder.header("anthropic-version", "2023-06-01")
+            } else {
+                reqBuilder.header("Authorization", "Bearer $cleanKey")
+                if (reqHost != "api.openai.com" && reqHost != "generativelanguage.googleapis.com" &&
+                    normalizeProtocol(protocol) in setOf(PROTO_ANTHROPIC, PROTO_SUB2API, PROTO_AUTO)
+                ) {
+                    reqBuilder.header("x-api-key", cleanKey)
+                    reqBuilder.header("anthropic-version", "2023-06-01")
+                }
+            }
+        }
+        return reqBuilder.build()
+    }
 
     /**
      * Fetches the live model catalog from `GET {baseUrl}/models` (compatible with New API, Sub2API,
@@ -693,35 +1151,20 @@ object SolProviderGateway {
         val endpoint = "${cleanBase.trimEnd('/')}/models"
         val httpUrl = endpoint.toHttpUrlOrNull()
             ?: return ModelsFetchResult(false, message = "API Base URL 格式无效，请检查地址")
+        if (httpUrl.username.isNotEmpty() || httpUrl.password.isNotEmpty() || httpUrl.fragment != null) {
+            return ModelsFetchResult(false, message = "请检查 API Base URL，不要包含账号信息或片段")
+        }
         val cleanKey = sanitizeHeaderValue(apiKey)
         val t0 = System.nanoTime()
         return runCatching {
             val client = SolSharedHttp.newBuilder()
+                // Vendor-specific key headers must never be forwarded to a redirect target.
+                .followRedirects(false)
                 .connectTimeout(8, TimeUnit.SECONDS)
                 .readTimeout(12, TimeUnit.SECONDS)
                 .build()
-            val reqBuilder = Request.Builder()
-                .url(httpUrl)
-                .get()
-                .header("Accept", "application/json")
-            if (cleanKey.isNotEmpty()) {
-                val wire = resolveWireProtocol(cleanBase, protocol)
-                val reqHost = httpUrl.host.lowercase(Locale.ROOT)
-                val isAnthropicOfficial = reqHost == "api.anthropic.com" || reqHost.endsWith(".anthropic.com")
-                if (wire == PROTO_GEMINI) {
-                    reqBuilder.header("x-goog-api-key", cleanKey)
-                } else if (isAnthropicOfficial) {
-                    reqBuilder.header("x-api-key", cleanKey)
-                    reqBuilder.header("anthropic-version", "2023-06-01")
-                } else {
-                    reqBuilder.header("Authorization", "Bearer $cleanKey")
-                    if (normalizeProtocol(protocol) in setOf(PROTO_ANTHROPIC, PROTO_SUB2API, PROTO_AUTO)) {
-                        reqBuilder.header("x-api-key", cleanKey)
-                        reqBuilder.header("anthropic-version", "2023-06-01")
-                    }
-                }
-            }
-            client.newCall(reqBuilder.build()).execute().use { resp ->
+            val request = catalogRequest(httpUrl, cleanKey, protocol)
+            client.newCall(request).execute().use { resp ->
                 val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
@@ -731,15 +1174,21 @@ object SolProviderGateway {
                         message = "拉取模型列表失败 (HTTP ${resp.code} · ${ms} ms)",
                     )
                 }
-                val models = filterAllowedModels(parseModelsResponse(body), cleanBase)
+                val returned = parseModelsResponse(body, cleanBase)
+                val models = filterAllowedModels(returned, cleanBase)
+                val modelIds = models.toHashSet()
+                val metadata = parseModelMetadataResponse(body, cleanBase)
+                    .filter { it.id in modelIds }
                 if (models.isEmpty()) {
-                    ModelsFetchResult(false, latencyMs = ms, message = "接口已连通 (${ms} ms)，但未返回可用模型列表")
+                    ModelsFetchResult(false, latencyMs = ms, catalogReceived = returned.isNotEmpty(),
+                        message = "接口已连通 (${ms} ms)，但未返回可用模型列表")
                 } else {
                     ModelsFetchResult(
                         ok = true,
                         models = models,
                         latencyMs = ms,
                         message = "✓ 已拉取 ${models.size} 个可用模型 · ${ms} ms",
+                        modelMetadata = metadata,
                     )
                 }
             }
@@ -751,8 +1200,14 @@ object SolProviderGateway {
         }
     }
 
+    private fun catalogEntryId(entry: JsonElement, baseUrl: String): String? {
+        fun id(field: JsonElement?) = (field as? JsonPrimitive)?.contentOrNull
+            ?.let { catalogId(it, baseUrl) }?.takeIf(String::isNotBlank)
+        return if (entry is JsonObject) id(entry["id"]) ?: id(entry["name"]) else id(entry)
+    }
+
     /** Parses OpenAI / New API / Sub2API / Anthropic / Ollama `/models` JSON payloads cleanly. */
-    fun parseModelsResponse(rawJson: String): List<String> {
+    fun parseModelsResponse(rawJson: String, baseUrl: String = ""): List<String> {
         if (rawJson.isBlank()) return emptyList()
         return runCatching {
             val root = lenientJson.parseToJsonElement(rawJson)
@@ -762,17 +1217,7 @@ object SolProviderGateway {
                 else -> null
             }
             if (arr == null) return@runCatching emptyList()
-            arr.mapNotNull { elem ->
-                when (elem) {
-                    is JsonPrimitive -> elem.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                    is JsonObject -> ((elem["id"] as? JsonPrimitive)?.contentOrNull
-                        ?: (elem["name"] as? JsonPrimitive)?.contentOrNull)
-                        ?.trim()
-                        ?.removePrefix("models/")
-                        ?.takeIf { it.isNotEmpty() }
-                    else -> null
-                }
-            }.distinct().sortedWith(
+            arr.mapNotNull { catalogEntryId(it, baseUrl) }.distinct().sortedWith(
                 compareByDescending<String> {
                     val m = it.lowercase(Locale.ROOT)
                     when {
@@ -784,6 +1229,75 @@ object SolProviderGateway {
                     }
                 }.thenBy { it.lowercase(Locale.ROOT) },
             )
+        }.getOrDefault(emptyList())
+    }
+
+    /** Retains conservative capability facts from common OpenAI-compatible model catalogs. */
+    fun parseModelMetadataResponse(rawJson: String, baseUrl: String = ""): List<ModelMetadata> {
+        if (rawJson.isBlank()) return emptyList()
+        return runCatching {
+            val root = lenientJson.parseToJsonElement(rawJson)
+            val arr = when (root) {
+                is JsonArray -> root
+                is JsonObject -> (root["data"] as? JsonArray) ?: (root["models"] as? JsonArray)
+                else -> null
+            } ?: return@runCatching emptyList()
+            arr.mapNotNull { element ->
+                val item = element as? JsonObject ?: return@mapNotNull null
+                val id = catalogEntryId(item, baseUrl) ?: return@mapNotNull null
+                fun number(vararg paths: List<String>): Long? = paths.firstNotNullOfOrNull { path ->
+                    var value: kotlinx.serialization.json.JsonElement? = item
+                    for (key in path) value = (value as? JsonObject)?.get(key)
+                    (value as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L }
+                }
+                fun strings(value: kotlinx.serialization.json.JsonElement?): List<String> =
+                    (value as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase(Locale.ROOT) }
+                        ?.filter { it.matches(Regex("[a-z0-9_-]{1,32}")) }?.distinct().orEmpty()
+                val modalityHint = listOf(
+                    (item["architecture"] as? JsonObject)?.get("modality"),
+                    item["modality"],
+                    item["modalities"],
+                ).firstNotNullOfOrNull { (it as? JsonPrimitive)?.contentOrNull }
+                val inferredModalities = modalityHint?.substringBefore("->")?.split('+', '/', ' ')
+                    ?.map(String::trim)?.map { it.lowercase(Locale.ROOT) }
+                    ?.filter { it in setOf("text", "image", "audio", "video", "file") }.orEmpty()
+                val vision = listOf(
+                    item["supports_vision"],
+                    item["vision"],
+                    (item["capabilities"] as? JsonObject)?.get("vision"),
+                ).firstNotNullOfOrNull { (it as? JsonPrimitive)?.booleanOrNull }
+                val explicitInput = listOf(item["input_modalities"], item["inputModalities"],
+                    (item["architecture"] as? JsonObject)?.get("input_modalities"))
+                    .firstNotNullOfOrNull { strings(it).takeIf(List<String>::isNotEmpty) }
+                val input = explicitInput ?: run {
+                    val inferred = (strings(item["modalities"]) + inferredModalities).distinct()
+                    when (vision) {
+                        true -> (inferred + "image").distinct()
+                        false -> (inferred - "image").ifEmpty { listOf("text") }
+                        null -> inferred
+                    }
+                }
+                val params = strings(item["supported_parameters"]) + strings(item["supported_params"])
+                val levelsRaw = (item["supported_reasoning_levels"] as? JsonArray)
+                    ?: (item["reasoning_efforts"] as? JsonArray)
+                val levels = levelsRaw?.mapNotNull { entry ->
+                    val value = if (entry is JsonObject) {
+                        (entry["effort"] as? JsonPrimitive)?.contentOrNull
+                    } else (entry as? JsonPrimitive)?.contentOrNull
+                    value?.let(::validEffort)
+                }?.distinct().orEmpty()
+                val reasoning = (item["supports_reasoning"] as? JsonPrimitive)?.booleanOrNull ?: when {
+                    levels.isNotEmpty() -> true
+                    "reasoning" in params || "reasoning_effort" in params -> true
+                    else -> null
+                }
+                val context = number(listOf("context_length"), listOf("context_window"), listOf("contextWindow"),
+                    listOf("contextLength"), listOf("inputTokenLimit"))
+                val maxOutput = number(listOf("max_output_tokens"), listOf("maxOutputTokens"),
+                    listOf("outputTokenLimit"), listOf("top_provider", "max_completion_tokens"))
+                if (context == null && maxOutput == null && input.isEmpty() && reasoning == null && levels.isEmpty()) null
+                else ModelMetadata(id, context, maxOutput, input, reasoning, if (reasoning == false) emptyList() else levels)
+            }.distinctBy(ModelMetadata::id)
         }.getOrDefault(emptyList())
     }
 

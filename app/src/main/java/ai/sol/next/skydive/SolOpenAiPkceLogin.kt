@@ -171,6 +171,7 @@ class SolOpenAiPkceLogin internal constructor(
         fun onAppAccountChanged(@Suppress("UNUSED_PARAMETER") context: Context? = null) {
             synchronized(authCommitLock) {
                 loginGeneration.incrementAndGet()
+                SolOfficialSkydiveService.clearIdleStatus()
                 _lastAuthSyncResult.value = null
                 _authRevision.value += 1L
             }
@@ -496,6 +497,7 @@ class SolOpenAiPkceLogin internal constructor(
     }
 
     class Denied : Exception("官方账号登录已取消")
+    internal class SignInRequired(message: String) : IllegalStateException(message)
     class AccountChangedException : IllegalStateException("应用账号已切换，已中止本次官方账号同步")
     class ExchangeFailed(val status: Int) : Exception("官方令牌交换失败 (HTTP $status)")
 
@@ -509,6 +511,28 @@ class SolOpenAiPkceLogin internal constructor(
     )
 
     val signedIn: Boolean get() = backend.hasEncryptedSession(backend.currentOwnerId())
+
+    internal fun ensureDesktopLogin(home: File, owner: String, generation: Long) = synchronized(authCommitLock) {
+        if (!isCommitScopeCurrentLocked(owner, generation)) throw AccountChangedException()
+        if (home.canonicalFile !in backend.resolveCodexHomes(owner).homes.map { it.canonicalFile } ||
+            !isCommitScopeCurrentLocked(owner, generation)) throw AccountChangedException()
+        val last = lastAuthSyncResult.value?.takeIf { it.ownerId == owner }
+        // A failed workspace switch can leave a well-formed file belonging to the old
+        // workspace after a process restart. Preserve a newer CLI refresh for the same workspace.
+        val expected = backend.readEncryptedSession(owner)?.let { SolChatCredentials.stored(it).accountId }
+        val target = File(home, "auth.json")
+        val valid = target.isFile && target.length() in 1L..131_072L && runCatching {
+            val file = JSONObject(target.readText())
+            val tokens = file.getJSONObject("tokens")
+            file.optString("auth_mode") == "chatgpt" &&
+                (tokens.opt("access_token") as? String)?.isNotBlank() == true &&
+                (expected == null || SolChatCredentials.stored(tokens).accountId == expected)
+        }.getOrDefault(false)
+        if (!valid || last?.failedHomes?.containsKey(home) == true) {
+            val result = retrySyncSavedSession(owner, generation)
+            if (home !in result.succeededHomes) throw SignInRequired("请重新登录 ChatGPT 或重试同步")
+        }
+    }
 
     internal fun hasOfficialAuth(): Boolean {
         val owner = backend.currentOwnerId()
@@ -570,7 +594,11 @@ class SolOpenAiPkceLogin internal constructor(
         synchronized(authCommitLock) {
             val owner = backend.currentOwnerId()
             loginGeneration.incrementAndGet()
+            SolOfficialSkydiveService.clearIdleStatus()
             backend.clearEncryptedSession(owner)
+            (appContext?.applicationContext as? ai.sol.next.SolNextApp)?.settings?.let {
+                if (it.usesCodexSubscription(owner)) it.selectCodexSubscription(null)
+            }
             val homes = if (codexHomesToClear.isNotEmpty()) {
                 codexHomesToClear
             } else {
@@ -768,15 +796,19 @@ class SolOpenAiPkceLogin internal constructor(
     private fun readSessionForOwner(ownerId: String): JSONObject {
         val storedObj = backend.readEncryptedSession(ownerId)
         if (storedObj != null) return storedObj
-        return readCodexOfficialAuthJson(ownerId) ?: throw IllegalStateException("请先登录官方账号")
+        return readCodexOfficialAuthJson(ownerId) ?: throw SignInRequired("请先登录官方账号")
     }
 
     fun access(
         refresh: Boolean = false,
         codexHomeToSync: File? = null,
         codexHomesToSync: List<File> = emptyList(),
+        expectedScope: Pair<String, Long>? = null,
     ): SolChatCredentials {
         val (capturedOwner, capturedGen, credentials, refreshToken) = synchronized(authCommitLock) {
+            if (expectedScope != null && !isCommitScopeCurrentLocked(expectedScope.first, expectedScope.second)) {
+                throw AccountChangedException()
+            }
             val owner = backend.currentOwnerId()
             val gen = loginGeneration.get()
             val auth = readSessionForOwner(owner)
@@ -785,7 +817,7 @@ class SolOpenAiPkceLogin internal constructor(
                 return creds
             }
             val rtok = auth.optString("refresh_token").ifBlank {
-                throw IllegalStateException("会话已过期，请重新登录官方账号")
+                throw SignInRequired("会话已过期，请重新登录官方账号")
             }
             AccessRefreshBundle(owner, gen, creds, rtok)
         }
@@ -879,6 +911,10 @@ class SolOpenAiPkceLogin internal constructor(
                 .put("expires", expiresAt)
             check(backend.writeEncryptedSession(capturedOwner, auth)) {
                 "Failed to persist official ChatGPT session"
+            }
+            if (refreshing == null) {
+                loginGeneration.incrementAndGet()
+                SolOfficialSkydiveService.clearIdleStatus()
             }
             val resolvedHomes = if (explicitCodexHomes.isNotEmpty()) {
                 ResolvedCodexHomes(homes = dedupeHomes(explicitCodexHomes))

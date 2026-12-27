@@ -44,63 +44,6 @@ internal object ManagedContextBudget {
 
     private fun cost(value: JsonElement) = encodedSize(value) + 1L // include a separator
 
-    // A single user turn can take many screenshots. Reserve the converter's finite image slots
-    // for the newest frames before it decodes the oldest. Never evict a current user upload.
-    fun prioritizeScreens(request: JsonObject): JsonObject {
-        val input = request["input"] as? JsonArray ?: return request
-        val lastUser = input.indexOfLast(ChatAttachments::isUserTurn)
-        val start = lastUser.coerceAtLeast(0)
-        var bytes = 660_000
-        var slots = 6
-        fun length(part: JsonObject): Int {
-            if (part.str("type") !in setOf("input_image", "image_url")) return 0
-            val raw = (part["image_url"] as? JsonObject)?.str("url") ?: part.str("image_url")
-            return raw?.length?.coerceAtMost(410_000) ?: 0
-        }
-        fun images(value: JsonElement?): List<JsonObject> = when (value) {
-            is JsonArray -> value.filterIsInstance<JsonObject>()
-            is JsonObject -> listOf(value)
-            else -> emptyList()
-        }
-        for (i in start..input.lastIndex) {
-            val msg = input[i] as? JsonObject ?: continue
-            if (msg.str("type") == "function_call_output") continue
-            for (part in images(msg["content"] ?: msg)) {
-                val n = length(part)
-                if (n > 0) { bytes -= n; slots-- }
-            }
-        }
-        var edited: MutableList<JsonElement>? = null
-        var newest = true
-        for (i in input.lastIndex downTo start) {
-            val msg = input[i] as? JsonObject ?: continue
-            if (msg.str("type") != "function_call_output") continue
-            val output = msg["output"]
-            val parts = images(output)
-            var revised: MutableList<JsonElement>? = null
-            for (j in parts.indices.reversed()) {
-                val n = length(parts[j])
-                if (n == 0) continue
-                // Only the newest frame may rely on compression to fit. Otherwise decoding an
-                // older frame first could consume bytes already reserved for the latest frame.
-                if (slots > 0 && bytes > 0 && (newest || n <= bytes)) {
-                    newest = false
-                    slots--
-                    bytes -= n
-                    continue
-                }
-                // Leave a media marker so ChatAttachments still handles this as tool output.
-                if (revised == null) revised = parts.toMutableList()
-                revised[j] = buildJsonObject { put("type", "input_image") }
-            }
-            if (revised != null) {
-                if (edited == null) edited = input.toMutableList()
-                edited[i] = msg.with("output", JsonArray(revised))
-            }
-        }
-        return edited?.let { request.with("input", JsonArray(it)) } ?: request
-    }
-
     private data class Group(val first: Int, val end: Int)
     private fun groups(messages: List<JsonObject>): List<Group> = buildList {
         var i = 0
@@ -136,7 +79,8 @@ internal object ManagedContextBudget {
         if (full <= budget) return wire
 
         val groups = groups(messages)
-        val users = groups.filter { messages[it.first].str("role") == "user" }
+        val users = groups.filter { messages[it.first].str("role") == "user" &&
+            !ChatAttachments.contextOnly(messages[it.first]) }
         val latest = users.lastOrNull()
         val lastTool = groups.lastOrNull { it.end > it.first + 1 }
         val currentTool = lastTool?.takeIf { it.first > (latest?.first ?: -1) }
@@ -201,7 +145,10 @@ internal object ManagedContextBudget {
         val result = if (keepFrame && frame != null) buildJsonArray {
             if (text.isNotEmpty()) add(buildJsonObject { put("type", "text"); put("text", text) })
             add(frame)
-        } else JsonPrimitive(text + "\n[历史图片已省略]")
+        } else {
+            val summary = if (message.str("role") == "tool") text.replace("image=attached", "image=omitted") else text
+            JsonPrimitive(if (frame == null) summary else summary + "\n[历史图片已省略]")
+        }
         return message.with("content", result)
     }
 

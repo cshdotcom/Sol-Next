@@ -157,7 +157,11 @@ class SolSkydiveLaunchActivity : ComponentActivity() {
                     }
                 } else {
                     launchVirtualSmartMode = false
-                    beginUniversalSkydiveSession(task = "", captureScreen = true)
+                    if (solApp != null && solApp.settings.usesCodexSubscription(solApp.auth.account.value?.uid.orEmpty())) {
+                        beginOfficialSkydiveSession(task = "")
+                    } else {
+                        beginUniversalSkydiveSession(task = "", captureScreen = true)
+                    }
                 }
             }
             else -> {
@@ -193,6 +197,11 @@ class SolSkydiveLaunchActivity : ComponentActivity() {
                         withTimeoutOrNull(8_000L) { gate.await() }
                     },
                 )
+                val app = application as? ai.sol.next.SolNextApp
+                if (!switching && app != null && app.auth.account.value?.uid == capturedOwner &&
+                    ai.sol.next.os.SolPermissionBootstrap.mobileChatModel(app).isBlank()) {
+                    app.selectCodexSubscription(capturedOwner)
+                }
                 val newWorkspaceId = credentials.accountId
                 val syncResult = SolOpenAiPkceLogin.lastAuthSyncResult.value?.takeIf { it.ownerId == capturedOwner }
                 val syncPartialFailed = syncResult != null && !syncResult.allSucceeded
@@ -225,8 +234,8 @@ class SolSkydiveLaunchActivity : ComponentActivity() {
                     )
                 } else {
                     message(
-                        "ChatGPT 官方登录成功，已直接启用官方原生 Skydive",
-                        "ChatGPT official sign-in succeeded. Official Native Skydive is ready.",
+                        "ChatGPT 已登录",
+                        "Signed in to ChatGPT",
                     )
                 }
                 Toast.makeText(

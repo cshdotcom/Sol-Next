@@ -6,6 +6,7 @@
 package ai.sol.next.settings
 
 import ai.sol.next.BuildConfig
+import ai.sol.next.core.net.SolProviderGateway
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,12 +19,29 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.UUID
 import kotlin.math.roundToInt
 
 internal val defaultChatEffort: String
     get() = if (BuildConfig.SOL_CODEX_MOBILE) "high" else "low"
+
+/** Preserve native provider reasoning values while keeping persisted/wire strings injection-safe. */
+internal fun normalizeModelThinkingLevel(raw: String, fallback: String = defaultChatEffort): String {
+    fun clean(value: String): String? {
+        val normalized = value.trim().lowercase(java.util.Locale.ROOT)
+        return when (normalized) {
+            "fast", "lowest" -> "low"
+            "balanced", "med" -> "medium"
+            "deep" -> "high"
+            "off", "disabled", "0" -> "none"
+            else -> normalized.takeIf { it.matches(Regex("[a-z0-9][a-z0-9._-]{0,63}")) }
+        }
+    }
+    return clean(raw)?.takeUnless { it.isBlank() } ?: clean(fallback) ?: defaultChatEffort
+}
 
 /**
  * Zero-Config Settings Store for Sol Next.
@@ -74,7 +92,7 @@ class SolSettingsStore internal constructor(
     private val _floatingCapsule = MutableStateFlow(prefs.getBoolean(K_FLOATING_CAPSULE, true))
     val floatingCapsule: StateFlow<Boolean> = _floatingCapsule.asStateFlow()
 
-    private val _deepseekEffort = MutableStateFlow(prefs.getString(K_DEEPSEEK_EFFORT, null)?.trim()?.takeUnless { it.isBlank() || it.equals("auto", ignoreCase = true) } ?: defaultChatEffort)
+    private val _deepseekEffort = MutableStateFlow(normalizeModelThinkingLevel(prefs.getString(K_DEEPSEEK_EFFORT, null).orEmpty()))
     val deepseekEffort: StateFlow<String> = _deepseekEffort.asStateFlow()
 
     /** Dedicated Software-Builder model profile ID (`""` = Auto-force strongest configured model + max reasoning). */
@@ -332,6 +350,7 @@ class SolSettingsStore internal constructor(
         val subscriptionProvider: String = "",
         val protocol: String = "auto",
         val cachedModels: List<String> = emptyList(),
+        val modelMetadata: List<ai.sol.next.core.net.SolProviderGateway.ModelMetadata> = emptyList(),
     )
 
     /** Immutable atomic snapshot of the active primary route so URL/key/model/protocol can never mix across providers. */
@@ -391,6 +410,20 @@ class SolSettingsStore internal constructor(
 
     private val _customModelProfiles = MutableStateFlow(loadEncryptedModelProfiles(prefs))
     val customModelProfiles: StateFlow<List<CustomModelProfile>> = _customModelProfiles.asStateFlow()
+
+    private val _codexSubscriptionOwner = MutableStateFlow(prefs.getString("codex_subscription_owner", "").orEmpty())
+    internal val codexSubscriptionOwner = _codexSubscriptionOwner.asStateFlow()
+
+    internal fun usesCodexSubscription(uid: String): Boolean =
+        uid.isNotBlank() && _codexSubscriptionOwner.value == modelReviewId(uid)
+
+    internal fun selectCodexSubscription(uid: String?) {
+        val owner = uid?.takeIf { it.isNotBlank() }?.let { modelReviewId(it) }.orEmpty()
+        if (_codexSubscriptionOwner.value != owner) {
+            prefs.edit().putString("codex_subscription_owner", owner).apply()
+            _codexSubscriptionOwner.value = owner
+        }
+    }
 
     private val _activeModelProfileId = MutableStateFlow(
         run {
@@ -551,7 +584,7 @@ class SolSettingsStore internal constructor(
                     val url = (o["url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                     val model = (o["model"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                     val key = (o["key"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                    val eff = (o["effort"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifBlank { defaultChatEffort }
+                    val eff = normalizeModelThinkingLevel((o["effort"] as? JsonPrimitive)?.contentOrNull.orEmpty())
                     val authMode = (o["authMode"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifBlank { "api_key" }
                     val subProvider = (o["subProvider"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                     val protocol = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(
@@ -560,8 +593,24 @@ class SolSettingsStore internal constructor(
                     val cachedModels = runCatching {
                         o["cachedModels"]?.jsonArray?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
                     }.getOrNull().orEmpty().take(60)
+                    val modelMetadata = runCatching {
+                        o["modelMetadata"]?.jsonArray?.mapNotNull { entry ->
+                            val value = entry.jsonObject
+                            val modelId = (value["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                            if (modelId.isBlank() || modelId.length > 256 || modelId.any(Char::isISOControl)) null else {
+                                ai.sol.next.core.net.SolProviderGateway.ModelMetadata(
+                                    id = modelId,
+                                    contextWindow = (value["contextWindow"] as? JsonPrimitive)?.longOrNull,
+                                    maxOutputTokens = (value["maxOutputTokens"] as? JsonPrimitive)?.longOrNull,
+                                    inputModalities = value["inputModalities"]?.jsonArray?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }?.take(16).orEmpty(),
+                                    supportsReasoning = (value["supportsReasoning"] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull(),
+                                    reasoningEfforts = value["reasoningEfforts"]?.jsonArray?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }?.take(16).orEmpty(),
+                                )
+                            }
+                        }
+                    }.getOrNull().orEmpty().take(60)
                     if (id.isNotBlank() && name.isNotBlank() && url.isNotBlank()) {
-                        add(CustomModelProfile(id, name, url, model, key, eff, authMode, subProvider, protocol, cachedModels))
+                        add(CustomModelProfile(id, name, url, model, key, eff, authMode, subProvider, protocol, cachedModels, modelMetadata))
                     }
                 }
             }
@@ -611,6 +660,24 @@ class SolSettingsStore internal constructor(
                                 },
                             )
                         }
+                        if (p.modelMetadata.isNotEmpty()) {
+                            put("modelMetadata", buildJsonArray {
+                                p.modelMetadata.take(60).forEach { metadata ->
+                                    add(buildJsonObject {
+                                        put("id", metadata.id)
+                                        metadata.contextWindow?.let { put("contextWindow", it) }
+                                        metadata.maxOutputTokens?.let { put("maxOutputTokens", it) }
+                                        if (metadata.inputModalities.isNotEmpty()) {
+                                            put("inputModalities", buildJsonArray { metadata.inputModalities.take(16).forEach { add(JsonPrimitive(it)) } })
+                                        }
+                                        metadata.supportsReasoning?.let { put("supportsReasoning", it) }
+                                        if (metadata.reasoningEfforts.isNotEmpty()) {
+                                            put("reasoningEfforts", buildJsonArray { metadata.reasoningEfforts.take(16).forEach { add(JsonPrimitive(it)) } })
+                                        }
+                                    })
+                                }
+                            })
+                        }
                     },
                 )
             }
@@ -640,6 +707,7 @@ class SolSettingsStore internal constructor(
         subscriptionProvider: String = "",
         protocol: String = "auto",
         cachedModels: List<String> = emptyList(),
+        modelMetadata: List<ai.sol.next.core.net.SolProviderGateway.ModelMetadata> = emptyList(),
         explicitId: String = "",
     ): CustomModelProfile = synchronized(routeLock) {
         if (profilesDecryptFailed) {
@@ -653,15 +721,11 @@ class SolSettingsStore internal constructor(
         )
         val cleanName = displayName.trim().ifBlank { cleanModel.take(22) }
         val cleanKey = normalizeApiKey(apiKey)
-        val cleanEffort = when (effort.trim().lowercase().ifBlank { defaultChatEffort }) {
-            "high", "max" -> "high"
-            "medium" -> "medium"
-            else -> "low"
-        }
+        val cleanEffort = normalizeModelThinkingLevel(effort)
         val cleanAuth = if (authMode == "subscription_oauth") "subscription_oauth" else "api_key"
         val cleanProto = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(protocol)
         val cleanModels = ai.sol.next.core.net.SolProviderGateway.filterAllowedModels(
-            listOf(cleanModel) + cachedModels,
+            listOf(SolProviderGateway.catalogId(cleanModel, cleanUrl)) + cachedModels,
             cleanUrl,
         ).take(60)
         val safeExplicitId = explicitId.trim().takeIf { it.isNotEmpty() }
@@ -678,6 +742,7 @@ class SolSettingsStore internal constructor(
             subscriptionProvider = subscriptionProvider.trim(),
             protocol = cleanProto,
             cachedModels = cleanModels,
+            modelMetadata = modelMetadata.filter { it.id in cleanModels }.distinctBy { it.id }.take(60),
         )
         val updated = _customModelProfiles.value.filterNot { it.id == resolvedId } + profile
         if (persistModelProfiles(updated) && activateNow) {
@@ -698,6 +763,7 @@ class SolSettingsStore internal constructor(
         subscriptionProvider: String = "",
         protocol: String = "auto",
         cachedModels: List<String>? = null,
+        modelMetadata: List<ai.sol.next.core.net.SolProviderGateway.ModelMetadata>? = null,
         activateNow: Boolean = true,
     ): CustomModelProfile? = synchronized(routeLock) {
         if (profilesDecryptFailed && !tryRecoverLockedKeyStoreLocked()) return null
@@ -709,16 +775,24 @@ class SolSettingsStore internal constructor(
             cleanUrl,
         )
         val cleanName = displayName.trim().ifBlank { existing.displayName }
-        val cleanKey = normalizeApiKey(apiKey).ifBlank { existing.apiKey }
-        val cleanEffort = when (effort.trim().lowercase().ifBlank { existing.effort }) {
-            "high", "max" -> "high"
-            "medium" -> "medium"
-            else -> "low"
+        val previous = existing.baseUrl.toHttpUrlOrNull()
+        val next = cleanUrl.toHttpUrlOrNull()
+        val sameOrigin = previous != null && next != null && previous.scheme == next.scheme &&
+            previous.host == next.host && previous.port == next.port && next.username.isEmpty() && next.password.isEmpty()
+        val cleanKey = normalizeApiKey(apiKey).ifBlank {
+            when {
+                sameOrigin -> existing.apiKey
+                ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(cleanUrl) -> ""
+                existing.apiKey.isNotEmpty() -> return null
+                else -> ""
+            }
         }
+        val cleanEffort = normalizeModelThinkingLevel(effort, existing.effort)
         val cleanAuth = if (authMode == "subscription_oauth") "subscription_oauth" else "api_key"
         val cleanProto = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(protocol)
+        val unchanged = existing.baseUrl == cleanUrl && existing.apiKey == cleanKey && existing.protocol == cleanProto
         val mergedModels = ai.sol.next.core.net.SolProviderGateway.filterAllowedModels(
-            listOf(cleanModel) + (cachedModels ?: existing.cachedModels),
+            listOf(SolProviderGateway.catalogId(cleanModel, cleanUrl)) + (cachedModels ?: existing.cachedModels.takeIf { unchanged }.orEmpty()),
             cleanUrl,
         ).take(60)
         val updatedProfile = existing.copy(
@@ -731,11 +805,13 @@ class SolSettingsStore internal constructor(
             subscriptionProvider = subscriptionProvider.trim(),
             protocol = cleanProto,
             cachedModels = mergedModels,
+            modelMetadata = (modelMetadata ?: existing.modelMetadata.takeIf { unchanged }.orEmpty())
+                .filter { it.id in mergedModels }.distinctBy { it.id }.take(60),
         )
         val nextList = _customModelProfiles.value.map { if (it.id == profileId) updatedProfile else it }
         if (!persistModelProfiles(nextList)) return null
         if (activateNow || _activeModelProfileId.value == profileId) {
-            selectModelProfile(profileId)
+            applyModelProfile(profileId, explicitChoice = activateNow)
         }
         updatedProfile
     }
@@ -749,7 +825,9 @@ class SolSettingsStore internal constructor(
         val cleanModel = newModelId.trim()
         if (cleanModel.isEmpty()) return null
         val existing = _customModelProfiles.value.firstOrNull { it.id == profileId } ?: return null
-        val mergedModels = (listOf(cleanModel) + existing.cachedModels).distinct().take(60)
+        if (!SolProviderGateway.isAllowedDeepSeekModel(cleanModel, existing.baseUrl)) return null
+        val mergedModels = (listOf(SolProviderGateway.catalogId(cleanModel, existing.baseUrl)) + existing.cachedModels)
+            .distinct().take(60)
         val updated = existing.copy(modelId = cleanModel, cachedModels = mergedModels)
         val nextList = _customModelProfiles.value.map { if (it.id == profileId) updated else it }
         if (!persistModelProfiles(nextList)) return null
@@ -775,12 +853,15 @@ class SolSettingsStore internal constructor(
                 clearCustomPrefs = false,
                 effortOverride = effortOverride,
                 preserveExistingCustomPrefs = true,
+                leaveSubscription = true,
             )
         }
     }
 
     /** Switches active model across BOTH Chat and Task modes atomically (¥5.00 charity quota, built-in, OR any custom model). */
-    fun selectModelProfile(profileId: String) {
+    fun selectModelProfile(profileId: String) = applyModelProfile(profileId, explicitChoice = true)
+
+    private fun applyModelProfile(profileId: String, explicitChoice: Boolean) {
         when (profileId) {
             BUILTIN_CHARITY_QUOTA -> selectBuiltInCharityQuota()
             BUILTIN_DEEPSEEK_FLASH -> synchronized(routeLock) {
@@ -793,6 +874,7 @@ class SolSettingsStore internal constructor(
                     clearCustomPrefs = false,
                     effortOverride = if (BuildConfig.SOL_CODEX_MOBILE) null else "low",
                     preserveExistingCustomPrefs = true,
+                    leaveSubscription = explicitChoice,
                 )
             }
             BUILTIN_DEEPSEEK_PRO -> synchronized(routeLock) {
@@ -805,11 +887,12 @@ class SolSettingsStore internal constructor(
                     clearCustomPrefs = false,
                     effortOverride = if (BuildConfig.SOL_CODEX_MOBILE) null else "high",
                     preserveExistingCustomPrefs = true,
+                    leaveSubscription = explicitChoice,
                 )
             }
             else -> {
-                val target = _customModelProfiles.value.firstOrNull { it.id == profileId } ?: return
                 synchronized(routeLock) {
+                    val target = _customModelProfiles.value.firstOrNull { it.id == profileId } ?: return
                     commitPrimaryRouteAtomicLocked(
                         activeProfileId = target.id,
                         baseUrl = target.baseUrl,
@@ -818,6 +901,7 @@ class SolSettingsStore internal constructor(
                         protocol = target.protocol,
                         clearCustomPrefs = false,
                         effortOverride = target.effort,
+                        leaveSubscription = explicitChoice,
                     )
                 }
             }
@@ -860,7 +944,7 @@ class SolSettingsStore internal constructor(
         if (_activeModelProfileId.value == profileId) {
             val fallback = remaining.firstOrNull()
             if (fallback != null) {
-                selectModelProfile(fallback.id)
+                applyModelProfile(fallback.id, explicitChoice = false)
             } else {
                 commitPrimaryRouteAtomicLocked(
                     activeProfileId = "",
@@ -932,8 +1016,8 @@ class SolSettingsStore internal constructor(
         protocol: String? = null,
         explicitActiveProfileId: String? = null,
         activateNow: Boolean = false,
-    ) {
-        synchronized(routeLock) {
+    ): Boolean {
+        return synchronized(routeLock) {
             val cleanUrl = ai.sol.next.core.net.SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
                 .ifBlank { normalizeByokBaseUrl(baseUrl) }
             val cleanModel = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(modelId.trim(), cleanUrl)
@@ -954,8 +1038,8 @@ class SolSettingsStore internal constructor(
                 preserveSelectedProfile -> curActive
                 hasCustomTarget -> {
                     val matchedCustom = _customModelProfiles.value.firstOrNull {
-                        it.baseUrl.trimEnd('/').equals(cleanUrl.trimEnd('/'), ignoreCase = true) &&
-                            (cleanModel.isBlank() || it.modelId.equals(cleanModel, ignoreCase = true))
+                        it.baseUrl.trimEnd('/') == cleanUrl.trimEnd('/') && it.apiKey == cleanKey &&
+                            (cleanModel.isBlank() || it.modelId == cleanModel)
                     }
                     matchedCustom?.id ?: curActive.ifBlank { CCSWITCH_ACTIVE_PROFILE_ID }
                 }
@@ -970,6 +1054,7 @@ class SolSettingsStore internal constructor(
                 clearCustomPrefs = false,
                 effortOverride = null,
                 preserveActivePrimaryRoute = preserveSelectedProfile,
+                leaveSubscription = activateNow,
             )
         }
     }
@@ -1046,7 +1131,8 @@ class SolSettingsStore internal constructor(
         effortOverride: String?,
         preserveExistingCustomPrefs: Boolean = false,
         preserveActivePrimaryRoute: Boolean = false,
-    ) {
+        leaveSubscription: Boolean = false,
+    ): Boolean {
         val cleanUrl = when {
             preserveExistingCustomPrefs -> _customApiBaseUrl.value
             clearCustomPrefs -> DEFAULT_BYOK_BASE_URL
@@ -1070,14 +1156,7 @@ class SolSettingsStore internal constructor(
         }
         val cleanActiveId = activeProfileId.trim()
         val cleanEffort = effortOverride?.let {
-            when (it.trim().lowercase()) {
-                "none", "off" -> "none"
-                "low", "lowest", "minimal", "fast" -> "low"
-                "medium", "balanced" -> "medium"
-                "high", "deep" -> "high"
-                "max" -> "max"
-                else -> "low"
-            }
+            normalizeModelThinkingLevel(it)
         }
 
         // Encrypt sensitive API key BEFORE mutating prefs or publishing StateFlows;
@@ -1085,8 +1164,9 @@ class SolSettingsStore internal constructor(
         val encryptedKey: String? = if (!clearCustomPrefs && !preserveExistingCustomPrefs && cleanKey.isNotBlank()) {
             val enc = runCatching { apiKeyCipher.encryptStringToBase64(cleanKey) }.getOrNull()
             if (enc.isNullOrBlank()) {
-                android.util.Log.w("SolSettingsStore", "Aborting primary route commit due to transient KeyStore encryption failure")
-                return
+                _keyStoreLocked.value = true
+                runCatching { android.util.Log.w("SolSettingsStore", "Aborting primary route commit due to transient KeyStore encryption failure") }
+                return false
             }
             enc
         } else {
@@ -1130,6 +1210,7 @@ class SolSettingsStore internal constructor(
         if (cleanEffort != null) {
             editor.putString(K_DEEPSEEK_EFFORT, cleanEffort)
         }
+        if (leaveSubscription) editor.remove("codex_subscription_owner")
         editor.apply()
 
         // Publish ONE atomic route snapshot FIRST so readers never observe half-updated provider state!
@@ -1152,6 +1233,8 @@ class SolSettingsStore internal constructor(
         if (cleanEffort != null) {
             _deepseekEffort.value = cleanEffort
         }
+        if (leaveSubscription) _codexSubscriptionOwner.value = ""
+        return true
     }
 
     fun setParallelDualMind(enabled: Boolean) = updateBool(K_PARALLEL_DUAL_MIND, _parallelDualMind, enabled)
@@ -1347,26 +1430,14 @@ class SolSettingsStore internal constructor(
     }
 
     fun setDeepseekEffort(effort: String) {
-        val clean = when (effort.trim().lowercase().ifBlank { defaultChatEffort }) {
-            "none", "off" -> "none"
-            "low", "lowest", "minimal", "fast" -> "low"
-            "medium", "balanced" -> "medium"
-            "high", "deep" -> "high"
-            "max" -> "max"
-            else -> "low"
-        }
+        val clean = normalizeModelThinkingLevel(effort)
         _deepseekEffort.value = clean
         prefs.edit().putString(K_DEEPSEEK_EFFORT, clean).apply()
     }
 
     fun setSoftwareBuilderModel(profileId: String, effort: String = "max") {
         val cleanId = profileId.trim()
-        val cleanEffort = when (effort.trim().lowercase()) {
-            "low" -> "low"
-            "medium", "balanced" -> "medium"
-            "high", "deep" -> "high"
-            else -> "max"
-        }
+        val cleanEffort = normalizeModelThinkingLevel(effort, "max")
         _softwareBuilderProfileId.value = cleanId
         _softwareBuilderEffort.value = cleanEffort
         prefs.edit()

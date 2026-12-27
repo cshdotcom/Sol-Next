@@ -183,7 +183,7 @@ internal fun MobileCodexTerminalScreen(
     LaunchedEffect(Unit) {
         ensurePtyStarted(fresh = false)
         val selected = withContext(Dispatchers.IO) {
-            runCatching { app.workbenchRuntime.resolveActiveChatCliRoute() }.getOrNull()
+            runCatching { app.workbenchRuntime.resolveDesktopRoute() }.getOrNull()
         }
         val resolvedModel = selected?.routeSnapshot?.model?.ifBlank { selected.candidate.modelId }
             ?: t("未配置模型（点右上角模型设置）", "No model configured")
@@ -226,7 +226,7 @@ internal fun MobileCodexTerminalScreen(
         val job = scope.launch {
             try {
                 val selected = withContext(Dispatchers.IO) {
-                    app.workbenchRuntime.resolveActiveChatCliRoute()
+                    app.workbenchRuntime.resolveDesktopRoute()
                 }
                 if (turnGeneration != gen) return@launch
                 if (selected == null) {

@@ -265,7 +265,8 @@ fun SolCanvasRoot(
     var reviewingPermissions by rememberSaveable(accountId) { mutableStateOf(false) }
     val managedChoice by app.managedModelChoice.collectAsState()
     val loginAt = userAccount?.loggedInAtMs
-    val chatModel = remember(accountId, loginAt, managedChoice, primaryRoute, customModelProfiles, ccSwitchState, trialState, onboardingCompletedOnce) {
+    val subscriptionOwner by app.settings.codexSubscriptionOwner.collectAsState()
+    val chatModel = remember(accountId, loginAt, subscriptionOwner, managedChoice, primaryRoute, customModelProfiles, ccSwitchState, trialState, onboardingCompletedOnce) {
         if (BuildConfig.SOL_CODEX_MOBILE && accountId.isNotBlank() && onboardingCompletedOnce)
             SolPermissionBootstrap.mobileChatModel(app) else ""
     }
@@ -3033,7 +3034,7 @@ private fun SolCanvasWorkspaceRoot(
                         editingCustomProfile = null
                     },
                     onLaunchedExternalOAuth = { msg -> showToast(msg) },
-                    onSave = { name, url, mdl, key, eff, authMode, subProvider, proto, cachedModels ->
+                    onSave = { name, url, mdl, key, eff, authMode, subProvider, proto, cachedModels, modelMetadata ->
                         val saved = if (targetEdit != null) {
                             val updated = app.settings.updateCustomModelProfile(
                                 profileId = targetEdit.id,
@@ -3046,6 +3047,7 @@ private fun SolCanvasWorkspaceRoot(
                                 subscriptionProvider = subProvider,
                                 protocol = proto,
                                 cachedModels = cachedModels,
+                                modelMetadata = modelMetadata,
                                 activateNow = true,
                             )
                             showToast("✓ 已更新并启用「$name · $mdl」")
@@ -3062,6 +3064,7 @@ private fun SolCanvasWorkspaceRoot(
                                 subscriptionProvider = subProvider,
                                 protocol = proto,
                                 cachedModels = cachedModels,
+                                modelMetadata = modelMetadata,
                             )
                             showToast("✓ 已添加并切换至「$name · $mdl」")
                             added
@@ -3077,6 +3080,8 @@ private fun SolCanvasWorkspaceRoot(
                                     protocol = saved.protocol,
                                     apiKey = saved.apiKey,
                                     chatModel = saved.modelId,
+                                    fetchedModels = saved.cachedModels,
+                                    modelMetadata = saved.modelMetadata,
                                     imageModel = null,
                                     videoModel = null,
                                     activateFor = "",

@@ -144,6 +144,7 @@ internal class MobileTaskVoice(
             MobileUtterance.STEER -> {
                 if (capability!=null) slot.mobileGuidanceRejection(text)?.let { return feedback(it) }
                 if (capability==null && !slot.canReceiveTask(slot)) return feedback("任务已变化，未发送")
+                if (capability==null) app.workbenchRuntime.mobileScreens.composerStartRejection()?.let { return feedback(it) }
             }
         }
         if (busy && kind!=MobileUtterance.STOP) return feedback("上一句仍在处理，请稍后再说")

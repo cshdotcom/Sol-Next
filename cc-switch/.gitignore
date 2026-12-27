@@ -1,0 +1,4 @@
+# Local checkout restored from the pinned source archive and Android patch.
+/upstream/
+/.restore-*/
+/.verify-source.*/

@@ -24,13 +24,15 @@ import org.json.JSONObject
 /** Component test only. No sign-in, permission grants, agent requests or form submission. */
 class MobileBrowserProbe : Instrumentation() {
     private var enabled = false
+    private var ccSwitchPhase: String? = null
     private var reloadOnly = false
     private var localProxy: String? = null
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         reloadOnly = arguments?.getString("browserReload") == "true"
         localProxy = arguments?.getString("testProxyPort")
-        enabled = reloadOnly || arguments?.getString("browser") == "true"
+        ccSwitchPhase = arguments?.getString("ccSwitchUpgrade")
+        enabled = ccSwitchPhase != null || reloadOnly || arguments?.getString("browser") == "true"
         start()
     }
 
@@ -41,6 +43,10 @@ class MobileBrowserProbe : Instrumentation() {
             check(Build.MODEL.startsWith("sdk_gphone") && targetContext.packageName == "ai.sol.next.aurora")
             val app = targetContext.applicationContext as SolNextApp
             check(app.auth.account.value == null) { "Use a signed-out test emulator" }
+            ccSwitchPhase?.let {
+                verifyCcSwitchUpgrade(app, it, result)
+                return@runCatching
+            }
             // Optional loopback CONNECT relay for this test process only. Never change the
             // device proxy or trust store. The production browser still verifies TLS.
             val proxy = localProxy?.let {
@@ -224,7 +230,7 @@ class MobileBrowserProbe : Instrumentation() {
                 if (proxy != null) check(done.await(5, TimeUnit.SECONDS))
             }
         }
-        test.exceptionOrNull()?.let { result.putString("failed", it.toString().take(200)) }
+        test.exceptionOrNull()?.let { result.putString("failed", it.toString().take(200) + " at " + it.stackTrace.take(4).joinToString()) }
         finish(if (test.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, result)
     }
 }

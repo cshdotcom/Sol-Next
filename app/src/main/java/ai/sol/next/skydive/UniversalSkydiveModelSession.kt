@@ -371,6 +371,7 @@ internal class UniversalSkydiveModelSession(
             val cfg = app.settings.primaryRouteConfig.value
             val trial = app.trialGateway.state.value
             val owner = app.auth.account.value
+            check(!app.settings.usesCodexSubscription(owner?.uid.orEmpty()))
             val selected = app.workbenchRuntime.resolveActiveChatCliRoute()
             val consent = selected?.let { ManagedChatRoute.bind(app, it) }
             if (consent != null) return Selection(selected, owner, consent, trial = trial)

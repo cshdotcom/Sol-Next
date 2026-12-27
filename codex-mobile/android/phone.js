@@ -53,6 +53,7 @@
     });
     return el;
   }
+  let reconnectRequired=false;
   let port=null, active=false, preview=false, busy=false, taskRunning=false, voiceActive=false, target="", action="运行";
   let pending=null, current=null, lastLayout=null, queued=false, alertTimer=0;
   const quotes=[], received=new Map();
@@ -1156,9 +1157,11 @@
     const node=snapshot.el;
     const unchanged=()=>!snapshot.edited && !composingEditor && node===watchedEditor &&
       node===editor() && currentPath===snapshot.path && location.pathname===snapshot.path &&
-      visible(node) && node.innerHTML===snapshot.html && !hasAttachments(node);
-    if(!unchanged())return;
+      visible(node) && node.innerHTML===snapshot.html && !hasAttachments(node) &&
+      (snapshot.text==null || plainText(node).trim()===snapshot.text);
+    if(!unchanged() || document.hidden || overlay(blockers))return;
     const selection=getSelection();
+    const keepFocus=snapshot.text!=null && document.activeElement===node;
     if(document.activeElement!==node){
       node.focus({preventScroll:true});
       if(document.activeElement!==node || !unchanged())return;
@@ -1166,7 +1169,8 @@
     const range=document.createRange();range.selectNodeContents(node);
     selection.removeAllRanges();selection.addRange(range);
     document.execCommand("delete",false);
-    node.blur();
+    if(!keepFocus)node.blur();
+    if(!plainText(node))checkpoint();
   }
   function hasAttachments(el) {
     return !!(root.hasAttribute("data-solnext-uploading") ||
@@ -1184,15 +1188,124 @@
   }
   const draftPath=()=>/^\/thread\/[A-Za-z0-9_-]{1,160}$/.test(location.pathname) ? location.pathname : "/";
   const plainText=el=>{const value=el?.innerText;return value?.trim()?value:""};
+  // Observe the desktop send gesture without intercepting it. A click or Enter
+  // alone does not mean the desktop accepted the prompt (e.g. offline or IME).
+  const chatSubmissions=[];
+  const seenChatReceipts=new Set();
+  let submissionTimer=0;
+  function scheduleSubmissionExpiry(){
+    if(submissionTimer)clearTimeout(submissionTimer);
+    submissionTimer=0;
+    if(!chatSubmissions.length)return;
+    const next=Math.min(...chatSubmissions.map(item=>item.expires));
+    submissionTimer=setTimeout(()=>{
+      const time=now();
+      for(let i=chatSubmissions.length-1;i>=0;i--){
+        if(chatSubmissions[i].expires<=time)chatSubmissions.splice(i,1);
+      }
+      scheduleSubmissionExpiry();
+    },Math.max(1,next-now()));
+  }
+  function forgetSubmission(item=null){
+    if(item){
+      const index=chatSubmissions.indexOf(item);
+      if(index>=0)chatSubmissions.splice(index,1);
+    }else chatSubmissions.length=0;
+    scheduleSubmissionExpiry();
+  }
+  function rememberSubmission(event){
+    const el=watchedEditor;
+    if(!event.isTrusted || event.defaultPrevented || event.repeat || active || !port || commitEcho(event) ||
+       !el || el!==editor() || composingEditor || !visible(el) || hasAttachments(el) ||
+       currentPath!==location.pathname || currentPath!==draftPath() || overlay())return;
+    const text=plainText(el).trim();
+    if(!text)return;
+    const time=now();
+    for(let i=chatSubmissions.length-1;i>=0;i--){
+      if(chatSubmissions[i].expires<=time)chatSubmissions.splice(i,1);
+    }
+    // A text-only desktop acknowledgement cannot distinguish two identical
+    // prompts that are still in flight. Mark the whole overlap as ambiguous.
+    const duplicates=chatSubmissions.filter(item=>item.path===currentPath && item.text===text);
+    const submission={el,text,html:el.innerHTML,path:currentPath,edited:false,expires:time+30000};
+    if(duplicates.length){
+      submission.ambiguous=true;
+      for(const duplicate of duplicates)duplicate.ambiguous=true;
+    }
+    chatSubmissions.push(submission);
+    if(chatSubmissions.length>32)chatSubmissions.shift();
+    scheduleSubmissionExpiry();
+  }
+  function finishHomeSubmission(sent){
+    if(!sent || sent.path!=="/" || !sent.thread || sent.thread!==location.pathname ||
+       !sent.receipts?.has(sent.thread))return;
+    forgetSubmission(sent);
+    if(sent.edited || sent.ambiguous)return;
+    // The home editor was unmounted before its empty mutation could be
+    // checkpointed. Retire only its backup, never the new thread's editor.
+    const stored=loadPendingDraft("/");
+    if(stored && stored.draft.trim()!==sent.text)return;
+    const rev=bumpDraftRev(stored?.rev||0);
+    clearPendingDraft("/");
+    post({type:"checkpoint",path:"/",rev,draft:"",text:"",truncated:false});
+  }
+  window.addEventListener("message",event=>{
+    const msg=event.data;
+    if(!chatSubmissions.length || event.source!==window || event.origin!==location.origin ||
+       msg?.type!=="mcp-notification" || msg.hostId!=="local" ||
+       (msg.method!=="item/started" && msg.method!=="item/completed"))return;
+    const {threadId,turnId,item}=msg.params||{};
+    if(typeof threadId!=="string" || !/^[A-Za-z0-9_-]{1,160}$/.test(threadId) ||
+       typeof turnId!=="string" || !turnId || typeof item?.id!=="string" || !item.id ||
+       item?.type!=="userMessage" || !Array.isArray(item.content) || item.content.length!==1 ||
+       item.content[0]?.type!=="text" || typeof item.content[0].text!=="string" ||
+       !item.content[0].text.trim())return;
+    const receipt=`${threadId}\u0000${turnId}\u0000${item.id}`;
+    if(seenChatReceipts.has(receipt))return;
+    const thread="/thread/"+threadId;
+    const text=item.content[0].text.trim();
+    const matches=chatSubmissions.filter(sent=>sent.text===text &&
+      (sent.path===thread || (sent.path==="/" && (!sent.thread || sent.thread===thread))));
+    const sent=matches[0];
+    if(!sent)return;
+    if(sent.path!=="/" && location.pathname!==thread)return;
+    seenChatReceipts.add(receipt);
+    if(seenChatReceipts.size>256)seenChatReceipts.delete(seenChatReceipts.values().next().value);
+    if(matches.length>1)for(const match of matches)match.ambiguous=true;
+    if(sent.path==="/"){
+      // A concurrent conversation may submit identical text. Wait until the
+      // desktop binds this new turn to a concrete thread before touching home.
+      sent.receipts??=new Set();
+      if(sent.receipts.size<8)sent.receipts.add(thread);
+      finishHomeSubmission(sent);
+      return;
+    }
+    // Multiple same-text prompts may arrive out of order. Retire every
+    // ambiguous candidate and preserve the current composer in that case.
+    if(matches.length>1){
+      for(const match of matches)forgetSubmission(match);
+      return;
+    }
+    forgetSubmission(sent);
+    if(sent.edited || sent.ambiguous || active || composingEditor)return;
+    clearIfUnchanged(sent);
+  });
   function checkpoint(){
     cancelCheckpoint();
     const el=editor();
     if(!port || el!==watchedEditor || composingEditor===el || currentPath!==location.pathname || !visible(el))return;
     const path=draftPath();
+    if(path!==location.pathname)return;
     const attachments=hasAttachments(el);
     let draft=plainText(el);
     if(attachments)draft="";
-    if(restore && restore.path===path && !draft)return;
+    if(restore && restore.path===path){
+      // The renderer can clear the editor while a restore waits for the
+      // next animation frame. Only discard the pending copy of this send.
+      if(!draft && chatSubmissions.some(sent=>sent.path===path && sent.text===restore.draft.trim()))restore=null;
+      else if(!draft)return;
+      else if(draft.trim()!==restore.draft.trim())restore=null;
+    }
     // Never let an empty editor wipe a per-path sessionStorage draft before native
     // finishes the per-path revision handshake on boot or thread navigation (R3-P1-01).
     const storedForPath=loadPendingDraft(path);
@@ -1241,9 +1354,16 @@
   document.addEventListener("input",event=>{
     // An edit followed by undo can produce the original HTML before an acknowledgement.
     if(pending?.el.contains(event.target))pending.edited=true;
+    for(const sent of chatSubmissions){
+      if(sent.path===location.pathname && sent.el.contains(event.target))sent.edited=true;
+    }
+    if(restore && watchedEditor?.contains(event.target) && !composingEditor && !event.isComposing)restore=null;
   },true);
   document.addEventListener("compositionstart",event=>{
     if(!watchedEditor?.contains(event.target))return;
+    for(const sent of chatSubmissions){
+      if(sent.path===location.pathname && sent.el.contains(event.target))sent.edited=true;
+    }
     cancelCheckpoint();
     if(pending?.el===watchedEditor)pending.edited=true;
     committedAt=null;
@@ -1427,8 +1547,9 @@
   });
   // The desktop creates a local UUID before app-server assigns a thread.
   // Keep Android on the original route until the real thread is available.
-  const creatingSpokenThread=()=>spokenTurn?.sent && spokenTurn.path==="/" &&
+  const temporaryThread=()=>
     /^\/thread\/client-new-thread(?:%3A|:)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(location.pathname);
+  const creatingSpokenThread=()=>spokenTurn?.sent && spokenTurn.path==="/" && temporaryThread();
   const stopFallback=/^(停止|Stop|中止|Detener|Arrêter|Stopp)(?:\b|$)/i;
   const endCallFallback=/^(Stop voice chat|End voice chat|停止语音(?:聊天|对话)?|停止語音(?:聊天|對話)?|音声チャットを停止)$/i;
   const isEndCallAria=label=>{
@@ -1518,7 +1639,7 @@
     const reject=()=>post({type:"chat-voice-result",id:msg.id,path:location.pathname,text:""});
     if(currentPath!==location.pathname)sync();
     const el=editor(), path=location.pathname;
-    if(!chatVoice || active || voiceActive || spokenTurn || typeof msg.text!=="string" || !msg.text.trim() ||
+    if(reconnectRequired || !chatVoice || active || voiceActive || spokenTurn || typeof msg.text!=="string" || !msg.text.trim() ||
        msg.path!==path || path!==draftPath() ||
        !visible(el) || document.hidden || composingEditor || busy || hasAttachments(el) ||
        plainText(el) || overlay(blockers) || restore || quotes.some(q=>q.path===path))return reject();
@@ -1565,16 +1686,23 @@
     requestAnimationFrame(sendOnce);
   }
 
-  function reconnect(){
+  function requestReconnect(event){
+    event?.preventDefault();
+    event?.stopImmediatePropagation();
+    post({type:"reconnect-required"});
+  }
+  function reconnect(settings=false){
+    const blocked=reason=>{
+      if(settings)post({type:"reconnect-blocked"});
+      toast(localLabel(reason));
+    };
     const el=editor();
-    if(composingEditor){toast(localLabel("请先确认输入法候选词"));return}
-    if(busy||hasAttachments(el)){toast(localLabel("请先处理附件或等待任务提交完成"));return}
-    if(generatingReply()){
-      toast(localLabel("请先停止当前回复或等待完成"));return;
-    }
-    if(!el){toast(localLabel("请等输入框加载完成再重新连接"));return}
+    if(composingEditor)return blocked("请先确认输入法候选词");
+    if(busy||hasAttachments(el))return blocked("请先处理附件或等待任务提交完成");
+    if(generatingReply())return blocked("请先停止当前回复或等待完成");
+    if(!el)return blocked("请等输入框加载完成再重新连接");
     const draft=plainText(el);
-    if(draft.length>24000) {toast(localLabel("草稿过长，请先保存"));return}
+    if(draft.length>24000)return blocked("草稿过长，请先保存");
     cancelCheckpoint();
     const path=draftPath();
     const rev=bumpDraftRev();
@@ -1582,6 +1710,7 @@
     post({type:"reconnect",path,draft,rev});
   }
   function submit(){
+    if(reconnectRequired)return requestReconnect();
     const el=editor();
     if(!active||!el||busy||action==="启动中"||action==="暂不能补充"||composingEditor===el||overlay())return;
     if(currentPath!==location.pathname || el!==watchedEditor || !visible(el)){schedule();return}
@@ -1645,9 +1774,17 @@
       currentPath=location.pathname;
       restore=null;lastDraft=null;draftReadyPath=null;
       const nextPath=draftPath();
+      for(const sent of [...chatSubmissions]){
+        if(sent.path!=="/" || (nextPath==="/" && !temporaryThread()) || sent.thread){
+          forgetSubmission(sent);
+        }else if(nextPath!=="/"){
+          sent.thread=nextPath;
+          finishHomeSubmission(sent);
+        }
+      }
       if(!creatingSpokenThread()){
         post({type:"chat-path",path:location.pathname});
-        post({type:"path-change",path:nextPath});
+        if(nextPath===location.pathname)post({type:"path-change",path:nextPath});
       }
       followEditor(null);
       if(active&&!busy){active=false;reflect();post({type:"mode",task:false})}
@@ -1737,6 +1874,8 @@
     // native draft state after "ready" (R3-P1-01).
     restore=null;
     lastDraft=null;
+    forgetSubmission();
+    seenChatReceipts.clear();
     draftReadyPath=null;
     port=event.ports[0];lastLayout=null;
     reflectReplyAnimation(false);
@@ -1792,10 +1931,10 @@
       if(msg.type==="browser-state"){window.solnextBrowser?.receive(msg);return}
       if(msg.type==="codex-tab-open"){window.solnextBrowser?.open(msg.url,msg.requestId);return}
       if(msg.type==="codex-link"){window.solnextBrowser?.follow?.(msg.url);return}
-      if(msg.type==="reconnect"){reconnect();return}
+      if(msg.type==="reconnect"){reconnect(msg.settings===true);return}
       if(msg.type==="restore" || msg.type==="draft-state"){
         const targetPath=typeof msg.path==="string"?msg.path:"";
-        if(targetPath && (location.pathname===targetPath || draftPath()===targetPath)){
+        if(targetPath && location.pathname===targetPath && draftPath()===targetPath){
           const canonicalPath=draftPath();
           const incomingText=typeof msg.draft==="string"?msg.draft:(typeof msg.text==="string"?msg.text:"");
           const incomingRev=typeof msg.rev==="number" && Number.isSafeInteger(msg.rev) && msg.rev>0 ? msg.rev : 0;
@@ -1803,6 +1942,9 @@
           const nativePresent=msg.present!==false;
           observeDraftRev(incomingRev);
           draftReadyPath=canonicalPath;
+          // A delayed ready/path-change reply can predate a local edit or
+          // an empty checkpoint. Never reinsert text from that revision.
+          if(lastDraft?.path===canonicalPath && lastDraft.rev>=incomingRev)return;
           const sessionDraft=loadPendingDraft(canonicalPath);
           const sessionRev=sessionDraft?.rev||0;
           const existingRev=(restore && restore.path===canonicalPath) ? (restore.rev||0) : 0;
@@ -1838,6 +1980,7 @@
           }
         }
       }else if(msg.type==="state"){
+        reconnectRequired=msg.reconnectRequired===true;
         if(typeof msg.replyAnimation==="boolean")reflectReplyAnimation(msg.replyAnimation);
         if(typeof msg.systemDark==="boolean"){
           const theme=msg.systemDark?"dark":"light";
@@ -1904,7 +2047,9 @@
     if(commitEcho(event)){
       event.preventDefault();event.stopImmediatePropagation();return;
     }
-    if(!active || !current?.contains(event.target) || overlay())return;
+    if(reconnectRequired && current?.contains(event.target) && !overlay())return requestReconnect(event);
+    if(!active){rememberSubmission(event);return}
+    if(!current?.contains(event.target) || overlay())return;
     event.preventDefault();event.stopImmediatePropagation();
     if(event.isTrusted&&!event.repeat)submit();
   },true);
@@ -1916,6 +2061,16 @@
       window.solnextBrowser?.follow?.(link.href);
       return;
     }
+    if((reconnectRequired || !active) && current?.contains(event.target)){
+      const btn=event.target.closest?.("button");
+      const label=btn?.ariaLabel||btn?.getAttribute?.("aria-label")||"";
+      if(btn && !isStopAria(label) && !isEndCallAria(label) &&
+          (btn===send || btn.type==="submit" && btn.hasAttribute("type") ||
+           isSendAria(label) || btn.querySelector?.(".icon-primary-action") || /^(补充|排队|Queue|Steer)/i.test(label))){
+        if(reconnectRequired)return requestReconnect(event);
+        rememberSubmission(event);
+      }
+    }
     if(!active||!current?.contains(event.target))return;
     if(event.target.closest("[data-codex-phone-primary]")){
       event.preventDefault();event.stopImmediatePropagation();
@@ -1923,7 +2078,9 @@
     }
   },true);
   window.addEventListener("submit",event=>{
-    if(!active||(!current?.contains(event.target)&&!event.target.contains(current)))return;
+    if(!current || (!current.contains(event.target)&&!event.target.contains(current)))return;
+    if(reconnectRequired)return requestReconnect(event);
+    if(!active){rememberSubmission(event);return}
     event.preventDefault();event.stopImmediatePropagation();
     if(event.isTrusted&&!commitEcho(event))submit();
   },true);

@@ -182,6 +182,9 @@ object SolPermissionBootstrap {
      * Individual system grants remain optional and are checked by the feature that uses them. */
     /** Resolve the same route as the mobile app-server, without contacting a provider. */
     internal fun mobileChatModel(app: ai.sol.next.SolNextApp): String {
+        if (app.settings.usesCodexSubscription(app.auth.account.value?.uid.orEmpty())) {
+            return ai.sol.next.bridge.OfficialCodex.CHATGPT
+        }
         app.activeManagedModel()?.let { return ai.sol.next.auth.SolModelServiceProtocol.CLI_MODEL }
         val route = runCatching { app.resolvePrimaryRouteSnapshot() }.getOrNull() ?: return ""
         return route.model.trim().takeIf { model ->

@@ -17,6 +17,37 @@ class SolWebInstructionsTest {
 
     private val instruction = SolWebInstructions.PARALLEL_AGENTS_INSTRUCTION
 
+    @Test fun existingMobileRuleMigratesOnceWithExactRequestedSpacingAndWithoutRewritingHistory() {
+        assertEquals("始终主动寻找方法，在有益的情况下最多并行启动 128 个子代理，以更快地完成任务，无需等待明确请求，也不牺牲质量。", instruction)
+        val account = temp.newFolder("upgrade").canonicalFile
+        val home = File(account, "other/codex").apply { mkdirs() }
+        val env = mapOf("CODEX_HOME" to home.path)
+        val file = File(home, "AGENTS.override.md").apply { writeText("base") }
+        assertTrue(SolWebInstructions.install(env, account))
+        val installed = home.listFiles()!!.single { it.name.startsWith(".solnext-global-instructions-v2-") }
+        check(installed.renameTo(File(home, installed.name.replace("-v2-", "-v1-"))))
+        val previous = "preserve\r\n" + instruction.replace(" 128 ", "128") + "\r\n"
+        file.writeText(previous)
+        assertTrue(SolWebInstructions.install(env, account))
+        assertEquals(previous + "\r\n" + instruction + "\r\n", file.readText())
+        assertFalse(SolWebInstructions.install(env, account))
+        assertEquals(1, count(file.readText(), instruction))
+        file.writeText(previous)
+        assertFalse(SolWebInstructions.install(env, account))
+    }
+
+    @Test fun upgradePreservesAnEarlierExplicitRemoval() {
+        val account = temp.newFolder("removed-v1").canonicalFile
+        val home = File(account, ".codex")
+        val env = mapOf("HOME" to account.path)
+        assertTrue(SolWebInstructions.install(env, account))
+        val marker = home.listFiles()!!.single { it.name.startsWith(".solnext-global-instructions-v2-") }
+        check(marker.renameTo(File(home, marker.name.replace("-v2-", "-v1-"))))
+        val regular = File(home, "AGENTS.md").apply { writeText("my own rules") }
+        repeat(2) { assertFalse(SolWebInstructions.install(env, account)) }
+        assertEquals("my own rules", regular.readText())
+    }
+
     private fun bytes(text: String) = text.toByteArray(StandardCharsets.UTF_8)
     private fun count(text: String, token: String): Int =
         Regex(Regex.escape(token)).findAll(text).count()
@@ -49,7 +80,7 @@ class SolWebInstructionsTest {
         assertEquals(1, count(regular.readText(), instruction))
         assertArrayEquals(byteArrayOf(), override.readBytes())
         assertTrue(File(codex, ".solnext-global-instructions.lock").isFile)
-        assertEquals(1, codex.listFiles().orEmpty().count { it.name.startsWith(".solnext-global-instructions-v1-") })
+        assertEquals(1, codex.listFiles().orEmpty().count { it.name.startsWith(".solnext-global-instructions-v2-") })
         assertFalse(SolWebInstructions.install(env, account))
         assertEquals(1, count(regular.readText(), instruction))
     }

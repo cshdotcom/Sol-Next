@@ -1,3 +1,12 @@
+## v0.3.8 (Build 1109) — 2026-12-27
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1109)
+
+- 改善 ChatGPT 登录、API 模型切换和 Google AI Studio 兼容性。修复发送后文字残留，减少长任务中的附件中断、子任务调用失败和虚拟屏误报过期。
+- 支持从 17 个 ARM64 版本直接增量升级。从 Build 1108 升级需下载 42.3 MiB，比完整安装包节省 92.6% 流量。
+- Improved ChatGPT sign-in, API model switching and Google AI Studio compatibility. Fixed text remaining in the composer after sending and reduced interruptions involving attachments, subtasks and long virtual-screen sessions.
+- Direct incremental updates are available from 17 ARM64 builds. The 42.3 MiB patch from Build 1108 saves 92.6% compared with the full APK.
+
 ## v0.3.8 (Build 1108) — 2026-12-27
 
 [Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1108)

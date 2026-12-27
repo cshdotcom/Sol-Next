@@ -17,7 +17,8 @@ import java.security.MessageDigest
 /** Installs the approved mobile-wide Codex guidance without replacing account-owned instructions. */
 internal object SolWebInstructions {
     const val PARALLEL_AGENTS_INSTRUCTION =
-        "始终主动寻找方法，在有益的情况下最多并行启动128个子代理，以更快地完成任务，无需等待明确请求，也不牺牲质量。"
+        "始终主动寻找方法，在有益的情况下最多并行启动 128 个子代理，以更快地完成任务，无需等待明确请求，也不牺牲质量。"
+    private val previousInstruction = PARALLEL_AGENTS_INSTRUCTION.replace(" 128 ", "128")
 
     private const val MARKER_PREFIX = ".solnext-global-instructions-v1-"
     private const val LOCK_FILE = ".solnext-global-instructions.lock"
@@ -68,7 +69,14 @@ internal object SolWebInstructions {
         val target = activeGlobalFile(codexHome) ?: return false
         val relative = codexHome.relativize(target.path).toString()
         val pathHash = sha256(relative.toByteArray(StandardCharsets.UTF_8)).take(16)
-        val marker = codexHome.resolve("$MARKER_PREFIX$pathHash")
+        val oldMarker = codexHome.resolve("$MARKER_PREFIX$pathHash")
+        // Upgrade only accounts that retained the previous rule. Preserve a
+        // deliberate removal, and keep all original bytes on an upgrade.
+        val marker = codexHome.resolve(".solnext-global-instructions-v2-$pathHash")
+        if (Files.exists(oldMarker, LinkOption.NOFOLLOW_LINKS) && previousInstruction !in decodeUtf8(target.bytes)) {
+            createMarker(marker)
+            return false
+        }
         // Presence means this account already installed the prompt, including the case where the
         // user subsequently removed or edited it. Do not restore a user deletion on next launch.
         if (Files.exists(marker, LinkOption.NOFOLLOW_LINKS)) return false

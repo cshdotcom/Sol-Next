@@ -1,0 +1,825 @@
+diff --git a/src-tauri/Cargo.lock b/src-tauri/Cargo.lock
+index ebe8df47059a797d2d1233b55c54d7aa52b1d89e..47530ecc3adae35ca460b1f7082af41008b8287d 100644
+--- a/src-tauri/Cargo.lock
++++ b/src-tauri/Cargo.lock
+@@ -1010,16 +1010,6 @@ dependencies = [
+  "version_check",
+ ]
+
+-[[package]]
+-name = "core-foundation"
+-version = "0.9.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "91e195e091a93c46f7102ec7818a2aa394e1e1771c3ab4825963fa03e45afb8f"
+-dependencies = [
+- "core-foundation-sys",
+- "libc",
+-]
+-
+ [[package]]
+ name = "core-foundation"
+ version = "0.10.1"
+@@ -1043,9 +1033,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "064badf302c3194842cf2c5d61f56cc88e54a759313879cdf03abdd27d0c3b97"
+ dependencies = [
+  "bitflags 2.11.0",
+- "core-foundation 0.10.1",
++ "core-foundation",
+  "core-graphics-types",
+- "foreign-types 0.5.0",
++ "foreign-types",
+  "libc",
+ ]
+
+@@ -1056,7 +1046,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "3d44a101f213f6c4cdc1853d4b78aef6db6bdfa3468798cc1d9912f4735013eb"
+ dependencies = [
+  "bitflags 2.11.0",
+- "core-foundation 0.10.1",
++ "core-foundation",
+  "libc",
+ ]
+
+@@ -1484,15 +1474,6 @@ version = "1.2.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4ef6b89e5b37196644d8796de5268852ff179b44e96276cf4290264843743bb7"
+
+-[[package]]
+-name = "encoding_rs"
+-version = "0.8.35"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "75030f3c4f45dafd7586dd6780965a8c7e8e285a5ecb86713e63a79c5b2766f3"
+-dependencies = [
+- "cfg-if",
+-]
+-
+ [[package]]
+ name = "endi"
+ version = "1.1.1"
+@@ -1675,15 +1656,6 @@ version = "0.2.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+
+-[[package]]
+-name = "foreign-types"
+-version = "0.3.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f6f339eb8adc052cd2ca78910fda869aefa38d22d5cb648e6485e4d3fc06f3b1"
+-dependencies = [
+- "foreign-types-shared 0.1.1",
+-]
+-
+ [[package]]
+ name = "foreign-types"
+ version = "0.5.0"
+@@ -1691,7 +1663,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d737d9aa519fb7b749cbc3b962edcf310a8dd1f4b67c91c4f83975dbdd17d965"
+ dependencies = [
+  "foreign-types-macros",
+- "foreign-types-shared 0.3.1",
++ "foreign-types-shared",
+ ]
+
+ [[package]]
+@@ -1705,12 +1677,6 @@ dependencies = [
+  "syn 2.0.117",
+ ]
+
+-[[package]]
+-name = "foreign-types-shared"
+-version = "0.1.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "00b0228411908ca8685dba7fc2cdd70ec9990a6e753e89b6ac91a84c40fbaf4b"
+-
+ [[package]]
+ name = "foreign-types-shared"
+ version = "0.3.1"
+@@ -2400,22 +2366,6 @@ dependencies = [
+  "webpki-roots 1.0.11",
+ ]
+
+-[[package]]
+-name = "hyper-tls"
+-version = "0.6.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "70206fc6890eaca9fde8a0bf71caa2ddfc9fe045ac9e5c70df101a7dbde866e0"
+-dependencies = [
+- "bytes",
+- "http-body-util",
+- "hyper",
+- "hyper-util",
+- "native-tls",
+- "tokio",
+- "tokio-native-tls",
+- "tower-service",
+-]
+-
+ [[package]]
+ name = "hyper-util"
+ version = "0.1.20"
+@@ -2434,11 +2384,9 @@ dependencies = [
+  "percent-encoding",
+  "pin-project-lite",
+  "socket2",
+- "system-configuration",
+  "tokio",
+  "tower-service",
+  "tracing",
+- "windows-registry 0.6.1",
+ ]
+
+ [[package]]
+@@ -3118,23 +3066,6 @@ dependencies = [
+  "windows-sys 0.60.2",
+ ]
+
+-[[package]]
+-name = "native-tls"
+-version = "0.2.18"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "465500e14ea162429d264d44189adc38b199b62b1c21eea9f69e4b73cb03bbf2"
+-dependencies = [
+- "libc",
+- "log",
+- "openssl",
+- "openssl-probe",
+- "openssl-sys",
+- "schannel",
+- "security-framework",
+- "security-framework-sys",
+- "tempfile",
+-]
+-
+ [[package]]
+ name = "ndk"
+ version = "0.9.0"
+@@ -3463,50 +3394,12 @@ dependencies = [
+  "pathdiff",
+ ]
+
+-[[package]]
+-name = "openssl"
+-version = "0.10.75"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "08838db121398ad17ab8531ce9de97b244589089e290a384c900cb9ff7434328"
+-dependencies = [
+- "bitflags 2.11.0",
+- "cfg-if",
+- "foreign-types 0.3.2",
+- "libc",
+- "once_cell",
+- "openssl-macros",
+- "openssl-sys",
+-]
+-
+-[[package]]
+-name = "openssl-macros"
+-version = "0.1.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a948666b637a0f465e8564c73e89d4dde00d72d4d473cc972f390fc3dcee7d9c"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 2.0.117",
+-]
+-
+ [[package]]
+ name = "openssl-probe"
+ version = "0.2.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
+
+-[[package]]
+-name = "openssl-sys"
+-version = "0.9.111"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "82cab2d520aa75e3c58898289429321eb788c3106963d0dc886ec7a5f4adc321"
+-dependencies = [
+- "cc",
+- "libc",
+- "pkg-config",
+- "vcpkg",
+-]
+-
+ [[package]]
+ name = "option-ext"
+ version = "0.2.0"
+@@ -4434,21 +4327,16 @@ checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
+ dependencies = [
+  "base64 0.22.1",
+  "bytes",
+- "encoding_rs",
+  "futures-core",
+  "futures-util",
+- "h2",
+  "http",
+  "http-body",
+  "http-body-util",
+  "hyper",
+  "hyper-rustls",
+- "hyper-tls",
+  "hyper-util",
+  "js-sys",
+  "log",
+- "mime",
+- "native-tls",
+  "percent-encoding",
+  "pin-project-lite",
+  "quinn",
+@@ -4459,7 +4347,6 @@ dependencies = [
+  "serde_urlencoded",
+  "sync_wrapper",
+  "tokio",
+- "tokio-native-tls",
+  "tokio-rustls",
+  "tokio-util",
+  "tower 0.5.3",
+@@ -4795,7 +4682,7 @@ version = "0.6.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "1d99feebc72bae7ab76ba994bb5e121b8d83d910ca40b36e0921f53becc41784"
+ dependencies = [
+- "core-foundation 0.10.1",
++ "core-foundation",
+  "core-foundation-sys",
+  "jni",
+  "log",
+@@ -4976,7 +4863,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
+ dependencies = [
+  "bitflags 2.11.0",
+- "core-foundation 0.10.1",
++ "core-foundation",
+  "core-foundation-sys",
+  "libc",
+  "security-framework-sys",
+@@ -5543,27 +5430,6 @@ dependencies = [
+  "libc",
+ ]
+
+-[[package]]
+-name = "system-configuration"
+-version = "0.7.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a13f3d0daba03132c0aa9767f98351b3488edc2c100cda2d2ec2b04f3d8d3c8b"
+-dependencies = [
+- "bitflags 2.11.0",
+- "core-foundation 0.9.4",
+- "system-configuration-sys",
+-]
+-
+-[[package]]
+-name = "system-configuration-sys"
+-version = "0.6.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
+-dependencies = [
+- "core-foundation-sys",
+- "libc",
+-]
+-
+ [[package]]
+ name = "system-deps"
+ version = "6.2.2"
+@@ -5585,7 +5451,7 @@ checksum = "6e06d52c379e63da659a483a958110bbde891695a0ecb53e48cc7786d5eda7bb"
+ dependencies = [
+  "bitflags 2.11.0",
+  "block2",
+- "core-foundation 0.10.1",
++ "core-foundation",
+  "core-graphics",
+  "crossbeam-channel",
+  "dispatch2",
+@@ -5798,7 +5664,7 @@ dependencies = [
+  "thiserror 2.0.18",
+  "tracing",
+  "url",
+- "windows-registry 0.5.3",
++ "windows-registry",
+  "windows-result 0.3.4",
+ ]
+
+@@ -6233,16 +6099,6 @@ dependencies = [
+  "syn 2.0.117",
+ ]
+
+-[[package]]
+-name = "tokio-native-tls"
+-version = "0.3.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "bbae76ab933c85776efabc971569dd6119c580d8f5d448769dec1764bf796ef2"
+-dependencies = [
+- "native-tls",
+- "tokio",
+-]
+-
+ [[package]]
+ name = "tokio-rustls"
+ version = "0.26.4"
+@@ -7243,17 +7099,6 @@ dependencies = [
+  "windows-strings 0.4.2",
+ ]
+
+-[[package]]
+-name = "windows-registry"
+-version = "0.6.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "02752bf7fbdcce7f2a27a742f798510f3e5ad88dbe84871e5168e2120c3d5720"
+-dependencies = [
+- "windows-link 0.2.1",
+- "windows-result 0.4.1",
+- "windows-strings 0.5.1",
+-]
+-
+ [[package]]
+ name = "windows-result"
+ version = "0.3.4"
+diff --git a/src-tauri/Cargo.toml b/src-tauri/Cargo.toml
+index 9c85a269da194f6d8fb990a72d8409b293346840..07c61bd316f72eace1df466139562e261b1af3e3 100644
+--- a/src-tauri/Cargo.toml
++++ b/src-tauri/Cargo.toml
+@@ -12,9 +12,9 @@ rust-version = "1.85.0"
+
+ [lib]
+ name = "cc_switch_lib"
+-# 只出 rlib：模板里的 staticlib / cdylib 只给 Tauri 移动端（iOS / Android）用，本项目只发桌面版。
+-# 带着它们每次构建（含 cargo test）都要多链一个 dylib、多写约 1 GB 的 .a 再复制一份到 target/。
+-crate-type = ["rlib"]
++# Android's generated Tauri Gradle host loads the mobile library through JNI.
++# Keep rlib for desktop checks and expose the native library artifacts mobile builds need.
++crate-type = ["staticlib", "cdylib", "rlib"]
+ doctest = false
+
+ [[bin]]
+@@ -48,9 +48,8 @@ dirs = "5.0"
+ dunce = "1"
+ toml = "0.8"
+ toml_edit = "0.22"
+-reqwest = { version = "0.12", features = ["rustls-tls", "json", "stream", "socks"] }
++reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "socks"] }
+ # 只写文字：默认的 image-data 会把 tiff / jpeg 解码器链进来
+-arboard = { version = "3.6", default-features = false }
+ flate2 = "1"
+ # 跟 tauri-utils 用同一版本，否则 122 KB 的内置字典会链两份
+ brotli = "8"
+@@ -100,6 +99,12 @@ json5 = "0.4"
+ json-five = "0.3.1"
+ sys-locale = "0.3"
+
++[target.'cfg(target_os = "android")'.dependencies]
++rquickjs = { version = "0.8", features = ["array-buffer", "classes", "bindgen"] }
++
++[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
++arboard = { version = "3.6", default-features = false }
++
+ [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+ tauri-plugin-single-instance = "2"
+
+diff --git a/src-tauri/src/auto_launch.rs b/src-tauri/src/auto_launch.rs
+index 6558e3c12acd1d73f0913362b468c112d515fa97..bef00b490c1a6d81618f981206d4a26492480d64 100644
+--- a/src-tauri/src/auto_launch.rs
++++ b/src-tauri/src/auto_launch.rs
+@@ -42,22 +42,32 @@ fn get_auto_launch() -> Result<AutoLaunch, AppError> {
+
+ /// 启用开机自启
+ pub fn enable_auto_launch() -> Result<(), AppError> {
++    #[cfg(target_os = "android")]
++    return Err(AppError::Message("Android does not support desktop auto-launch".to_string()));
++    #[cfg(not(target_os = "android"))]
++    {
+     let auto_launch = get_auto_launch()?;
+     auto_launch
+         .enable()
+         .map_err(|e| AppError::Message(format!("启用开机自启失败: {e}")))?;
+     log::info!("已启用开机自启");
+     Ok(())
++    }
+ }
+
+ /// 禁用开机自启
+ pub fn disable_auto_launch() -> Result<(), AppError> {
++    #[cfg(target_os = "android")]
++    return Err(AppError::Message("Android does not support desktop auto-launch".to_string()));
++    #[cfg(not(target_os = "android"))]
++    {
+     let auto_launch = get_auto_launch()?;
+     auto_launch
+         .disable()
+         .map_err(|e| AppError::Message(format!("禁用开机自启失败: {e}")))?;
+     log::info!("已禁用开机自启");
+     Ok(())
++    }
+ }
+
+ #[cfg(test)]
+diff --git a/src-tauri/src/claude_desktop_config.rs b/src-tauri/src/claude_desktop_config.rs
+index 02ece87cea58664c1cf9ecd8bef4d58cd142a178..a40a7efd286add9cec097f391e391fac9cc49ce1 100644
+--- a/src-tauri/src/claude_desktop_config.rs
++++ b/src-tauri/src/claude_desktop_config.rs
+@@ -1584,6 +1584,7 @@ fn is_supported_platform() -> bool {
+     cfg!(any(target_os = "macos", windows, target_os = "linux"))
+ }
+
++#[cfg(not(target_os = "android"))]
+ #[allow(clippy::needless_return)]
+ fn current_platform_paths() -> Result<ClaudeDesktopPaths, AppError> {
+     if let Some(override_dir) = crate::settings::get_override_dir(&AppType::ClaudeDesktop) {
+@@ -1612,6 +1613,11 @@ fn current_platform_paths() -> Result<ClaudeDesktopPaths, AppError> {
+     }
+ }
+
++#[cfg(target_os = "android")]
++fn current_platform_paths() -> Result<ClaudeDesktopPaths, AppError> {
++    Err(unsupported_platform_error())
++}
++
+ /// Flatpak keeps an app's XDG_CONFIG_HOME inside its sandbox. Claude Desktop
+ /// installed natively uses the host's ~/.config by default, which must be
+ /// exposed through the Flatpak filesystem permissions.
+@@ -1802,6 +1808,7 @@ fn paths_from_dirs(normal_dir: PathBuf, threep_dir: PathBuf) -> ClaudeDesktopPat
+ /// - 指向 `.../Claude-3p`（末尾含 `-3p`）：`threep_dir` 为该目录本身
+ /// - 指向 `.../Claude...`（末级目录名以 `Claude` 开头）：`normal_dir` 为该目录，`threep_dir` 为同级 `<name>-3p`
+ /// - 其他路径（如 `~/.config` 或自定义根目录）：视为上级目录，拼接 `Claude` 与 `Claude-3p`
++#[cfg(any(target_os = "macos", windows, target_os = "linux", test))]
+ fn paths_from_override(override_dir: &Path) -> ClaudeDesktopPaths {
+     let file_name = override_dir
+         .file_name()
+diff --git a/src-tauri/src/commands/config.rs b/src-tauri/src/commands/config.rs
+index 2710354f4c8150a0f98e15a697a546605e86e190..29e1eda50707bd22995dfbfa78c5f222959c5f0f 100644
+--- a/src-tauri/src/commands/config.rs
++++ b/src-tauri/src/commands/config.rs
+@@ -273,6 +273,7 @@ fn app_config_dir(app: &str) -> Result<std::path::PathBuf, String> {
+ }
+
+ #[tauri::command]
++#[cfg(not(target_os = "android"))]
+ pub async fn pick_directory(
+     app: AppHandle,
+     #[allow(non_snake_case)] defaultPath: Option<String>,
+@@ -303,6 +304,15 @@ pub async fn pick_directory(
+     }
+ }
+
++#[cfg(target_os = "android")]
++#[tauri::command]
++pub async fn pick_directory(
++    _app: AppHandle,
++    #[allow(non_snake_case)] _defaultPath: Option<String>,
++) -> Result<Option<String>, String> {
++    Err("Android directory selection is not available in this build".to_string())
++}
++
+ #[tauri::command]
+ pub async fn open_app_config_folder(handle: AppHandle) -> Result<bool, String> {
+     let config_dir = config::get_app_config_dir();
+diff --git a/src-tauri/src/commands/misc.rs b/src-tauri/src/commands/misc.rs
+index df7ce4552aaf7e545f745ade17c40bd5a0f1c2bc..92eeace001f36e9f8b30387e6168a0be9eb5bdcf 100644
+--- a/src-tauri/src/commands/misc.rs
++++ b/src-tauri/src/commands/misc.rs
+@@ -64,6 +64,7 @@ pub async fn open_external(app: AppHandle, url: String) -> Result<bool, String>
+     Ok(true)
+ }
+
++#[cfg(not(target_os = "android"))]
+ #[tauri::command]
+ pub async fn copy_text_to_clipboard(text: String) -> Result<bool, String> {
+     // Use spawn_blocking to avoid blocking the async runtime
+@@ -80,6 +81,13 @@ pub async fn copy_text_to_clipboard(text: String) -> Result<bool, String> {
+     .map_err(|e| format!("剪贴板任务执行失败: {e}"))?
+ }
+
++
++#[cfg(target_os = "android")]
++#[tauri::command]
++pub async fn copy_text_to_clipboard(_text: String) -> Result<bool, String> {
++    Ok(false)
++}
++
+ #[tauri::command]
+ pub async fn check_for_updates(handle: AppHandle) -> Result<bool, String> {
+     crate::host_open::open_url(
+@@ -3470,6 +3478,7 @@ pub(super) fn shell_single_quote(value: &str) -> String {
+ /// 设置窗口主题（Windows/macOS 标题栏颜色）
+ /// theme: "dark" | "light" | "system"
+ #[tauri::command]
++#[cfg(not(target_os = "android"))]
+ pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<(), String> {
+     use tauri::Theme;
+
+@@ -3482,6 +3491,12 @@ pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<()
+     window.set_theme(tauri_theme).map_err(|e| e.to_string())
+ }
+
++#[cfg(target_os = "android")]
++#[tauri::command]
++pub async fn set_window_theme(_window: tauri::Window, _theme: String) -> Result<(), String> {
++    Ok(())
++}
++
+ #[cfg(test)]
+ mod tests {
+     #[test]
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index c6883a745da6e04fd98832cca6444a542664d8c4..a5c08a9ae116785b6566d50d45a58ce557f4dc1e 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -34,6 +34,7 @@ mod init_status;
+ mod jsonc_document;
+ mod kimi_config;
+ mod kimi_session;
++#[cfg(not(target_os = "android"))]
+ mod lightweight;
+ #[cfg(target_os = "linux")]
+ mod linux_fix;
+@@ -73,12 +74,18 @@ mod sync_utils;
+ #[cfg(test)]
+ mod test_support;
+
++#[cfg(target_os = "android")]
++#[path = "tray_mobile.rs"]
++mod tray;
++#[cfg(not(target_os = "android"))]
+ mod tray;
+ #[cfg(target_os = "windows")]
+ mod tray_compat;
++#[cfg(not(target_os = "android"))]
+ mod tray_panel;
+ mod usage_events;
+ mod usage_script;
++#[cfg(not(target_os = "android"))]
+ mod window_fit;
+ #[cfg(target_os = "windows")]
+ mod windows_launch_guard;
+@@ -117,9 +124,12 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::{fmt, sync::Arc};
++#[cfg(not(target_os = "android"))]
+ use tauri::tray::TrayIconBuilder;
++#[cfg(not(target_os = "android"))]
+ use tauri::RunEvent;
+ use tauri::{Emitter, Manager};
++#[cfg(not(target_os = "android"))]
+ use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+
+ #[cfg(target_os = "windows")]
+@@ -324,6 +334,7 @@ fn runtime_log_level_allows(level: log::Level, max_level: log::LevelFilter) -> b
+ /// - 解析 URL，把结果（或错误）暂存为待处理深链接，再发 `deeplink-pending` 通知前端来读
+ ///   （前端可能还没挂载，见 `deeplink::PendingDeepLink`）
+ /// - 可选：聚焦主窗口
++#[cfg(not(target_os = "android"))]
+ fn handle_deeplink_url(
+     app: &tauri::AppHandle,
+     url_str: &str,
+@@ -376,6 +387,7 @@ fn handle_deeplink_url(
+ }
+
+ /// 更新托盘菜单的Tauri命令
++#[cfg(not(target_os = "android"))]
+ #[tauri::command]
+ async fn update_tray_menu(
+     app: tauri::AppHandle,
+@@ -480,7 +492,7 @@ fn handle_second_instance(app: &tauri::AppHandle, args: Vec<String>) {
+     }
+ }
+
+-#[cfg_attr(mobile, tauri::mobile_entry_point)]
++#[cfg(not(target_os = "android"))]
+ pub fn run() {
+     #[cfg(target_os = "windows")]
+     windows_launch_guard::maybe_relaunch_without_redirection_guard();
+@@ -2193,6 +2205,86 @@ pub fn run() {
+     });
+ }
+
++/// Android entry point. It shares CC Switch's provider, model, MCP and prompt
++/// services while leaving desktop windows, tray menus and startup hooks out.
++#[cfg(target_os = "android")]
++#[tauri::mobile_entry_point]
++pub fn run() {
++    panic_hook::setup_panic_hook();
++    let builder = tauri::Builder::default()
++        .plugin(tauri_plugin_dialog::init())
++        .plugin(tauri_plugin_opener::init())
++        .plugin(tauri_plugin_store::Builder::new().build())
++        .invoke_handler(tauri::generate_handler![
++            commands::get_providers,
++            commands::get_unreadable_providers,
++            commands::get_current_provider,
++            commands::add_provider,
++            commands::update_provider,
++            commands::get_provider_editor_view,
++            commands::delete_provider,
++            commands::get_config_status,
++            commands::get_config_dir,
++            commands::get_settings,
++            commands::save_settings,
++            commands::get_mcp_servers,
++            commands::scan_unmanaged_mcp_servers,
++            commands::get_unreadable_mcp_servers,
++            commands::upsert_mcp_server,
++            commands::delete_mcp_server,
++            commands::toggle_mcp_app,
++            commands::import_mcp_from_apps,
++            commands::resync_mcp_to_apps,
++            commands::get_prompts,
++            commands::upsert_prompt,
++            commands::delete_prompt,
++            commands::enable_prompt,
++            commands::import_prompt_from_file,
++            commands::fetch_models_for_config,
++            commands::get_agy_models,
++            commands::get_opencode_models,
++            commands::test_api_endpoints,
++            commands::get_custom_endpoints,
++            commands::add_custom_endpoint,
++            commands::remove_custom_endpoint,
++            commands::list_profiles,
++            commands::create_profile,
++            commands::update_profile,
++            commands::delete_profile,
++            commands::clear_current_profile,
++            commands::apply_profile,
++            commands::fetch_models_dev,
++            commands::fetch_modelinfo_dev,
++            commands::stream_check_provider,
++            commands::get_global_proxy_url,
++            commands::set_global_proxy_url,
++            commands::test_proxy_url,
++            commands::copy_text_to_clipboard,
++        ])
++        .setup(|app| {
++            let app_data_dir = app.path().app_data_dir()?;
++            std::fs::create_dir_all(&app_data_dir)?;
++            std::env::set_var("HOME", &app_data_dir);
++            let _ = rustls::crypto::ring::default_provider().install_default();
++            let db = Arc::new(crate::database::Database::init()?);
++            let state = AppState::new(db);
++            state.proxy_service.set_app_handle(app.handle().clone());
++            crate::proxy::http_client::init(
++                state.db.get_global_proxy_url()?.as_deref(),
++            )?;
++            app.manage(state);
++            app.manage(services::kimi_oauth::KimiOAuthManager::default());
++            app.manage(commands::QoderAuthState::default());
++            let skill_service = SkillService::new();
++            app.manage(commands::skill::SkillServiceState(Arc::new(skill_service)));
++            Ok(())
++        });
++
++    builder
++        .run(tauri::generate_context!())
++        .expect("error while running CC Switch on Android");
++}
++
+ // ============================================================
+ // 应用退出清理
+ // ============================================================
+@@ -2275,10 +2367,14 @@ fn cleanup_before_system_exit(app_handle: &tauri::AppHandle) {
+ /// 移除。收到信号的宿主会回头读属性，而重启时进程紧接着就退出：Mint 22 的 xapp-sn-watcher
+ /// 读到一半对方掉线会访问已释放的内存而崩溃，所有应用的托盘图标一起消失（#10367）。
+ pub(crate) fn remove_tray_icon_before_exit(app_handle: &tauri::AppHandle) {
++    #[cfg(target_os = "android")]
++    let _ = app_handle;
++    #[cfg(not(target_os = "android"))]
+     #[cfg(not(target_os = "windows"))]
+     {
+         let _ = app_handle;
+     }
++    #[cfg(not(target_os = "android"))]
+     #[cfg(target_os = "windows")]
+     if let Some(tray) = app_handle.tray_by_id(tray::TRAY_ID) {
+         if let Err(e) = tray.set_visible(false) {
+@@ -2543,6 +2639,7 @@ fn classify_exit_request(code: Option<i32>) -> ExitRequestAction {
+ // 在应用主动退出前显式持久化窗口状态
+ // ============================================================
+
++#[cfg(not(target_os = "android"))]
+ fn window_state_flags() -> StateFlags {
+     let flags = StateFlags::POSITION | StateFlags::MAXIMIZED;
+     #[cfg(not(target_os = "linux"))]
+@@ -2553,6 +2650,10 @@ fn window_state_flags() -> StateFlags {
+ /// 当前应用的退出路径会拦截 `ExitRequested` 并最终直接 `std::process::exit(0)`，
+ /// 这里需要在真正结束进程前手动落盘，避免 window-state 插件的默认退出钩子被绕过。
+ pub fn save_window_state_before_exit(app_handle: &tauri::AppHandle) {
++    #[cfg(target_os = "android")]
++    let _ = app_handle;
++    #[cfg(not(target_os = "android"))]
++    {
+     if let Some(window) = app_handle.get_webview_window("main") {
+         if window_state_unreliable(window.is_visible().ok(), window.is_minimized().ok()) {
+             // 关到托盘 / 静默启动时主窗口是隐藏的，这时读到的尺寸不可信（macOS 会报
+@@ -2568,6 +2669,7 @@ pub fn save_window_state_before_exit(app_handle: &tauri::AppHandle) {
+     } else {
+         log::info!("已在退出前保存窗口状态");
+     }
++    }
+ }
+
+ /// 窗口隐藏（而不是最小化）时，它报告的尺寸和位置不能存。
+diff --git a/src-tauri/src/tray_mobile.rs b/src-tauri/src/tray_mobile.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ddb07d56d5ae6aef1d96e99f17a79177c8abc9a4
+--- /dev/null
++++ b/src-tauri/src/tray_mobile.rs
+@@ -0,0 +1,101 @@
++//! Mobile compatibility for shared CC Switch services that ask the desktop
++//! tray to refresh. Android has no system tray, but provider routing rules and
++//! locale selection are shared application behavior.
++
++use crate::app_config::AppType;
++use crate::provider::Provider;
++use crate::provider_kind::ProviderKind;
++
++pub(crate) fn detect_system_tray_language() -> &'static str {
++    let locale = sys_locale::get_locale().unwrap_or_default().to_lowercase();
++    if locale == "zh-tw" || locale.starts_with("zh-tw-") || locale == "zh-hant" {
++        "zh-TW"
++    } else if locale == "zh" || locale.starts_with("zh-") || locale.is_empty() {
++        "zh"
++    } else if locale.starts_with("ja") {
++        "ja"
++    } else if locale.starts_with("ko") {
++        "ko"
++    } else if locale.starts_with("de") {
++        "de"
++    } else if locale.starts_with("ru") {
++        "ru"
++    } else {
++        "en"
++    }
++}
++
++pub(crate) fn tray_language() -> String {
++    crate::settings::get_settings()
++        .language
++        .unwrap_or_else(|| detect_system_tray_language().to_string())
++}
++
++fn codex_wire_api(config_text: &str) -> Option<String> {
++    if let Ok(document) = config_text.parse::<toml::Value>() {
++        return crate::codex_config::active_provider_str(&document, "wire_api")
++            .map(str::to_string);
++    }
++    let mut values = config_text.lines().filter_map(|line| {
++        let (key, value) = line.split_once('=')?;
++        (key.trim() == "wire_api").then(|| {
++            value
++                .trim()
++                .trim_matches(|character| character == '"' || character == '\'')
++                .to_string()
++        })
++    });
++    let first = values.next()?;
++    values.next().is_none().then_some(first)
++}
++
++pub(crate) fn provider_needs_routing(app: &AppType, provider: &Provider) -> bool {
++    let official = provider.has_official_category()
++        || (*app == AppType::Codex
++            && crate::proxy::providers::is_codex_official_provider(provider));
++    if official {
++        return false;
++    }
++
++    let meta = provider.meta.as_ref();
++    let managed_oauth = ProviderKind::declared(provider).is_some();
++    let full_url = meta.and_then(|meta| meta.is_full_url) == Some(true);
++    let api_format = meta
++        .and_then(|meta| meta.api_format.as_deref())
++        .filter(|format| !format.is_empty());
++    match app {
++        AppType::ClaudeDesktop => {
++            managed_oauth
++                || meta
++                    .and_then(|meta| meta.claude_desktop_mode.as_ref())
++                    .is_some_and(|mode| *mode == crate::provider::ClaudeDesktopMode::Proxy)
++        }
++        AppType::Claude => managed_oauth || full_url || api_format.is_some_and(|f| f != "anthropic"),
++        AppType::Codex | AppType::GrokBuild => {
++            managed_oauth
++                || full_url
++                || matches!(api_format, Some("openai_chat" | "anthropic" | "gemini_native"))
++                || provider
++                    .settings_config
++                    .get("config")
++                    .and_then(|config| config.as_str())
++                    .and_then(codex_wire_api)
++                    .is_some_and(|wire_api| {
++                        crate::codex_config::is_chat_wire_api(&wire_api)
++                            || crate::codex_config::is_anthropic_wire_api(&wire_api)
++                            || crate::codex_config::is_gemini_native_wire_api(&wire_api)
++                    })
++        }
++        _ => false,
++    }
++}
++
++pub(crate) fn routing_in_use(app_state: &crate::store::AppState) -> bool {
++    app_state.proxy_service.running_now() == Some(true) && crate::mode::current::any_proxy()
++}
++
++pub(crate) fn mark_startup_settled(_app: &tauri::AppHandle) {}
++pub(crate) fn refresh_tray_menu(_app: &tauri::AppHandle) {}
++pub(crate) fn schedule_tray_refresh(_app: &tauri::AppHandle) {}
++pub(crate) fn schedule_tray_status_check(_app: &tauri::AppHandle) {}
++pub(crate) fn apply_tray_style(_app: &tauri::AppHandle) {}

@@ -65,6 +65,43 @@ class SolOpenAiPkceLoginTest {
     }
 
     @Test
+    fun desktopAuthRepairsPreviousWorkspaceButKeepsNewerCliRefresh() {
+        val home = tmp.newFolder("workspace")
+        val backend = FakePkceBackend("owner-switch") { SolOpenAiPkceLogin.ResolvedCodexHomes(listOf(home)) }
+        backend.sessions["owner-switch"] = JSONObject().put("access_token", "saved").put("account_id", "new")
+            .put("id_token", "id").put("refresh_token", "refresh")
+        val login = SolOpenAiPkceLogin(backend)
+        val (owner, generation) = login.captureCommitScope()
+        fun write(token: String, workspace: String) = SolOpenAiPkceLogin.writeCodexAuthJsonToAll(
+            listOf(home), sampleCredentials(token, workspace), "id", "refresh",
+        )
+        fun tokens() = JSONObject(File(home, "auth.json").readText()).getJSONObject("tokens")
+        write("stale", "old")
+        login.ensureDesktopLogin(home, owner, generation)
+        assertEquals("new", tokens().getString("account_id"))
+        assertEquals("saved", tokens().getString("access_token"))
+        write("refreshed", "new")
+        login.ensureDesktopLogin(home, owner, generation)
+        assertEquals("refreshed", tokens().getString("access_token"))
+    }
+
+    @Test
+    fun desktopAuthRefusesStaleOwnerOrHomeEvenWithValidJson() {
+        val own = tmp.newFolder("own")
+        val other = tmp.newFolder("other")
+        val backend = FakePkceBackend("owner") { SolOpenAiPkceLogin.ResolvedCodexHomes(listOf(own)) }
+        val login = SolOpenAiPkceLogin(backend)
+        SolOpenAiPkceLogin.writeCodexAuthJsonToAll(listOf(own, other), sampleCredentials(), "id-token", "refresh-token")
+        val (owner, generation) = login.captureCommitScope()
+        login.ensureDesktopLogin(own, owner, generation)
+        assertTrue(runCatching { login.ensureDesktopLogin(other, owner, generation) }
+            .exceptionOrNull() is SolOpenAiPkceLogin.AccountChangedException)
+        backend.activeOwner = "second-owner"
+        assertTrue(runCatching { login.ensureDesktopLogin(own, owner, generation) }
+            .exceptionOrNull() is SolOpenAiPkceLogin.AccountChangedException)
+    }
+
+    @Test
     fun `writeCodexAuthJsonToAll writes valid chatgpt auth json atomically across multiple homes`() {
         val webHome = File(tmp.newFolder("codex-web"), ".codex")
         val cliHome = File(tmp.newFolder("codex-native"), ".codex")

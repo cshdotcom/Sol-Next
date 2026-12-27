@@ -119,6 +119,7 @@ class SkydiveVirtualCore(
     )
 
     private val execMutex = Mutex()
+    private val screenGuard = SkydiveScreenGuard()
     private val lastItemsByDisplay = ConcurrentHashMap<Int, List<UiItem>>()
     private val lastSignaturesByDisplay = ConcurrentHashMap<Int, Set<String>>()
     /** NOCA observation ledger: monotonic state IDs, bounded observation metadata, zoom mappings, and 1 retained bitmap per display. */
@@ -174,6 +175,7 @@ class SkydiveVirtualCore(
         goal: String,
         screen: String = "",
         allowImage: Boolean = true,
+        feedOwner: Any = Any(),
         confirmSensitive: (suspend (title: String, detail: String) -> Boolean)? = null,
     ): ToolResult = withContext(Dispatchers.IO) {
         execMutex.withLock {
@@ -192,43 +194,97 @@ class SkydiveVirtualCore(
             if (vd.isSecureProtected) {
                 return@withLock ToolResult(false, "虚拟屏 #${vd.displayId} 当前显示受安全保护窗口（如验证码/支付页），请提醒用户在主屏自行处理。")
             }
-            app.vscreenPool.ensureSlotVisibleForSkydive(slotId)
-            val targetQuery = extractTargetAppFromGoal(goal)
-            val resolved = targetQuery?.let { resolveAppPackage(it) }
-            if (resolved != null) {
-                val openRes = executeOpenApp(slotId, vd, resolved.first, resolved.second, attachPostScreen = true, allowImage = allowImage)
-                if (!openRes.ok) return@withLock openRes
-                val nextHint = "Goal=\"${goal.take(120)}\" | Next: continue directly with sol_vscreen_skydive (tap / double_tap / type_text / scroll / swipe / path_drag / pinch / do_steps) on screen=$slotId."
-                return@withLock openRes.copy(text = "$nextHint\n${openRes.text}")
+            val feed = app.vscreenPool.chatFeed(slotId, vd) ?: return@withLock expiredScreen()
+            val ticket = feed.open(feedOwner, SystemClock.uptimeMillis(), vd.frameEpoch, operation = true)
+            try {
+                app.vscreenPool.ensureSlotVisibleForSkydive(slotId)
+                val targetQuery = extractTargetAppFromGoal(goal)
+                val resolved = targetQuery?.let { resolveAppPackage(it) }
+                if (resolved != null) {
+                    val openRes = executeOpenApp(slotId, vd, resolved.first, resolved.second, attachPostScreen = true, allowImage = allowImage) {
+                        app.vscreenPool.ownsSkydiveDisplay(slotId, vd) && feed.valid(ticket, SystemClock.uptimeMillis())
+                    }
+                    if (!openRes.ok) return@withLock liveReply(slotId, vd, feed, ticket, openRes)
+                    val nextHint = "Goal=\"${goal.take(120)}\" | Next: continue directly with sol_vscreen_skydive (tap / double_tap / type_text / scroll / swipe / path_drag / pinch / do_steps) on screen=$slotId."
+                    return@withLock liveReply(slotId, vd, feed, ticket, openRes.copy(text = "$nextHint\n${openRes.text}"))
+                }
+                vd.boostPreview(2_400L)
+                vd.requestImmediateFrameAndAwait(120L)
+                val read = enrichWithOcrIfNeeded(vd, readScreenTree(vd))
+                val img = if (allowImage) {
+                    captureSetOfMarkJpeg(vd, read.items, drawBoxes = true)
+                } else null
+                app.vscreenPool.updateSkydiveSlotProgress(slotId, "Skydive 已就绪 (${read.items.size} 元素)", read.pkg.takeIf { it.isNotBlank() }, "idle")
+                liveReply(slotId, vd, feed, ticket, ToolResult(
+                    ok = read.items.isNotEmpty() || img != null,
+                    text = "Goal=\"${goal.take(120)}\" | screen=$slotId (#${vd.displayId}) pkg=${read.pkg} items=${read.items.size}\nNext: continue directly with sol_vscreen_skydive (open_app / tap / double_tap / type_text / scroll / swipe / path_drag / pinch / do_steps).\n${read.formattedTree}",
+                    imageBase64Jpeg = img,
+                ))
+            } finally {
+                feed.finish(ticket, SystemClock.uptimeMillis())
             }
-            vd.boostPreview(2_400L)
-            vd.requestImmediateFrameAndAwait(120L)
-            val read = enrichWithOcrIfNeeded(vd, readScreenTree(vd))
-            val img = if (allowImage && (read.sparse || read.hasWebView || read.hasCanvasSurface)) {
-                captureSetOfMarkJpeg(vd, read.items, drawBoxes = true)
-            } else null
-            app.vscreenPool.updateSkydiveSlotProgress(slotId, "Skydive 已就绪 (${read.items.size} 元素)", read.pkg.takeIf { it.isNotBlank() }, "idle")
-            ToolResult(
-                ok = true,
-                text = "Goal=\"${goal.take(120)}\" | screen=$slotId (#${vd.displayId}) pkg=${read.pkg} items=${read.items.size}\nNext: continue directly with sol_vscreen_skydive (open_app / tap / double_tap / type_text / scroll / swipe / path_drag / pinch / do_steps).\n${read.formattedTree}",
-                imageBase64Jpeg = img,
-            )
         }
+    }
+
+    private fun expiredScreen() = ToolResult(false,
+        "STALE_SCREEN: 虚拟屏已切换、被接管或不可读取。未共享画面，请先核对已执行的操作，勿重复提交。")
+
+    private fun liveReply(
+        slotId: String, vd: SolVirtualDisplay, feed: VirtualScreenFeed, ticket: Long, result: ToolResult,
+    ): ToolResult {
+        if (app.vscreenPool.chatFeed(slotId, vd) !== feed) return expiredScreen()
+        // A producer tick between sampling and reporting must not turn a completed
+        // action into a stale reply. chatFrame reads local metadata only, never the pool.
+        val reply = synchronized(feed) {
+            val now = SystemClock.uptimeMillis()
+            if (!feed.valid(ticket, now)) return expiredScreen()
+            val frame = vd.chatFrame()
+            val image = result.imageBase64Jpeg?.takeIf { frame.atMs > 0L }
+            feed.sample(now, frame.epoch, frame.grid)
+            val report = feed.report(ticket, now, frame.epoch, frame.atMs, image != null) ?: return expiredScreen()
+            result.copy(text = result.text + "\n" + report, imageBase64Jpeg = image)
+        }
+        if (app.vscreenPool.chatFeed(slotId, vd) !== feed || !feed.valid(ticket, SystemClock.uptimeMillis())) return expiredScreen()
+        return reply
     }
 
     suspend fun execute(
         args: JsonObject,
         allowImage: Boolean = true,
+        feedOwner: Any = Any(),
         confirmSensitive: (suspend (title: String, detail: String) -> Boolean)? = null,
     ): ToolResult = withContext(Dispatchers.IO) {
+        // Read-only change subscriptions must not hold the input mutex while
+        // another screen or the user is working. Revalidate before delivering.
+        val watchMs = (args.intOrNull("watch_ms") ?: 0).coerceIn(0, 5000)
+        if (args.str("op") == "read_screen" && watchMs > 0) {
+            val (id, vd) = app.vscreenPool.observationSlot(args.str("screen"))
+                ?: return@withContext expiredScreen()
+            val feed = app.vscreenPool.chatFeed(id, vd) ?: return@withContext expiredScreen()
+            val ticket = feed.open(feedOwner, SystemClock.uptimeMillis(), vd.frameEpoch)
+            val initial = vd.captureLumaBaseline().second
+            vd.boostPreview(watchMs + 350L)
+            withTimeoutOrNull(watchMs.toLong()) {
+                vd.frameSequence.first {
+                    !app.vscreenPool.ownsSkydiveDisplay(id, vd) ||
+                        SkydiveFrameGrid.gridDiff(initial, vd.captureLumaBaseline().second) >= SkydiveFrameGrid.MIN_CHANGED_CELLS
+                }
+            }
+            return@withContext execMutex.withLock {
+                if (app.vscreenPool.chatFeed(id, vd) !== feed || !feed.valid(ticket, SystemClock.uptimeMillis())) return@withLock expiredScreen()
+                val result = executeSingleOp(id, vd, "read_screen", args, allowImage, confirmSensitive, true, feed, ticket)
+                liveReply(id, vd, feed, ticket, result)
+            }
+        }
         execMutex.withLock {
-            executeLocked(args, allowImage, confirmSensitive)
+            executeLocked(args, allowImage, feedOwner, confirmSensitive)
         }
     }
 
     private suspend fun executeLocked(
         args: JsonObject,
         allowImage: Boolean,
+        feedOwner: Any,
         confirmSensitive: (suspend (title: String, detail: String) -> Boolean)?,
     ): ToolResult {
         val op = args.str("op").lowercase(Locale.ROOT)
@@ -246,8 +302,12 @@ class SkydiveVirtualCore(
             )
         }
         val screenParam = args.str("screen")
-        val bound = app.vscreenPool.ensureSkydiveSlot(screenParam)
-            ?: return ToolResult(false, "无法获取或创建独立虚拟屏，请检查无线调试助手连接状态。")
+        val bound = if (op in setOf("open_app", "open_url") || op == "do_steps" &&
+            ((args["steps"] as? JsonArray)?.firstOrNull() as? JsonObject)?.str("op") in setOf("open_app", "open_url")) {
+            app.vscreenPool.ensureSkydiveSlot(screenParam)
+        } else app.vscreenPool.observationSlot(screenParam)
+        if (bound == null) return ToolResult(false,
+            "没有可确认的目标虚拟屏。请核对原屏幕编号或让用户选择当前要看的虚拟屏。未切换到其他屏幕。")
         val (slotId, vd) = bound
         if (app.vscreenPool.isSlotHumanTakeover(slotId)) {
             return ToolResult(false, "用户已接管虚拟屏 #${vd.displayId}，已暂停自动操作，请等待用户交回。")
@@ -255,10 +315,19 @@ class SkydiveVirtualCore(
         if (vd.isSecureProtected) {
             return ToolResult(false, "虚拟屏 #${vd.displayId} 当前显示受安全保护窗口（如验证码/支付页），请提醒用户在主屏自行处理。")
         }
-        if (op == "do_steps") {
-            return executeBatchSteps(slotId, vd, args, allowImage, confirmSensitive)
+        val feed = app.vscreenPool.chatFeed(slotId, vd) ?: return expiredScreen()
+        val operation = op == "do_steps" || op == "collect" || op == "open_app" || op == "open_url" ||
+            op in SkydiveScreenGuard.guardedOps
+        val ticket = feed.open(feedOwner, SystemClock.uptimeMillis(), vd.frameEpoch, operation)
+        try {
+            val images = allowImage && args.boolOrNull("include_image") != false
+            val result = if (op == "do_steps") {
+                executeBatchSteps(slotId, vd, args, images, confirmSensitive, feed, ticket)
+            } else executeSingleOp(slotId, vd, op, args, images, confirmSensitive, true, feed, ticket)
+            return liveReply(slotId, vd, feed, ticket, result)
+        } finally {
+            if (operation) feed.finish(ticket, SystemClock.uptimeMillis())
         }
-        return executeSingleOp(slotId, vd, op, args, allowImage, confirmSensitive, attachPostScreen = true)
     }
 
     private suspend fun executeBatchSteps(
@@ -267,7 +336,10 @@ class SkydiveVirtualCore(
         args: JsonObject,
         allowImage: Boolean,
         confirmSensitive: (suspend (title: String, detail: String) -> Boolean)?,
+        feed: VirtualScreenFeed,
+        ticket: Long,
     ): ToolResult {
+        fun current() = app.vscreenPool.ownsSkydiveDisplay(slotId, vd) && feed.valid(ticket, SystemClock.uptimeMillis())
         val stepsArr = args["steps"] as? JsonArray
             ?: return ToolResult(false, "do_steps requires a JSON array in 'steps' (1..12 items).")
         if (stepsArr.isEmpty() || stepsArr.size > MAX_BATCH_STEPS) {
@@ -293,7 +365,6 @@ class SkydiveVirtualCore(
         }
         val logLines = ArrayList<String>(stepsArr.size)
         var allOk = true
-        var lastImage: String? = null
         for (idx in stepsArr.indices) {
             val stepObj = stepsArr[idx] as? JsonObject
             if (stepObj == null) {
@@ -307,11 +378,7 @@ class SkydiveVirtualCore(
                 allOk = false
                 break
             }
-            if (!app.vscreenPool.ownsSkydiveDisplay(slotId, vd)) {
-                logLines += "${idx + 1}. STOPPED: virtual screen paused, protected, or disconnected"
-                allOk = false
-                break
-            }
+            if (!current() || !feed.nextStep(ticket, SystemClock.uptimeMillis())) return expiredScreen()
             val isLast = idx == stepsArr.lastIndex
             val res = executeSingleOp(
                 slotId = slotId,
@@ -321,14 +388,22 @@ class SkydiveVirtualCore(
                 allowImage = allowImage,
                 confirmSensitive = confirmSensitive,
                 attachPostScreen = isLast,
+                feed = feed,
+                ticket = ticket,
             )
             val firstLine = res.text.lineSequence().firstOrNull().orEmpty().take(160)
             logLines += "${idx + 1}. [$subOp] ${if (res.ok) "OK" else "FAIL"}: $firstLine"
-            if (res.imageBase64Jpeg != null) lastImage = res.imageBase64Jpeg
             if (!res.ok) {
+                if (firstLine.startsWith("SCREEN_UNVERIFIED:") && subOp != "collect") {
+                    return res.copy(text = "do_steps stopped at step ${idx + 1}/${stepsArr.size}.\n" +
+                        logLines.dropLast(1).joinToString("\n") + "\n" + res.text)
+                }
                 allOk = false
+                if (!current()) {
+                    return ToolResult(false, logLines.joinToString("\n") + "\nSTALE_SCREEN: paused, protected or disconnected")
+                }
                 val finalScreen = enrichWithOcrIfNeeded(vd, readScreenTree(vd))
-                val rescueImg = if (allowImage) lastImage ?: captureSetOfMarkJpeg(vd, finalScreen.items, drawBoxes = true, stateId = finalScreen.stateId) else null
+                val rescueImg = if (allowImage) captureSetOfMarkJpeg(vd, finalScreen.items, drawBoxes = true, stateId = finalScreen.stateId) else null
                 return ToolResult(
                     ok = false,
                     text = buildString {
@@ -348,8 +423,11 @@ class SkydiveVirtualCore(
                         firstLine.contains("no_ui_change") || firstLine.contains("NOTHING CHANGED")
                     )
             ) {
+                if (!current()) {
+                    return ToolResult(false, logLines.joinToString("\n") + "\nSTALE_SCREEN: paused, protected or disconnected")
+                }
                 val finalScreen = enrichWithOcrIfNeeded(vd, readScreenTree(vd))
-                val rescueImg = if (allowImage) lastImage ?: captureSetOfMarkJpeg(vd, finalScreen.items, drawBoxes = true, stateId = finalScreen.stateId) else null
+                val rescueImg = if (allowImage) captureSetOfMarkJpeg(vd, finalScreen.items, drawBoxes = true, stateId = finalScreen.stateId) else null
                 val reason = when {
                     firstLine.contains("EXPECT_FAILED") -> "post-step expectation failed"
                     firstLine.startsWith("STALE_SCREEN") || firstLine.startsWith("SCREEN_CHANGED") -> "screen changed unexpectedly before step"
@@ -374,11 +452,12 @@ class SkydiveVirtualCore(
                 }
             }
         }
+        if (!current()) {
+            return ToolResult(false, logLines.joinToString("\n") + "\nSTALE_SCREEN: paused, protected or disconnected")
+        }
         val finalRead = enrichWithOcrIfNeeded(vd, readScreenTree(vd))
         val attachImg = if (allowImage) {
-            lastImage ?: if (finalRead.sparse || finalRead.hasWebView || finalRead.hasCanvasSurface) {
-                captureSetOfMarkJpeg(vd, finalRead.items, drawBoxes = true, stateId = finalRead.stateId)
-            } else null
+            captureSetOfMarkJpeg(vd, finalRead.items, drawBoxes = true, stateId = finalRead.stateId)
         } else null
         return ToolResult(
             ok = allOk,
@@ -400,11 +479,49 @@ class SkydiveVirtualCore(
         allowImage: Boolean,
         confirmSensitive: (suspend (title: String, detail: String) -> Boolean)?,
         attachPostScreen: Boolean,
+        feed: VirtualScreenFeed,
+        ticket: Long,
     ): ToolResult {
         val displayId = vd.displayId
         val expectSpec = NocaStepExpectation.parse(args["expect"] as? JsonObject)
-        fun canAct() = app.vscreenPool.ownsSkydiveDisplay(slotId, vd)
+        fun canAct() = app.vscreenPool.ownsSkydiveDisplay(slotId, vd) && feed.valid(ticket, SystemClock.uptimeMillis())
         if (!canAct()) return ToolResult(false, "STALE_SCREEN: display unavailable")
+        if (op in SkydiveScreenGuard.guardedOps) {
+            // This runs for each individual operation, including intermediate do_steps.
+            // Never execute the requested action against a screen first discovered by recovery.
+            val live = readScreenTree(vd, recordState = false)
+            val cached = lastItemsByDisplay[displayId]
+            if (live.items.isEmpty() || cached?.isEmpty() == true) {
+                val id = args.intOrNull("element") ?: args.intOrNull("id")
+                val nx = args.intOrNull("nx") ?: args.intOrNull("x")
+                val ny = args.intOrNull("ny") ?: args.intOrNull("y")
+                val knownOcr = op in setOf("tap", "double_tap", "long_press", "type_text") && cached.orEmpty().any {
+                    it.role == "ocr" && args.str("zoom_id").isEmpty() &&
+                        (if (id != null) id == it.id else nx != null && ny != null && nx in it.nl..it.nr && ny in it.nt..it.nb)
+                }
+                val admitted = screenGuard.admit(
+                    displayId, lastObsByDisplay[displayId], live.pkg, quickWindowSig(displayId),
+                    live.width, live.height, vd.captureLumaBaseline().second,
+                    canAct() && vd.displayState.value == SolVirtualDisplay.DisplayContentState.ACTIVE,
+                    allowImage, args.str("frame_code"), knownOcr,
+                )
+                if (!admitted) {
+                    if (!canAct()) return ToolResult(false, "STALE_SCREEN: display unavailable")
+                    vd.requestImmediateFrameAndAwait(160L)
+                    if (!canAct()) return ToolResult(false, "STALE_SCREEN: display unavailable")
+                    val fresh = enrichWithOcrIfNeeded(vd, readScreenTree(vd))
+                    if (!canAct()) return ToolResult(false, "STALE_SCREEN: display unavailable")
+                    val img = if (allowImage) captureSetOfMarkJpeg(vd, fresh.items, true, fresh.stateId) else null
+                    val hint = when {
+                        fresh.items.isNotEmpty() -> "Use the refreshed elements below."
+                        img != null -> "Use frame_code from the refreshed image only if the target is visible."
+                        else -> "No readable elements or image. Ask for takeover."
+                    }
+                    return ToolResult(false, "SCREEN_UNVERIFIED: $op was not sent. $hint Do not guess or use system capture.\n${fresh.formattedTree}", img)
+                }
+            } else screenGuard.invalidate(displayId)
+            if (!canAct()) return ToolResult(false, "STALE_SCREEN: display unavailable")
+        }
         if (op == "scroll" || op == "swipe" || op == "path_drag" || op == "pinch" || op == "press") {
             val state = args.str("expected_state").ifEmpty { args.str("state_id") }
             val pkg = args.str("expected_pkg")
@@ -423,7 +540,7 @@ class SkydiveVirtualCore(
                         return ToolResult(false, "未找到已安装应用「$query」。$suffix")
                     }
                 val (pkg, appLabel) = resolved
-                executeOpenApp(slotId, vd, pkg, appLabel, attachPostScreen, allowImage, expectSpec)
+                executeOpenApp(slotId, vd, pkg, appLabel, attachPostScreen, allowImage, expectSpec, ::canAct)
             }
 
             "open_url" -> {
@@ -432,6 +549,7 @@ class SkydiveVirtualCore(
                 app.vscreenPool.updateSkydiveSlotProgress(slotId, "打开链接…", status = "running", logLine = "open_url: ${url.take(48)}")
                 val (beforeHash, beforeGrid) = vd.captureLumaBaseline()
                 val beforeWin = quickWindowSig(displayId)
+                if (!canAct()) return expiredScreen()
                 val ok = vd.startUri(android.content.Intent.ACTION_VIEW, url)
                 if (!ok) return ToolResult(false, "无法在虚拟屏 #$displayId 打开链接: $url")
                 var settle = vd.skydiveSettle(
@@ -458,13 +576,14 @@ class SkydiveVirtualCore(
             }
 
             "read_screen" -> {
-                vd.requestImmediateFrame()
+                vd.requestImmediateFrameAndAwait(160L)
+                if (!canAct()) return expiredScreen()
                 val read = enrichWithOcrIfNeeded(vd, readScreenTree(vd))
-                val wantImg = allowImage && (args.boolOrNull("include_image") == true || read.sparse || read.hasWebView || read.hasCanvasSurface)
+                val wantImg = allowImage && args.boolOrNull("include_image") != false
                 val img = if (wantImg) captureSetOfMarkJpeg(vd, read.items, drawBoxes = true, stateId = read.stateId) else null
                 app.vscreenPool.updateSkydiveSlotProgress(slotId, "已读取画面 (${read.items.size} 元素)", read.pkg.takeIf { it.isNotBlank() })
                 ToolResult(
-                    ok = true,
+                    ok = read.items.isNotEmpty() || img != null,
                     text = "screen=$slotId (#$displayId) state=${read.stateId} pkg=${read.pkg} ${read.width}x${read.height} items=${read.items.size}\n${read.formattedTree}",
                     imageBase64Jpeg = img,
                 )
@@ -479,8 +598,9 @@ class SkydiveVirtualCore(
                         ?: return ToolResult(false, "当前虚拟屏 #$displayId 尚未产生可读画面帧，请先 open_app 或稍后重试。")
                 } else null
                 ToolResult(
-                    ok = true,
-                    text = "Screenshot (SoM=$drawSom, state=${read.stateId}) screen=$slotId (#$displayId) pkg=${read.pkg} ${read.width}x${read.height}\n${read.formattedTree}",
+                    ok = img != null || read.items.isNotEmpty(),
+                    text = if (img == null) "No image sent. Use only the readable UI elements below.\n${read.formattedTree}"
+                        else "Screenshot (SoM=$drawSom, state=${read.stateId}) screen=$slotId (#$displayId) pkg=${read.pkg} ${read.width}x${read.height}\n${read.formattedTree}",
                     imageBase64Jpeg = img,
                 )
             }
@@ -722,6 +842,7 @@ class SkydiveVirtualCore(
                     if (tryImeEnterViaAccessibility(displayId)) {
                         submitNote = "ime_enter"
                     } else {
+                        if (!canAct()) return expiredScreen()
                         vd.injectKey(KeyEvent.KEYCODE_ENTER)
                         submitNote = "key_enter"
                     }
@@ -878,6 +999,7 @@ class SkydiveVirtualCore(
                 SkydiveVirtualHud.emitPinch(displayId, cx.toFloat(), cy.toFloat(), scale, durMs)
                 vd.boostPreview(2_400L)
                 app.vscreenPool.updateSkydiveSlotProgress(slotId, if (scale >= 1f) "Skydive 放大" else "Skydive 缩小", status = "running")
+                if (!canAct()) return expiredScreen()
                 val ok = vd.injectPinchNorm(cx, cy, scale, durMs)
                 val settle = vd.skydiveSettle(
                     beforeHash = beforeHash,
@@ -906,6 +1028,7 @@ class SkydiveVirtualCore(
                 val (beforeHash, beforeGrid) = vd.captureLumaBaseline()
                 val beforeWin = quickWindowSig(displayId)
                 vd.boostPreview(2_200L)
+                if (!canAct()) return expiredScreen()
                 val ok = when (keyName) {
                     "clear" -> vd.clearFocusedText()
                     "search", "send", "go", "done" -> {
@@ -914,11 +1037,12 @@ class SkydiveVirtualCore(
                             restoreDisplay0FocusAfterSkydiveOp(displayId)
                             true
                         } else {
+                            if (!canAct()) return expiredScreen()
                             vd.injectKey(if (keyName == "search") KeyEvent.KEYCODE_SEARCH else KeyEvent.KEYCODE_ENTER)
                         }
                     }
                     "home" -> vd.startComponent(ai.sol.next.skydive.SolSkydiveHomeActivity.COMPONENT_NAME) ||
-                        vd.injectKey(KeyEvent.KEYCODE_HOME)
+                        (canAct() && vd.injectKey(KeyEvent.KEYCODE_HOME))
                     "select_all" -> tryEditorClipboardAction(displayId, "select_all")
                     "copy" -> tryEditorClipboardAction(displayId, "copy")
                     "paste" -> tryEditorClipboardAction(displayId, "paste")
@@ -974,11 +1098,12 @@ class SkydiveVirtualCore(
                 } else {
                     val targetPkg = if (wantApp.isNotEmpty()) resolveAppPackage(wantApp)?.first ?: wantApp else ""
                     while (SystemClock.uptimeMillis() - start < timeoutMs && vd.aliveCached) {
+                        if (!canAct()) return expiredScreen()
                         val read = readScreenTree(vd)
                         val hasText = wantText.isEmpty() || read.items.any {
                             it.label.contains(wantText, ignoreCase = true) || it.hint.contains(wantText, ignoreCase = true)
                         }
-                        val isGone = wantGone.isEmpty() || read.items.none {
+                        val isGone = wantGone.isEmpty() || read.items.isNotEmpty() && read.items.none {
                             it.label.contains(wantGone, ignoreCase = true) || it.hint.contains(wantGone, ignoreCase = true)
                         }
                         val appOk = targetPkg.isEmpty() || read.pkg.equals(targetPkg, ignoreCase = true)
@@ -997,7 +1122,7 @@ class SkydiveVirtualCore(
                     attachPostScreen = attachPostScreen,
                     forceVisualOnNoChange = false,
                     allowImage = allowImage,
-                )
+                ).let { if (matched) it else it.copy(ok = false) }
             }
 
             "find" -> {
@@ -1026,7 +1151,11 @@ class SkydiveVirtualCore(
                 val collected = LinkedHashSet<String>()
                 var pages = 0
                 for (p in 0..maxScrolls) {
-                    val read = readScreenTree(vd)
+                    val read = enrichWithOcrIfNeeded(vd, readScreenTree(vd))
+                    if (read.items.isEmpty() || !canAct()) return ToolResult(
+                        false, "SCREEN_UNVERIFIED: stopped collecting before scrolling. Partial results:\n" +
+                            collected.take(160).joinToString("\n"),
+                    )
                     pages++
                     for (it in read.items) {
                         val txt = it.label.ifBlank { it.hint }.trim()
@@ -1161,7 +1290,7 @@ class SkydiveVirtualCore(
         if (hits.any { it.isPassword } || sensitive.any { !confirmed || it != label }) {
             return SkydiveActionOutcome(false, "protected_target")
         }
-        val repeatable = !confirmed && sensitive.isEmpty() &&
+        val repeatable = hits.isNotEmpty() && !confirmed && sensitive.isEmpty() &&
             SkydiveActionPolicy.allowsReplay(label, false, false, longPress, clicks) && hits.all {
                 SkydiveActionPolicy.allowsReplay(it.label.ifBlank { it.hint }, it.checkable, it.isPassword)
             }
@@ -1266,6 +1395,7 @@ class SkydiveVirtualCore(
 
         // Escalate to direct Accessibility ACTION_FOCUS + ACTION_CLICK on the exact editable node.
         val snap = readScreenTree(vd, recordState = false)
+        if (!canAct() || snap.items.none { SkydiveActionPolicy.matchesTargetEditor(it, targetItem, focusX, focusY) }) return null
         val px = ((focusX.coerceIn(0, 999) / 999.0) * (snap.width - 1).coerceAtLeast(1)).roundToInt()
         val py = ((focusY.coerceIn(0, 999) / 999.0) * (snap.height - 1).coerceAtLeast(1)).roundToInt()
         val preferredResId = targetItem?.takeIf { it.editable }?.resId?.takeIf { it.isNotBlank() }
@@ -1469,7 +1599,7 @@ class SkydiveVirtualCore(
             return ToolResult(ok = changed || !header.contains("no_ui_change"), text = fullHeader)
         }
         val finalRead = read ?: enrichWithOcrIfNeeded(vd, readScreenTree(vd))
-        val wantVisual = allowImage && (expectFailed || (forceVisualOnNoChange && !changed) || finalRead.sparse || finalRead.hasWebView || finalRead.hasCanvasSurface)
+        val wantVisual = allowImage && (attachPostScreen || expectFailed || (forceVisualOnNoChange && !changed))
         val img = if (wantVisual) captureSetOfMarkJpeg(vd, finalRead.items, drawBoxes = true, stateId = finalRead.stateId) else null
         return ToolResult(
             ok = !expectFailed && (changed || !header.contains("no_ui_change")),
@@ -1753,6 +1883,7 @@ class SkydiveVirtualCore(
             height = h,
             capturedAtMs = SystemClock.uptimeMillis(),
         )
+        screenGuard.invalidate(displayId)
         lastObsByDisplay[displayId] = obs
         obsByStateId[stateId] = obs
         if (obsByStateId.size > MAX_RETAINED_OBSERVATIONS) {
@@ -1769,10 +1900,13 @@ class SkydiveVirtualCore(
      * full spatial perception on every virtual screen with zero settings or mode switching.
      */
     internal suspend fun enrichWithOcrIfNeeded(vd: SolVirtualDisplay, read: ScreenRead): ScreenRead {
-        if (!shouldRunOcrFusion(read.items, read.sparse, read.hasWebView, read.hasCanvasSurface)) return read
+        if (vd.isSecureProtected || !vd.aliveCached ||
+            !shouldRunOcrFusion(read.items, read.sparse, read.hasWebView, read.hasCanvasSurface)) return read
         val bmp = vd.latestFullBitmapCopy() ?: vd.latestPreviewBitmapCopy() ?: return read
         val ocrBoxes = try {
-            withTimeoutOrNull(450L) {
+            // Cold OCR startup may exceed the fast enrichment timeout. When there are
+            // no UI nodes this is the only available source for text-only models.
+            withTimeoutOrNull(if (read.items.isEmpty()) 1_500L else 450L) {
                 ai.sol.next.vision.SolVisionEngine.analyzeOcrBoxes(
                     source = bmp,
                     maxSide = 960,
@@ -1780,12 +1914,14 @@ class SkydiveVirtualCore(
                     gameCanvasMode = read.items.isEmpty() || read.hasCanvasSurface,
                 ).first
             }.orEmpty()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Throwable) {
             emptyList()
         } finally {
             if (!bmp.isRecycled) runCatching { bmp.recycle() }
         }
-        if (ocrBoxes.isEmpty()) return read
+        if (ocrBoxes.isEmpty() || vd.isSecureProtected || !vd.aliveCached) return read
         val merged = ArrayList<UiItem>(read.items.size + ocrBoxes.size)
         merged.addAll(read.items)
         var nextId = (read.items.maxOfOrNull { it.id } ?: 0) + 1
@@ -2111,6 +2247,8 @@ class SkydiveVirtualCore(
         drawBoxes: Boolean,
         stateId: String = "",
     ): String? {
+        if (vd.displayId <= 0 || vd.isSecureProtected || !vd.aliveCached || items.any { it.isPassword } ||
+            vd.displayState.value != SolVirtualDisplay.DisplayContentState.ACTIVE) return null
         val raw = vd.latestFullBitmapCopy() ?: vd.latestPreviewBitmapCopy() ?: return null
         val retainKey = stateId.ifBlank { lastObsByDisplay[vd.displayId]?.stateId.orEmpty() }
         if (retainKey.isNotBlank()) retainFullBitmap(vd.displayId, retainKey, raw)
@@ -2166,8 +2304,19 @@ class SkydiveVirtualCore(
                     canvas.drawText(tag, tl + 4f, tt + ph - 4f, txtPaint)
                 }
             }
+            if (items.isEmpty() && retainKey.isNotBlank() && dstW >= 128 && dstH >= 64 &&
+                vd.displayState.value == SolVirtualDisplay.DisplayContentState.ACTIVE) {
+                val code = screenGuard.issue(vd.displayId, retainKey)
+                val canvas = Canvas(scaled)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
+                canvas.drawRect(0f, 0f, 126f, 30f, paint)
+                paint.color = Color.WHITE
+                paint.textSize = 20f
+                paint.isFakeBoldText = true
+                canvas.drawText("ID $code", 5f, 23f, paint)
+            }
             val baos = ByteArrayOutputStream(40 * 1024)
-            scaled.compress(Bitmap.CompressFormat.JPEG, 76, baos)
+            if (!scaled.compress(Bitmap.CompressFormat.JPEG, 76, baos) || vd.isSecureProtected) return null
             Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
         } catch (_: Throwable) {
             null
@@ -2242,6 +2391,7 @@ class SkydiveVirtualCore(
         attachPostScreen: Boolean,
         allowImage: Boolean = true,
         expectSpec: NocaStepExpectation.Spec? = null,
+        canAct: () -> Boolean,
     ): ToolResult {
         val displayId = vd.displayId
         val d0Fg = SolOsAccessibilityService.instance?.foregroundPackageOnDefaultDisplay()
@@ -2271,6 +2421,7 @@ class SkydiveVirtualCore(
         app.vscreenPool.updateSkydiveSlotProgress(slotId, "Skydive 启动 $appLabel…", pkg, "running", "启动 $appLabel ($pkg)")
         val (beforeHash, beforeGrid) = vd.captureLumaBaseline()
         val beforeWin = quickWindowSig(displayId)
+        if (!canAct()) return expiredScreen()
         val started = alreadyTop || vd.startApp(pkg) || vd.topPackage().equals(pkg, ignoreCase = true)
         if (!started) {
             app.vscreenPool.updateSkydiveSlotProgress(slotId, "启动失败：$appLabel", status = "error")
@@ -2762,7 +2913,7 @@ class SkydiveVirtualCore(
                 appendLine("Hint: dismissible overlay/prompt detected -> [${overlay.id}] \"${overlay.label}\" @(${overlay.nx},${overlay.ny})")
             }
             if (items.isEmpty()) {
-                appendLine("(empty screen tree — use nx,ny coordinates from attached Set-of-Mark screenshot or open_app)")
+                appendLine(SkydiveScreenGuard.EMPTY)
             } else {
                 var currentZone = ""
                 for (it in items.take(120)) {
@@ -3130,6 +3281,10 @@ class SkydiveVirtualCore(
                 put("type", JsonPrimitive("string"))
                 put("description", JsonPrimitive("Optional action-freshness guard: abort tap if foreground package changed"))
             })
+            put("frame_code", kotlinx.serialization.json.buildJsonObject {
+                put("type", JsonPrimitive("string"))
+                put("description", JsonPrimitive("For an empty tree only, copy the six digits after ID in the top-left of the current virtual screen image. Single use. Never guess."))
+            })
             put("expected_state", kotlinx.serialization.json.buildJsonObject {
                 put("type", JsonPrimitive("string"))
                 put("description", JsonPrimitive("Optional NOCA observation state_id (e.g. 's12') freshness lock: aborts action if app, same-app popup/modal window, or screen visuals changed sharply"))
@@ -3231,6 +3386,12 @@ class SkydiveVirtualCore(
             put("timeout_ms", kotlinx.serialization.json.buildJsonObject { put("type", JsonPrimitive("integer")) })
             put("max_scrolls", kotlinx.serialization.json.buildJsonObject { put("type", JsonPrimitive("integer")) })
             put("som", kotlinx.serialization.json.buildJsonObject { put("type", JsonPrimitive("boolean")) })
+            put("watch_ms", kotlinx.serialization.json.buildJsonObject {
+                put("type", JsonPrimitive("integer"))
+                put("minimum", JsonPrimitive(0))
+                put("maximum", JsonPrimitive(5000))
+                put("description", JsonPrimitive("For read_screen in ordinary chat, wait up to this long for a visible change. Returns current UI, OCR and frame changes even for text-only models. Default 0 is immediate."))
+            })
             put("include_image", kotlinx.serialization.json.buildJsonObject { put("type", JsonPrimitive("boolean")) })
             put("label", kotlinx.serialization.json.buildJsonObject { put("type", JsonPrimitive("string")) })
             put("style", kotlinx.serialization.json.buildJsonObject {

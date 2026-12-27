@@ -21,6 +21,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+internal fun pinnedStartRejection(subscription: Boolean): String? =
+    if (subscription) "使用 ChatGPT 订阅时，请在普通对话中发起虚拟屏任务，或先切换到 API 模型。" else null
+
 /** CLI and the on-screen task composer use the same isolated display jobs and manual controls. */
 internal class MobileScreenBridge(private val app: SolNextApp) {
     private val pool get() = app.vscreenPool
@@ -81,11 +84,19 @@ internal class MobileScreenBridge(private val app: SolNextApp) {
         if (!slot.isSecureProtected) append(' ').append(slot.lastStep.take(150).replace('\n', ' ').replace('\r', ' '))
     }
 
+    // A task without a parent conversation uses an isolated CLI. It cannot
+    // borrow a desktop login or silently charge a previously configured API.
+    fun composerStartRejection(): String? {
+        val uid = app.auth.account.value?.uid ?: return "请先登录"
+        return pinnedStartRejection(app.settings.usesCodexSubscription(uid))
+    }
+
     // Register composer and CLI actions with the same job listener, before a
     // fast worker can finish. Only synchronous pool acceptance clears a draft.
     suspend fun submitFromComposer(expected: SlotView, text: String, id: String,
         onBoundKey: ((String) -> Unit)? = null): Boolean {
         val account = owner() ?: return false
+        if (composerStartRejection() != null || app.workbenchRuntime.resolveActiveChatCliRoute() == null) return false
         var accepted = false
         runs.dispatch(account, text, "ui-$id", 0, expected.id) { assign, reject ->
             if (owner() == account && app.bgHelper.connected.value && !expected.isSecureProtected) {

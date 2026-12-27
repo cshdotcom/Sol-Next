@@ -376,6 +376,9 @@ internal object NocaStepExpectation {
             }
             if (!hit) failures += "none of any_text=${spec.anyText.joinToString("/")} visible"
         }
+        if (items.isEmpty() && (spec.gone.isNotEmpty() || spec.focused == false)) {
+            failures += "empty tree cannot verify absence"
+        }
         if (spec.gone.isNotEmpty()) {
             val stillThere = items.any {
                 it.label.contains(spec.gone, ignoreCase = true) || it.hint.contains(spec.gone, ignoreCase = true)

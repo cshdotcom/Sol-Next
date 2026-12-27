@@ -7,6 +7,8 @@ package ai.sol.next.bridge
 
 import ai.sol.next.SolNextApp
 import ai.sol.next.core.hyper.SolWorkbenchCliEngine
+import ai.sol.next.core.net.SolProviderGateway
+import ai.sol.next.settings.SolSettingsStore
 import ai.sol.next.superapp.SolSearchEngine
 import android.content.ContentValues
 import android.os.Build
@@ -82,11 +84,11 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
         SolWorkbenchCliEngine(
             workspaceRoot = workspaceRoot,
             meshProvider = { app.mesh },
-            webSearchPort = { query, maxResults ->
-                webSearchDirect(query, maxResults)
+            webSearchResultPort = { query, maxResults ->
+                SolEmbeddedAgentRuntime.formatWebSearchToolResult(webSearchResultDirect(query, maxResults))
             },
-            webFetchPort = { url ->
-                webFetchDirect(url)
+            webFetchResultPort = { url ->
+                SolEmbeddedAgentRuntime.webFetchEvidence(url, webFetchResultDirect(url))
             },
             shellExecPort = { command, cwd, env ->
                 executeSandboxedCommand(command, cwd, env)
@@ -137,10 +139,10 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
             builderRouteProvider = {
                 // Use the selected chat model unless a dedicated builder or automatic fallback was chosen.
                 if (app.settings.softwareBuilderProfileId.value.isBlank() && !app.settings.softwareBuilderAutoConsent.value)
-                    resolveActiveChatCliRoute()
+                    resolveDesktopRoute()
                 else resolveActiveBuilderRoute()
             },
-            chatCliRouteProvider = { resolveActiveChatCliRoute() },
+            chatCliRouteProvider = { resolveDesktopRoute() },
             mediaGenPort = { op, prompt, sizeOrAspect, durationSec, saveAs ->
                 runWorkbenchMediaGen(op, prompt, sizeOrAspect, durationSec, saveAs)
             },
@@ -441,20 +443,39 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
      * Resolves the user's currently active Chat model + reasoning effort as a full-permission
      * native CLI route so Chat Mode always has full CLI capabilities without software-builder prompts.
      */
+    internal fun desktopSignature(selected: ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute): String =
+        when (OfficialCodex.mode(selected)) {
+            OfficialCodex.SUBSCRIPTION -> "subscription:${ai.sol.next.skydive.SolOpenAiPkceLogin.currentLoginGeneration()}"
+            OfficialCodex.API -> MessageDigest.getInstance("SHA-256")
+                .digest(selected.routeSnapshot.apiKey.toByteArray()).joinToString("") { "%02x".format(it) }
+            null -> configuredChatCatalogSignature(selected)
+        }
+
+    internal fun resolveDesktopRoute(): ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute? {
+        val uid = app.auth.account.value?.uid.orEmpty()
+        return if (app.settings.usesCodexSubscription(uid)) {
+            if (ai.sol.next.skydive.SolOpenAiPkceLogin.hasOfficialChatGptAuth(app)) OfficialCodex.subscription() else null
+        } else resolveActiveChatCliRoute()
+    }
+
+    private fun subscriptionSelected() = app.settings.usesCodexSubscription(app.auth.account.value?.uid.orEmpty())
+
     fun resolveActiveChatCliRoute(): ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute? {
+        // Only the native Codex client can use a ChatGPT subscription. Never reuse a previous BYOK account.
+        if (subscriptionSelected()) return null
         val managed = app.activeManagedModel()
         val snap = if (managed == null) {
             runCatching { app.resolvePrimaryRouteSnapshot() }.getOrNull() ?: return null
         } else ManagedChatRoute.snapshot()
         if (snap.baseUrl.isBlank() || snap.model.isBlank()) return null
         if (managed == null && snap.apiKey.isBlank() && !snap.allowKeylessLocal) return null
-        val eff = when (app.settings.deepseekEffort.value.trim().lowercase(Locale.ROOT).ifBlank { ai.sol.next.settings.defaultChatEffort }) {
-            "max", "xhigh", "ultra" -> "max"
-            "auto" -> ai.sol.next.settings.defaultChatEffort
-            "high", "deep" -> "high"
-            "medium", "med", "balanced" -> "medium"
-            else -> "low"
-        }
+        val activeCcEffort = if (managed == null && app.settings.activeModelProfileId.value == SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID) {
+            app.ccSwitch.state.value.profiles.firstOrNull {
+                it.id == app.ccSwitch.state.value.activeChatProfileId
+            }?.thinkingEffort
+        } else null
+        val eff = ai.sol.next.settings.normalizeModelThinkingLevel(activeCcEffort ?: app.settings.deepseekEffort.value)
+            .let { if (it == "auto") ai.sol.next.settings.defaultChatEffort else it }
         val candidate = ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel(
             profileId = managed?.let(ManagedChatRoute::profile) ?: "active_chat_cli",
             displayName = if (managed != null) ai.sol.next.auth.SolModelServiceProtocol.DISPLAY_MODEL else snap.model,
@@ -482,16 +503,12 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
         val selected: ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute,
         val isPrimary: Boolean,
         val isManaged: Boolean,
+        val modelMetadata: SolProviderGateway.ModelMetadata? = null,
     )
 
     private fun currentNormalizedChatEffort(raw: String = app.settings.deepseekEffort.value): String =
-        when (raw.trim().lowercase(Locale.ROOT).ifBlank { ai.sol.next.settings.defaultChatEffort }) {
-            "max", "xhigh", "ultra" -> "max"
-            "auto" -> ai.sol.next.settings.defaultChatEffort
-            "high", "deep" -> "high"
-            "medium", "med", "balanced" -> "medium"
-            else -> "low"
-        }
+        ai.sol.next.settings.normalizeModelThinkingLevel(raw)
+            .let { if (it == "auto") ai.sol.next.settings.defaultChatEffort else it }
 
     /**
      * Collects the active chat model plus every configured chat-capable model across Custom Profiles,
@@ -502,11 +519,8 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
         active: ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute? = resolveActiveChatCliRoute(),
     ): List<ConfiguredChatRoute> {
         val result = ArrayList<ConfiguredChatRoute>()
-        val seenEndpoints = HashSet<String>()
+        val seenEndpoints = HashSet<ChatEndpoint>()
         val usedSlugs = HashSet<String>()
-
-        fun endpointDedupKey(baseUrl: String, model: String, protocol: String): String =
-            "${ai.sol.next.core.net.SolProviderGateway.normalizeGatewayBaseUrl(baseUrl).lowercase(Locale.ROOT)}|${model.trim().lowercase(Locale.ROOT)}|${ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(protocol)}"
 
         fun allocateSlug(modelId: String, providerLabel: String, forceExact: Boolean): Pair<String, String> {
             val cleanModel = modelId.trim()
@@ -538,14 +552,14 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
             profileId: String,
             isPrimary: Boolean,
             isManaged: Boolean,
+            modelMetadata: SolProviderGateway.ModelMetadata? = null,
         ) {
             val model = snap.model.trim()
             val baseUrl = snap.baseUrl.trim()
             if (model.isBlank() || baseUrl.isBlank()) return
             if (!isManaged && snap.apiKey.isBlank() && !snap.allowKeylessLocal) return
             if (!ai.sol.next.core.net.SolProviderGateway.isAllowedDeepSeekModel(model, baseUrl)) return
-            val dedup = if (isManaged) "managed:$model" else endpointDedupKey(baseUrl, model, snap.protocol)
-            if (!seenEndpoints.add(dedup)) return
+            if (!seenEndpoints.add(ChatEndpoint(snap, isManaged))) return
             val (slug, prettyDisplay) = allocateSlug(model, providerLabel, forceExact = isPrimary)
             val cand = ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel(
                 profileId = profileId,
@@ -570,10 +584,12 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
                 ),
                 isPrimary = isPrimary,
                 isManaged = isManaged,
+                modelMetadata = modelMetadata?.takeIf { it.id == SolProviderGateway.catalogId(model, baseUrl) },
             )
         }
 
         if (active != null) {
+            val activeId = SolProviderGateway.catalogId(active.routeSnapshot.model, active.routeSnapshot.baseUrl)
             addRoute(
                 routeKey = "active",
                 providerLabel = active.candidate.displayName,
@@ -582,13 +598,23 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
                 profileId = active.candidate.profileId,
                 isPrimary = true,
                 isManaged = ManagedChatRoute.isManaged(active),
+                modelMetadata = app.settings.customModelProfiles.value.firstOrNull {
+                    it.baseUrl == active.routeSnapshot.baseUrl && it.modelId == active.routeSnapshot.model &&
+                        it.protocol == active.routeSnapshot.protocol && it.apiKey == active.routeSnapshot.apiKey
+                }?.modelMetadata?.firstOrNull { it.id == activeId }
+                    ?: app.ccSwitch.state.value.profiles.firstOrNull {
+                        it.baseUrl == active.routeSnapshot.baseUrl && it.chatModel == active.routeSnapshot.model &&
+                            it.protocol == active.routeSnapshot.protocol && it.apiKey == active.routeSnapshot.apiKey
+                    }?.modelMetadata?.firstOrNull { it.id == activeId },
             )
         }
 
         val defaultEff = currentNormalizedChatEffort()
 
-        // 1. Custom Model Profiles saved in Settings
-        app.settings.customModelProfiles.value.forEach { p ->
+        // Aggregation uses the mobile cards, including migrated Settings profiles.
+        // An excluded card must not reappear through its old Settings alias.
+        val studio = app.ccSwitch.state.value
+        if (studio.routingMode != "aggregation") app.settings.customModelProfiles.value.forEach { p ->
             val url = p.baseUrl.trim()
             val key = p.apiKey.trim()
             val model = p.modelId.trim()
@@ -609,14 +635,16 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
                     profileId = p.id,
                     isPrimary = false,
                     isManaged = false,
+                    modelMetadata = p.modelMetadata.firstOrNull { it.id == SolProviderGateway.catalogId(model, url) },
                 )
             }
         }
 
         // 2. CC-Switch / Provider Studio configured profiles (chatModel + distinct agentModel)
-        runCatching { app.ccSwitch.state.value.profiles }.getOrDefault(emptyList()).forEach { p ->
+        studio.profiles.forEach { p ->
+            if (!ai.sol.next.superapp.SolCcSwitchStore.visibleInChatPicker(p, studio)) return@forEach
             val cat = p.category.trim().lowercase(Locale.ROOT)
-            if (cat !in setOf("", "chat", "all")) return@forEach
+            if (cat !in setOf("", "chat", "all") || !app.ccSwitch.isProfileConfigured(p)) return@forEach
             val url = p.baseUrl.trim()
             val key = p.apiKey.trim()
             val local = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(url)
@@ -634,14 +662,15 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
                         allowKeylessLocal = local,
                         isBuiltInCharity = false,
                     ),
-                    effort = defaultEff,
+                    effort = currentNormalizedChatEffort(p.thinkingEffort),
                     profileId = "cc_${p.id}",
                     isPrimary = false,
                     isManaged = false,
+                    modelMetadata = p.modelMetadata.firstOrNull { it.id == SolProviderGateway.catalogId(primaryModel, url) },
                 )
             }
             val agentModel = p.agentModel.trim()
-            if (agentModel.isNotBlank() && !agentModel.equals(primaryModel, ignoreCase = true)) {
+            if (agentModel.isNotBlank() && agentModel != primaryModel) {
                 addRoute(
                     routeKey = "cc_agent:${p.id}",
                     providerLabel = p.name.ifBlank { agentModel },
@@ -653,10 +682,11 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
                         allowKeylessLocal = local,
                         isBuiltInCharity = false,
                     ),
-                    effort = defaultEff,
+                    effort = currentNormalizedChatEffort(p.thinkingEffort),
                     profileId = "cc_agent_${p.id}",
                     isPrimary = false,
                     isManaged = false,
+                    modelMetadata = p.modelMetadata.firstOrNull { it.id == SolProviderGateway.catalogId(agentModel, url) },
                 )
             }
         }
@@ -680,6 +710,7 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
 
     /** Re-resolves live credentials for a configured chat route (supports live API-key rotation and detects deleted profiles). */
     fun resolveConfiguredChatRoute(routeKey: String): ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute? {
+        if (subscriptionSelected()) return null
         if (routeKey == "active") return resolveActiveChatCliRoute()
         if (routeKey == "managed") {
             val managed = app.activeManagedModel() ?: return null
@@ -702,7 +733,9 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
                 capabilityScore = 100,
             )
         }
+        val studio = app.ccSwitch.state.value
         if (routeKey.startsWith("custom:")) {
+            if (studio.routingMode == "aggregation") return null
             val id = routeKey.removePrefix("custom:")
             val p = app.settings.customModelProfiles.value.firstOrNull { it.id == id } ?: return null
             val url = p.baseUrl.trim()
@@ -726,8 +759,10 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
         if (routeKey.startsWith("cc:") || routeKey.startsWith("cc_agent:")) {
             val useAgent = routeKey.startsWith("cc_agent:")
             val id = routeKey.substringAfter(':')
-            val p = runCatching { app.ccSwitch.state.value.profiles }.getOrDefault(emptyList())
-                .firstOrNull { it.id == id } ?: return null
+            val p = studio.profiles.firstOrNull { it.id == id } ?: return null
+            if (!ai.sol.next.superapp.SolCcSwitchStore.visibleInChatPicker(p, studio)) return null
+            if (p.category.trim().lowercase(Locale.ROOT) !in setOf("", "chat", "all") ||
+                !app.ccSwitch.isProfileConfigured(p)) return null
             val url = p.baseUrl.trim()
             val key = p.apiKey.trim()
             val model = (if (useAgent) p.agentModel else p.chatModel).trim()
@@ -742,7 +777,7 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
                     allowKeylessLocal = local, isBuiltInCharity = false,
                 ),
                 routeSnapshot = snap,
-                effort = currentNormalizedChatEffort(),
+                effort = currentNormalizedChatEffort(p.thinkingEffort),
                 autoStrongestFallback = false,
                 capabilityScore = 80,
             )
@@ -754,7 +789,7 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
     fun configuredChatCatalogSignature(
         active: ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute? = resolveActiveChatCliRoute(),
     ): String = collectConfiguredChatRoutes(active).joinToString("|") { r ->
-        "${r.routeKey}=${r.catalogSlug}@${r.selected.routeSnapshot.baseUrl}#${r.selected.routeSnapshot.model}#${r.selected.routeSnapshot.protocol}"
+        "${r.routeKey}=${r.catalogSlug}@${r.selected.routeSnapshot.baseUrl}#${r.selected.routeSnapshot.model}#${r.selected.routeSnapshot.protocol}#${r.selected.effort}#${r.modelMetadata}"
     }
 
     /**

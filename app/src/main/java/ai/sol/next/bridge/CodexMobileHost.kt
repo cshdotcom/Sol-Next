@@ -17,25 +17,34 @@ internal object CodexMobileHost {
         val port: Int, val nonce: String, val model: String, val workspace: File,
         internal val routeFingerprint: ByteArray,
         val codexHome: File = File(workspace.parentFile ?: workspace, ".codex"),
+        internal val selectionFingerprint: ByteArray = byteArrayOf(),
     ) {
         val origin = "http://127.0.0.1:$port"
         val entry get() = "$origin/#session=$nonce"
     }
 
-    fun isRouteCurrent(app: SolNextApp, endpoint: Endpoint): Boolean {
-        val uid = app.auth.account.value?.uid?.takeIf { it.isNotBlank() } ?: return false
-        val selected = app.workbenchRuntime.resolveActiveChatCliRoute() ?: return false
-        return uid == app.auth.account.value?.uid && MessageDigest.isEqual(
-            endpoint.routeFingerprint,
-            SolEmbeddedAgentRuntime.webRouteFingerprint(
-                uid,
-                selected.routeSnapshot,
-                selected.effort,
-                selected.candidate.profileId,
-                app.workbenchRuntime.configuredChatCatalogSignature(selected),
-                activePromptPreset = runCatching { app.ccSwitchExtras.activePromptContent() }.getOrNull().orEmpty(),
-            ),
+    enum class RouteChange { NONE, OPTIONAL, REQUIRED }
+
+    internal fun Endpoint.routeChange(selection: ByteArray, full: ByteArray): RouteChange = when {
+        !MessageDigest.isEqual(selectionFingerprint, selection) -> RouteChange.REQUIRED
+        !MessageDigest.isEqual(routeFingerprint, full) -> RouteChange.OPTIONAL
+        else -> RouteChange.NONE
+    }
+
+    fun routeChange(app: SolNextApp, endpoint: Endpoint): RouteChange {
+        val uid = app.auth.account.value?.uid?.takeIf { it.isNotBlank() } ?: return RouteChange.REQUIRED
+        val selected = app.workbenchRuntime.resolveDesktopRoute() ?: return RouteChange.REQUIRED
+        val signature = app.workbenchRuntime.desktopSignature(selected)
+        val selection = SolEmbeddedAgentRuntime.webRouteFingerprint(
+            uid, selected.routeSnapshot, "", selected.candidate.profileId,
+            if (OfficialCodex.mode(selected) != null) signature else "",
         )
+        val full = SolEmbeddedAgentRuntime.webRouteFingerprint(
+            uid, selected.routeSnapshot, selected.effort, selected.candidate.profileId, signature,
+            activePromptPreset = runCatching { app.ccSwitchExtras.activePromptContent() }.getOrNull().orEmpty(),
+        )
+        if (uid != app.auth.account.value?.uid) return RouteChange.REQUIRED
+        return endpoint.routeChange(selection, full)
     }
 
     internal fun preferredLoopbackPort(packageName: String, uid: String): Int {
@@ -117,11 +126,18 @@ internal object CodexMobileHost {
                             line == "SOL_TURN_ACTIVE" -> taskActive(true)
                             line == "SOL_TURN_IDLE" -> taskActive(false)
                             line=="SOL_WINDOW_READY" -> { window=true; stage="初始化界面" }
+                            line=="SOL_API_LOGIN_ERROR" -> {
+                                val failure = IllegalStateException("Codex 无法初始化 API 登录，请检查模型配置后重试")
+                                started.completeExceptionally(failure)
+                                ended.completeExceptionally(failure)
+                                return@useLines
+                            }
                             line=="SOL_BOOT_ERROR" -> started.completeExceptionally(IllegalStateException("codex go 界面启动失败"))
                             line=="SOL_APP_SERVER" -> stage="连接 codex go 本机服务"
                         }
                         if (port in 1..65535 && window) {
-                            started.complete(Endpoint(port, nonce, session.model, session.cwd, session.routeFingerprint, session.codexHome))
+                            started.complete(Endpoint(port, nonce, session.model, session.cwd, session.routeFingerprint,
+                                session.codexHome, session.selectionFingerprint))
                         }
                     }
                 }
@@ -135,7 +151,11 @@ internal object CodexMobileHost {
             val endpoint = withTimeoutOrNull(30_000) { started.await() }
                 ?: error("「$stage」超时，请重新启动")
             ensureActive()
-            check(!ended.isCompleted && ownsSession()) { "本机登录会话已关闭" }
+            if (ended.isCompleted) {
+                ended.await()
+                error("本机登录会话已关闭")
+            }
+            check(ownsSession()) { "本机登录会话已关闭" }
             ready(endpoint)
             ended.await()
             error("本机 codex go 已断开，请重新连接")

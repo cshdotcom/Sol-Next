@@ -35,6 +35,6 @@ internal object ManagedChatRoute {
 
     fun payload(request: JsonObject, effort: String): JsonObject =
         SolEmbeddedAgentRuntime.translateResponsesRequestToChat(
-            ManagedContextBudget.prioritizeScreens(request), Service.CLI_MODEL, effort, managed = true,
+            request, Service.CLI_MODEL, effort, managed = true,
         )
 }

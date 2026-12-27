@@ -16,6 +16,24 @@ internal object SolCcSwitchPresets {
         val baseUrl: String,
         val protocol: String,
         val model: String,
+        /** CC Switch applications that declare this exact endpoint and model combination. */
+        val sourceClients: List<String> = emptyList(),
+        /** Provider-level search terms from CC Switch's pinned provider alias catalog. */
+        val searchAliases: List<String> = emptyList(),
+        /** Model display aliases declared by the provider's source preset. */
+        val modelAliases: List<String> = emptyList(),
+        /** Public capability and size facts declared alongside the source model preset. */
+        val modelMetadata: ModelMetadata = ModelMetadata(),
+    )
+
+    @Serializable
+    data class ModelMetadata(
+        val contextWindow: Int? = null,
+        val maxOutputTokens: Int? = null,
+        val reasoning: Boolean? = null,
+        val inputModalities: List<String> = emptyList(),
+        val outputModalities: List<String> = emptyList(),
+        val reasoningEfforts: List<String> = emptyList(),
     )
 
     private const val ASSET = "solnext-models/cc-switch-presets.json"

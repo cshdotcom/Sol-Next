@@ -86,9 +86,9 @@ android {
         minSdk = 29
         targetSdk = 36
         versionCode = when {
-            mobileRelease == "public" -> 1108
+            mobileRelease == "public" -> 1109
             mobileRelease == "dev" -> 1070
-            codexWebAssets != null -> 1108
+            codexWebAssets != null -> 1109
             aurora -> 1050
             else -> 1069
         }
@@ -96,7 +96,7 @@ android {
         buildConfigField("String", "SOL_RUNTIME_SHA", "\"${if (solLite) runtimeSha else ""}\"")
         buildConfigField("String", "SOL_RUNTIME_URL", "\"${if (solLite) runtimeUrl else ""}\"")
         buildConfigField("boolean", "SOL_CODEX_MOBILE", (codexWebAssets != null).toString())
-        versionName = if (mobileRelease != null) "0.3.8" else if (codexWebAssets != null) "0.3.8-preview.1108" else if (aurora) "0.3.8-aurora.3" else "0.3.8-source"
+        versionName = if (mobileRelease != null) "0.3.8" else if (codexWebAssets != null) "0.3.8-preview.1109" else if (aurora) "0.3.8-aurora.3" else "0.3.8-source"
 
         val deepseekUrl = providers.gradleProperty("solDeepseekUrl")
             .orElse("https://api.deepseek.com/v1").get().trim()
@@ -640,6 +640,9 @@ val packageSelfSourceArchive by tasks.registering(Tar::class) {
             "codex-mobile/upstream/**",
             "app/src/main/assets/tinyclip.onnx",
             "app/src/codexMobile/assets/termux/python312_ensurepip.tar",
+            // Restored from the APK's Java resources by SolSelfSourceSync and the self-build script.
+            "sol-core/src/main/resources/solusage/cl100k_base.ranks",
+            "sol-core/src/main/resources/solusage/o200k_base.ranks",
             "**/*.jks",
             "**/*.keystore",
             "**/*.pass",

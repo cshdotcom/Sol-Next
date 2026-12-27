@@ -225,6 +225,35 @@ class ManagedResponsesStreamTest {
         }
     }
 
+    @Test fun restoresOnlyDeclaredAndUnambiguousAgentNames() {
+        for (group in listOf("multi_agent_v1", "collaboration")) {
+            val leaf = """{"type":"function","name":"spawn_agent","parameters":{"type":"object","required":["message"]}}"""
+            val ns = """{"type":"namespace","name":"$group","tools":[$leaf]}"""
+            fun runCall(name: String, tools: String = ns, args: String = """{"message":"read"}""") = chat(
+                call(0, "a1", name, args) + chunk("{}", "tool_calls") + done,
+                request = Json.parseToJsonElement("""{"tools":[$tools]}""").jsonObject,
+            )
+            val other = ns.replace(group, "mcp__other")
+            for (name in listOf("spawn_agent", "${group}__spawn_agent")) {
+                val stream = events(runCall(name))
+                assertEquals("response.completed", stream.last().type())
+                val item = stream.single { it.type() == "response.output_item.done" }.getValue("item").jsonObject
+                assertEquals(JsonPrimitive(group), item["namespace"])
+                assertEquals(JsonPrimitive("spawn_agent"), item["name"])
+                assertEquals(JsonPrimitive("a1"), item["call_id"])
+                assertEquals(JsonPrimitive("""{"message":"read"}"""), item["arguments"])
+            }
+            assertFailed(runCall("spawn_agent", args = "{}"))
+            assertFailed(runCall("spawn_agent", other))
+            assertFailed(runCall("spawn_agent", "$ns,$other"))
+            assertFailed(runCall("wait_agent"))
+            assertFailed(runCall("maybe_spawn_agent"))
+            val exact = events(runCall("spawn_agent", "$ns,$leaf"))
+                .single { it.type() == "response.output_item.done" }.getValue("item").jsonObject
+            assertFalse("namespace" in exact)
+        }
+    }
+
     @Test fun chatRejectsAmbiguousShortNamesAndHidesUncommittedFailures() {
         val ambiguous = Json.parseToJsonElement("""
             {"tools":[{"type":"namespace","name":"mcp__sol_bridge","tools":[{"type":"function","name":"sol_vscreen_step"}]},

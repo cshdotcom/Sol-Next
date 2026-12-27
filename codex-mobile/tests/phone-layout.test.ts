@@ -59,7 +59,7 @@ function fixture(clock?:{setTimeout:Function,clearTimeout:Function,now:()=>numbe
   search.closest=(s:string)=>s==="[data-app-shell-workspace]"?host:null;
   title.closest=(s:string)=>s==="header"?heading:null;
   heading.after=(row:any)=>{row.previousElementSibling=heading;rows.push(row)};
-  const location={pathname:"/"};
+  const location={pathname:"/",origin:"https://local.invalid"};
   const heroRows:any[]=[];
   let guide:any,logo:any,homeFeed:any;
   const meta={content:"width=device-width, initial-scale=1.0"};
@@ -130,6 +130,7 @@ function fixture(clock?:{setTimeout:Function,clearTimeout:Function,now:()=>numbe
   return {
     created,attrs,observed,composer,editor,header,bar,frames,frame,document,viewport,window,messages,flush,
     location,encodedLayouts,wire,deleted,
+    enqueue:(msg:any)=>port.onmessage({data:JSON.stringify(msg)}),
     receive:(msg:any)=>{port.onmessage({data:JSON.stringify(msg)});return flush()},
     mutate:(records:object[])=>mutation(records),editorChanged:()=>changed([]),
     restore(draft:string){
@@ -541,6 +542,32 @@ test("offers follow actual home anchors and hide on tasks, previews, browser pan
   expect(f.heroRows()).toHaveLength(0);
 });
 
+test("changing the model allows draft cleanup without submitting to the old account",()=>{
+  const f=fixture();
+  f.state({task:false,reconnectRequired:true});
+  f.composer.querySelectorAll=()=>[];
+  f.editor.innerText="still editing";
+  f.editor.querySelector=()=>({});
+  f.receive({type:"reconnect",settings:true});
+  expect(f.messages.at(-1)?.type).toBe("reconnect-blocked");
+  let blocked=0;
+  const event={target:f.editor,isTrusted:true,key:"Enter",preventDefault(){blocked++},stopImmediatePropagation(){}};
+  f.window.emit("keydown",event);
+  f.window.emit("submit",event);
+  f.editor.closest=(selector:string)=>selector==="button"?f.editor:null;
+  f.editor.ariaLabel="Send";
+  f.window.emit("click",event);
+  expect(blocked).toBe(3);
+  expect(f.messages.filter(m=>m.type==="reconnect-required")).toHaveLength(3);
+  expect(f.messages.some(m=>m.type==="reconnect"||m.type==="send")).toBe(false);
+  f.editor.querySelector=()=>null;
+  f.receive({type:"reconnect",settings:true});
+  expect(f.messages.at(-1)).toMatchObject({type:"reconnect",path:"/",draft:"still editing"});
+  f.state({task:false,reconnectRequired:false});
+  f.window.emit("keydown",event);
+  expect(blocked).toBe(3);
+});
+
 test("reconnecting clears offers and refuses late frames from the previous port",()=>{
   const f=fixture();
   f.home();
@@ -708,6 +735,201 @@ function keyEnter(f:ReturnType<typeof fixture>,properties:object={}){
     stopImmediatePropagation(){stopped=true},preventDefault(){prevented=true},...properties});
   return {stopped,prevented};
 }
+
+test("a delayed native restore cannot resurrect a sent or erased draft",()=>{
+  const f=fixture();
+  const restored:string[]=[];
+  f.window.codexAppendDraft=(text:string)=>{restored.push(text);return true};
+  f.editor.innerText="刚才的问题";
+  f.document.emit("focusout",{target:f.editor});
+  const saved=f.messages.filter(m=>m.type==="checkpoint").at(-1);
+  f.editor.innerText="";
+  f.editorChanged();
+  const empty=f.messages.filter(m=>m.type==="checkpoint").at(-1);
+  expect(empty.rev).toBeGreaterThan(saved.rev);
+  for(const rev of [saved.rev,0,empty.rev]){
+    f.receive({type:"restore",path:"/",rev,draft:saved.draft});
+  }
+  expect(restored).toEqual([]);
+});
+
+test("a native restore queued just before desktop clears the sent message is retired in the same frame",()=>{
+  const f=fixture();
+  f.location.pathname="/thread/same";
+  f.window.emit("pageshow");f.flush();
+  const restored:string[]=[];
+  f.window.codexAppendDraft=(text:string)=>{restored.push(text);return true};
+  f.editor.innerText=f.editor.innerHTML="已经发送";
+  keyEnter(f);
+  f.enqueue({type:"restore",path:"/thread/same",rev:7,draft:"已经发送"});
+  f.editor.innerText=f.editor.innerHTML="";
+  f.editorChanged();
+  f.flush();
+  expect(restored).toEqual([]);
+  expect(f.messages.filter(m=>m.type==="checkpoint").at(-1)).toMatchObject({path:"/thread/same",rev:8,draft:""});
+});
+
+test("a temporary desktop thread must not request, restore or overwrite the home draft",()=>{
+  const f=fixture();
+  const restored:string[]=[];
+  f.window.codexAppendDraft=(text:string)=>{restored.push(text);return true};
+  f.location.pathname="/thread/client-new-thread%3A00000000-0000-0000-0000-000000000000";
+  f.window.emit("pageshow");f.flush();
+  f.receive({type:"restore",path:"/",rev:3,draft:"首页草稿"});
+  f.document.emit("focusout",{target:f.editor});
+  expect(restored).toEqual([]);
+  expect(f.messages.filter(m=>["path-change","checkpoint"].includes(m.type))).toEqual([]);
+  f.location.pathname="/thread/actual";
+  f.window.emit("pageshow");f.flush();
+  expect(f.messages.filter(m=>m.type==="path-change")).toEqual([{type:"path-change",path:"/thread/actual"}]);
+});
+
+function userReceipt(f:ReturnType<typeof fixture>,threadId:string,text:string,hostId="local",itemId="item",method="item/started",turnId="turn"){
+  f.window.emit("message",{source:f.window,origin:f.location.origin,data:{
+    type:"mcp-notification",hostId,method,
+    params:{threadId,turnId,item:{type:"userMessage",id:itemId,content:[{type:"text",text}]}},
+  }});
+}
+
+test("regular chat only clears unchanged text after its own local user message is accepted",()=>{
+  for(const kind of ["enter","click","edit","undo","composition","attachment","navigate","other","different","remote"]){
+    const f=fixture();
+    f.location.pathname="/thread/a";
+    f.window.emit("pageshow");f.flush();
+    const el=f.editor;
+    el.innerHTML=el.innerText="帮我查订单";
+    f.document.emit("focusout",{target:el});
+    if(kind==="click"){
+      const btn={ariaLabel:"发送",closest:(sel:string)=>sel==="button"?btn:null};
+      f.composer.contains=(node:any)=>node===btn || node===el;
+      f.window.emit("click",{isTrusted:true,target:btn});
+    }else expect(keyEnter(f)).toEqual({prevented:false,stopped:false});
+    expect(f.deleted).toEqual([]);
+    if(kind==="edit" || kind==="undo"){
+      el.innerHTML=el.innerText="下一条";
+      f.document.emit("input",{target:el});
+      if(kind==="undo")el.innerHTML=el.innerText="帮我查订单";
+    }
+    if(kind==="composition")f.document.emit("compositionstart",{target:el});
+    if(kind==="attachment")el.querySelector=()=>({});
+    if(kind==="navigate")f.location.pathname="/thread/b";
+    userReceipt(f,kind==="other"?"b":"a",kind==="different"?"另一个问题":"帮我查订单",kind==="remote"?"remote":"local");
+    const accepted=kind==="enter" || kind==="click";
+    expect({kind,deleted:f.deleted}).toEqual({kind,deleted:accepted?["delete"]:[]});
+    expect(f.messages.some(m=>m.type==="send")).toBe(false);
+    if(accepted)expect(f.messages.filter(m=>m.type==="checkpoint").at(-1)).toMatchObject({path:"/thread/a",draft:""});
+  }
+});
+
+test("identical rapid resubmissions keep the new draft when receipts cannot identify the gesture",()=>{
+  const f=fixture();
+  f.location.pathname="/thread/a";
+  f.window.emit("pageshow");f.flush();
+  const el=f.editor;
+  el.innerText=el.innerHTML="同一句问题";
+  keyEnter(f);
+  // The renderer clears the accepted text before its notification reaches us.
+  el.innerText=el.innerHTML="";
+  f.editorChanged();
+  el.innerText=el.innerHTML="同一句问题";
+  f.document.emit("input",{target:el});
+  keyEnter(f);
+  userReceipt(f,"a","同一句问题","local","item-1","item/started","turn-1");
+  userReceipt(f,"a","同一句问题","local","item-1","item/completed","turn-1");
+  expect(f.deleted).toEqual([]);
+  expect(el.innerText).toBe("同一句问题");
+  // A second distinct receipt still cannot disambiguate the overlapping sends.
+  userReceipt(f,"a","同一句问题","local","item-2","item/started","turn-2");
+  expect(f.deleted).toEqual([]);
+  expect(el.innerText).toBe("同一句问题");
+});
+
+test("started and completed notifications for one item only acknowledge one draft once",()=>{
+  const f=fixture();
+  f.location.pathname="/thread/a";
+  f.window.emit("pageshow");f.flush();
+  f.editor.innerText=f.editor.innerHTML="确认后清除";
+  keyEnter(f);
+  userReceipt(f,"a","确认后清除","local","item-1","item/started","turn-1");
+  userReceipt(f,"a","确认后清除","local","item-1","item/completed","turn-1");
+  expect(f.deleted).toEqual(["delete"]);
+});
+
+test("separate same-text sends can clear after the first acknowledgement retires",()=>{
+  const f=fixture();
+  f.location.pathname="/thread/a";
+  f.window.emit("pageshow");f.flush();
+  const el=f.editor;
+  el.innerText=el.innerHTML="逐条确认";
+  keyEnter(f);
+  el.innerText=el.innerHTML="";
+  f.editorChanged();
+  userReceipt(f,"a","逐条确认","local","item-1","item/started","turn-1");
+  el.innerText=el.innerHTML="逐条确认";
+  f.document.emit("input",{target:el});
+  keyEnter(f);
+  userReceipt(f,"a","逐条确认","local","item-2","item/started","turn-2");
+  expect(f.deleted).toEqual(["delete"]);
+});
+
+test("a new WebView port retires stale chat receipts before restored draft can be cleared",()=>{
+  const f=fixture();
+  f.location.pathname="/thread/a";
+  f.window.emit("pageshow");f.flush();
+  f.editor.innerText=f.editor.innerHTML="旧会话文字";
+  keyEnter(f);
+  const next:any={postMessage(){},close(){}};
+  f.window.emit("message",{data:"codex.mobile/1",source:null,ports:[next]});
+  f.editor.innerText=f.editor.innerHTML="重连后重新输入";
+  f.document.emit("input",{target:f.editor});
+  userReceipt(f,"a","旧会话文字","local","old-item","item/started","old-turn");
+  expect(f.deleted).toEqual([]);
+  expect(f.editor.innerText).toBe("重连后重新输入");
+});
+
+test("a receipt on another thread cannot consume a current identical draft candidate",()=>{
+  const f=fixture();
+  f.location.pathname="/thread/a";
+  f.window.emit("pageshow");f.flush();
+  f.editor.innerText=f.editor.innerHTML="同样的内容";
+  keyEnter(f);
+  f.location.pathname="/thread/b";
+  f.window.emit("pageshow");f.flush();
+  f.editor.innerText=f.editor.innerHTML="同样的内容";
+  keyEnter(f);
+  userReceipt(f,"a","同样的内容","local","item-a","item/started","turn-a");
+  expect(f.deleted).toEqual([]);
+  userReceipt(f,"b","同样的内容","local","item-b","item/started","turn-b");
+  expect(f.deleted).toEqual(["delete"]);
+});
+
+test("first-message receipt clears only its home backup across either order of navigation and receipt",()=>{
+  for(const kind of ["before","after","next-edit","other-thread","home-edit"]){
+    const f=fixture();
+    f.editor.innerHTML=f.editor.innerText="第一次发送";
+    f.document.emit("focusout",{target:f.editor});
+    keyEnter(f);
+    if(kind==="home-edit"){
+      f.editor.innerHTML=f.editor.innerText="留在首页的新内容";
+      f.document.emit("input",{target:f.editor});
+      f.document.emit("focusout",{target:f.editor});
+    }
+    if(kind==="before")userReceipt(f,"actual","第一次发送");
+    expect(f.deleted).toEqual([]);
+    f.location.pathname="/thread/client-new-thread%3A00000000-0000-0000-0000-000000000000";
+    f.window.emit("pageshow");f.flush();
+    f.location.pathname="/thread/actual";
+    f.window.emit("pageshow");f.flush();
+    if(kind==="next-edit"){
+      f.editor.innerHTML=f.editor.innerText="第二条";
+      f.document.emit("input",{target:f.editor});
+    }
+    if(kind!=="before")userReceipt(f,kind==="other-thread"?"other":"actual","第一次发送");
+    expect(f.deleted).toEqual([]);
+    const home=f.messages.filter(m=>m.type==="checkpoint" && m.path==="/");
+    expect(home.at(-1).draft).toBe(kind==="other-thread"?"第一次发送":kind==="home-edit"?"留在首页的新内容":"");
+  }
+});
 
 test("IME acceptance and trailing form submission cannot send a virtual screen task",()=>{
   const f=fixture();

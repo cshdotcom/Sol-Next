@@ -262,6 +262,8 @@ class SolCodexExtensions(private val app:SolNextApp) {
                                 put("http_proxy",proxy.address);put("https_proxy",proxy.address);put("all_proxy",proxy.address)
                                 put("NO_PROXY","127.0.0.1,localhost,::1");put("no_proxy","127.0.0.1,localhost,::1")
                             }
+                            if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE && input != null && "exec" in args)
+                                SolWebInstructions.install(p.environment(), home)
                             val child=p.start();process.set(child)
                             if(!continuation.isActive){stop();return@thread}
                             thread(name="sol-codex-owner",isDaemon=true) {

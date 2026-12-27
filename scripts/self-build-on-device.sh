@@ -27,8 +27,8 @@ Usage:
       Show source tree path, git status, installed APK path, and available toolchains.
 
   bash scripts/self-build-on-device.sh --rehydrate-assets
-      Extract large binary assets (tinyclip.onnx, python312_ensurepip.tar) and mobile
-      web/runtime payload directly from the currently installed APK ($SOL_INSTALLED_APK).
+      Restore tokenizer tables, large binary assets and the mobile web/runtime
+      payload directly from the currently installed APK ($SOL_INSTALLED_APK).
 
   bash scripts/self-build-on-device.sh --test-web
       Run codex-mobile Bun test suite directly on the phone.
@@ -126,7 +126,9 @@ cmd_rehydrate_assets() {
         python3 - "$apk" "$SOURCE_DIR" <<'PY'
 import os, sys, zipfile
 apk_path, src_dir = sys.argv[1], sys.argv[2]
+tokenizer_tables = ("solusage/cl100k_base.ranks", "solusage/o200k_base.ranks")
 exact_mapping = {
+    **{name: f"sol-core/src/main/resources/{name}" for name in tokenizer_tables},
     "assets/tinyclip.onnx": "app/src/main/assets/tinyclip.onnx",
     "assets/termux/python312_ensurepip.tar": "app/src/codexMobile/assets/termux/python312_ensurepip.tar",
     "assets/codex-mobile/desktop.zip": "build/codex-mobile/assets/codex-mobile/desktop.zip",
@@ -156,7 +158,15 @@ def extract_one(zf, zname, rel):
 with zipfile.ZipFile(apk_path, "r") as zf:
     names = zf.namelist()
     name_set = set(names)
+    for name in tokenizer_tables:
+        if name not in name_set or zf.getinfo(name).file_size <= 0:
+            sys.exit(f"ERROR: Missing or empty tokenizer resource in APK: {name}")
     for zname, rel in exact_mapping.items():
+        if zname in tokenizer_tables:
+            # Keep local edits in a source tree that was already synchronized.
+            dst = os.path.join(src_dir, rel)
+            if os.path.isfile(dst) and os.path.getsize(dst) > 0:
+                continue
         if zname in name_set:
             extract_one(zf, zname, rel)
     for zname in names:
@@ -238,7 +248,18 @@ cmd_build_apk() {
         shift
     done
 
-    cmd_rehydrate_assets || true
+    # A source checkout can be built without an installed APK. A compact phone
+    # archive, however, needs the runtime tables before Gradle packages resources.
+    if [[ -n "${SOL_INSTALLED_APK:-}" ]]; then
+        cmd_rehydrate_assets || return 1
+    fi
+    local table
+    for table in cl100k_base o200k_base; do
+        if [[ ! -s "$SOURCE_DIR/sol-core/src/main/resources/solusage/$table.ranks" ]]; then
+            echo "ERROR: Missing tokenizer table $table. Set SOL_INSTALLED_APK to the installed APK." >&2
+            return 1
+        fi
+    done
 
     local jh ah
     jh="$(detect_java_home)" || {

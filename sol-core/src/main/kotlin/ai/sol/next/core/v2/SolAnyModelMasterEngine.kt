@@ -462,10 +462,15 @@ object SolAnyModelMasterEngine {
             else -> "fast_continue"
         }
 
+        val customUpstreamLevel = raw.takeIf {
+            it.matches(Regex("[a-z0-9][a-z0-9._-]{0,63}", RegexOption.IGNORE_CASE)) &&
+                it !in setOf("auto", "none", "off", "0", "disabled", "minimal", "low", "fast", "medium", "med", "balanced", "high", "deep", "max", "xhigh", "ultra")
+        }
+
         // Normalize target intensity while honoring explicit user "none"/"off" and keeping continuation snappy!
         val effectiveLevel = when (raw) {
             "none", "off", "0", "disabled" -> "none"
-            "minimal" -> if (!routed && consecutiveFailures >= 2) "low" else "none"
+            "minimal" -> if (!routed && consecutiveFailures >= 2) "low" else "minimal"
             "low", "fast" -> if (!routed && consecutiveFailures >= 2) "medium" else "low"
             "medium", "med", "balanced" -> when (phase) {
                 "recovery" -> "high"
@@ -480,7 +485,7 @@ object SolAnyModelMasterEngine {
                 "fast_continue" -> "high"
                 else -> "max"
             }
-            else -> when (phase) { // "auto"
+            else -> customUpstreamLevel ?: when (phase) { // "auto"
                 "recovery" -> "high"
                 "strategic" -> "low"
                 else -> "none"
@@ -549,7 +554,7 @@ object SolAnyModelMasterEngine {
                 val effort = when (effectiveLevel) {
                     "max", "high" -> "high"
                     "medium" -> "medium"
-                    else -> "low"
+                    else -> customUpstreamLevel ?: "low"
                 }
                 WireThinkingPlan(
                     family = family,
@@ -574,7 +579,7 @@ object SolAnyModelMasterEngine {
                     when (effectiveLevel) {
                         "max", "high" -> "high"
                         "medium" -> "medium"
-                        else -> "low"
+                        else -> customUpstreamLevel ?: "low"
                     }
                 } else {
                     null
@@ -601,7 +606,7 @@ object SolAnyModelMasterEngine {
                     "none" -> "none"
                     "low" -> "low"
                     "medium" -> "medium"
-                    else -> "high"
+                    else -> customUpstreamLevel ?: "high"
                 }
                 // STRICT GATE: `thinking: {"type": "disabled"|"enabled"}` ONLY on official api.deepseek.com + deepseek-chat!
                 // NEVER on OpenRouter DeepSeek, third-party relays, deepseek-reasoner, or deepseek-r1!
@@ -877,6 +882,8 @@ object SolAnyModelMasterEngine {
             ModelFamily.OPENAI_COMPAT -> {
                 val effort = if (isOpenRouter) {
                     if (effectiveLevel == "none") null else if (effectiveLevel == "max") "high" else effectiveLevel
+                } else if (customUpstreamLevel != null) {
+                    customUpstreamLevel
                 } else {
                     null
                 }

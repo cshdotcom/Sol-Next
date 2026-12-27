@@ -72,6 +72,7 @@ internal object SolWebModelCatalog {
         val chatCompletions: Boolean,
         val priority: Int = 1,
         val nativeThinking: Boolean = false,
+        val modelMetadata: SolProviderGateway.ModelMetadata? = null,
     )
 
     data class MultiBinding(
@@ -180,12 +181,21 @@ internal object SolWebModelCatalog {
 
     // Align with SolAnyModelMasterEngine.resolveWireThinking for Flash, OpenAI Chat, and universal relays.
     // An empty fallback is the explicit retry without a rejected parameter.
-    fun chatEffort(request: JsonObject, model: String, fallback: String): String? {
-        if (fallback.isBlank() || isNonReasoningUtilityModel(model)) return null
+    fun chatEffort(
+        request: JsonObject,
+        model: String,
+        fallback: String,
+        modelMetadata: SolProviderGateway.ModelMetadata? = null,
+    ): String? {
+        if (fallback.isBlank() || isNonReasoningUtilityModel(model) || modelMetadata?.supportsReasoning == false) return null
         val turn = ((request["reasoning"] as? JsonObject)?.get("effort") as? JsonPrimitive)
             ?.contentOrNull?.takeIf { it.isNotBlank() }
         val known = isKnownReasoningModel(model)
-        return when ((turn ?: fallback).trim().lowercase(Locale.ROOT)) {
+        val rawEffort = (turn ?: fallback).trim().lowercase(Locale.ROOT)
+        if (modelMetadata != null && modelMetadata.supportedLevels.isNotEmpty()) {
+            return modelMetadata.matchEffort(rawEffort) ?: modelMetadata.preferredEffort(fallback)
+        }
+        return when (rawEffort) {
             "none", "off" -> if (turn != null && known) "none" else null
             "auto" -> if (known) "high" else null
             "minimal" -> "minimal"
@@ -194,22 +204,41 @@ internal object SolWebModelCatalog {
             "high" -> "high"
             "xhigh", "max", "ultra" -> "xhigh"
             "persistent" -> "high".takeIf { SolProviderGateway.canonicalAstraModelId(model) == "gpt-6.3-astra" }
-            else -> null
+            // An arbitrary per-turn value is only valid when explicitly configured.
+            else -> rawEffort.takeIf {
+                it == fallback.trim().lowercase(Locale.ROOT) && it.matches(Regex("[a-z0-9][a-z0-9._-]{0,63}"))
+            }
         }
     }
 
     // Forward reasoning on supported models; strip reasoning on utility models or when an unknown
     // model is left at its default "none" effort so standard Responses backends never choke on it.
-    fun nativeRequest(request: JsonObject, model: String, supportsReasoning: Boolean): JsonObject {
-        val effort = ((request["reasoning"] as? JsonObject)?.get("effort") as? JsonPrimitive)
-            ?.contentOrNull?.trim()?.lowercase(Locale.ROOT)
-        val stripUnknownNone = effort in setOf("none", "off") && !isKnownReasoningModel(model)
-        val body = if (supportsReasoning && !isNonReasoningUtilityModel(model) && !stripUnknownNone) {
-            request
-        } else {
-            request - "reasoning"
+    fun nativeRequest(
+        request: JsonObject,
+        model: String,
+        supportsReasoning: Boolean,
+        modelMetadata: SolProviderGateway.ModelMetadata? = null,
+    ): JsonObject {
+        val reasoning = request["reasoning"] as? JsonObject
+        val effort = (reasoning?.get("effort") as? JsonPrimitive)?.contentOrNull
+        val reported = modelMetadata?.takeIf { it.supportedLevels.isNotEmpty() }
+        val body = request.toMutableMap()
+        body["model"] = JsonPrimitive(model)
+        val limit = modelMetadata?.outputLimit()
+        val requested = (request["max_output_tokens"] as? JsonPrimitive)?.longOrNull
+        if (limit != null && requested != null && requested > limit) body["max_output_tokens"] = JsonPrimitive(limit)
+        when {
+            !supportsReasoning || modelMetadata?.supportsReasoning == false || isNonReasoningUtilityModel(model) ->
+                body.remove("reasoning")
+            effort != null && reported != null -> {
+                val match = reported.matchEffort(effort)
+                if (match == null) body.remove("reasoning")
+                else if (match != effort) body["reasoning"] = JsonObject(reasoning + ("effort" to JsonPrimitive(match)))
+            }
+            effort?.trim()?.lowercase(Locale.ROOT) in setOf("none", "off") && !isKnownReasoningModel(model) ->
+                body.remove("reasoning")
         }
-        return JsonObject(body + ("model" to JsonPrimitive(model)))
+        return JsonObject(body)
     }
 
     // Unmodified OpenAI Codex 0.181.0-alpha.15 models-manager/{models.json,prompt.md}
@@ -218,7 +247,9 @@ internal object SolWebModelCatalog {
     fun install(
         home: File, model: String, effort: String, nativeResponses: Boolean,
         chatCompletions: Boolean, metadata: BundledMetadata = BundledMetadata(),
-        nativeThinking: Boolean = false, readAsset: (String) -> String,
+        nativeThinking: Boolean = false,
+        modelMetadata: SolProviderGateway.ModelMetadata? = null,
+        readAsset: (String) -> String,
     ): Binding {
         val spec = ModelSpec(
             slug = model,
@@ -229,6 +260,7 @@ internal object SolWebModelCatalog {
             chatCompletions = chatCompletions,
             priority = 1,
             nativeThinking = nativeThinking,
+            modelMetadata = modelMetadata,
         )
         val built = buildEntry(spec, metadata, readAsset, overridePriority = false)
         val file = writeCatalog(home, listOf(built.json))
@@ -277,11 +309,31 @@ internal object SolWebModelCatalog {
                 ?: SolAnyModelMasterEngine.normalizeBareModelId(model)
             metadata.profileFor(canonical, readAsset)
         }
-        val canAdjustEffort = (spec.chatCompletions || spec.nativeResponses || spec.nativeThinking) && !isUtility
-        val knownReasoning = isKnownReasoningModel(model)
-        val options = if (canAdjustEffort) fullAdjustableLevels
-            else mapOf("none" to "使用模型默认设置")
-        val default = if (upstream != null) {
+        val explicitlySupportsReasoning = spec.modelMetadata?.supportsReasoning
+        val canAdjustEffort = (spec.chatCompletions || spec.nativeResponses || spec.nativeThinking) &&
+            !isUtility && explicitlySupportsReasoning != false
+        val provider = spec.modelMetadata?.takeIf { canAdjustEffort && it.supportedLevels.isNotEmpty() }
+        val providerLevels = provider?.supportedLevels.orEmpty()
+        val customLevel = SolProviderGateway.validEffort(spec.effort)?.takeIf {
+            upstream == null && it !in fullAdjustableLevels && it !in setOf("off", "auto", "max", "ultra", "persistent")
+        }
+        // Codex InputModality accepts only these three values. File/video
+        // capabilities stay on the profile for their dedicated mobile tools.
+        val modalities = spec.modelMetadata?.inputModalities?.takeIf { it.isNotEmpty() }?.let { inputs ->
+            inputs.filter { it in setOf("text", "image", "audio") }.distinct().ifEmpty { listOf("text") }
+        }
+        val knownReasoning = isKnownReasoningModel(model) || explicitlySupportsReasoning == true
+        val options = when {
+            providerLevels.isNotEmpty() -> providerLevels.associateWith { "由服务商模型目录提供" }
+            canAdjustEffort && customLevel != null -> fullAdjustableLevels + (customLevel to "自定义推理等级")
+            canAdjustEffort -> fullAdjustableLevels
+            else -> mapOf("none" to "使用模型默认设置")
+        }
+        val default = if (!canAdjustEffort) {
+            "none"
+        } else if (provider != null) {
+            provider.preferredEffort(spec.effort)
+        } else if (upstream != null) {
             val preferred = when (val value = spec.effort.trim().lowercase(Locale.ROOT)) {
                 "", "auto" -> "high"
                 else -> value
@@ -294,8 +346,6 @@ internal object SolWebModelCatalog {
                 preferred in setOf("max", "ultra") && "xhigh" in allowed -> "xhigh"
                 else -> upstream.getValue("default_reasoning_level").jsonPrimitive.content
             }
-        } else if (!canAdjustEffort) {
-            "none"
         } else {
             when (val value = spec.effort.trim().lowercase(Locale.ROOT)) {
                 "", "auto" -> if (knownReasoning) "high" else "none"
@@ -312,7 +362,7 @@ internal object SolWebModelCatalog {
                 } else {
                     "none"
                 }
-                else -> if (knownReasoning) "high" else "none"
+                else -> customLevel ?: if (knownReasoning) "high" else "none"
             }
         }
         val entry = upstream?.let { profile ->
@@ -323,7 +373,34 @@ internal object SolWebModelCatalog {
                 if (spec.displayName.isNotBlank()) put("display_name", spec.displayName)
                 if (overridePriority) put("priority", spec.priority)
                 put("default_reasoning_level", default)
-                if (upstreamLevels > 1) {
+                if (providerLevels.isNotEmpty()) {
+                    put("supported_reasoning_levels", buildJsonArray {
+                        for (level in providerLevels) add(buildJsonObject {
+                            put("effort", level)
+                            put("description", "由服务商模型目录提供")
+                        })
+                    })
+                    put("supports_reasoning_effort_updates", providerLevels.size > 1)
+                } else if (explicitlySupportsReasoning == false) {
+                    put("supported_reasoning_levels", buildJsonArray {
+                        add(buildJsonObject {
+                            put("effort", "none")
+                            put("description", "使用模型默认设置")
+                        })
+                    })
+                    put("supports_reasoning_effort_updates", false)
+                    put("supports_reasoning_summary_parameter", false)
+                }
+                val providerContext = spec.modelMetadata?.contextWindow
+                if (providerContext != null && providerContext > 0) {
+                    put("context_window", providerContext)
+                    put("max_context_window", providerContext)
+                }
+                spec.modelMetadata?.maxOutputTokens?.takeIf { it > 0 }?.let { put("max_output_tokens", it) }
+                if (modalities != null) {
+                    put("input_modalities", JsonArray(modalities.map(::JsonPrimitive)))
+                }
+                if (providerLevels.isEmpty() && explicitlySupportsReasoning != false && upstreamLevels > 1) {
                     put("supports_reasoning_effort_updates", true)
                 }
                 // The mobile CLI has no standalone codex-code-mode-host. A
@@ -353,8 +430,13 @@ internal object SolWebModelCatalog {
                 put("model_messages", buildJsonObject { put("instructions_template", metadata.prompt(readAsset)) })
                 put("shell_type", "unified_exec")
                 put("supports_parallel_tool_calls", true)
-                put("supports_reasoning_effort_updates", canAdjustEffort)
-                if (SolAnyModelMasterEngine.isKnownVisionModel(model)) {
+                put(
+                    "supports_reasoning_effort_updates",
+                    if (providerLevels.isNotEmpty()) providerLevels.size > 1 else canAdjustEffort,
+                )
+                if (modalities != null) {
+                    put("input_modalities", JsonArray(modalities.map(::JsonPrimitive)))
+                } else if (SolAnyModelMasterEngine.isKnownVisionModel(model)) {
                     put("input_modalities", buildJsonArray { add(JsonPrimitive("text")); add(JsonPrimitive("image")) })
                 }
                 put("include_apps_usage_instructions", false)
@@ -362,13 +444,22 @@ internal object SolWebModelCatalog {
                 put("default_reasoning_summary", "none")
                 put("support_verbosity", false)
                 put("context_window", contextWindowFor(model))
+                spec.modelMetadata?.contextWindow?.takeIf { it > 0 }?.let {
+                    put("context_window", it)
+                    put("max_context_window", it)
+                }
+                spec.modelMetadata?.maxOutputTokens?.takeIf { it > 0 }?.let { put("max_output_tokens", it) }
                 put("truncation_policy", buildJsonObject { put("mode", "bytes"); put("limit", 10_000) })
                 put("experimental_supported_tools", JsonArray(emptyList()))
             }
         return BuiltEntry(
             json = entry,
             defaultEffort = default,
-            supportsReasoning = upstream != null || canAdjustEffort,
+            supportsReasoning = when {
+                providerLevels.isNotEmpty() -> true
+                explicitlySupportsReasoning == false -> false
+                else -> upstream != null || canAdjustEffort
+            },
         )
     }
 

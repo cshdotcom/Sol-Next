@@ -195,10 +195,14 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         var inputJob: Job? = null,
         val logs: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList(),
     ) {
+        val chatFrames = VirtualScreenFeed()
         val pause = VirtualTaskPause(humanTakeover)
         var humanTakeover: Boolean
             get() = pause.manual
-            set(value) { pause.manual = value }
+            set(value) {
+                if (value) chatFrames.clear()
+                pause.manual = value
+            }
         var controlEpoch = 0L
         var launchingPackage = ""
         var pendingQuestions = 0
@@ -207,6 +211,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         @Volatile var job: Job? = null
             set(value) {
                 if (field !== value) {
+                    chatFrames.clear()
                     controlEpoch++
                     pendingQuestions = 0
                     launchingPackage = ""
@@ -649,11 +654,10 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                         s.vd?.aliveCached == true && !s.humanTakeover && !s.vd!!.isSecureProtected
                 }
             } else null
+            if (req.isNotEmpty() && byReq == null) return null
             val chosen = byReq ?: slots.values.firstOrNull { s ->
                 s.vd?.aliveCached == true && !s.humanTakeover && !s.vd!!.isSecureProtected &&
                     s.job?.isActive != true
-            } ?: slots.values.firstOrNull { s ->
-                s.vd?.aliveCached == true && !s.humanTakeover && !s.vd!!.isSecureProtected
             }
             val vd = chosen?.vd
             if (chosen != null && vd != null) chosen.id to vd else null
@@ -665,6 +669,18 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             val vd = slot?.vd?.takeIf { it.aliveCached }
             if (slot != null && vd != null) slot.id to vd else null
         }
+    }
+
+    internal fun observationSlot(screen: String): Pair<String, SolVirtualDisplay>? = synchronized(lock) {
+        val snapshot = _snapshot.value
+        val id = VirtualScreenFeed.select(screen, snapshot.focusedSlotId.takeIf { snapshot.visible },
+            slots.values.filter { it.vd != null }.map { it.id to it.index }) ?: return@synchronized null
+        existingSkydiveSlot(id)
+    }
+
+    internal fun chatFeed(id: String, vd: SolVirtualDisplay): VirtualScreenFeed? = synchronized(lock) {
+        if (vd.displayId <= 0 || !ownsSkydiveDisplay(id, vd)) return@synchronized null
+        slots[id]?.chatFrames
     }
 
     /** Surfaces the virtual screen PiP/wall immediately when Skydive begins acting on a pre-warmed slot. */
@@ -1136,6 +1152,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
 
     private fun attachFrameCollectorLocked(slot: LiveSlot, vd: SolVirtualDisplay) {
         slot.frameJob?.cancel()
+        slot.chatFrames.clear()
         slot.wallCollectors = 0
         slot.previewEpoch++
         slot.cachedRotation = -1
@@ -1152,6 +1169,20 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                     else { slot.audioState = state; true }
                 }
                 if (changed) publishSnapshot()
+            }
+            launch {
+                // Observe the existing producer. Never request a capture or publish UI state on a tick.
+                vd.frameSequence.collect {
+                    val now = android.os.SystemClock.uptimeMillis()
+                    val feed = slot.chatFrames
+                    if (!feed.active(now) || slot.vd !== vd) return@collect
+                    if (slot.humanTakeover || vd.isSecureProtected || !vd.aliveCached) {
+                        feed.clear()
+                    } else if (vd.displayState.value == SolVirtualDisplay.DisplayContentState.ACTIVE) {
+                        val frame = vd.chatFrame()
+                        if (slot.vd === vd) feed.sample(now, frame.epoch, frame.grid)
+                    }
+                }
             }
             // NEVER publishSnapshot() on vd.frameSequence: grid cards and focus canvases collect
             // vd.liveFrames directly! Only publish on genuine viewport geometry (rotation) changes.
