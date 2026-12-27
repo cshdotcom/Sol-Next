@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "20 0 * * *"
   workflow_dispatch:
+    inputs:
+      max_releases:
+        description: "本次最多镜像几个上游 Release（默认 1，补历史积压可调大）"
+        required: false
+        default: "1"
 
 permissions:
   contents: write
@@ -87,5 +92,41 @@ jobs:
         with:
           name: ota-release-partial-${{ github.run_id }}
           path: ${{ runner.temp }}/ota-archive/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # 上游 Release 全量镜像（详见 scripts/mirror-release.sh 头部说明）：
+  #   - fork 无同名 Release → 新建（标题/正文取自上游）；已有 → 只补传缺失资产，与 ota-release 产出共存
+  #   - 不硬编码资产清单，上游发什么镜像什么（universal / ipa / apk / snd.gz 等自动识别）
+  #   - 每次定时最多镜像最新 1 个（单个上游 release 资产可达 ~5GB）；历史积压用
+  #     workflow_dispatch 的 max_releases 输入手动补齐
+  #   - 放在 ota-release 之后，先让 OTA 归档建好基础 Release，镜像再补全量资产
+  mirror-release:
+    name: Mirror upstream release assets
+    needs: [sync, ota-release]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Mirror upstream release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM: chongyangzhang92-hub/codex-go
+          FORK: cshdotcom/Sol-Next
+          MAX_RELEASES: ${{ github.event.inputs.max_releases || '1' }}
+          WORKDIR: ${{ runner.temp }}/mirror-assets
+        run: |
+          mkdir -p "$WORKDIR"
+          bash scripts/mirror-release.sh
+
+      - name: Keep partial files on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mirror-release-partial-${{ github.run_id }}
+          path: ${{ runner.temp }}/mirror-assets/
           if-no-files-found: ignore
           retention-days: 7
