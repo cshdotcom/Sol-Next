@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "notices": [
+    {
+      "id": "model_recovery_20261226",
+      "start": "2026-12-26T16:04:23Z",
+      "end": "2027-01-02T16:00:00Z",
+      "title": "模型服务已恢复 · Model service restored",
+      "zh": "大家好，12 月 26 日，codex go 的模型服务意外中断了。我刚刚才发现问题，现已修复。耽误大家使用了，非常抱歉！",
+      "en": "The codex go model service went down unexpectedly on December 26. I only just noticed the issue and have fixed it. I’m sorry for the disruption."
+    }
+  ]
+}

@@ -2,9 +2,13 @@
 
 [Read the full privacy notice for codex go on Android](https://solnext.app/privacy.html?lang=en) · [查看当前版本的完整中文隐私说明](https://solnext.app/privacy.html?lang=zh)
 
-## Android v0.3.8 · Build 1107 · December 25, 2026
+## Android v0.3.8 · Build 1108 · December 27, 2026
 
 The public Android app requires a codex go account even if you use your own model. This login is separate from your ChatGPT or other model provider account. You can choose a model in CC Switch or opt in to the hosted chat service. Device permissions and voice settings are separate choices.
+
+### Public notices
+
+While the home or sign-in screen is open, the Android app periodically checks dl.solnext.app for public notices. The server receives connection information such as your IP address. The request does not include your account, device ID or cookies. The app saves notices and remembers which ones you dismissed on your device. It sends no read receipts for these notices.
 
 ### Speech and chat
 
@@ -28,9 +32,13 @@ The public Android app requires a codex go account even if you use your own mode
 
 Deleting your app account does not automatically delete your community account or posts. For requests about community data, [contact us](https://solnext.app/privacy.html?lang=en#contact) and specify your community username. Never send your password.
 
-## 安卓 v0.3.8 · Build 1107 · 2026 年 12 月 25 日
+## 安卓 v0.3.8 · Build 1108 · 2026 年 12 月 27 日
 
 安卓公开版需要登录 codex go 账号，使用自配模型也要登录。应用账号与 ChatGPT 或其他模型服务账号相互独立。你可以通过 CC Switch 自行配置模型，也可以自愿开通托管对话服务。设备权限和语音设置可分别选择。
+
+### 公开公告
+
+打开首页或登录页时，Android 应用会定期从 dl.solnext.app 获取公开公告。服务器会接收 IP 地址等连接信息，请求中不包含账号、设备标识或 Cookie。应用将公告及关闭记录保存在本机，不向服务器发送这些公告的已读回执。
 
 ### 语音与对话
 

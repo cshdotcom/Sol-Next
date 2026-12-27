@@ -1,3 +1,10 @@
+## v0.3.8 (Build 1108) — 2026-12-27
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1108)
+
+- 修复了部分已知问题。
+- Fixed some known issues.
+
 ## v0.3.8 (Build 1107) — 2026-12-26
 
 [Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1107)

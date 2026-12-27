@@ -250,6 +250,22 @@ private fun MobileInstallOptions(app: SolNextApp, palette: OrbitPalette, autoDow
     }
 }
 
+/** Share the same idle checks for optional foreground dialogs. */
+@Composable
+internal fun mobilePromptBlocked(app: SolNextApp): Boolean {
+    val blocked by remember(app) {
+        val task = combine(app.session.liveTurn, app.session.pendingConfirmation,
+            SolTaskInteractionHub.activePrompt, app.vscreenPool.snapshot) { turn, confirm, prompt, pool ->
+            turn?.active == true || confirm != null || prompt != null || pool.activeCount > 0 ||
+                pool.slots.any { it.taskActive || it.humanTakeover || it.status == "running" }
+        }.distinctUntilChanged()
+        combine(task, MobileScreenShare.active, app.screenTakeover.takeoverState, app.calls.state) {
+            running, sharing, control, calls -> running || sharing || control.active || calls.phase != CallPhase.IDLE
+        }.distinctUntilChanged()
+    }.collectAsState(initial = true)
+    return blocked
+}
+
 @Composable
 internal fun MobileUpdatePrompt(
     app: SolNextApp, palette: OrbitPalette, web: WebView? = null, onClose: (() -> Unit)? = null,
@@ -261,17 +277,7 @@ internal fun MobileUpdatePrompt(
     val ota by manager.state.collectAsState()
     if (!ota.shouldShowPopup || !lifecycle.isAtLeast(Lifecycle.State.RESUMED)) return
     if (web != null && WindowInsets.ime.getBottom(LocalDensity.current) > 0) return
-    val blocked by remember(app) {
-        val task = combine(app.session.liveTurn, app.session.pendingConfirmation,
-            SolTaskInteractionHub.activePrompt, app.vscreenPool.snapshot) { turn, confirm, prompt, pool ->
-            turn?.active == true || confirm != null || prompt != null || pool.activeCount > 0 ||
-                pool.slots.any { it.taskActive || it.humanTakeover || it.status == "running" }
-        }.distinctUntilChanged()
-        combine(task, MobileScreenShare.active, app.screenTakeover.takeoverState, app.calls.state) {
-            running, sharing, control, calls -> running || sharing || control.active || calls.phase != CallPhase.IDLE
-        }.distinctUntilChanged()
-    }.collectAsState(initial = true)
-    if (blocked) {
+    if (mobilePromptBlocked(app)) {
         if (onClose != null) Text(solTr("任务、通话或屏幕共享结束后可安装", "Finish tasks, calls or sharing before installing."),
             color = palette.ink2, style = SolType.Micro)
         return

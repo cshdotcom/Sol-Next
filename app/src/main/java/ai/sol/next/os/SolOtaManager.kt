@@ -392,8 +392,8 @@ class SolOtaManager(private val app: SolNextApp) {
         )
     }.getOrDefault(false)
 
-    private suspend fun rendererIdle(): Boolean = withContext(Dispatchers.Main) {
-        val view = chatView?.get() ?: return@withContext true
+    internal suspend fun rendererIdle(renderer: android.webkit.WebView? = chatView?.get()): Boolean = withContext(Dispatchers.Main) {
+        val view = renderer ?: return@withContext true
         val result = kotlinx.coroutines.CompletableDeferred<Boolean>()
         runCatching {
             view.evaluateJavascript("""document.readyState==="complete" && !Array.from(document.querySelectorAll('button[aria-label^="停止"],button[aria-label^="Stop"],[role="dialog"],dialog[open]')).some(e=>e.getClientRects().length&&!e.closest('[inert],[aria-hidden="true"],[hidden],[data-state="closed"]'))""") {

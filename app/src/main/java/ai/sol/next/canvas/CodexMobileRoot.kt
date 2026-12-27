@@ -1336,10 +1336,15 @@ internal fun CodexMobileRoot(
             })
     }
     val activity = LocalContext.current as? Activity
-    if (app.otaManager.updateUiEnabled && visible && !applyRoute && !tasks && !mobileServiceState.busy &&
+    if (visible && !applyRoute && !tasks && !mobileServiceState.busy &&
         request == null && !running && screens.none { it.busy } &&
         lifecycle.value.isAtLeast(Lifecycle.State.RESUMED) && interactive && failure == null) {
-        MobileUpdatePrompt(app, palette, web = web)
+        if (app.otaManager.updateUiEnabled) MobileUpdatePrompt(app, palette, web = web)
+        if (!voiceActive && !speech.active && !micDenied && retryVoicePath.isEmpty() &&
+            !explainOverlay && scheduleConsent == null && sharedText == null && sharedFiles == null &&
+            !taskRequested && fromWindow == null && !requestedDisplay && web != null) {
+            HomeAnnouncements(app, signedIn = true, web = web)
+        }
     }
     DisposableEffect(native, webDark, commandTerminal, activity) {
         val window = activity?.window?.takeUnless { native }

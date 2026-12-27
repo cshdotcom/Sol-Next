@@ -227,6 +227,10 @@ fun SolCanvasRoot(
     // Mobile sign-in depends only on the account. Keep encrypted model stores and
     // workspace observers out of the first composition and detach them on sign-out.
     if (BuildConfig.SOL_CODEX_MOBILE && accountId.isBlank()) {
+        if (pendingDeepLinkConfirm == null && incomingIntent == null && !incomingTaskMode &&
+            incomingSharedUrisEvent == null && incomingSharedUris.isEmpty() && !openCallsInitially) {
+            HomeAnnouncements(app, signedIn = false)
+        }
         StartupLoginGate(app, isThemeDark, onStatusBarLightIconsChanged, onVoiceSheetEligibleChanged,
             onRequestGoogleLogin, pendingDeepLinkConfirm, onConsumePendingDeepLink)
         return
