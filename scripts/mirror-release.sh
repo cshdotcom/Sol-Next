@@ -75,18 +75,25 @@ for TAG in "${TAGS[@]}"; do
 
   mkdir -p "$ASSET_DIR/$TAG"
   df -h "$ASSET_DIR" | tail -1
-  # 并行下载缺失资产（3 并发；单个失败不炸全局，记入 failed.txt 二次重试）
+  # 并行下载缺失资产（3 并发；60 秒内速度 <10KB/s 视为停滞，断开重试；
+  # 单个失败不炸全局，记入 failed.txt 二次重试；每文件完成后打进度行）
   jq -r --argjson names "$(printf '%s\n' "${TODO[@]}" | jq -R . | jq -s .)" \
     '.assets[] | select(.name as $n | $names | index($n)) | .browser_download_url' \
     "$UP_JSON" | xargs -P3 -I{} sh -c '
       f="$1/$(basename "$2")"
-      curl -fL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 \
-        -o "$f" "$2" 2>>"$1/dl-errors.log" || echo "$2" >> "$1/failed.txt"
+      if curl -fL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 \
+           --speed-limit 10240 --speed-time 60 \
+           -o "$f" "$2" 2>>"$1/dl-errors.log"; then
+        echo "  ⬇ $(du -m "$f" | cut -f1)MB  $(basename "$2")"
+      else
+        echo "$2" >> "$1/failed.txt"
+      fi
     ' sh "$ASSET_DIR/$TAG"
   if [ -f "$ASSET_DIR/$TAG/failed.txt" ]; then
     echo "首轮失败 $(wc -l < "$ASSET_DIR/$TAG/failed.txt") 个，串行重试..."
     while read -r u; do
       curl -fL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 \
+           --speed-limit 10240 --speed-time 60 \
         -o "$ASSET_DIR/$TAG/$(basename "$u")" "$u" 2>>"$ASSET_DIR/$TAG/dl-errors.log" \
         || echo "仍失败: $u"
       sleep 2
