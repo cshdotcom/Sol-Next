@@ -95,6 +95,29 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # 源码一致性比对（详见 scripts/source-divergence.sh 头部说明）：
+  #   fork 源码与上游一致（排除 CI 基建）→ 不动（mirror-release 用官方同名 tag 完整复制发行）；
+  #   有差异 → 推专门分支 fork-mods 保存 fork 全量源码 + 创建 fork-<tag> Release
+  #   （源码归档 + DIFF_REPORT.txt；上游资产由 mirror-release 一并补传，一个不落）。只增不减。
+  source-divergence:
+    name: Source divergence check & fork release
+    needs: [sync, ota-release]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compare sources, publish fork-mods branch & fork-<tag> release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM: chongyangzhang92-hub/codex-go
+          FORK: cshdotcom/Sol-Next
+        run: bash scripts/source-divergence.sh
+
   # 上游 Release 全量镜像（详见 scripts/mirror-release.sh 头部说明）：
   #   - fork 无同名 Release → 新建（标题/正文取自上游）；已有 → 只补传缺失资产，与 ota-release 产出共存
   #   - 不硬编码资产清单，上游发什么镜像什么（universal / ipa / apk / snd.gz 等自动识别）
@@ -103,7 +126,7 @@ jobs:
   #   - 放在 ota-release 之后，先让 OTA 归档建好基础 Release，镜像再补全量资产
   mirror-release:
     name: Mirror upstream release assets
-    needs: [sync, ota-release]
+    needs: [sync, ota-release, source-divergence]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 150

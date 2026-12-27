@@ -25,6 +25,11 @@ for TAG in "${TAGS[@]}"; do
   [ "$MIRRORED" -ge "$MAX_RELEASES" ] && break
   echo "==================== $TAG ===================="
 
+  # fork-<tag>：fork 源码有差异时由 source-divergence.sh 创建，资产同样要一个不落
+  FTAG=""
+  if gh release view "fork-$TAG" --repo "$FORK" >/dev/null 2>&1; then FTAG="fork-$TAG"; fi
+  [ -n "$FTAG" ] && echo "检测到 $FTAG 发行 → 资产双份补齐"
+
   UP_JSON="$(mktemp)"
   api "repos/$UPSTREAM/releases/tags/$TAG" > "$UP_JSON"
   UP_NAME="$(jq -r .name "$UP_JSON")"
@@ -48,6 +53,19 @@ for TAG in "${TAGS[@]}"; do
     TODO=("${UP_ASSETS[@]}")
   fi
 
+  # fork-<tag> 发行缺失的资产并入 TODO（一次下载，两边都传）
+  if [ -n "$FTAG" ]; then
+    gh release view "$FTAG" --repo "$FORK" --json assets --jq '.assets[].name' | sort > /tmp/ftag_assets.txt
+    printf '%s\n' "${UP_ASSETS[@]}" | sort > /tmp/up_assets.txt
+    mapfile -t FTODO < <(comm -23 /tmp/up_assets.txt /tmp/ftag_assets.txt)
+    echo "$FTAG 缺失 ${#FTODO[@]} 个"
+    if [ "${#FTODO[@]}" -gt 0 ]; then
+      # 合并去重（TODO 可能与 FTODO 重叠，同一下载文件可传两边）
+      printf '%s\n' "${TODO[@]:-}" "${FTODO[@]:-}" | sed '/^$/d' | sort -u > /tmp/all_todo.txt
+      mapfile -t TODO < /tmp/all_todo.txt
+    fi
+  fi
+
   if [ "${#TODO[@]}" -eq 0 ]; then
     echo "$TAG: 资产已齐全，无需上传"
     MIRRORED=$((MIRRORED+1))
@@ -62,10 +80,11 @@ for TAG in "${TAGS[@]}"; do
     "$UP_JSON" | xargs -P4 -I{} sh -c 'curl -sfL --retry 3 --retry-delay 5 -o "$1/$2" "{}" || exit 1' sh "$ASSET_DIR/$TAG"
   ls -lh "$ASSET_DIR/$TAG"
 
-  # 上传（重试 3 次，--clobber 允许覆盖同名未完成资产）
+  # 上传（重试 3 次，--clobber 允许覆盖同名未完成资产；fork-<tag> 存在则两边都传）
   UPLOADED=0
   for attempt in 1 2 3; do
-    if gh release upload "$TAG" "$ASSET_DIR/$TAG"/* --repo "$FORK" --clobber; then
+    if gh release upload "$TAG" "$ASSET_DIR/$TAG"/* --repo "$FORK" --clobber \
+       && { [ -z "$FTAG" ] || gh release upload "$FTAG" "$ASSET_DIR/$TAG"/* --repo "$FORK" --clobber; }; then
       UPLOADED=1; break
     fi
     echo "上传失败（第 $attempt 次），重试..."
@@ -73,7 +92,7 @@ for TAG in "${TAGS[@]}"; do
   done
   [ "$UPLOADED" -eq 1 ] || { echo "❌ $TAG 资产上传失败，已下载文件保留在 $ASSET_DIR/$TAG（artifact 供续传）"; exit 1; }
 
-  echo "✅ $TAG 镜像完成（${#TODO[@]} 个资产）"
+  echo "✅ $TAG 镜像完成（${#TODO[@]} 个资产${FTAG:+，含 $FTAG}）"
   rm -rf "$ASSET_DIR/$TAG"   # 成功即清理，避免 runner 磁盘被多 release 累积撑爆
   MIRRORED=$((MIRRORED+1))
 done
