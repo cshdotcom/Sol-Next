@@ -81,10 +81,26 @@ class LiveChatBridgeTest {
         assertTrue(ManagedContextBudget.encodedSize(compact) <= ManagedContextBudget.MAX_BYTES)
     }
 
-    @Test fun tooManyUserUploadsAreNeverSilentlyDiscarded() {
+    @Test fun repeatedUploadsKeepEveryReferenceAndMakeRoomForTheLatestScreen() {
         val media = List(7) { image }.joinToString(",")
-        val error = assertThrows(IllegalStateException::class.java) { send("""{"role":"user","content":[$media]}""", true) }
-        assertTrue("6 张" in error.message.orEmpty())
+        val input = """{"role":"user","content":[$media]},""" + shot(1)
+        val sent = send(input, true)
+        val parts = sent.first().jsonObject.getValue("content").jsonArray
+        assertEquals(1, parts.count { png in it.toString() })
+        assertEquals(7, parts.count { "此处附件对应第 1 组第 1 张" in it.toString() })
+        assertTrue(png in sent.last().toString())
+        assertTrue("image=attached" in sent.last().toString())
+    }
+
+    @Test fun uploadsBeyondTheBoundedPanelBudgetAreRejectedAsAWhole() {
+        val media = (1..25).joinToString(",") { n ->
+            val data = java.util.Base64.getDecoder().decode(png.substringAfter(','))
+            image.replace(png, "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(data + n.toByte()))
+        }
+        val error = assertThrows(IllegalStateException::class.java) {
+            send("""{"role":"user","content":[$media]}""", true)
+        }
+        assertTrue("分批" in error.message.orEmpty())
         assertFalse(png in error.message.orEmpty())
     }
 

@@ -304,6 +304,18 @@ private fun SolCcSwitchStudioSheetLoaded(
         editingProfile = saved
     }
     var addingNewProfile by remember { mutableStateOf(false) }
+    var showModelAssistant by remember { mutableStateOf(mobile && setup && !ccStorageFailed) }
+    var finishAfterSetup by remember { mutableStateOf(false) }
+    // Wait for the root's account-bound route to recompose before completing onboarding.
+    LaunchedEffect(setup, finishAfterSetup, activeChatModel, selectedService, subscription) {
+        if (mobile && setup && activeChatModel.isNotBlank() &&
+            (finishAfterSetup || selectedService != null || subscription) &&
+            ai.sol.next.os.SolPermissionBootstrap.mobileChatModel(app) == activeChatModel) {
+            finishAfterSetup = false
+            showModelAssistant = false
+            onFinishSetup()
+        }
+    }
     var quickSwapProfile by remember { mutableStateOf<SolCcSwitchStore.ProviderProfile?>(null) }
     var officialLoginSpec by remember { mutableStateOf<SolSubscriptionOAuthManager.SubscriptionProviderSpec?>(null) }
     var importDialogOpen by remember { mutableStateOf(false) }
@@ -336,7 +348,7 @@ private fun SolCcSwitchStudioSheetLoaded(
     val imeOpen by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
     val focus = LocalFocusManager.current
     val solBackLabel = solTr("返回", "Back")
-    val overlayOpen = editingProfile != null ||
+    val overlayOpen = showModelAssistant || editingProfile != null ||
         addingNewProfile ||
         quickSwapProfile != null ||
         officialLoginSpec != null ||
@@ -517,7 +529,7 @@ private fun SolCcSwitchStudioSheetLoaded(
 
             if (activeTab == 0) {
                 // Scope the account check to the tab. Recycling rows must not repeat a request.
-                val serviceCard = if (mobile) rememberModelServiceCard(app, palette, app::selectManagedModel) else null
+                val serviceCard = if (mobile && !showModelAssistant) rememberModelServiceCard(app, palette, app::selectManagedModel) else null
                 val profilesById = remember(ccState.profiles) { ccState.profiles.associateBy { it.id } }
                 val orderedConfigured = remember(publicView.profiles) {
                     publicView.profiles.filter { it.hasKey }.sortedBy { it.failoverPriority }
@@ -556,6 +568,14 @@ private fun SolCcSwitchStudioSheetLoaded(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    if (mobile && !ccStorageFailed) {
+                        item(key = "model-setup", contentType = "model-setup") {
+                            ModelSetupEntry(palette) {
+                                focus.clearFocus(force = true)
+                                showModelAssistant = true
+                            }
+                        }
+                    }
                     item(key = "controls", contentType = "controls") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             if (mobile) {
@@ -1868,6 +1888,19 @@ private fun SolCcSwitchStudioSheetLoaded(
             }
         }
 
+        if (showModelAssistant) {
+            ModelSetupDialog(
+                app = app, palette = palette, setup = setup, currentModel = if (setup) activeChatModel else
+                    ai.sol.next.os.SolPermissionBootstrap.mobileChatModel(app),
+                onDismiss = { showModelAssistant = false },
+                onManual = { showModelAssistant = false; addingNewProfile = true },
+                onSuccess = {
+                    showModelAssistant = false
+                    if (setup) finishAfterSetup = true
+                    onToast(it)
+                },
+            )
+        }
         confirmResetCcGen?.let { expectedGen ->
             AlertDialog(
                 onDismissRequest = { confirmResetCcGen = null },

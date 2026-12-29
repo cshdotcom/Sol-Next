@@ -47,6 +47,27 @@ internal class ModelServiceUnavailable(
         }
 
         fun http(response: Response): ModelServiceUnavailable {
+            // A managed gateway failure cannot prove that sending the same turn again is safe.
+            // Only trust the exact service code, never a provider message or another endpoint.
+            if ((response.code == 502 || response.code == 503 || response.code == 504) &&
+                response.request.url == SolModelServiceProtocol.chatUrl) {
+                val envelope = runCatching {
+                    Json.parseToJsonElement(response.peekBody(4096L).string()).jsonObject["error"] as? JsonObject
+                }.getOrNull()
+                val code = (envelope?.get("code") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                val stage = when {
+                    response.code == 503 && code == MANAGED_CAPACITY_UNAVAILABLE -> ManagedFailureStage.CAPACITY
+                    code == "completion_failed" -> ManagedFailureStage.FAILED
+                    code == "completion_timeout" -> ManagedFailureStage.TIMED_OUT
+                    code == "completion_truncated" -> ManagedFailureStage.TRUNCATED
+                    else -> ManagedFailureStage.RESPONSE
+                }
+                // Only an explicit image-input rejection permits a text-only fallback.
+                // Unknown gateway failures must never replay an inference.
+                val rejected = code == "unsupported_image" || code == "unsupported_image_input" ||
+                    code == "unsupported_vision" || code == "image_input_not_supported"
+                return ModelServiceUnavailable(httpStatus = response.code, stage = stage, rejectedPayload = rejected)
+            }
             val failure = http(response.code)
             // Some compatible relays use 404/406 or a server error for unsupported visual input.
             // Never convert authentication, billing, rate limits, redirects or offer changes into retries.
@@ -58,6 +79,7 @@ internal class ModelServiceUnavailable(
 
         fun stream(error: Exception): ModelServiceUnavailable {
             if (error is ModelServiceUnavailable) return error
+            if (error is ManagedFailureSignal) return ModelServiceUnavailable(stage = error.managedStage)
             var cause: Throwable? = error
             repeat(4) {
                 val part = cause ?: return ModelServiceUnavailable()

@@ -22,12 +22,16 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.IInterface
 import android.os.Looper
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.PersistableBundle
 import android.os.Process
 import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import android.util.Base64
 import android.util.Log
 import android.view.Display
@@ -37,6 +41,7 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -44,11 +49,141 @@ import java.lang.reflect.Method
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+
+/** One asynchronous display clock sample per drag. Never block the first
+ * DOWN on a frame callback, including when the host display is asleep. */
+internal fun playDisplayTouch(
+    handler: Handler, plan: SolTouchTimeline.Plan, owns: () -> Boolean,
+    hz: Int, smooth: Boolean = false, dispatch: (SolTouchTimeline.Event) -> Boolean,
+): Boolean {
+    val hint = AtomicLong()
+    if (plan.paths.any { it.points.size >= 2 && it.end - it.start >= 100L }) {
+        handler.post {
+            runCatching {
+                android.view.Choreographer.getInstance().postFrameCallback { hint.set(it) }
+            }
+        }
+    }
+    return SolTouchTimeline.playRealtime(plan, owns, hz, smooth, hint::get, dispatch)
+}
+
+/** Bind the target in the framework constructor. Never create a default-display
+ * event if a virtual display cannot be addressed. */
+@androidx.annotation.RequiresApi(34)
+internal fun obtainDisplayTouch(
+    displayId: Int, downTime: Long, eventTime: Long, action: Int, count: Int,
+    properties: Array<MotionEvent.PointerProperties>, coords: Array<MotionEvent.PointerCoords>,
+): MotionEvent? {
+    if (displayId <= Display.DEFAULT_DISPLAY || count !in 1..5 ||
+        count > properties.size || count > coords.size) return null
+    return MotionEvent.obtain(downTime, eventTime, action, count, properties, coords,
+        0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, displayId, 0, MotionEvent.CLASSIFICATION_NONE)
+}
+
+/** One scratch buffer per gesture or locked session. MotionEvent copies the
+ * first count entries. Never share these arrays between displays or senders. */
+private class TouchBuffer(private val displayId: Int, capacity: Int, size: Float, diameter: Float) {
+    private val properties = Array(capacity) {
+        MotionEvent.PointerProperties().apply { toolType = MotionEvent.TOOL_TYPE_FINGER }
+    }
+    private val coords = Array(capacity) {
+        MotionEvent.PointerCoords().also { it.size = size; it.touchMajor = diameter; it.touchMinor = diameter }
+    }
+
+    fun set(index: Int, id: Int, x: Float, y: Float, pressure: Float) {
+        properties[index].id = id
+        val point = coords[index]
+        point.x = x
+        point.y = y
+        point.pressure = pressure
+    }
+
+    fun event(downTime: Long, eventTime: Long, action: Int, count: Int): MotionEvent {
+        check(displayId > Display.DEFAULT_DISPLAY && count in 1..properties.size)
+        return if (Build.VERSION.SDK_INT >= 34) {
+            checkNotNull(obtainDisplayTouch(displayId, downTime, eventTime, action, count, properties, coords))
+        } else {
+            // injectTouch binds the legacy event immediately before dispatch.
+            MotionEvent.obtain(downTime, eventTime, action, count, properties, coords,
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+        }
+    }
+}
+
+/** The timed Process.waitFor on some devices polls at ~100 ms. Drain the pipe and wait
+ * for exit together, with one deadline on the caller. Never parse a partial dump. */
+internal fun readWindowDump(proc: java.lang.Process, timeoutMs: Long): Pair<Int, String> {
+    val read = FutureTask<Pair<Int, String>> {
+        val dump = proc.inputStream.bufferedReader().use { it.readText() }
+        proc.waitFor() to dump
+    }
+    return try {
+        proc.outputStream.close()
+        Thread(read, "SolWindowDump").apply { isDaemon = true }.start()
+        read.get(timeoutMs, TimeUnit.MILLISECONDS)
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        -1 to ""
+    } catch (_: Exception) {
+        -1 to ""
+    } finally {
+        read.cancel(true)
+        runCatching { if (proc.isAlive) proc.destroyForcibly() }
+        runCatching { proc.inputStream.close() }
+        runCatching { proc.errorStream.close() }
+    }
+}
+
+/**
+ * Request the same "window windows" dump as dumpsys, without forking twice per
+ * frame. Only the system service handle is reused. Each probe requires a new
+ * complete dump, including EOF and successful completion of the Binder call.
+ */
+private object WindowSnapshot {
+    // A wedged system service must not create an unbounded queue of stale probes.
+    private val writers = ThreadPoolExecutor(0, 4, 15, TimeUnit.SECONDS, SynchronousQueue<Runnable>(),
+        java.util.concurrent.ThreadFactory { job -> Thread(job, "SolWindowProbe").apply { isDaemon = true } })
+
+    fun read(window: IBinder, timeoutMs: Long): String {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        val (input, output) = ParcelFileDescriptor.createPipe()
+        input.use {
+            val writer = try {
+                writers.submit(Runnable { output.use { window.dump(it.fileDescriptor, arrayOf("windows")) } })
+            } catch (e: Exception) {
+                output.close()
+                throw e
+            }
+            // The worker owns the write end even after timeout. Closing only the
+            // read end unblocks a late producer without racing Binder's use of the fd.
+            val poll = arrayOf(StructPollfd().apply {
+                fd = input.fileDescriptor
+                events = OsConstants.POLLIN.toShort()
+            })
+            val bytes = ByteArrayOutputStream(64 * 1024)
+            val chunk = ByteArray(16 * 1024)
+            while (true) {
+                val remaining = deadline - SystemClock.uptimeMillis()
+                check(remaining > 0 && Os.poll(poll, remaining.toInt()) > 0)
+                val n = Os.read(input.fileDescriptor, chunk, 0, chunk.size)
+                if (n == 0) break
+                check(n > 0 && bytes.size() + n <= 8 * 1024 * 1024)
+                bytes.write(chunk, 0, n)
+            }
+            writer.get((deadline - SystemClock.uptimeMillis()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+            return bytes.toString("UTF-8")
+        }
+    }
+}
 
 /**
  * Clean-slate Android 16/17 Background Virtual Display Shell Service running inside `app_process` (`uid 2000`).
@@ -974,36 +1109,11 @@ class SolBgShellService(
         pulseDisplayAwake(displayId, wakeIfAsleep = true)
         val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
         var downTime = SystemClock.uptimeMillis()
+        val touch = TouchBuffer(displayId, 1, 0.18f, 36f)
         fun fingerEvent(baseDown: Long, eventTime: Long, action: Int): MotionEvent {
-            val props = MotionEvent.PointerProperties().apply {
-                id = 0
-                toolType = MotionEvent.TOOL_TYPE_FINGER
-            }
-            val coords = MotionEvent.PointerCoords().apply {
-                this.x = x.toFloat()
-                this.y = y.toFloat()
-                // Skydive Shell v21 realistic finger profile (deviceId=0, pressure=0.85, size=0.18, 36px contact)
-                pressure = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) 0f else 0.85f
-                size = 0.18f
-                touchMajor = 36f
-                touchMinor = 36f
-            }
-            return MotionEvent.obtain(
-                baseDown,
-                eventTime,
-                action,
-                1,
-                arrayOf(props),
-                arrayOf(coords),
-                0,
-                0,
-                1f,
-                1f,
-                0,
-                0,
-                InputDevice.SOURCE_TOUCHSCREEN,
-                0,
-            )
+            val release = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+            touch.set(0, 0, x.toFloat(), y.toFloat(), if (release) 0f else 0.85f)
+            return touch.event(baseDown, eventTime, action, 1)
         }
         // Skydive Shell v21 secondary-display-safe DOWN: up to 3 sync attempts with ACTION_CANCEL
         // recovery so secondary-display focus handoffs never silently swallow the first tap!
@@ -1012,14 +1122,14 @@ class SolBgShellService(
             downTime = SystemClock.uptimeMillis()
             val down = fingerEvent(downTime, downTime, MotionEvent.ACTION_DOWN)
             downOk = try {
-                injectInput(down, displayId, waitForResult = true)
+                injectTouch(down, displayId, waitForResult = true)
             } finally {
                 down.recycle()
             }
             if (downOk) break
             val cancel = fingerEvent(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL)
             try {
-                runCatching { injectInput(cancel, displayId, waitForResult = false) }
+                runCatching { injectTouch(cancel, displayId, waitForResult = false) }
             } finally {
                 cancel.recycle()
             }
@@ -1040,7 +1150,7 @@ class SolBgShellService(
             lastEvTime = moveTime
             val move = fingerEvent(downTime, moveTime, MotionEvent.ACTION_MOVE)
             try {
-                injectInput(move, displayId, waitForResult = false)
+                injectTouch(move, displayId, waitForResult = false)
             } finally {
                 move.recycle()
             }
@@ -1049,8 +1159,8 @@ class SolBgShellService(
             lastEvTime = upTime
             val up = fingerEvent(downTime, upTime, MotionEvent.ACTION_UP)
             val upOk = try {
-                injectInput(up, displayId, waitForResult = true) ||
-                    injectInput(up, displayId, waitForResult = true)
+                injectTouch(up, displayId, waitForResult = true) ||
+                    injectTouch(up, displayId, waitForResult = true)
             } finally {
                 up.recycle()
             }
@@ -1060,7 +1170,7 @@ class SolBgShellService(
             if (!released) {
                 val cancel = fingerEvent(downTime, maxOf(SystemClock.uptimeMillis(), lastEvTime), MotionEvent.ACTION_CANCEL)
                 try {
-                    runCatching { injectInput(cancel, displayId, waitForResult = false) }
+                    runCatching { injectTouch(cancel, displayId, waitForResult = false) }
                 } finally {
                     cancel.recycle()
                 }
@@ -1205,10 +1315,7 @@ class SolBgShellService(
         return normExpected == normExpected.trim() && normActual.trim() == normExpected
     }
 
-    /**
-     * Multi-Touch 2-Pointer Hardware Pinch / Zoom Gesture (`ACTION_DOWN` -> `ACTION_POINTER_DOWN` ->
-     * 18-frame minimum-jerk simultaneous 2-finger `ACTION_MOVE` -> `ACTION_POINTER_UP` -> `ACTION_UP`).
-     */
+    /** Both fingers use the same display clock, cancellation and owner as a timed stroke. */
     override fun injectPinch(
         displayId: Int,
         cx: Int,
@@ -1217,134 +1324,57 @@ class SolBgShellService(
         endHalfSpanPx: Int,
         durationMs: Long,
     ): Boolean {
-        if (!permitsInput(displayId)) return false
-        if (!ownDisplay(displayId)) return false
-        pulseDisplayAwake(displayId, wakeIfAsleep = false)
-        val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
-        val dur = durationMs.coerceIn(140L, 2_500L)
-        val steps = (dur / 16L).toInt().coerceIn(8, 36)
-        val s0 = startHalfSpanPx.coerceIn(24, 900).toFloat()
-        val s1 = endHalfSpanPx.coerceIn(24, 900).toFloat()
-        val downTime = SystemClock.uptimeMillis()
-        var lastEventTime = downTime
-        fun nextMonotonicTime(candidate: Long = SystemClock.uptimeMillis()): Long {
-            val t = maxOf(candidate, downTime, lastEventTime)
-            lastEventTime = t
-            return t
-        }
-
-        val displayBounds = android.graphics.Point().also { pt ->
-            runCatching { synchronized(displays) { displays[displayId] }?.display?.getRealSize(pt) }
-        }
-        val maxBoundX = (displayBounds.x - 2).coerceAtLeast(320).toFloat()
-        val maxBoundY = (displayBounds.y - 2).coerceAtLeast(320).toFloat()
-
-        fun makeTwoFingerEvent(
-            eventTime: Long,
-            action: Int,
-            count: Int,
-            halfSpan: Float,
-            p0Up: Boolean = false,
-            p1Up: Boolean = false,
-        ): MotionEvent {
-            // Diagonal 35-deg axis avoids edge system back gestures on both portrait & landscape!
-            val dx = halfSpan * 0.72f
-            val dy = halfSpan * 0.69f
-            val props = Array(count) { idx ->
-                MotionEvent.PointerProperties().apply {
-                    id = idx
-                    toolType = MotionEvent.TOOL_TYPE_FINGER
-                }
-            }
-            val coords = Array(count) { idx ->
-                MotionEvent.PointerCoords().apply {
-                    x = (if (idx == 0) cx - dx else cx + dx).coerceIn(2f, maxBoundX)
-                    y = (if (idx == 0) cy - dy else cy + dy).coerceIn(2f, maxBoundY)
-                    val up = if (idx == 0) p0Up else p1Up
-                    pressure = if (up) 0f else 1f
-                    size = 0.12f
-                    touchMajor = 18f
-                    touchMinor = 18f
-                }
-            }
-            return MotionEvent.obtain(
-                downTime,
-                eventTime,
-                action,
-                count,
-                props,
-                coords,
-                0,
-                0,
-                1f,
-                1f,
-                0,
-                0,
-                InputDevice.SOURCE_TOUCHSCREEN,
-                0,
+        if (!permitsInput(displayId) || !ownDisplay(displayId)) return false
+        val target = synchronized(displays) { displays[displayId] } ?: return false
+        val bounds = android.graphics.Point()
+        val rotation = runCatching {
+            target.display.getRealSize(bounds)
+            target.display.rotation
+        }.getOrNull() ?: return false
+        if (bounds.x < 4 || bounds.y < 4) return false
+        val start = startHalfSpanPx.coerceIn(24, 900)
+        val end = endHalfSpanPx.coerceIn(24, 900)
+        val moveEnd = 12L + durationMs.coerceIn(140L, 2_500L)
+        fun finger(sign: Int, down: Long, up: Long): SolTouchTimeline.Path {
+            fun point(span: Int, at: Long) = SolTouchTimeline.Point(
+                (cx + sign * span * 0.72f).coerceIn(2f, bounds.x - 2f),
+                (cy + sign * span * 0.69f).coerceIn(2f, bounds.y - 2f), at,
             )
+            return SolTouchTimeline.Path(buildList {
+                if (down == 0L) add(point(start, down))
+                add(point(start, 12L))
+                add(point(end, moveEnd))
+                add(point(end, up))
+            })
         }
+        val plan = SolTouchTimeline.Plan(rotation, listOf(
+            finger(-1, 0L, moveEnd + 34L), finger(1, 12L, moveEnd + 24L),
+        ))
+        return playTimedTouch(displayId, plan, smooth = true)
+    }
 
-        fun sendEv(ev: MotionEvent, wait: Boolean): Boolean = try {
-            injectInput(ev, displayId, waitForResult = wait)
-        } finally {
-            ev.recycle()
-        }
-
-        if (!sendEv(makeTwoFingerEvent(downTime, MotionEvent.ACTION_DOWN, 1, s0), wait = true)) {
-            return false
-        }
-        var released = false
-        return try {
-            SystemClock.sleep(12L)
-            val tPtrDown = nextMonotonicTime(maxOf(downTime + 12L, SystemClock.uptimeMillis()))
-            val ptrDownAction = MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
-            if (!sendEv(makeTwoFingerEvent(tPtrDown, ptrDownAction, 2, s0), wait = true)) {
-                return false
-            }
-            val moveStart = tPtrDown
-            for (i in 1..steps) {
-                val u = i.toFloat() / steps.toFloat()
-                // Minimum-jerk smooth S-curve: 10u^3 - 15u^4 + 6u^5
-                val smooth = u * u * u * (10f + u * (-15f + 6f * u))
-                val span = s0 + (s1 - s0) * smooth
-                val targetMs = moveStart + (dur * u).toLong()
-                val sleep = targetMs - SystemClock.uptimeMillis()
-                if (sleep > 1L) SystemClock.sleep(sleep)
-                sendEv(makeTwoFingerEvent(nextMonotonicTime(), MotionEvent.ACTION_MOVE, 2, span), wait = false)
-            }
-            SystemClock.sleep(24L)
-            val tPtrUp = nextMonotonicTime()
-            val ptrUpAction = MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
-            sendEv(makeTwoFingerEvent(tPtrUp, ptrUpAction, 2, s1, p1Up = true), wait = true)
-            SystemClock.sleep(10L)
-            val upOk = sendEv(makeTwoFingerEvent(nextMonotonicTime(), MotionEvent.ACTION_UP, 1, s1, p0Up = true), wait = true)
-            released = upOk
-            upOk
-        } finally {
-            if (!released) {
-                runCatching {
-                    sendEv(makeTwoFingerEvent(nextMonotonicTime(), MotionEvent.ACTION_CANCEL, 2, s1), wait = false)
-                }
-            }
-            restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 12L)
-        }
+    private fun touchRefreshHz(displayId: Int): Int {
+        val target = synchronized(displays) { displays[displayId] } ?: return 60
+        return SolTouchTimeline.refreshHz(runCatching { target.display.refreshRate }.getOrDefault(60f))
     }
 
     private class TimedOwner {
         @Volatile var cancelled = false
         var cancelPointers: (() -> Unit)? = null
+
+        @Synchronized fun cancel() {
+            cancelled = true
+            val release = cancelPointers
+            cancelPointers = null
+            // Consume before dispatch, even if InputDispatcher fails to acknowledge.
+            release?.invoke()
+        }
     }
     private val timedOwners = ConcurrentHashMap<Int, TimedOwner>()
 
     /** A manual stream has priority. End its predecessor before the first live DOWN is sent. */
     private fun interruptTimedTouch(displayId: Int) {
-        val owner = timedOwners[displayId] ?: return
-        synchronized(owner) {
-            owner.cancelled = true
-            owner.cancelPointers?.invoke()
-            owner.cancelPointers = null
-        }
+        timedOwners[displayId]?.cancel()
     }
 
     /** Retain the six-int track ABI. A one-int capability query produces no input on any helper. */
@@ -1352,20 +1382,46 @@ class SolBgShellService(
         if (!permitsInput(displayId)) return false
         if (!ownDisplay(displayId)) return false
         if (tracksFlat.size == 1 && tracksFlat[0] == SolTouchTimeline.MAGIC && totalDurationMs == 0L) return true
+        if (totalDurationMs == 0L && tracksFlat.contentEquals(intArrayOf(SolTouchTimeline.MAGIC, -2))) return true
         val plan = SolTouchTimeline.decode(tracksFlat) ?: return false
         return playTimedTouch(displayId, plan)
     }
 
+    override fun injectGuardedMultiTouch(
+        displayId: Int, tracksFlat: IntArray, guard: ISolInputGuard?,
+    ): Boolean {
+        if (guard == null || !ownDisplay(displayId) || !permitsInput(displayId)) return false
+        val plan = SolTouchTimeline.decode(tracksFlat) ?: return false
+        if (plan.rotation !in 0..3 || plan.paths.any { it.end > 1_200L }) return false
+        return playTimedTouch(displayId, plan, guard = guard)
+    }
+
     /** One input owner per display; full trajectories never fall back to a shortened swipe. */
-    private fun playTimedTouch(displayId: Int, plan: SolTouchTimeline.Plan): Boolean {
+    private fun playTimedTouch(
+        displayId: Int, plan: SolTouchTimeline.Plan, smooth: Boolean = false, guard: ISolInputGuard? = null,
+    ): Boolean {
         if (!ownDisplay(displayId)) return false
         val display = synchronized(displays) { displays[displayId] } ?: return false
         val rotation = display.display.rotation
         if (plan.rotation >= 0 && plan.rotation != rotation) return false
         val owner = TimedOwner()
+        val binder = guard?.asBinder()
+        if (guard != null && binder == null) return false
+        // Bind death to this particular gesture, never a successor on the same display.
+        val death = IBinder.DeathRecipient { runCatching { owner.cancel() } }
+        val touch = TouchBuffer(displayId, plan.paths.size, 0.18f, 36f)
         if (timedOwners.putIfAbsent(displayId, owner) != null) return false
         fun bound() = synchronized(displays) { displays[displayId] === display }
         fun owns() = !owner.cancelled && bound() && display.display.isValid && display.display.rotation == rotation
+        var lastCheck = 0L
+        fun authorized(): Boolean {
+            if (guard == null) return true
+            lastCheck = SystemClock.uptimeMillis()
+            return !owner.cancelled && guard.active()
+        }
+        // A stationary hold produces no MOVE events. Poll while parked too.
+        fun stillActive() = owns() && (guard == null ||
+            SystemClock.uptimeMillis() - lastCheck < 12L || authorized())
         var downTime = 0L
         var lastEventTime = 0L
         fun send(frame: SolTouchTimeline.Event): Boolean {
@@ -1379,41 +1435,37 @@ class SolBgShellService(
                 SolTouchTimeline.Kind.MOVE -> MotionEvent.ACTION_MOVE
                 SolTouchTimeline.Kind.CANCEL -> MotionEvent.ACTION_CANCEL
             }
-            val props = Array(count) { i -> MotionEvent.PointerProperties().apply {
-                id = frame.fingers[i].id
-                toolType = MotionEvent.TOOL_TYPE_FINGER
-            } }
-            val coords = Array(count) { i -> MotionEvent.PointerCoords().apply {
-                x = frame.fingers[i].point.x
-                y = frame.fingers[i].point.y
-                pressure = if (action == MotionEvent.ACTION_CANCEL ||
-                    (frame.kind == SolTouchTimeline.Kind.UP && i == index)) 0f else 0.85f
-                size = 0.18f
-                touchMajor = 36f
-                touchMinor = 36f
-            } }
+            for (i in 0 until count) {
+                val finger = frame.fingers[i]
+                val release = action == MotionEvent.ACTION_CANCEL ||
+                    (frame.kind == SolTouchTimeline.Kind.UP && i == index)
+                touch.set(i, finger.id, finger.point.x, finger.point.y, if (release) 0f else 0.85f)
+            }
             lastEventTime = maxOf(lastEventTime, SystemClock.uptimeMillis())
             if (action == MotionEvent.ACTION_DOWN) downTime = lastEventTime
-            val event = MotionEvent.obtain(downTime, lastEventTime, action, count, props, coords,
-                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+            val event = touch.event(downTime, lastEventTime, action, count)
             return try {
-                bound() && injectInput(event, displayId, waitForResult = action != MotionEvent.ACTION_MOVE)
+                bound() && injectTouch(event, displayId, waitForResult = action != MotionEvent.ACTION_MOVE)
             } finally { event.recycle() }
         }
         var focus: Pair<Int?, Boolean>? = null
         return try {
+            binder?.linkToDeath(death, 0)
             val live = directTouchSessions[displayId]
             if (liveTouchSessions[displayId]?.running == true ||
                 (live != null && synchronized(live.lock) { live.active.isNotEmpty() })) return false
             pulseDisplayAwake(displayId, wakeIfAsleep = false)
             focus = captureLegacyDisplay0FocusGuard()
-            SolTouchTimeline.play(plan, SystemClock::uptimeMillis, SystemClock::sleep, ::owns) { frame ->
+            playDisplayTouch(vdCallbackHandler, plan, ::stillActive,
+                hz = touchRefreshHz(displayId), smooth = smooth) { frame ->
+                // Never call back into the app under the owner lock. A manual
+                // takeover may cancel us during the callback, so recheck below.
+                if (frame.kind != SolTouchTimeline.Kind.CANCEL && !authorized()) return@playDisplayTouch false
                 synchronized(owner) {
                     if (frame.kind == SolTouchTimeline.Kind.CANCEL) {
-                        owner.cancelPointers?.invoke()
-                        owner.cancelPointers = null
+                        owner.cancel()
                         true
-                    } else if (!owns()) false
+                    } else if (!owns() || !permitsInput(displayId)) false
                     else {
                         // A DOWN may reach InputDispatcher even when its acknowledgement fails.
                         // Arm cancellation before dispatch so an uncertain result cannot strand it.
@@ -1436,8 +1488,9 @@ class SolBgShellService(
             }
         } catch (_: Exception) { false }
         finally {
-            try { interruptTimedTouch(displayId) } finally { timedOwners.remove(displayId, owner) }
-            focus?.let { restoreDefaultDisplayFocusIfLegacy(displayId, it.first, it.second, settleMs = 0L) }
+            runCatching { binder?.unlinkToDeath(death, 0) }
+            try { owner.cancel() } finally { timedOwners.remove(displayId, owner) }
+            focus?.let { restoreDefaultDisplayFocusIfLegacy(displayId, it.first, it.second, settleMs = if (smooth) 12L else 0L) }
         }
     }
 
@@ -1464,7 +1517,7 @@ class SolBgShellService(
     }
 
     /**
-     * Persistent 60Hz Live-Pointer Servo ("See-While-Acting" continuous multi-touch digitizer):
+     * Persistent multi-touch loop paced by the virtual display refresh rate.
      * - Pointer `id=1`: Perpetual left virtual joystick (stays pressed continuously, zero motion gaps!)
      * - Pointer `id=0`: Continuous right aim + double-tap-hold fire with automatic 32ms mousepad clutch-recenter
      * - Pointer `id=2`: Dedicated fire button (`tap_button` mode) OR transient 32ms reload/weapon/resume tap
@@ -1550,8 +1603,6 @@ class SolBgShellService(
         if (!permitsInput(displayId)) return false
         val s = liveTouchSessions[displayId] ?: return false
         if (!s.running) return false
-        val prevFire = s.fireHold
-        val prevVxSign = if (s.aimVx > 40f) 1 else if (s.aimVx < -40f) -1 else 0
         s.joyDown = joyDown
         s.joyTargetX = joyTargetX.coerceAtLeast(2).toFloat()
         s.joyTargetY = joyTargetY.coerceAtLeast(2).toFloat()
@@ -1569,13 +1620,7 @@ class SolBgShellService(
             }
         }
         s.lastUpdateMs = SystemClock.uptimeMillis()
-        val newVxSign = if (s.aimVx > 40f) 1 else if (s.aimVx < -40f) -1 else 0
-        // Phase-locked <0.1ms wakeup whenever trigger, pulse, or aim direction flips!
-        if (fireHold != prevFire || newVxSign != prevVxSign || hasPulse) {
-            synchronized(s.tickWakeLock) {
-                s.tickWakeLock.notifyAll()
-            }
-        }
+        // Coalesce updates until the next frame. STOP bypasses the clock immediately.
         return true
     }
 
@@ -1593,46 +1638,24 @@ class SolBgShellService(
         val active = mutableListOf<ActivePtr>()
         var downTime = SystemClock.uptimeMillis()
 
+        val touch = TouchBuffer(s.displayId, MAX_DIRECT_POINTERS, 0.12f, 18f)
         fun buildMotion(eventTime: Long, action: Int, releasingId: Int = -1): MotionEvent {
-            val count = active.size
-            val props = Array(count) { i ->
-                MotionEvent.PointerProperties().apply {
-                    id = active[i].id
-                    toolType = MotionEvent.TOOL_TYPE_FINGER
-                }
-            }
-            val coords = Array(count) { i ->
+            for (i in active.indices) {
                 val p = active[i]
-                MotionEvent.PointerCoords().apply {
-                    x = p.x
-                    y = p.y
-                    pressure = if (p.id == releasingId) 0f else 1f
-                    size = 0.12f
-                    touchMajor = 18f
-                    touchMinor = 18f
-                }
+                touch.set(i, p.id, p.x, p.y, if (p.id == releasingId) 0f else 1f)
             }
-            return MotionEvent.obtain(
-                downTime,
-                eventTime,
-                action,
-                count,
-                props,
-                coords,
-                0,
-                0,
-                1f,
-                1f,
-                0,
-                0,
-                InputDevice.SOURCE_TOUCHSCREEN,
-                0,
-            )
+            return touch.event(downTime, eventTime, action, active.size)
         }
 
         fun sendEv(ev: MotionEvent, wait: Boolean) {
             try {
-                injectInput(ev, s.displayId, waitForResult = wait)
+                val cancel = ev.actionMasked == MotionEvent.ACTION_CANCEL
+                if (!cancel && (!s.running || liveTouchSessions[s.displayId] !== s)) {
+                    throw java.util.concurrent.CancellationException()
+                }
+                if (!injectTouch(ev, s.displayId, waitForResult = wait) && !cancel) {
+                    throw java.util.concurrent.CancellationException()
+                }
             } finally {
                 ev.recycle()
             }
@@ -1686,10 +1709,21 @@ class SolBgShellService(
         var aimCurY = pickRecenterY()
         var pulseTicksLeft = 0
         var prevTickStart = SystemClock.uptimeMillis()
+        var cadence = SolTouchTimeline.Cadence(touchRefreshHz(s.displayId))
+        var origin = prevTickStart
+        var refreshAt = origin + 1000L
 
         try {
-            while (s.running && ownDisplay(s.displayId)) {
+            while (s.running && ownDisplay(s.displayId) && permitsInput(s.displayId)) {
                 val tickStart = SystemClock.uptimeMillis()
+                if (tickStart >= refreshAt) {
+                    val actual = touchRefreshHz(s.displayId)
+                    if (actual != cadence.rate) {
+                        cadence = SolTouchTimeline.Cadence(actual)
+                        origin = tickStart
+                    }
+                    refreshAt = tickStart + 1000L
+                }
                 val stepSec = ((tickStart - prevTickStart).coerceIn(4L, 32L)) / 1000f
                 prevTickStart = tickStart
                 // Deadman watchdog: auto-release after 2.5s of no updates from caller
@@ -1842,26 +1876,35 @@ class SolBgShellService(
                     }
                 }
 
-                // 4. Emit unified 144Hz ACTION_MOVE for all active fingers
-                if (active.isNotEmpty()) {
+                // All active fingers move in one event at the current display cadence.
+                if (s.running && active.isNotEmpty()) {
                     sendEv(buildMotion(SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE), wait = false)
                 }
 
-                val elapsed = SystemClock.uptimeMillis() - tickStart
-                val sleepMs = 7L - elapsed
-                if (sleepMs > 1L) {
-                    synchronized(s.tickWakeLock) {
-                        runCatching { s.tickWakeLock.wait(sleepMs) }
+                val earliest = maxOf(SystemClock.uptimeMillis(), tickStart + cadence.minGapMs - 1L)
+                val deadline = origin + cadence.nextAfter(earliest - origin)
+                synchronized(s.tickWakeLock) {
+                    while (s.running) {
+                        val remaining = deadline - SystemClock.uptimeMillis()
+                        if (remaining <= 0) break
+                        s.tickWakeLock.wait(remaining)
                     }
                 }
             }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (_: java.util.concurrent.CancellationException) {
+            // STOP and a rejected event both end the whole active pointer set.
         } finally {
-            if (active.isNotEmpty()) {
+            s.running = false
+            if (active.isNotEmpty() && ownDisplay(s.displayId) &&
+                liveTouchSessions[s.displayId].let { it == null || it === s }) {
                 runCatching {
                     sendEv(buildMotion(SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL), wait = false)
                 }
                 active.clear()
             }
+            liveTouchSessions.remove(s.displayId, s)
         }
     }
 
@@ -1872,6 +1915,7 @@ class SolBgShellService(
      * lightweight 1.8s deadman auto-cancel watchdog guaranteeing zero stuck fingers.
      */
     private class DirectTouchSession(val displayId: Int) {
+        val touch = TouchBuffer(displayId, MAX_DIRECT_POINTERS, 0.12f, 18f)
         data class Ptr(val id: Int, var x: Float, var y: Float, val downAtMs: Long = 0L)
         val lock = Any()
         val active = mutableListOf<Ptr>()
@@ -1965,46 +2009,16 @@ class SolBgShellService(
         action: Int,
         releasingId: Int = -1,
     ): MotionEvent {
-        val count = s.active.size
-        val safeEventTime = maxOf(eventTime, s.downTime)
-        val props = Array(count) { i ->
-            MotionEvent.PointerProperties().apply {
-                id = s.active[i].id
-                toolType = MotionEvent.TOOL_TYPE_FINGER
-            }
-        }
-        val coords = Array(count) { i ->
+        for (i in s.active.indices) {
             val p = s.active[i]
-            MotionEvent.PointerCoords().apply {
-                x = p.x
-                y = p.y
-                pressure = if (p.id == releasingId) 0f else 1f
-                size = 0.12f
-                touchMajor = 18f
-                touchMinor = 18f
-            }
+            s.touch.set(i, p.id, p.x, p.y, if (p.id == releasingId) 0f else 1f)
         }
-        return MotionEvent.obtain(
-            s.downTime,
-            safeEventTime,
-            action,
-            count,
-            props,
-            coords,
-            0,
-            0,
-            1f,
-            1f,
-            0,
-            0,
-            InputDevice.SOURCE_TOUCHSCREEN,
-            0,
-        )
+        return s.touch.event(s.downTime, maxOf(eventTime, s.downTime), action, s.active.size)
     }
 
     private fun dispatchDirectEv(displayId: Int, ev: MotionEvent) {
         try {
-            injectInput(ev, displayId, waitForResult = false)
+            injectTouch(ev, displayId, waitForResult = false)
         } finally {
             ev.recycle()
         }
@@ -2024,8 +2038,8 @@ class SolBgShellService(
         if (!ownDisplay(displayId)) return
         interruptTimedTouch(displayId)
         val s = directTouchSessions.computeIfAbsent(displayId) { DirectTouchSession(it) }
-        val tx = floatArrayOf(p0x.coerceAtLeast(1).toFloat(), p1x.coerceAtLeast(1).toFloat(), p2x.coerceAtLeast(1).toFloat())
-        val ty = floatArrayOf(p0y.coerceAtLeast(1).toFloat(), p1y.coerceAtLeast(1).toFloat(), p2y.coerceAtLeast(1).toFloat())
+        fun tx(id: Int) = when (id) { 0 -> p0x; 1 -> p1x; else -> p2x }.coerceAtLeast(1).toFloat()
+        fun ty(id: Int) = when (id) { 0 -> p0y; 1 -> p1y; else -> p2y }.coerceAtLeast(1).toFloat()
         var shouldPulseAwake = false
         var allReleased = false
 
@@ -2041,8 +2055,8 @@ class SolBgShellService(
             // The final sample belongs to the release too. Apply it before POINTER_UP,
             // including pointers whose active bit just became zero.
             for (pointer in s.active) if (pointer.id in 0..2) {
-                pointer.x = tx[pointer.id]
-                pointer.y = ty[pointer.id]
+                pointer.x = tx(pointer.id)
+                pointer.y = ty(pointer.id)
             }
 
             // 1. Release pointers whose bit flipped 1 -> 0 FIRST (strict Android multi-touch order!)
@@ -2066,8 +2080,9 @@ class SolBgShellService(
             // 2. Press pointers whose bit flipped 0 -> 1
             for (id in 0..2) {
                 val want = (activeMask and (1 shl id)) != 0
-                if (want && s.active.none { it.id == id }) {
-                    s.active += DirectTouchSession.Ptr(id, tx[id], ty[id], now)
+                // The three- and five-pointer APIs share this session.
+                if (want && s.active.size < MAX_DIRECT_POINTERS && s.active.none { it.id == id }) {
+                    s.active += DirectTouchSession.Ptr(id, tx(id), ty(id), now)
                     val idx = s.active.lastIndex
                     val isFirstDown = s.active.size == 1
                     val evTime = nextDirectEventTimeLocked(s, refreshDown = isFirstDown)
@@ -2080,14 +2095,9 @@ class SolBgShellService(
                 }
             }
 
-            // 3. Update active pointer coordinates & emit ONE unified phase-locked ACTION_MOVE
+            // Existing pointers were updated before release. New pointers already
+            // have this frame's coordinates, so only a single dispatch remains.
             if (s.active.isNotEmpty()) {
-                for (p in s.active) {
-                    if (p.id in 0..2) {
-                        p.x = tx[p.id]
-                        p.y = ty[p.id]
-                    }
-                }
                 dispatchDirectEv(displayId, buildDirectMotion(s, nextDirectEventTimeLocked(s), MotionEvent.ACTION_MOVE))
                 armDirectTouchWatchdogLocked(displayId, s)
             } else if (activeMask == 0) {
@@ -2445,9 +2455,24 @@ class SolBgShellService(
         if (clean.startsWith(INTERNAL_DISPLAY_SECURE_CMD_PREFIX)) {
             val id = clean.removePrefix(INTERNAL_DISPLAY_SECURE_CMD_PREFIX).trim().toIntOrNull()
                 ?: return "ERR:1:invalid_display"
-            val (code, out) = sh("dumpsys", "window", "windows")
-            if (code != 0 || out.isBlank()) return "ERR:1:secure_probe_unavailable"
-            val isSecure = SolVirtualDisplay.hasExplicitSecureFlagForDisplay(out, id)
+            val timeout = TimeUnit.SECONDS.toMillis(CMD_TIMEOUT_SEC)
+            val out = try {
+                val window = (cachedWindowManagerService as? IInterface)?.asBinder()
+                if (window != null) WindowSnapshot.read(window, timeout) else {
+                    // Some OEM versions expose dumpsys but no IWindowManager proxy.
+                    val proc = ProcessBuilder("dumpsys", "window", "windows").redirectErrorStream(true).start()
+                    val (code, dump) = readWindowDump(proc, timeout)
+                    if (code != 0) return "ERR:1:secure_probe_unavailable"
+                    dump
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return "ERR:1:secure_probe_unavailable"
+            } catch (_: Exception) {
+                return "ERR:1:secure_probe_unavailable"
+            }
+            val isSecure = SolVirtualDisplay.checkedWindowProtection(out, id)
+                ?: return "ERR:1:secure_probe_unavailable"
             return if (isSecure) "OK:1" else "OK:0"
         }
         val detailed = clean.startsWith(INTERNAL_DISPLAY_HEALTH_DETAIL_CMD_PREFIX)
@@ -4102,9 +4127,20 @@ class SolBgShellService(
         }.getOrNull()
     }
 
+    /** Only for events built by TouchBuffer. Key events keep their original binding. */
+    private fun injectTouch(event: MotionEvent, displayId: Int, waitForResult: Boolean): Boolean {
+        if (displayId <= Display.DEFAULT_DISPLAY) return false
+        if (Build.VERSION.SDK_INT < 34) return injectInput(event, displayId, waitForResult)
+        return dispatchBoundInput(event, waitForResult)
+    }
+
     @SuppressLint("PrivateApi")
     private fun injectInput(event: InputEvent, displayId: Int, waitForResult: Boolean): Boolean = runCatching {
         cachedSetDisplayIdMethod.invoke(event, displayId)
+        dispatchBoundInput(event, waitForResult)
+    }.getOrDefault(false)
+
+    private fun dispatchBoundInput(event: InputEvent, waitForResult: Boolean): Boolean = runCatching {
         val mode = if (waitForResult) INJECT_MODE_WAIT_FOR_RESULT else INJECT_MODE_ASYNC
         cachedInjectMethod.invoke(cachedInputManager, event, mode) as Boolean
     }.getOrDefault(false)

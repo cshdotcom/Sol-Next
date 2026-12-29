@@ -393,9 +393,28 @@ internal class CliScreenActions(
 
     private fun focused(page: UiSnapshot): UiElement? {
         val focus = page.focusedInput ?: return null
-        return page.elements.singleOrNull { it.focused && it.editable }?.takeIf {
-            !it.fromOcr && it.enabled && !focus.isPassword && focus.elementId == it.id
+        val field = page.elements.singleOrNull { it.focused && it.editable } ?: return null
+        return field.takeIf {
+            !it.fromOcr && it.enabled && it.bounds.isValid && !focus.isPassword && it.id > 0 && focus.elementId == it.id &&
+                page.elements.count { node -> node.id == field.id } == 1
         }
+    }
+
+    // The accessibility tree contains a trimmed, 64-unit preview. Focus readback
+    // is collected separately. Never infer a full match from either one alone.
+    private fun exactInput(page: UiSnapshot, field: UiElement, text: String): Boolean {
+        if (page.focusedInput?.text != text || field.value.isBlank()) return false
+        if (field.value.all { it.isWhitespace() || it in "*＊•●·∙◦▪" || it.category == CharCategory.FORMAT }) return false
+        val value = text.trim()
+        return field.value == value || field.value == value.take(64)
+    }
+
+    private fun verifiedInput(before: UiSnapshot, after: UiSnapshot, text: String): Boolean {
+        val original = focused(before) ?: return false
+        val field = focused(after) ?: return false
+        // Element numbers can be reused by a replacement screen or dialog.
+        return sameWindow(before, after) &&
+            original.copy(label = field.label, value = field.value) == field && exactInput(after, field, text)
     }
 
     private fun confirmation(page: UiSnapshot, target: UiElement): String? {
@@ -614,6 +633,22 @@ internal class CliScreenActions(
                     if (field == null || field != focused(old) || id != null && id != field.id ||
                         page.focusedInput != old.focusedInput)
                         return@withLock reject("请先点击同一非密码输入框并确认焦点。")
+                    // Replacing identical text can fire search/autosave listeners again.
+                    // Keep any requested wait read-only and preserve outstanding write guards.
+                    if (exactInput(page, field, text)) {
+                        if (!owned()) return@withLock LOST
+                        val wait = condition?.let {
+                            if (it.labels.isNotEmpty()) expanded = true
+                            await(it, requireNotNull(prior), page) ?: return@withLock LOST
+                        }
+                        val current = if (wait == null) view(page, prior) else
+                            wait.view ?: return@withLock "status=blocked condition=timeout 未重复输入。"
+                        eligible = wait == null || wait.state == "matched"
+                        val summary = wait?.let { " condition=" + it.state + " matches=" + it.ids.size }.orEmpty()
+                        return@withLock "status=observed" + summary + " 输入框原有内容已匹配，未重复输入或提交。" +
+                            describe(current, prior, diff, wait?.ids.orEmpty(), condition?.text.orEmpty(),
+                                anyText = condition?.anyText.orEmpty())
+                    }
                 }
                 "scroll" -> if (id != null && chosen?.scrollable != true)
                     return@withLock reject("请选择可滚动控件。")
@@ -705,7 +740,7 @@ internal class CliScreenActions(
                 !result.ok && result.method in refused -> "status=blocked 未执行，请核对目标和权限。"
                 !result.ok -> "status=uncertain 操作结果未确认，请勿重放。"
                 op == "wait" -> "status=observed 已等待。"
-                op == "type" && (focused(after)?.id != focused(page)?.id || after.focusedInput?.text != text) ->
+                op == "type" && !verifiedInput(page, after, text) ->
                     "status=uncertain 输入结果未核验，请勿重复输入。"
                 op == "type" -> "status=dispatched 已核对输入，未提交。"
                 else -> "status=dispatched op=$op 请根据新画面核验结果。"

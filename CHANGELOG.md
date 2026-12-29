@@ -1,3 +1,51 @@
+## v0.3.9 (Build 1114) — 2026-12-29
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1114)
+
+- 【新增】聊天首页新增动态更新的全球用户统计。
+- 【优化】改善重启和断网后的自动重连，提升多人交错时的目标跟踪稳定性。内置聊天模型停止发放新用户体验额度，搜索、语音等功能继续免费。
+- 【修复】解决部分手机配对后仍需手动重连的问题，减少目标重叠时的误操作，移除旧的服务恢复提示。
+
+- [Added] The chat home page now shows a live global community counter.
+- [Improved] Smoother reconnection after restarts and network changes, and steadier tracking when people cross paths. New trial credits for built-in chat have ended. Search and voice remain free.
+- [Fixed] Some phones no longer need a manual reconnection after pairing. Overlapping targets are less likely to trigger unintended actions. Removed the old service recovery notice.
+
+## v0.3.9 (Build 1112) — 2026-12-29
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1112)
+
+- 【新增】训练场景支持持续跟踪移动目标，权限配置从系统设置返回后自动继续。
+- 【优化】改善多人交错时的目标跟踪和连续触控体验。
+- 【修复】修复部分对话中断、任务意外停止及操作取消后仍有触控的问题。
+
+- [Added] Continuous tracking of moving targets in training scenes. Permission setup resumes after returning from Android settings.
+- [Improved] Steadier tracking and touch controls when multiple targets cross paths.
+- [Fixed] Addressed some interrupted chats, tasks stopping early, and touches continuing after cancellation.
+
+## v0.3.9 (Build 1111) — 2026-12-28
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1111)
+
+- 【新增】虚拟屏小窗支持原分辨率实时预览。
+- 【优化】根据设备刷新率调整画面和触控节奏，连续滑动更流畅。
+- 【修复】改善部分设备上小窗画面滞后、拖动不跟手的问题。
+
+- [Added] A live preview that keeps the virtual screen’s original resolution.
+- [Improved] Video and touch timing adapt to the display refresh rate for smoother swipes.
+- [Fixed] Reduced preview lag and delayed dragging on some devices.
+
+## v0.3.9 (Build 1110) — 2026-12-28
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1110)
+
+- 【新增】AI 模型配置助手，支持模型体检和一键恢复上一个模型。
+- 【优化】接入 Google AI Studio 和第三方服务更方便，长任务更稳定。
+- 【修复】解决部分模型配置失败、对话意外中断的问题。
+
+- [Added] An AI setup assistant with model checks and one-tap restore.
+- [Improved] Easier setup for Google AI Studio and other providers, and more reliable long tasks.
+- [Fixed] Some model setup failures and unexpected chat interruptions.
+
 ## v0.3.8 (Build 1109) — 2026-12-27
 
 [Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1109)

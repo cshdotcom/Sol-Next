@@ -111,6 +111,48 @@ class ChatAttachmentsTest {
         assertTrue(messages.last().toString().contains(png))
     }
 
+    @Test fun flattenedFilesAndTrailingInstructionsFormOneUploadGroup() {
+        val media = List(7) { image }.joinToString(",")
+        val input = req("""$media,{"type":"input_text","text":"按顺序核对"}""")
+        val original = input.toString()
+        val sent = ManagedChatRoute.payload(input, "high").getValue("messages").jsonArray
+        val parts = sent.single().jsonObject.getValue("content").jsonArray
+        assertEquals(JsonPrimitive("按顺序核对"), parts.last().jsonObject["text"])
+        assertEquals(7, parts.count { "此处附件对应" in it.toString() })
+        assertEquals(original, input.toString())
+    }
+
+    @Test fun historicalFlatMediaCannotBlockAnImageOnlyFollowup() {
+        val media = List(25) { image }.joinToString(",")
+        val input = req("""$media,{"role":"assistant","content":"收到"},$image""")
+        val sent = ManagedChatRoute.payload(input, "high").getValue("messages").jsonArray
+        assertFalse(png in sent.first().toString())
+        assertTrue(png in sent.last().toString())
+    }
+
+    @Test fun linkedRoleToolFramesUseToolBudgetAndNeverBecomeUserUploads() {
+        val calls = (1..25).joinToString(",") { n ->
+            call.replace("capture1", "c$n") + """,{"role":"tool","tool_call_id":"c$n","content":[$image]}"""
+        }
+        val sent = ManagedChatRoute.payload(req("$first,$calls"), "high").getValue("messages").jsonArray
+        assertEquals(1, sent.count { it.jsonObject["role"] == JsonPrimitive("user") })
+        val results = sent.filter { it.jsonObject["role"] == JsonPrimitive("tool") }
+        assertEquals(25, results.size)
+        assertEquals(6, results.count { png in it.toString() })
+        assertFalse(png in results.first().toString())
+        assertTrue(png in results.last().toString())
+        assertEquals(JsonPrimitive("c25"), results.last().jsonObject["tool_call_id"])
+    }
+
+    @Test fun smallTextFilesUseTheSharedCharacterBudgetInsteadOfImageSlots() {
+        val files = (1..12).joinToString(",") { n ->
+            """{"type":"input_file","filename":"$n.txt","file_data":"${encode("row-$n-end")}"}"""
+        }
+        val sent = ManagedChatRoute.payload(req("""{"role":"user","content":[$files]}"""), "high")
+        val text = sent.getValue("messages").jsonArray.single().jsonObject.getValue("content").jsonPrimitive.content
+        for (n in 1..12) assertTrue("row-$n-end" in text)
+    }
+
     @Test fun corruptPreviousImageAndUnpairedOldToolResultDoNotBlockText() {
         val bad = image.replace(png,"data:image/png;base64,not-a-private-png")
         val old = """{"role":"user","content":[$bad]}"""

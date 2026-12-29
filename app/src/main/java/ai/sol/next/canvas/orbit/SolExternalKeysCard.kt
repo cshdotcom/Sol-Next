@@ -479,8 +479,8 @@ private fun ExternalKeysContent(client: SolModelServiceClient, palette: OrbitPal
                             ) {
                                 Text(
                                     text = solTr(
-                                        "首次充值核实到账后可创建密钥。已到账可稍后刷新，体验额度可在手机内使用。",
-                                        "Keys unlock after your first verified top-up. Refresh shortly if credited. Trial credit works in the app.",
+                                        "首次充值核实到账后可创建密钥。已到账可稍后刷新。",
+                                        "Keys unlock after your first verified top-up. Refresh shortly if credited.",
                                     ),
                                     color = palette.onBlueContainer,
                                     fontSize = 12.5.sp,

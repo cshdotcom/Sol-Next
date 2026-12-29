@@ -588,6 +588,81 @@ test("reconnecting clears offers and refuses late frames from the previous port"
   expect(posted.filter(message=>["open","dismiss-model-offer"].includes(message.type))).toHaveLength(0);
 });
 
+test("home uses only native downloads and updates the number without disturbing the draft or buttons",()=>{
+  const f=fixture();
+  const feed=f.homeFeedComposer();
+  const bar=feed.children.find((n:any)=>n.dataset.phoneHomeCommunity==="");
+  const row=()=>bar.children.find((n:any)=>n.dataset.phoneCommunityCounts==="");
+  const buttons=[...bar.children];
+  f.editor.innerText="继续写";
+  const sent=f.wire.length;
+  const send=(downloads:any,updatedAt:any)=>f.receive({type:"community-counts",downloads,users:123,updatedAt});
+  expect(row()).toBeUndefined();
+  send(6400,100);
+  const first=row();
+  expect(first.children.map((n:any)=>n.textContent.trim())).toEqual(["全球动态实时用户总数：","6,400"]);
+  send(0,101);
+  expect(row()).toBe(first);
+  expect(first.children[1].textContent).toBe("0");
+  send(9000,100);
+  for(const invalid of [-1,1.5,"7000",true,{},undefined,Number.MAX_SAFE_INTEGER+1])send(invalid,103);
+  send(500,"bad");
+  expect(first.children[1].textContent).toBe("0");
+  send(1234567890123,102);
+  expect(first.children[1].textContent).toBe("1,234,567,890,123");
+  send(null,104);
+  send(100,103);
+  expect(row()).toBeUndefined();
+  expect(bar.children).toEqual(buttons);
+  expect(f.document.activeElement).toBe(f.editor);
+  expect(f.editor.innerText).toBe("继续写");
+  expect(f.wire.length).toBe(sent);
+});
+
+test("download totals follow home visibility, locale and the current private phone port",()=>{
+  const f=fixture();
+  const send=(downloads:number)=>f.receive({type:"community-counts",downloads,updatedAt:downloads});
+  send(8000);
+  const feed=f.homeFeedComposer("en-US");
+  const row=()=>feed.children.find((n:any)=>n.dataset.phoneHomeCommunity==="")?.children
+    .find((n:any)=>n.dataset.phoneCommunityCounts==="");
+  expect(row().children.map((n:any)=>n.textContent.trim())).toEqual(["Live global user count:","8,000"]);
+  f.state({preview:true});
+  expect(row()).toBeUndefined();
+  f.state({});
+  expect(row().children[1].textContent).toBe("8,000");
+  f.location.pathname="/thread/abc";
+  f.window.emit("popstate");f.flush();
+  send(8100);
+  expect(row()).toBeUndefined();
+  f.document.documentElement.lang="zh-TW";
+  f.location.pathname="/";
+  f.window.emit("popstate");f.flush();
+  expect(row().children[1].textContent).toBe("8,100");
+  expect(row().children.length).toBe(2);
+  const next:any={postMessage(){},close(){}};
+  f.window.emit("message",{data:"codex.mobile/1",source:null,ports:[next]});
+  send(9900);
+  expect(row()).toBeUndefined();
+  next.onmessage({data:JSON.stringify({type:"community-counts",downloads:2,updatedAt:1})});
+  expect(row().children[1].textContent).toBe("2");
+});
+
+test("home without a feed places one compact download row outside the composer",()=>{
+  const f=fixture();
+  const layout=f.document.body;
+  const closest=f.composer.closest;
+  f.composer.closest=(s:string)=>s==='[class~="group/home-composer-layout"]'?layout:closest(s);
+  f.receive({type:"community-counts",downloads:30,updatedAt:1});
+  const rows=()=>layout.children.filter((n:any)=>n.dataset.phoneCommunityCounts==="");
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0].getAttribute("style")).toContain("flex:0 0 auto");
+  f.state({});
+  expect(rows()).toHaveLength(1);
+  f.homeFeedComposer();
+  expect(rows()).toHaveLength(0);
+});
+
 test("chat home shows quiet community and GitHub Star pills only on idle home route",()=>{
   const f=fixture();
   const feed=f.homeFeedComposer("zh-CN");

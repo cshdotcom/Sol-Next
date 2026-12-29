@@ -6,6 +6,8 @@
 package ai.sol.next.superapp
 
 import ai.sol.next.auth.SolTrialGatewayClient
+import ai.sol.next.bridge.AiStudioInference
+import ai.sol.next.bridge.SolWebModelCatalog
 import ai.sol.next.core.net.SolProviderGateway
 import ai.sol.next.core.net.SolSharedHttp
 import ai.sol.next.personal.SolLocalCipher
@@ -2165,7 +2167,7 @@ class SolCcSwitchStore private constructor(
             if (!ok && isBundledLocalTemplateUntouchedStatic(current)) return current
             return current.copy(
                 chatModel = if (ok && current.chatModel.isBlank() && tested.chatModel.isBlank())
-                    models.firstOrNull().orEmpty() else current.chatModel,
+                    catalogChatDefault(current.baseUrl, models, modelMetadata) else current.chatModel,
                 lastTtftMs = latencyMs.takeIf { ok },
                 quotaLabel = quota.takeIf { ok }.orEmpty(),
                 status = when {
@@ -2176,17 +2178,39 @@ class SolCcSwitchStore private constructor(
             ).withCatalog(models.takeIf { catalogReceived }, modelMetadata)
         }
 
+        // Google lists embedding, live, TTS and generation models together. Do not put
+        // a specialist into an empty chat slot or hide it from the other pickers.
+        private fun catalogChatDefault(
+            baseUrl: String, models: List<String>, metadata: List<SolProviderGateway.ModelMetadata>?,
+        ): String {
+            if (!AiStudioInference.isStudio(baseUrl)) return models.firstOrNull().orEmpty()
+            val facts = metadata.orEmpty().associateBy { SolProviderGateway.catalogId(it.id, baseUrl) }
+            val candidates = models.asSequence().map { SolProviderGateway.catalogId(it, baseUrl) }
+                .filter { id ->
+                    val info = facts[id]
+                    (id.startsWith("gemini-") || id.startsWith("gemma-")) &&
+                        !SolWebModelCatalog.isNonReasoningUtilityModel(id) &&
+                        !id.contains("-live") && !id.contains("-robotics") &&
+                        info?.supportsGenerateContent != false &&
+                        info?.outputModalities?.let { it.isEmpty() || "text" in it } != false
+                }.toList()
+            return candidates.firstOrNull { facts[it]?.supportsGenerateContent == true }
+                ?: candidates.firstOrNull().orEmpty()
+        }
+
         /** Pin returned selections in slot order. No refresh means keep the last good snapshot. */
         private fun ProviderProfile.withCatalog(
             models: List<String>?, metadata: List<SolProviderGateway.ModelMetadata>?,
         ): ProviderProfile {
             if (models == null) return this
             val returned = SolProviderGateway.filterAllowedModels(models, baseUrl)
-                .filterTo(linkedSetOf()) { it.length <= 256 && it.none(Char::isISOControl) }
+                .map { SolProviderGateway.catalogId(it, baseUrl) }
+                .filterTo(linkedSetOf()) { it.isNotBlank() && it.length <= 256 && it.none(Char::isISOControl) }
             val selected = listOf(chatModel, agentModel, visionModel, voiceModel, imageModel, videoModel)
                 .map { SolProviderGateway.catalogId(it, baseUrl) }.filter { it in returned }
             val bounded = (selected.asSequence() + returned.asSequence()).distinct().take(80).toList()
-            val facts = metadata.orEmpty().associateBy { it.id }
+            val facts = metadata.orEmpty().associateBy { SolProviderGateway.catalogId(it.id, baseUrl) }
+                .mapValues { (id, fact) -> if (id == fact.id) fact else fact.copy(id = id) }
             return copy(cachedModels = bounded, modelMetadata = bounded.mapNotNull(facts::get))
         }
 

@@ -3,10 +3,75 @@ package ai.sol.next.auth
 
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
+import okhttp3.HttpUrl
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 
 class ManagedRecoveryTest {
+    private fun classify(status: Int, body: String, url: HttpUrl = SolModelServiceProtocol.chatUrl) =
+        Response.Builder().request(Request.Builder().url(url).build())
+            .code(status).protocol(Protocol.HTTP_1_1).message("").body(body.toResponseBody()).build()
+            .use { ModelServiceUnavailable.http(it) }
+
+    @Test fun onlyTheManagedServiceCanConfirmSharedCapacityFailure() {
+        val body = """{"error":{"code":"managed_capacity_unavailable","message":"private unsupported image"}}"""
+        val error = classify(503, body)
+        val failure = managedFailure(error)
+        assertEquals(503, failure.code)
+        assertEquals("managed_capacity_unavailable", failure.type)
+        assertTrue(failure.message.contains("无需个人充值"))
+        assertFalse(failure.message.contains("private"))
+        assertNull(error.message)
+        assertFalse(error.transientStream)
+        assertFalse(error.rejectedPayload)
+        assertEquals("insufficient_credit", managedFailure(classify(402, body)).type)
+        assertEquals("rate_limit", managedFailure(classify(429, body)).type)
+        val otherEndpoint = classify(503, body, SolModelServiceProtocol.statusUrl)
+        assertNotEquals(ManagedFailureStage.CAPACITY, otherEndpoint.stage)
+        assertTrue(otherEndpoint.rejectedPayload)
+    }
+
+    @Test fun unknownManagedGatewayFailuresNeverInferCapacityFromFreeText() {
+        for ((code, body) in listOf(
+            502 to """{"error":{"code":"managed_capacity_unavailable"}}""",
+            502 to "<html>Bad Gateway</html>",
+            503 to """{"error":{"message":"managed_capacity_unavailable"}}""",
+            503 to """{"error":"managed_capacity_unavailable"}""",
+            503 to """{"error":""",
+        )) {
+            val error = classify(code, body)
+            val failure = managedFailure(error)
+            assertEquals(code, failure.code)
+            assertEquals("upstream_error", failure.type)
+            assertTrue(failure.message.contains("核对"))
+            assertFalse(error.transientStream)
+            assertFalse(error.rejectedPayload)
+        }
+    }
+
+    @Test fun exactGatewayCodesPreserveFailuresAndOnlyAllowExplicitImageDowngrade() {
+        for (status in listOf(502, 503, 504)) {
+            for (code in listOf("completion_failed", "completion_timeout", "completion_truncated")) {
+                val error = classify(status, """{"error":{"code":"$code","message":"private unsupported image"}}""")
+                assertEquals(code, managedFailure(error).type)
+                assertEquals(status, managedFailure(error).code)
+                assertFalse(error.transientStream)
+                assertFalse(error.rejectedPayload)
+                assertFalse(managedFailure(error).message.contains("private"))
+            }
+            val image = classify(status, """{"error":{"code":"unsupported_image_input"}}""")
+            assertTrue(image.rejectedPayload)
+            assertFalse(image.transientStream)
+            val unknown = classify(status, """{"error":{"message":"unsupported image"}}""")
+            assertFalse(unknown.rejectedPayload)
+            assertFalse(unknown.transientStream)
+        }
+    }
+
     @Test fun aSlowPhoneAndAClockChangeCannotInvalidateOrExtendTheGrant() {
         val server = 1_800_000_000_000L
         val phone = server - 8 * 60_000
@@ -38,6 +103,8 @@ class ManagedRecoveryTest {
         assertEquals("connected", result)
         assertEquals(2, n)
         for (error in listOf(ModelServiceUnavailable.http(503), ModelServiceUnavailable.http(429),
+            classify(503, """{"error":{"code":"managed_capacity_unavailable"}}"""),
+            classify(502, "Bad Gateway"), classify(503, "Service Unavailable"),
             java.io.EOFException(), ModelServiceDenied(), UnsentManagedRequest(true))) {
             n = 0
             val failed = runCatching { beforeManagedSend<Unit>(true, { true }) { n++; throw error } }

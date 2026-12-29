@@ -37,6 +37,74 @@
     const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
     return {promise, resolve, reject};
   };
+  // The desktop renderer registers turn subscriptions with `using`. WebView 124
+  // needs the disposal symbol before any renderer module defines its resources.
+  if (typeof globalThis.DisposableStack === "undefined") {
+    if (Symbol.dispose === undefined) {
+      Object.defineProperty(Symbol, "dispose", {value: Symbol.for("Symbol.dispose")});
+    }
+    const Suppressed = globalThis.SuppressedError ?? class SuppressedError extends Error {
+      constructor(error, suppressed) {
+        super();
+        this.name = "SuppressedError";
+        this.error = error;
+        this.suppressed = suppressed;
+      }
+    };
+    class DisposableStack {
+      #entries = [];
+      get disposed() { return this.#entries === null; }
+      #open() {
+        if (this.#entries === null) throw new ReferenceError("DisposableStack already disposed");
+        return this.#entries;
+      }
+      use(value) {
+        const entries = this.#open();
+        if (value == null) return value;
+        const dispose = value[Symbol.dispose];
+        if ((typeof value !== "object" && typeof value !== "function") || typeof dispose !== "function") {
+          throw new TypeError("Expected a disposable resource");
+        }
+        entries.push(() => Reflect.apply(dispose, value, []));
+        return value;
+      }
+      adopt(value, dispose) {
+        const entries = this.#open();
+        if (typeof dispose !== "function") throw new TypeError("Expected a disposal callback");
+        entries.push(() => dispose(value));
+        return value;
+      }
+      defer(dispose) {
+        const entries = this.#open();
+        if (typeof dispose !== "function") throw new TypeError("Expected a disposal callback");
+        entries.push(dispose);
+      }
+      move() {
+        const next = new DisposableStack();
+        next.#entries = this.#open();
+        this.#entries = null;
+        return next;
+      }
+      dispose() {
+        const entries = this.#entries;
+        if (entries === null) return;
+        this.#entries = null;
+        let failed = false, failure;
+        while (entries.length) {
+          const dispose = entries.pop();
+          try { dispose(); } catch (error) {
+            failure = failed ? new Suppressed(error, failure) : error;
+            failed = true;
+          }
+        }
+        if (failed) throw failure;
+      }
+    }
+    Object.defineProperty(DisposableStack.prototype, Symbol.dispose,
+      {value: DisposableStack.prototype.dispose, writable: true, configurable: true});
+    Object.defineProperty(globalThis, "DisposableStack",
+      {value: DisposableStack, writable: true, configurable: true});
+  }
   if (!Set.prototype.union) {
     Set.prototype.union=function(other){return new Set([...this,...other])};
     Set.prototype.difference=function(other){return new Set([...this].filter(i=>!other.has(i)))};

@@ -65,7 +65,19 @@ class SkydiveVirtualCore(
         val ok: Boolean,
         val text: String,
         val imageBase64Jpeg: String? = null,
-    )
+        // Local provenance only. Never infer a display from screen text.
+        val sourceSlot: String? = null,
+        val sourceDisplay: Int? = null,
+        val sourceEpoch: Long? = null,
+        val sourcePackage: String? = null,
+        // A tap may start delayed work without producing an immediate visual change.
+        // Only a previously authorized observer can resume. Keep the tap unverified.
+        val delayedTap: Boolean = false,
+    ) {
+        internal fun canFollowScreen(resuming: Boolean): Boolean =
+            sourceSlot != null && sourceDisplay != null && sourceEpoch != null && !sourcePackage.isNullOrBlank() &&
+                (ok || (resuming && delayedTap))
+    }
 
     internal data class UiItem(
         val id: Int,
@@ -245,7 +257,11 @@ class SkydiveVirtualCore(
             result.copy(text = result.text + "\n" + report, imageBase64Jpeg = image)
         }
         if (app.vscreenPool.chatFeed(slotId, vd) !== feed || !feed.valid(ticket, SystemClock.uptimeMillis())) return expiredScreen()
-        return reply
+        val target = app.vscreenPool.snapshot.value.slots.singleOrNull {
+            it.id == slotId && it.displayId == vd.displayId && it.previewEpoch > 0 && it.appPkg.isNotBlank()
+        } ?: return reply
+        return reply.copy(sourceSlot = slotId, sourceDisplay = vd.displayId,
+            sourceEpoch = target.previewEpoch, sourcePackage = target.appPkg)
     }
 
     suspend fun execute(
@@ -316,7 +332,7 @@ class SkydiveVirtualCore(
             return ToolResult(false, "虚拟屏 #${vd.displayId} 当前显示受安全保护窗口（如验证码/支付页），请提醒用户在主屏自行处理。")
         }
         val feed = app.vscreenPool.chatFeed(slotId, vd) ?: return expiredScreen()
-        val operation = op == "do_steps" || op == "collect" || op == "open_app" || op == "open_url" ||
+        val operation = op == "moba_training" || op == "do_steps" || op == "collect" || op == "open_app" || op == "open_url" ||
             op in SkydiveScreenGuard.guardedOps
         val ticket = feed.open(feedOwner, SystemClock.uptimeMillis(), vd.frameEpoch, operation)
         try {
@@ -486,6 +502,43 @@ class SkydiveVirtualCore(
         val expectSpec = NocaStepExpectation.parse(args["expect"] as? JsonObject)
         fun canAct() = app.vscreenPool.ownsSkydiveDisplay(slotId, vd) && feed.valid(ticket, SystemClock.uptimeMillis())
         if (!canAct()) return ToolResult(false, "STALE_SCREEN: display unavailable")
+        if (op == "moba_training") {
+            // A standalone, bounded local feedback loop. It never launches an app, taps
+            // menus, queues a match, replays a stale coordinate, or falls back to display 0.
+            val pkg = args.str("expected_pkg")
+            val duration = if ("duration_ms" in args) args.intOrNull("duration_ms") ?: -1 else 5_000
+            val observed = lastObsByDisplay[displayId]
+            val window = quickWindowSig(displayId)
+            val width = vd.inputWidth
+            val height = vd.inputHeight
+            val game = pkg.isNotBlank() && (pkg == "com.tencent.tmgp.sgame" ||
+                SolGameRuntimeClassifier.isStaticGamePackage(app, pkg))
+            val state = args.str("expected_state").ifEmpty { args.str("state_id") }
+            fun activeGame() = canAct() && vd.inputWidth == width && vd.inputHeight == height &&
+                vd.displayState.value == SolVirtualDisplay.DisplayContentState.ACTIVE &&
+                SolOsAccessibilityService.recentPasswordRectsNorm(displayId).isEmpty()
+            if (observed == null || !activeGame() || !TrainingSessionGuard.admits(
+                    observed, state, pkg, displayId, vd.topPackage().trim(), window, width, height,
+                    SystemClock.uptimeMillis(), game, duration,
+                ) || !lastObsByDisplay.remove(displayId, observed)
+            ) return ToolResult(false, "Training requires a fresh read_screen on the same visible landscape game window. No input sent.")
+            screenGuard.invalidate(displayId)
+            val token = "training_${displayId}_${SystemClock.uptimeMillis()}"
+            app.dualDriver.acquireGameZeroAnimVeto(token)
+            val training = try {
+                SolVisualServoEngine.runTraining(vd, SolVisualServoEngine.Config(
+                    app = pkg, durationMs = duration.toLong(),
+                    isSessionActive = ::activeGame, isTargetWindow = { quickWindowSig(displayId) == window },
+                ))
+            } finally {
+                withContext(kotlinx.coroutines.NonCancellable) { app.dualDriver.releaseGameZeroAnimVeto(token) }
+            }
+            if (!activeGame() || vd.topPackage().trim() != pkg || quickWindowSig(displayId) != window)
+                return ToolResult(false, "Game window changed or control ended. Training stopped.")
+            val reply = buildActionReply(vd, training.report, changed = false, attachPostScreen = true,
+                forceVisualOnNoChange = true, allowImage = allowImage)
+            return if (training.completed) reply else reply.copy(ok = false)
+        }
         if (op in SkydiveScreenGuard.guardedOps) {
             // This runs for each individual operation, including intermediate do_steps.
             // Never execute the requested action against a screen first discovered by recovery.
@@ -719,6 +772,7 @@ class SkydiveVirtualCore(
                 val outcome = performVerifiedTap(vd, nx, ny, isLong, if (isDouble) 2 else 1, tapLabel,
                     longPressMs = durMs, confirmed = sensitiveDecision?.requiresConfirmation == true, canAct = ::canAct)
                 restoreDisplay0FocusAfterSkydiveOp(displayId)
+                val dispatched = !outcome.changed && outcome.mode == "tap_dispatched"
                 val statusTag = if (outcome.changed) "CHANGED" else "no_ui_change"
                 app.vscreenPool.updateSkydiveSlotProgress(slotId, "已$actionZh $tapLabel ($statusTag)", status = "idle")
                 val verb = when {
@@ -728,13 +782,15 @@ class SkydiveVirtualCore(
                 }
                 buildActionReply(
                     vd = vd,
-                    header = "$verb $tapLabel @($nx,$ny) via ${outcome.mode} -> $statusTag (${outcome.elapsedMs}ms, diff=${outcome.diffCells})",
+                    header = (if (dispatched) "Tap accepted by Android. Effect pending, observe without tapping again. " else "") +
+                        "$verb $tapLabel @($nx,$ny) via ${outcome.mode} -> $statusTag (${outcome.elapsedMs}ms, diff=${outcome.diffCells})",
                     changed = outcome.changed,
                     attachPostScreen = attachPostScreen,
                     forceVisualOnNoChange = !outcome.changed,
                     allowImage = allowImage,
                     beforeGrid = tapBeforeGrid,
                     expectSpec = expectSpec,
+                    delayedTap = dispatched,
                 )
             }
 
@@ -1202,6 +1258,7 @@ class SkydiveVirtualCore(
         secondary: () -> Boolean,
         fallback: suspend () -> Boolean,
         names: List<String>,
+        tap: Boolean = false,
     ): SkydiveActionOutcome {
         val displayId = vd.displayId
         val window = quickWindowSig(displayId)
@@ -1251,6 +1308,10 @@ class SkydiveVirtualCore(
                 if (!accepted) return SkydiveActionOutcome(false, "stale_screen")
                 return SkydiveActionOutcome(true, names[tier], SystemClock.uptimeMillis() - start, cells)
             }
+            // A dispatched tap may arm a timer or start a request. A quiet screen
+            // is not a reason to issue the same input through another backend.
+            if (tap && accepted) return SkydiveActionOutcome(
+                false, "tap_dispatched", SystemClock.uptimeMillis() - start, cells)
             if (!allowReplay) break
         }
         return SkydiveActionOutcome(false, "no_ui_change", SystemClock.uptimeMillis() - start, cells)
@@ -1325,6 +1386,7 @@ class SkydiveVirtualCore(
                 command != null && series { runCatching { app.bgHelper.runShellCommand(command)?.first == 0 }.getOrDefault(false) }
             },
             names = listOf("precision", "a11y_leaf", "shell_tap"),
+            tap = true,
         )
     }
 
@@ -1564,6 +1626,7 @@ class SkydiveVirtualCore(
         allowImage: Boolean = true,
         beforeGrid: ByteArray? = null,
         expectSpec: NocaStepExpectation.Spec? = null,
+        delayedTap: Boolean = false,
     ): ToolResult {
         var read: ScreenRead? = null
         var expectSuffix = ""
@@ -1608,6 +1671,9 @@ class SkydiveVirtualCore(
                 append(finalRead.formattedTree)
             },
             imageBase64Jpeg = img,
+            // An unmet visual expectation keeps ok=false. It does not invalidate
+            // the independent same-screen read grant for delayed effects.
+            delayedTap = delayedTap && attachPostScreen,
         )
     }
 
@@ -3265,9 +3331,9 @@ class SkydiveVirtualCore(
                 put("enum", JsonArray(listOf(
                     "list_apps", "open_app", "open_url", "read_screen", "zoom", "tap", "double_tap", "long_press",
                     "type_text", "scroll", "swipe", "path_drag", "pinch", "press", "wait_for",
-                    "find", "collect", "screenshot", "annotate_screen", "do_steps",
+                    "find", "collect", "screenshot", "annotate_screen", "do_steps", "moba_training",
                 ).map(::JsonPrimitive)))
-                put("description", JsonPrimitive("Skydive + NOCA virtual-screen action"))
+                put("description", JsonPrimitive("Virtual-screen action. For user-requested offline MOBA practice on a visible training field, use moba_training after read_screen with expected_pkg and expected_state. Set duration_ms to the requested practice time (2500..${TrainingSessionGuard.MAX_DURATION_MS}, default 5000). For longer practice verify the result and read fresh state before each segment. Never use to enter matchmaking."))
             })
             put("query", kotlinx.serialization.json.buildJsonObject {
                 put("type", JsonPrimitive("string"))

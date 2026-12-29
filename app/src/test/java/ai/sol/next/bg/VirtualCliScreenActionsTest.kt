@@ -35,6 +35,7 @@ class VirtualCliScreenActionsTest {
         var confirms = 0
         var consent: () -> Boolean = { false }
         var afterClick: () -> Unit = {}
+        var afterType: () -> Unit = {}
         var afterScroll: suspend () -> GroundedActionResult = { GroundedActionResult(true, "") }
         var helperMissing = false
         var backUncertain = false
@@ -125,6 +126,7 @@ class VirtualCliScreenActionsTest {
             actions += "type"
             frame = frame.copy(focusedInput = frame.focusedInput?.copy(text = text),
                 elements = frame.elements.map { it.copy(label = text, value = text) })
+            afterType()
             return GroundedActionResult(true, text, verifiedReadback = text)
         }
         override suspend fun groundedScroll(direction: String, id: Int?, findText: String?, maxPages: Int): GroundedActionResult {
@@ -592,6 +594,83 @@ class VirtualCliScreenActionsTest {
         cli.step("observe")
         assertTrue("blocked" in cli.step("type", text = "line\nbreak"))
         assertEquals(listOf("type"), io.actions)
+    }
+
+    @Test fun typeVerifiesTheEditorEvenIfTheNewPageReusesItsNumberAndText() = runTest {
+        val field = search.copy(focused = true, editable = true, resourceId = "city", className = "EditText")
+        val input = "河南许昌🌸"
+        val changes = listOf<(UiSnapshot) -> UiSnapshot>(
+            { it.copy(activity = "Other") },
+            { it.copy(widthPx = it.widthPx + 1) },
+            { p -> p.copy(elements = p.elements.map { it.copy(resourceId = "destination") }) },
+            { p -> p.copy(elements = p.elements.map { it.copy(className = "Other") }) },
+            { p -> p.copy(elements = p.elements.map { it.copy(bounds = UiBounds(250, 60, 500, 120)) }) },
+            { p -> p.copy(elements = p.elements.map { it.copy(value = "不同内容") }) },
+            { p -> p.copy(elements = p.elements + search) },
+        )
+        for (change in changes) {
+            val io = Driver(page(field).copy(focusedInput = FocusedInputSnapshot(7)))
+            io.afterType = { io.frame = change(io.frame) }
+            val cli = io.target()
+            cli.step("observe")
+            val result = cli.step("type", text = input)
+            assertTrue(result, result.startsWith("status=uncertain"))
+            assertFalse(input in result)
+            assertEquals(listOf("type"), io.actions)
+        }
+    }
+
+    @Test fun repeatedUnicodeReplacementOnlyObservesAndStillChecksTheWaitCondition() = runTest {
+        val input = "河南许昌🌸".repeat(15)
+        val field = search.copy(focused = true, editable = true)
+        val io = Driver(page(field).copy(focusedInput = FocusedInputSnapshot(7)))
+        io.afterType = {
+            io.frame = io.frame.copy(elements = io.frame.elements.map { it.copy(value = input.take(64)) } +
+                search.copy(id = 8, label = "已就绪"))
+        }
+        val cli = io.target()
+        cli.step("observe")
+        assertTrue(cli.step("type", 7, input).startsWith("status=dispatched"))
+        val skipped = cli.step("type", text = input)
+        assertTrue(skipped, skipped.startsWith("status=observed"))
+        assertFalse("河南" in skipped)
+        val waited = cli.run("type", 7, input, "", ScreenCondition("已就绪"))
+        assertTrue(waited, "condition=matched" in waited && "河南" !in waited)
+        val timeout = cli.run("type", 7, input, "", ScreenCondition("尚未出现", timeoutMs = 180))
+        assertTrue(timeout, "condition=timeout" in timeout && "河南" !in timeout)
+        assertEquals(listOf("type"), io.actions)
+        assertEquals(1, io.attempts)
+    }
+
+    @Test fun aCommonPreviewCannotHideDifferentTextBeyondTheFirst64Units() = runTest {
+        val prefix = "位置".repeat(32)
+        val edit = search.copy(focused = true, editable = true, value = prefix)
+        val io = Driver(page(edit).copy(focusedInput = FocusedInputSnapshot(7, prefix + "甲")))
+        val cli = io.target()
+        cli.step("observe")
+        assertTrue(cli.step("type", text = prefix + "乙").startsWith("status=dispatched"))
+        assertEquals(listOf("type"), io.actions)
+    }
+
+    @Test fun passwordFieldsCannotShortCircuitOrReceiveWrites() = runTest {
+        val field = search.copy(focused = true, editable = true, value = "测试")
+        val io = Driver(page(field).copy(focusedInput = FocusedInputSnapshot(7, "测试", isPassword = true)))
+        val cli = io.target()
+        assertTrue(cli.step("observe").startsWith("status=blocked"))
+        assertTrue(cli.step("type", 7, "测试").startsWith("status=blocked"))
+        assertTrue(io.actions.isEmpty())
+    }
+
+    @Test fun hintsAndMaskGlyphsCannotProveAnInputAlreadyMatches() = runTest {
+        for ((value, text) in listOf("" to "郑州", "••••" to "••••", "＊＊＊" to "＊＊＊")) {
+            val field = search.copy(focused = true, editable = true, value = value, hint = text)
+            val io = Driver(page(field).copy(focusedInput = FocusedInputSnapshot(7, text)))
+            val cli = io.target()
+            cli.step("observe")
+            val result = cli.step("type", 7, text)
+            assertEquals(listOf("type"), io.actions)
+            if (value.isNotEmpty()) assertTrue(result, result.startsWith("status=uncertain"))
+        }
     }
 
     @Test fun webViewNeedsOnlyOcrControlsAndNeverExportsRawEvidence() = runBlocking {

@@ -126,6 +126,38 @@ class MobileProviderStreamTest {
         assertEquals(JsonPrimitive(3), counts.getValue("output_tokens_details").jsonObject["reasoning_tokens"])
     }
 
+    @Test fun geminiNativeKeepsEachParallelSignatureOnItsOriginalPartOnly() {
+        val route = ToolReasoningCache().Route("owner", "https://generativelanguage.googleapis.com/v1beta", "gemini-3-flash-preview")
+        val first = gem("""{"thoughtSignature":"private-first","functionCall":{"name":"clock","id":"a","args":{}}}""")
+        val second = gem("""{"functionCall":{"name":"clock","id":"b","args":{}}}""")
+        val end = gem("", "STOP")
+        fun run(body: String): String {
+            val out = ByteArrayOutputStream()
+            MobileProviderStream.forward(true, Buffer().writeUtf8(body), out, "gemini", request, ManagedResponsesStream.Delivery(), route)
+            return out.toString("UTF-8")
+        }
+        failed(run(first + second))
+        assertNull(route.geminiSignature("a"))
+        val wire = run(first + second + end)
+        assertTrue("response.completed" in wire)
+        assertFalse("private" in wire)
+        assertEquals("private-first", route.geminiSignature("a"))
+        assertNull(route.geminiSignature("b"))
+        val textSig = gem("""{"text":"answer","thoughtSignature":"private-text"}""")
+        assertTrue("response.completed" in run(textSig + second + end))
+        assertNull(route.geminiSignature("b"))
+    }
+
+    @Test fun geminiUsageOnlyFrameNeedsStopAndIsDiscardedWhenGenerationContinues() {
+        val text = gem("""{"text":"view"}""")
+        val usage = """data: {"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":6,"thoughtsTokenCount":3}}""" + "\n\n"
+        val stop = gem("", "STOP")
+        failed(forward(true, text + usage))
+        val wire = forward(true, text + usage + stop.trimEnd())
+        assertTrue("response.completed" in wire && "\"total_tokens\":17" in wire)
+        assertFalse("\"usage\"" in forward(true, text + usage + text + stop))
+    }
+
     @Test fun textOnlyStreamsCanFinishWithoutUsage() {
         val input = start + block(0, """{"type":"text","text":"hello"}""") + end(0) +
             event("message_delta", ""","delta":{"stop_reason":"end_turn"}""") + stop
@@ -133,6 +165,98 @@ class MobileProviderStreamTest {
             assertTrue("response.completed" in wire && "hello" in wire)
             assertFalse("\"usage\"" in wire)
         }
+    }
+
+    @Test fun geminiCleanFinalStopCanEndAtEofButNoMissingStopOrUnterminatedTool() {
+        val prefix = gem("""{"text":"first"}""")
+        val end = gem("""{"text":"终"}""", "STOP")
+        for (last in listOf(end, end.dropLast(1), end.trimEnd())) {
+            val wire = forward(true, (prefix + last).replace("\n", "\r"))
+            assertTrue("first终" in wire)
+            assertEquals(1, wire.split("event: response.completed").size - 1)
+        }
+        val unspecified = gem("""{"text":"middle"}""", "FINISH_REASON_UNSPECIFIED")
+        assertTrue("firstmiddle终" in forward(true, prefix + unspecified + end))
+        for (bad in listOf(end.trimEnd().dropLast(1), unspecified.trimEnd(), gem("""{"text":"x"}""").trimEnd(),
+            gem("""{"functionCall":{"name":"clock","args":{}}}""", "STOP").trimEnd())) {
+            failed(forward(true, prefix + bad))
+        }
+        val limited = forward(true, prefix + gem("""{"text":"limit"}""", "MAX_TOKENS"))
+        failed(limited)
+        assertTrue("output_limit" in limited)
+    }
+
+    @Test fun geminiPrivateThinkingAndPingsRefreshOnlyOnUpstreamActivity() {
+        var now = 0L
+        val out = ByteArrayOutputStream()
+        val events = listOf(gem("""{"text":"private","thought":true}"""), ": private\n\n",
+            gem("""{"text":"final"}""", "STOP"))
+        var step = 0
+        val source = object : Source {
+            override fun timeout() = Timeout.NONE
+            override fun close() = Unit
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                if (step >= events.size) return -1
+                now += 16_000_000_000L
+                return Buffer().writeUtf8(events[step++]).read(sink, byteCount)
+            }
+        }.buffer()
+        MobileProviderStream.forward(true, source, out, "gemini", request, ManagedResponsesStream.Delivery({ now }) { true })
+        val wire = out.toString("UTF-8")
+        assertTrue("final" in wire && "response.completed" in wire)
+        assertEquals(1, wire.split("event: response.in_progress").size - 1)
+        assertFalse("private" in wire)
+    }
+
+    @Test fun longGeminiReasoningEnvelopeDoesNotAbortAtEightMiB() {
+        val body = Buffer()
+        val thought = gem(buildJsonObject { put("thought", true); put("text", "private".repeat(10_000)) }.toString())
+        repeat(124) { body.writeUtf8(thought) }
+        assertTrue(body.size > 8L * 1024 * 1024)
+        body.writeUtf8(gem("""{"text":"end"}""", "STOP"))
+        val out = ByteArrayOutputStream()
+        MobileProviderStream.forward(true, body, out, "gemini", request, ManagedResponsesStream.Delivery())
+        val wire = out.toString("UTF-8")
+        assertTrue("response.completed" in wire)
+        assertFalse("private" in wire)
+    }
+
+    @Test fun actualTimeoutNeverCompletesAPendingToolAndDoesNotExposeNetworkDetails() {
+        fun timeout(prefix: String, out: ByteArrayOutputStream) {
+            val bytes = Buffer().writeUtf8(prefix)
+            val source = object : Source {
+                override fun timeout() = Timeout.NONE
+                override fun close() = Unit
+                override fun read(sink: Buffer, byteCount: Long): Long {
+                    if (bytes.exhausted()) throw java.net.SocketTimeoutException("private URL")
+                    return bytes.read(sink, byteCount)
+                }
+            }.buffer()
+            MobileProviderStream.forward(true, source, out, "gemini", request, ManagedResponsesStream.Delivery())
+        }
+        val before = ByteArrayOutputStream()
+        val e = assertThrows(java.net.SocketTimeoutException::class.java) { timeout("", before) }
+        assertFalse(e.message.orEmpty().contains("private"))
+        assertEquals(0, before.size())
+        val after = ByteArrayOutputStream()
+        timeout(gem("""{"text":"saved"}""") + gem("""{"functionCall":{"name":"clock","args":{}}}"""), after)
+        val wire = after.toString("UTF-8")
+        failed(wire)
+        assertTrue("upstream_timeout" in wire && "saved" in wire)
+    }
+
+    @Test fun geminiNonStreamingFallbackEnforcesTheSameToolAndStopBoundary() {
+        fun json(body: String): String {
+            val out = ByteArrayOutputStream()
+            val payload = Json.parseToJsonElement(body.removePrefix("data: ")).jsonObject
+            MobileProviderStream.forwardGeminiJson(payload, out, "gemini", request, ManagedResponsesStream.Delivery())
+            return out.toString("UTF-8")
+        }
+        val tool = """{"functionCall":{"name":"clock","args":{}}}"""
+        val success = json(gem(tool, "STOP"))
+        assertTrue("response.completed" in success && "function_call" in success)
+        for (bad in listOf(gem(tool), gem(tool, "MAX_TOKENS"), gem(tool, "SAFETY"),
+            gem("""{"functionCall":{"name":"unknown","args":{}}}""", "STOP"))) failed(json(bad))
     }
 
     @Test fun anthropicReusesEventBufferAcrossManySmallDeltas() {

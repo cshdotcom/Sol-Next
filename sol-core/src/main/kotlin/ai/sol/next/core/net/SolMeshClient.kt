@@ -1544,29 +1544,18 @@ class SolMeshClient(
         val usePinnedDirect = shouldUsePinnedDirectDeepSeek(url, cand.isBuiltInCharity)
         val qt = quicTransport
         val bodyBytes = body.toByteArray(Charsets.UTF_8)
-        val isTrialGateway = url.contains("/v2/trial/v1/")
-        val trialPopHeaders: Map<String, String> = if (isTrialGateway) {
-            val provider = SolSharedHttp.trialPoPHeadersProvider
-            if (provider != null) {
-                runCatching {
-                    val rawPath = java.net.URI(url).rawPath.ifBlank { "/v2/trial/v1/chat/completions" }
-                    provider("POST", rawPath, bodyBytes)
-                }.getOrDefault(emptyMap())
-            } else {
-                emptyMap()
-            }
-        } else {
-            emptyMap()
+        val trialPopHeaders = url.toHttpUrlOrNull()?.let {
+            SolSharedHttp.trialPoPHeaders(it, "POST") { bodyBytes }
         }
         val canUseQuic = !isPriv && !usePinnedDirect && qt != null && qt.isAvailable &&
-            (!isTrialGateway || trialPopHeaders.isNotEmpty())
+            (trialPopHeaders == null || trialPopHeaders.isNotEmpty())
         val ok = if (canUseQuic) {
             val hdrs = buildMap {
                 put("User-Agent", USER_AGENT)
                 put("Content-Type", "application/json; charset=utf-8")
                 put("X-Sol-Task", "kv_cache_prewarm")
                 if (cand.bearerToken.isNotBlank()) put("Authorization", "Bearer ${cand.bearerToken}")
-                if (trialPopHeaders.isNotEmpty()) putAll(trialPopHeaders)
+                if (trialPopHeaders != null) putAll(trialPopHeaders)
             }
             val qResp = runCatching {
                 qt!!.streamPostLines(
@@ -3207,28 +3196,17 @@ class SolMeshClient(
             effectiveLevel = wireThinking.effectiveLevel,
             modelName = cand.model,
         )
-        val isTrialGateway = url.contains("/v2/trial/v1/")
-        val trialPopHeaders: Map<String, String> = if (isTrialGateway) {
-            val provider = SolSharedHttp.trialPoPHeadersProvider
-            if (provider != null) {
-                runCatching {
-                    val rawPath = java.net.URI(url).rawPath.ifBlank { "/v2/trial/v1/chat/completions" }
-                    provider("POST", rawPath, bodyBytes)
-                }.getOrDefault(emptyMap())
-            } else {
-                emptyMap()
-            }
-        } else {
-            emptyMap()
+        val trialPopHeaders = url.toHttpUrlOrNull()?.let {
+            SolSharedHttp.trialPoPHeaders(it, "POST") { bodyBytes }
         }
-        val canUseQuic = !isPriv && !usePinnedDirect && qt != null && qt.isAvailable && (!isTrialGateway || trialPopHeaders.isNotEmpty())
+        val canUseQuic = !isPriv && !usePinnedDirect && qt != null && qt.isAvailable && (trialPopHeaders == null || trialPopHeaders.isNotEmpty())
         if (canUseQuic) {
             var qLane = cand.defaultLane
             var qRouted = cand.model
             var qRouteUs = 0L
             var qHedged = false
             var qCacheHit = false
-            val quicHeaders = if (trialPopHeaders.isEmpty()) reqHeaders else reqHeaders + trialPopHeaders
+            val quicHeaders = if (trialPopHeaders == null) reqHeaders else reqHeaders + trialPopHeaders
             val quicResult = meter.run {
             val resp = try {
                 qt!!.streamPostLines(

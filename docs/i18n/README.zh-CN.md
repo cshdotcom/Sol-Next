@@ -44,11 +44,17 @@
 
 <a name="release"></a>
 
-## 下载 · v0.3.8 · ARM64 Build 1109
+## 下载 · v0.3.9 · ARM64 Build 1114
 
-虚拟屏任务仅支持 Android 10–17。已有正式版可直接覆盖安装，保留原有数据。改善 ChatGPT 登录、API 模型切换和 Google AI Studio 兼容性。修复发送后文字残留，减少长任务中的附件中断、子任务调用失败和虚拟屏误报过期。[查看版本说明](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1109)
+虚拟屏任务仅支持 Android 10–17。已有正式版可直接覆盖安装，保留原有数据。
 
-- **安卓 ARM64** · [高速下载](https://dl.solnext.app/fast/) · [APK 直连](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1109-arm64.apk) · [GitHub APK](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1109/Sol-Next-v0.3.8-build.1109-arm64.apk) · [SHA-256 校验和](../../SHA256SUMS.txt)
+- 【新增】聊天首页新增动态更新的全球用户统计。
+- 【优化】改善重启和断网后的自动重连，提升多人交错时的目标跟踪稳定性。内置聊天模型停止发放新用户体验额度，搜索、语音等功能继续免费。
+- 【修复】解决部分手机配对后仍需手动重连的问题，减少目标重叠时的误操作，移除旧的服务恢复提示。
+
+[查看版本说明](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1114)
+
+- **安卓 ARM64** · [高速下载](https://dl.solnext.app/fast/) · [APK 直连](https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1114-arm64.apk) · [GitHub APK](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1114/Sol-Next-v0.3.9-build.1114-arm64.apk) · [SHA-256 校验和](../../SHA256SUMS.txt)
 - [旧版通用安装包](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk)支持 ARM64 与 x86_64，停留在 Build 1059，仅手动更新。
 - [iOS 与鸿蒙安装指南](../../README.zh-CN.md#platforms) · [全部下载方式](../../README.zh-CN.md#release)
 

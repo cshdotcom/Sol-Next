@@ -195,6 +195,13 @@ internal data class MobilePermissionRow(
         }
 }
 
+/** Only native, actionable grants, once per pairing. A denial never opens app settings. */
+internal fun nextWirelessGrant(rows: List<MobilePermissionRow>, visited: Collection<String>): MobilePermissionRow? =
+    rows.asSequence().filter {
+        it.missing && !it.unavailable && !it.denied && !it.blocked && it.entry.id !in visited &&
+            (it.target == MobilePermissionTarget.REQUEST || it.target == MobilePermissionTarget.SPECIAL)
+    }.minByOrNull { if (it.entry.id == "device_admin") 0 else 1 }
+
 /** Preserve the same missing list as the workspace, including a disconnected accessibility service. */
 internal fun mobilePermissionRows(
     entries: List<MobilePermissionEntry>,
@@ -220,8 +227,8 @@ internal fun mobilePermissionRows(
 private const val HISTORY = "sol_perm_ux_v1"
 private const val REQUESTED = "rt_perm_req_"
 
-private fun inspectPermissionRows(context: Context, accessibility: AccessibilityHealth): List<MobilePermissionRow> {
-    val entries = MobilePermissionInventory.inspect(context)
+private fun inspectPermissionRows(context: Context, accessibility: AccessibilityHealth, full: Boolean): List<MobilePermissionRow> {
+    val entries = MobilePermissionInventory.inspect(context, full = full)
     if (entries.isEmpty()) return emptyList()
     val activity = generateSequence(context) { (it as? ContextWrapper)?.baseContext }.filterIsInstance<Activity>().firstOrNull()
     val missing = entries.flatMap { it.permissions }.filterTo(linkedSetOf()) {
@@ -260,10 +267,15 @@ internal fun MobilePermissionRows(
     accessibility: AccessibilityHealth,
     onChange: () -> Unit,
     onDevices: () -> Unit,
+    full: Boolean = false,
+    automaticReview: Boolean = false,
+    onReviewFinished: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val language = LocalSolLanguage.current.code
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    var visited by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var revision by remember { mutableIntStateOf(-1) }
     var pending by rememberSaveable { mutableStateOf<String?>(null) }
     var returned by rememberSaveable { mutableStateOf<String?>(null) }
     var unavailable by rememberSaveable { mutableStateOf<String?>(null) }
@@ -271,7 +283,7 @@ internal fun MobilePermissionRows(
     var missingOpen by rememberSaveable { mutableStateOf(true) }
     var grantedOpen by rememberSaveable { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
-    var rows by remember { mutableStateOf<List<MobilePermissionRow>?>(null) }
+    var rows by remember(full, automaticReview) { mutableStateOf<List<MobilePermissionRow>?>(null) }
 
     fun finish() {
         returned = pending
@@ -295,16 +307,17 @@ internal fun MobilePermissionRows(
         // Android settings may return RESULT_CANCELED even after a successful grant.
         finish()
     }
-    LaunchedEffect(context, lifecycle, permissionRefreshTick, refresh, accessibility) {
+    LaunchedEffect(context, lifecycle, permissionRefreshTick, refresh, accessibility, full, automaticReview) {
         if (lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
         val current = try {
-            withContext(Dispatchers.IO) { inspectPermissionRows(context, accessibility) }
+            withContext(Dispatchers.IO) { inspectPermissionRows(context, accessibility, full) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             emptyList()
         }
         rows = current
+        revision = refresh
         val id = returned ?: return@LaunchedEffect
         returned = null
         val reviewed = current.firstOrNull { it.entry.id == id } ?: return@LaunchedEffect
@@ -342,6 +355,23 @@ internal fun MobilePermissionRows(
             unavailable = item.id
             pending = null
             refresh++
+        }
+    }
+
+    // Launch from a fresh OS inventory only. Never use resultCode to infer a grant.
+    LaunchedEffect(automaticReview, lifecycle, rows, revision, refresh, pending, returned) {
+        if (!automaticReview) {
+            if (visited.isNotEmpty()) visited = emptyList()
+            return@LaunchedEffect
+        }
+        val current = rows ?: return@LaunchedEffect
+        if (revision != refresh || lifecycle != Lifecycle.State.RESUMED || pending != null || returned != null) return@LaunchedEffect
+        val next = nextWirelessGrant(current, visited)
+        if (next == null || cancelled != null || unavailable != null) {
+            onReviewFinished(current.isNotEmpty() && current.none { it.missing })
+        } else {
+            visited = visited + next.entry.id
+            select(next)
         }
     }
 

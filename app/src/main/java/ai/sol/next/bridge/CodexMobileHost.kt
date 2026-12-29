@@ -85,7 +85,7 @@ internal object CodexMobileHost {
                 session.close()
             }
             try {
-                serve(session, nonce, ::ownsSession, ready, taskActive, pb::start)
+                serve(session, nonce, ::ownsSession, ready, taskActive, app.computerUseShare, pb::start)
             } finally {
                 ownerChanged.cancel()
             }
@@ -98,6 +98,7 @@ internal object CodexMobileHost {
         ownsSession: () -> Boolean,
         ready: (Endpoint) -> Unit,
         taskActive: (Boolean) -> Unit = {},
+        share: MobileComputerUseShare? = null,
         start: () -> Process,
     ): Unit = coroutineScope {
         val started = CompletableDeferred<Endpoint>()
@@ -112,6 +113,24 @@ internal object CodexMobileHost {
         ensureActive()
         check(!ended.isCompleted && ownsSession()) { "登录状态已更改，请重新打开 codex go" }
         val process = start()
+        // Private one-way control channel. Only UUIDs cross the pipe, never screen contents.
+        val pipe = kotlinx.coroutines.channels.Channel<String>(16)
+        share?.pushPipe?.set(pipe)
+        val writer = if (share == null) null else launch(Dispatchers.IO) {
+            try {
+                val sink = process.outputStream
+                for (line in pipe) {
+                    if (ended.isCompleted || !ownsSession()) break
+                    sink.write((line + "\n").toByteArray(Charsets.US_ASCII))
+                    sink.flush()
+                }
+            } catch (_: IOException) {
+                // Never restart the CLI or redirect notifications to another process.
+            } finally {
+                share.pushPipe.compareAndSet(pipe, null)
+                pipe.close()
+            }
+        }
         val reader=launch(Dispatchers.IO) {
             var port=0
             var window=false
@@ -123,6 +142,8 @@ internal object CodexMobileHost {
                                 port=line.substringAfter(" ").trim().toIntOrNull() ?: 0
                                 stage="连接本机服务"
                             }
+                            line.startsWith("SOL_SCREEN_") && share?.pushPipe?.get() === pipe ->
+                                share?.pushFeedback(line)
                             line == "SOL_TURN_ACTIVE" -> taskActive(true)
                             line == "SOL_TURN_IDLE" -> taskActive(false)
                             line=="SOL_WINDOW_READY" -> { window=true; stage="初始化界面" }
@@ -160,6 +181,9 @@ internal object CodexMobileHost {
             ended.await()
             error("本机 codex go 已断开，请重新连接")
         } finally {
+            share?.pushPipe?.compareAndSet(pipe, null)
+            pipe.close()
+            writer?.cancel()
             session.close()
             withContext(NonCancellable + Dispatchers.IO) {
                 process.destroy()

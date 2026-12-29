@@ -1,0 +1,250 @@
+// Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
+package ai.sol.next.superapp
+
+import ai.sol.next.core.net.SolProviderGateway as Gateway
+import ai.sol.next.superapp.ModelSetupAdvisor.Provider
+import ai.sol.next.superapp.ModelSetupProbe.Failure
+import java.io.IOException
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+import okhttp3.*
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.junit.Assert.*
+import org.junit.Test
+
+class ModelSetupProbeTest {
+    private val key = "test-only-credential"
+    private val gems = listOf("gemini-2.5-flash", "gemini-3.1-pro-preview")
+    private fun text(value: String) = """{"candidates":[{"content":{"parts":[{"thought":true,"text":"1"},{"text":${JsonPrimitive(value)}}]},"finishReason":"STOP"}]}"""
+
+    // Synthetic interceptor always terminates locally. No network path or real credentials.
+    private suspend fun simulate(
+        raw: String, code: Int = 200, provider: Provider = Provider.GOOGLE,
+        options: List<String> = gems, goal: String = "fast",
+        inspect: (Request, String) -> Unit = { _, _ -> },
+    ): ModelSetupProbe.Result {
+        var sent = 0
+        var recorded: Request? = null
+        val client = ModelSetupProbe.client.newBuilder().addInterceptor { chain ->
+            recorded = chain.request()
+            sent++
+            if (code == 0) throw IOException("offline")
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(code).message("test").body(raw.toResponseBody())
+                .header("Location", "https://untrusted.invalid/").build()
+        }.build()
+        val result = ModelSetupProbe.probe(provider, key, options, goal, client)
+        assertEquals(1, sent)
+        val request = checkNotNull(recorded)
+        assertTrue(request.url.isHttps)
+        assertFalse(key in request.url.toString())
+        val body = checkNotNull(request.body)
+        assertTrue(body.isOneShot())
+        val data = Buffer().also { body.writeTo(it) }.readUtf8()
+        assertFalse(key in data)
+        assertTrue(data.length < 1800)
+        inspect(request, data)
+        return result
+    }
+
+    @Test fun googleUsesOnlyPublicModelIdsAndSafePreferenceWithNoRetries() = runBlocking {
+        val client = ModelSetupProbe.client
+        assertFalse(client.followRedirects || client.followSslRedirects || client.retryOnConnectionFailure)
+        assertTrue(client.callTimeoutMillis in 1..20_000)
+        val result = simulate(text(" 2 "), options = gems + (3..8).map { "gemini-test-$it" }, goal = "arbitrary notes $key") { req, data ->
+            assertEquals("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", req.url.toString())
+            assertEquals(key, req.header("x-goog-api-key"))
+            assertNull(req.header("Authorization"))
+            assertTrue("balanced" in data && "arbitrary" !in data)
+            assertTrue("gemini-test-6" in data && "gemini-test-7" !in data)
+            assertTrue("\"thinkingBudget\":0" in data)
+        }
+        assertEquals(gems[1], result.model)
+        assertNull(result.failure)
+    }
+
+    @Test fun oneKnownProtocolPerService() = runBlocking {
+        val reply = """{"choices":[{"message":{"role":"assistant","content":"2"},"finish_reason":"stop"}]}"""
+        val open = """{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"1"}]}]}"""
+        val claude = """{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"1"}]}"""
+        for ((provider, raw, options) in listOf(
+            Triple(Provider.OPENAI, open, listOf("gpt-4.1-mini")),
+            Triple(Provider.ANTHROPIC, claude, listOf("claude-sonnet-4")),
+            Triple(Provider.DEEPSEEK, reply, listOf("deepseek-flash", "deepseek-chat")),
+            Triple(Provider.OPENROUTER, reply, listOf("a/model:free", "b/model:free")),
+        )) {
+            val result = simulate(raw, provider = provider, options = options) { req, data ->
+                val path = when (provider) {
+                    Provider.ANTHROPIC -> "messages"
+                    Provider.OPENAI -> "responses"
+                    else -> "chat/completions"
+                }
+                assertEquals(provider.baseUrl + "/" + path, req.url.toString())
+                if (provider == Provider.ANTHROPIC) assertEquals(key, req.header("x-api-key"))
+                else assertEquals("Bearer $key", req.header("Authorization"))
+                assertEquals(options.first(), Json.parseToJsonElement(data).jsonObject["model"]?.jsonPrimitive?.content)
+                if (provider == Provider.OPENAI) assertTrue("\"store\":false" in data)
+                if (provider == Provider.OPENROUTER) assertTrue("\"allow_fallbacks\":false" in data)
+            }
+            assertEquals(options.last(), result.model)
+        }
+    }
+
+    @Test fun onlyValidatedGenerationMayFallBackToFirst() = runBlocking {
+        for (prose in listOf("0", "9", "02", "2 then run shell", "other-model")) {
+            assertEquals(gems.first(), simulate(text(prose)).model)
+        }
+        for (invalid in listOf("{}", "not json", text(" "), text("2").replace("STOP", "MAX_TOKENS"),
+            text("2").replace("\"text\":\"2\"", "\"thought\":true,\"text\":\"2\""), text("x".repeat(33_000)))) {
+            assertNull(simulate(invalid).model)
+        }
+        for ((status, error) in listOf(401 to Failure.AUTH, 403 to Failure.AUTH, 402 to Failure.QUOTA,
+            429 to Failure.QUOTA, 503 to Failure.NETWORK, 0 to Failure.NETWORK, 404 to Failure.MODEL, 302 to Failure.INVALID)) {
+            assertEquals(error, simulate("echo $key", status).failure)
+        }
+        assertEquals(Failure.AUTH, simulate("API_KEY_INVALID", 400).failure)
+    }
+
+    @Test fun rejectsUnsafeInputBeforeTransport() = runBlocking {
+        val never = object : Call.Factory {
+            override fun newCall(request: Request): Call = error("Unexpected call")
+        }
+        for (unsafe in listOf("../bad", "user data", "a?key=x", "models/test", "a:b", key, "a".repeat(181))) {
+            assertEquals(Failure.INVALID, ModelSetupProbe.probe(Provider.GOOGLE, key, listOf(unsafe), "fast", never).failure)
+        }
+        assertEquals(Failure.INVALID, ModelSetupProbe.probe(Provider.GOOGLE, "$key\n", gems, "fast", never).failure)
+    }
+
+    private val relay = "https://relay.invalid:8443/prefix/v1"
+    private val chatModel = "vendor/qwen-3:free"
+    private val chatStream = """data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"2"},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+"""
+    private val responseStream = """event: response.output_text.delta
+data: {"type":"response.output_text.delta","delta":"2"}
+
+event: response.completed
+data: {"type":"response.completed","response":{"status":"completed"}}
+
+"""
+
+    private suspend fun custom(
+        replies: List<Pair<Int, String>>, mode: String = Gateway.PROTO_AUTO,
+        base: String = relay, model: String = chatModel,
+        inspect: (List<Request>) -> Unit = {},
+    ): ModelSetupProbe.Result {
+        val sent = mutableListOf<Request>()
+        val stub = ModelSetupProbe.client.newBuilder().addInterceptor { chain ->
+            sent.add(chain.request())
+            val (code, payload) = replies.getOrElse(sent.lastIndex) { 500 to "unexpected" }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(code).message("test").body(payload.toResponseBody())
+                .header("Location", "https://third-party.invalid/").build()
+        }.build()
+        val result = ModelSetupProbe.probeCustom(base, mode, key, listOf(model, "second"), "fast", stub)
+        assertEquals(replies.size, sent.size)
+        sent.forEach { req ->
+            assertTrue(checkNotNull(req.body).isOneShot())
+            assertFalse(key in req.url.toString())
+            assertFalse(key in Buffer().also { req.body!!.writeTo(it) }.readUtf8())
+        }
+        inspect(sent)
+        return result
+    }
+
+    @Test fun customChatAcceptsNativeStreamAndReturnsResolvedProtocol() = runBlocking {
+        val result = custom(listOf(200 to chatStream)) { requests ->
+            assertEquals("$relay/chat/completions", requests.single().url.toString())
+            assertEquals("Bearer $key", requests.single().header("Authorization"))
+        }
+        assertEquals(ModelSetupProbe.Result("second", protocol = Gateway.PROTO_OPENAI), result)
+    }
+
+    @Test fun autoNegotiatesOnlyOneRejectedPathWithoutLeavingTheOrigin() = runBlocking {
+        for (miss in listOf(404 to """{"error":{"code":"route_not_found"}}""", 405 to "Method Not Allowed",
+            501 to "Not implemented", 404 to "Cannot POST /prefix/v1/chat/completions")) {
+            val result = custom(listOf(miss, 200 to responseStream)) { requests ->
+                assertEquals(listOf("$relay/chat/completions", "$relay/responses"), requests.map { it.url.toString() })
+                assertTrue(requests.all { it.header("Authorization") == "Bearer $key" })
+            }
+            assertEquals(ModelSetupProbe.Result("second", protocol = Gateway.PROTO_OPENAI_RESPONSES), result)
+        }
+        val missing = 404 to "404 page not found"
+        assertNull(custom(listOf(missing, missing)).model)
+        assertNull(custom(listOf(missing), Gateway.PROTO_OPENAI).model)
+    }
+
+    @Test fun rejectsDirtyEndpointsBeforeSendingAndNeverReplaysFailuresOrTruncation() = runBlocking {
+        for (bad in listOf("http://remote.invalid", "https://u:p@relay.invalid/v1", "$relay?q=1",
+            "$relay#fragment", "$relay/../other", "$relay/%2e", "$relay/$key")) {
+            assertEquals(Failure.INVALID, custom(emptyList(), base = bad).failure)
+        }
+        for (err in listOf(404 to """{"error":{"code":"model_not_found","message":"endpoint not found"}}""",
+            404 to "Not Found", 429 to "quota", 503 to "offline", 302 to "other", 401 to "auth",
+            404 to """{"usage":{},"error":{"code":"route_not_found"}}""",
+            200 to chatStream.substringBefore("stop"), 200 to "data: [DONE]\n\n")) {
+            assertNull(custom(listOf(err)).model)
+        }
+        assertNull(custom(listOf(200 to responseStream.substringBefore("event: response.completed")), Gateway.PROTO_OPENAI_RESPONSES).model)
+    }
+
+    @Test fun customNativePathsUseTheChosenGatewayAndLocalLoopbackOnly() = runBlocking {
+        val gemini = custom(listOf(200 to "data: " + text("2") + "\n\n"), base = "https://relay.invalid/agent/v1beta",
+            model = "gemini-2.5-flash") { requests ->
+            assertEquals("https://relay.invalid/agent/v1beta/models/gemini-2.5-flash:generateContent", requests.single().url.toString())
+            assertEquals(key, requests.single().header("x-goog-api-key"))
+        }
+        assertEquals(Gateway.PROTO_GEMINI, gemini.protocol)
+        val message = """{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"2"}]}"""
+        val claude = custom(listOf(200 to message), Gateway.PROTO_ANTHROPIC, "http://127.0.0.1:8000/v1") { requests ->
+            assertEquals("http://127.0.0.1:8000/v1/messages", requests.single().url.toString())
+            assertEquals(key, requests.single().header("x-api-key"))
+        }
+        assertEquals(Gateway.PROTO_ANTHROPIC, claude.protocol)
+    }
+
+    @Test fun recommendationVerifiedOnFreshConnectionEvenForSilentHttp10Close() = runBlocking {
+        val local = java.net.InetAddress.getByName("127.0.0.1")
+        java.net.ServerSocket(0, 2, local).use { server ->
+            server.soTimeout = 5000
+            val service = async(Dispatchers.IO) {
+                for (answer in listOf("2", "1")) server.accept().use { peer ->
+                    peer.soTimeout = 5000
+                    val source = peer.getInputStream().bufferedReader(Charsets.US_ASCII)
+                    assertEquals("POST /v1/chat/completions HTTP/1.1", source.readLine())
+                    val lines = generateSequence { source.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+                    val size = lines.first { it.startsWith("Content-Length:", true) }.substringAfter(':').trim().toInt()
+                    val payload = buildString { repeat(size) { append(source.read().toChar()) } }
+                    val request = Json.parseToJsonElement(payload).jsonObject
+                    assertEquals(if (answer == "2") "qa-fast-mini" else "qa-plus-pro", request.getValue("model").jsonPrimitive.content)
+                    val json = """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"$answer"}}]}"""
+                    peer.getOutputStream().write(("HTTP/1.0 200 OK\r\nContent-Length: " + json.length + "\r\n\r\n" + json).toByteArray())
+                }
+            }
+            val base = "http://127.0.0.1:" + server.localPort + "/v1"
+            for (ids in listOf(listOf("qa-fast-mini", "qa-plus-pro"), listOf("qa-plus-pro"))) {
+                val result = ModelSetupProbe.checkCustom(base, Gateway.PROTO_OPENAI, key, ids, "balanced")
+                assertEquals("qa-plus-pro", result.model)
+                assertNull(result.failure)
+            }
+            service.await()
+        }
+        Unit
+    }
+
+    @Test fun cancellationCancelsTheOnlyCall() = runBlocking {
+        val started = CompletableDeferred<Call>()
+        val stalled = ModelSetupProbe.client.newBuilder().addInterceptor { chain ->
+            started.complete(chain.call())
+            while (!chain.call().isCanceled()) Thread.sleep(2)
+            throw IOException("cancelled")
+        }.build()
+        val job = launch { ModelSetupProbe.probe(Provider.GOOGLE, key, gems, "vision", stalled) }
+        val call = withTimeout(3000) { started.await() }
+        job.cancelAndJoin()
+        assertTrue(call.isCanceled())
+    }
+}

@@ -158,6 +158,223 @@ const children = new Set();
 const busyServers = new Set();
 const observers = new Set();
 const MAX_TURN_OBSERVERS = 32;
+// Android owns this process's stdin. This is not an RPC passthrough: only two
+// opaque identifiers can cross the pipe. The model proxy checks the current
+// display grant again before attaching any screen content.
+const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const isUUID=value=>typeof value==="string" && value.length===36 && uuid.test(value);
+const screenServers=new Set(), seenSignals=new Set();
+const abortSignal=signal=>originalLog("SOL_SCREEN_ABORT "+signal);
+function screenCommand(line){
+  let msg;
+  try{msg=JSON.parse(line)}catch{return}
+  if(!msg || typeof msg!=="object" || Array.isArray(msg))return;
+  const keys=Object.keys(msg).length;
+  // Disallow duplicate keys, escapes, nested objects and extra properties.
+  if(line.includes("\\") || line.split(":").length!==keys+1)return;
+  if(keys===1 && isUUID(msg.cancel)){
+    for(const server of screenServers)server.cancel(msg.cancel);
+    return;
+  }
+  const {threadId,signal}=msg;
+  if(keys!==2 || !isUUID(threadId) || !isUUID(signal) || seenSignals.has(signal))return;
+  seenSignals.add(signal);
+  if(seenSignals.size>1024)seenSignals.delete(seenSignals.values().next().value);
+  const targets=[...screenServers].filter(server=>server.has(threadId));
+  if(targets.length!==1)return abortSignal(signal);
+  targets[0].offer(threadId,signal);
+}
+
+// Retain only a bounded prefix of fragmented records. Discard an oversized
+// command to the next LF, never treating its suffix as a fresh command.
+function lines(limit,consume){
+  let pending="",overflow=false;
+  return chunk=>{
+    const text=typeof chunk==="string"?chunk:chunk.toString("utf8");
+    for(let i=0;i<text.length;){
+      const lf=text.indexOf("\n",i),end=lf===-1?text.length:lf;
+      if(pending.length+end-i>limit)overflow=true;
+      if(!overflow)pending+=text.slice(i,end);
+      if(lf<0)break;
+      consume(overflow?null:pending);
+      pending="";overflow=false;i=end+1;
+    }
+    return overflow || pending.length>0;
+  };
+}
+
+// Swallow our own JSON-RPC replies only. Preserve all ordinary app-server
+// bytes and streaming backpressure, including partial and large data lines.
+function filterScreenReplies(child,waiting,receive){
+  const {Transform}=require("node:stream");
+  const source=child.stdout;
+  let held=[],size=0,streaming=false,connected=false;
+  const output=new Transform({
+    read(size){
+      // Attach to the child pipe only when the desktop starts reading it.
+      if(!connected){connected=true;source.pipe(this)}
+      Transform.prototype._read.call(this,size);
+    },
+    transform(chunk,_,done){
+      // No interception cost for the common case (no outstanding RPC).
+      if(!held.length && !streaming && !waiting()){
+        streaming=chunk.length>0 && chunk[chunk.length-1]!==10;
+        return done(null,chunk);
+      }
+      for(let i=0;i<chunk.length;){
+        const lf=chunk.indexOf(10,i);
+        const piece=chunk.subarray(i,lf===-1?chunk.length:lf+1);
+        if(streaming || size+piece.length>65536){
+          for(const part of held)this.push(part);
+          this.push(piece);
+          streaming=lf===-1;
+        }else if(lf<0){
+          held.push(piece);size+=piece.length;break;
+        }else{
+          const line=size?Buffer.concat([...held,piece]):piece;
+          if(!line.includes("sol-screen-") || !receive(line))this.push(line);
+        }
+        held=[];size=0;i+=piece.length;
+      }
+      done();
+    },
+    flush(done){for(const part of held)this.push(part);done()}
+  });
+  Object.defineProperty(child,"stdout",{value:output,configurable:true});
+  source.on("error",error=>output.destroy(error));
+  source.once("close",()=>{if(!source.readableEnded)output.destroy()});
+}
+
+function screenServer(child){
+  const input=child.stdin, write=input.write;
+  const routes=new Map(), requests=new Map(), expired=new Set();
+  let partial=false,closed=false;
+  function cancelPending(route){
+    if(route.pending)abortSignal(route.pending);
+    route.pending=null;
+  }
+  function finish(route,success){
+    const job=route.job;
+    if(!job)return;
+    clearTimeout(job.timer);
+    if(requests.delete(job.id)){
+      expired.add(job.id);
+      if(expired.size>64)expired.delete(expired.values().next().value);
+    }
+    route.job=null;
+    if(!success){
+      route.blocked=true;
+      cancelPending(route);
+      abortSignal(job.signal);
+    }else originalLog("SOL_SCREEN_DONE "+job.signal);
+  }
+  function dispatch(threadId,route){
+    if(!route.pending || route.busy.size || route.job || partial)return;
+    if(closed || route.blocked || input.destroyed || input.writableEnded)return cancelPending(route);
+    const signal=route.pending;
+    route.pending=null;
+    const id="sol-screen-"+require("node:crypto").randomUUID();
+    const job=route.job={id,signal};
+    requests.set(id,route);
+    job.timer=setTimeout(()=>finish(route,false),10000);
+    job.timer.unref?.();
+    try{
+      write.call(input,JSON.stringify({id,method:"turn/start",params:{
+        threadId,input:[],turnTrigger:"virtual_screen",
+        toolOutput:{name:"live_virtual_screen",output:signal}
+      }})+"\n");
+    }catch{finish(route,false)}
+  }
+  filterScreenReplies(child,()=>requests.size || expired.size,line=>{
+    let rpc;
+    try{rpc=JSON.parse(line.toString("utf8"))}catch{return false}
+    if(typeof rpc?.id!=="string" || !rpc.id.startsWith("sol-screen-") || rpc.method)return false;
+    const route=requests.get(rpc.id);
+    if(!route)return expired.delete(rpc.id);
+    const job=route.job,turn=rpc.result?.turn?.id;
+    requests.delete(rpc.id);
+    clearTimeout(job.timer);
+    if(rpc.error || typeof turn!=="string" || !turn || turn.length>256 ||
+       (job.early && job.early.turn!==turn)){
+      finish(route,false);
+    }else{
+      job.turn=turn;
+      originalLog("SOL_SCREEN_ACK "+job.signal);
+      if(job.early){
+        finish(route,job.early.success);
+        dispatch(route.threadId,route);
+      }
+    }
+    return true;
+  });
+  function block(route){
+    route.blocked=true;
+    cancelPending(route);
+  }
+  // User commands always win. Never send in the middle of a fragmented
+  // desktop write, and never interrupt a live user turn to cancel a signal.
+  const inspectInput=lines(65536,line=>{
+    let rpc;
+    if(line===null){for(const route of routes.values())block(route);return}
+    if(!line.includes('"turn/'))return;
+    try{rpc=JSON.parse(line)}catch{return}
+    const route=routes.get(rpc?.params?.threadId);
+    if(route && ["turn/start","turn/steer","turn/interrupt"].includes(rpc.method))block(route);
+  });
+  input.write=function(chunk,...rest){
+    const previous=partial;
+    partial=inspectInput(chunk);
+    const result=write.call(this,chunk,...rest);
+    if(previous && !partial)for(const [thread,route] of routes)dispatch(thread,route);
+    return result;
+  };
+  const server={
+    has:thread=>routes.has(thread),
+    offer(thread,signal){
+      const route=routes.get(thread);
+      if(route.blocked)return abortSignal(signal);
+      cancelPending(route);
+      route.pending=signal;
+      dispatch(thread,route);
+    },
+    cancel(signal){
+      for(const route of routes.values())if(route.pending===signal)cancelPending(route);
+    },
+    observe(thread,turn,started,success){
+      if(closed || !isUUID(thread))return;
+      let route=routes.get(thread);
+      if(started){
+        if(!route){
+          if(routes.size>=128){
+            const idle=[...routes.values()].find(r=>!r.busy.size && !r.job && !r.pending);
+            if(!idle)return;
+            routes.delete(idle.threadId);
+          }
+          route={threadId:thread,busy:new Set()};
+          routes.set(thread,route);
+        }
+        if(!route.job)route.blocked=false;
+        route.busy.add(turn);
+      }else if(route && route.busy.delete(turn)){
+        if(!success)block(route);
+        if(route.job?.turn===turn)finish(route,success);
+        else if(route.job && !route.job.turn)route.job.early={turn,success};
+        dispatch(thread,route);
+      }
+    },
+    close(){
+      if(closed)return;
+      closed=true;
+      screenServers.delete(server);
+      input.write=write;
+      for(const route of routes.values()){cancelPending(route);finish(route,false)}
+      routes.clear();
+    }
+  };
+  screenServers.add(server);
+  input.once("error",server.close);
+  return server;
+}
 function isStdioServer(argv,stdio) {
   // The mobile desktop uses "app-server --analytics-default-enabled" with
   // stdin/stdout pipes. Never interpret daemon, proxy or socket logs as RPC.
@@ -177,6 +394,7 @@ function isStdioServer(argv,stdio) {
 }
 function observeTurns(child) {
   observers.add(child);
+  const screen=process.stdin?.on && child.stdin?.write ? screenServer(child) : null;
   const out=child.stdout;
   const active=new Set(), finished=new Set();
   function publish(){
@@ -187,7 +405,7 @@ function observeTurns(child) {
     if(!before && busyServers.size)originalLog("SOL_TURN_ACTIVE");
     if(before && !busyServers.size)originalLog("SOL_TURN_IDLE");
   }
-  function inspect(bytes,oversize) {
+  function inspect(bytes,oversize,tail) {
     // Most lines are item deltas. Avoid decoding or parsing those.
     if(!bytes.includes('"turn/started"') && !bytes.includes('"turn/completed"'))return;
     let msg;
@@ -198,7 +416,10 @@ function observeTurns(child) {
         // A long final answer can exceed the buffer. Read only its envelope.
         const items=/"items"\s*:\s*\[/.exec(text);
         if(!items)return;
-        text=text.slice(0,items.index)+'"items":[]}}}';
+        // Turn.status follows items on the wire. Accept only an intact final
+        // envelope, never a status string from an item or a truncated error.
+        const suffix=tail?.toString("utf8").match(/\],"itemsView":"[a-zA-Z]+","status":"completed","error":null,"startedAt":(?:null|\d+),"completedAt":(?:null|\d+),"durationMs":(?:null|\d+)\}\}\}\r?$/);
+        text=text.slice(0,items.index)+'"items":['+(suffix?suffix[0]:']}}}');
       }
       msg=JSON.parse(text);
     }catch{return}
@@ -215,27 +436,38 @@ function observeTurns(child) {
       finished.add(key);
       if(finished.size>256)finished.delete(finished.values().next().value);
     }
+    screen?.observe(thread,turn,msg.method==="turn/started",
+      msg.params.turn.status==="completed" && !msg.params.turn.error);
     publish();
   }
-  // Split on LF at byte boundaries. Keep at most one bounded prefix per
+  // Split on LF at byte boundaries. Keep a bounded prefix and status tail per
   // child, even when an image or tool result spans thousands of chunks.
   const limit=64*1024;
-  let prefix=null, used=0, oversize=false;
+  let prefix=null, used=0, oversize=false, tail=null;
   function onData(chunk){
     const bytes=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
     for(let pos=0;pos<bytes.length;){
       const lf=bytes.indexOf(10,pos);
       const end=lf===-1?bytes.length:lf;
       if(!used && lf!==-1){
-        inspect(bytes.subarray(pos,Math.min(end,pos+limit)),end-pos>limit);
+        inspect(bytes.subarray(pos,Math.min(end,pos+limit)),end-pos>limit,
+          end-pos>limit?bytes.subarray(end-1024,end):null);
       }else{
         prefix??=Buffer.allocUnsafe(limit);
         const count=Math.min(end-pos,limit-used);
         if(count)bytes.copy(prefix,used,pos,pos+count);
         used+=count;
-        if(count<end-pos)oversize=true;
+        if(count<end-pos){
+          oversize=true;
+          if(screen && prefix.includes('"turn/completed"')){
+            const piece=bytes.subarray(Math.max(pos,end-1024),end);
+            const before=tail??prefix.subarray(limit-1024);
+            tail=Buffer.concat([before.subarray(piece.length),piece]);
+          }
+        }
         if(lf!==-1){
-          inspect(prefix.subarray(0,used),oversize);
+          inspect(prefix.subarray(0,used),oversize,tail);
+          tail?.fill(0);tail=null;
           prefix.fill(0,0,used);
           used=0;oversize=false;
         }
@@ -250,10 +482,12 @@ function observeTurns(child) {
   function detach(){
     if(!attached)return;
     attached=false;
+    screen?.close();
     out.off("data",onData);
     out.off("end",detach);
     out.off("close",detach);
     prefix?.fill(0);
+    tail?.fill(0);tail=null;
     prefix=null;
     finished.clear();
     active.clear();
@@ -373,6 +607,7 @@ if(env.SOL_WEB_PARENT) setInterval(()=>{if(String(process.ppid)!==env.SOL_WEB_PA
 // Use stable protocol markers for the Android host. Never echo RPC data.
 const originalLog = console.log;
 if (env.SOL_WEB_PARENT) {
+  process.stdin?.on("data",lines(256,line=>{if(line!==null)screenCommand(line)}));
   for(const level of ["log","info","warn","error","debug"])console[level]=(...entry)=>{
     const line=String(entry[0]??"");
     if (/^SOL_(?:LISTEN [0-9]+|APP_SERVER|WINDOW_READY|API_LOGIN_ERROR)$/.test(line)) originalLog(line);

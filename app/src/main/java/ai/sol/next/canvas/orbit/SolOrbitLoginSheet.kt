@@ -418,7 +418,7 @@ fun SolOrbitLoginGateScreen(
 /**
  * Native Spatial 3D Account Center & Login Bottom Sheet:
  * - Signed out: `账号登录` | `注册新账号` + Google OAuth browser sign-in + Terms & Privacy modal reader.
- * - Signed in: Full Account Center with `¥5.00 公益体验额度` status, Edit Nickname, Change Password,
+ * - Signed in: Full Account Center with Edit Nickname, Change Password,
  *   Model/App Settings shortcuts, Sign Out, and compliant Delete Account with password verification.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -532,7 +532,7 @@ internal fun OrbitLoginBottomSheet(
                             }
                         }
 
-                        // Green Entitlement Pill: ¥5.00 公益体验额度 / 自有模型随时切换
+                        // Green Entitlement Pill: 自有模型随时切换
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = palette.greenSoft,

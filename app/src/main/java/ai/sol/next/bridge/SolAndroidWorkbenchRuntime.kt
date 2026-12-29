@@ -444,7 +444,7 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
      * native CLI route so Chat Mode always has full CLI capabilities without software-builder prompts.
      */
     internal fun desktopSignature(selected: ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute): String =
-        when (OfficialCodex.mode(selected)) {
+        when (OfficialCodex.webMode(selected)) {
             OfficialCodex.SUBSCRIPTION -> "subscription:${ai.sol.next.skydive.SolOpenAiPkceLogin.currentLoginGeneration()}"
             OfficialCodex.API -> MessageDigest.getInstance("SHA-256")
                 .digest(selected.routeSnapshot.apiKey.toByteArray()).joinToString("") { "%02x".format(it) }

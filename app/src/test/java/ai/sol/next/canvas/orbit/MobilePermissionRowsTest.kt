@@ -9,6 +9,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MobilePermissionRowsTest {
+    @Test fun pairingSkipsGrantedUnavailableDeniedAndAlreadyReviewed() {
+        fun row(id: String) = MobilePermissionRow(MobilePermissionEntry(id, false), true, false, false, false)
+        val options = listOf(
+            row("overlay").copy(missing = false), row("a11y").copy(unavailable = true),
+            row("microphone").copy(denied = true), row("contacts").copy(blocked = true),
+            row("battery"), row("device_admin"),
+        )
+        assertEquals("device_admin", nextWirelessGrant(options, emptyList())?.entry?.id)
+        assertEquals("battery", nextWirelessGrant(options, listOf("device_admin"))?.entry?.id)
+        assertEquals(null, nextWirelessGrant(options, listOf("device_admin", "battery")))
+    }
+
     private val ids = listOf(
         "microphone", "notifications", "bluetooth", "call_phone", "phone_state", "answer_calls",
         "contacts", "local_network", "storage", "a11y", "notice", "overlay", "battery", "install",

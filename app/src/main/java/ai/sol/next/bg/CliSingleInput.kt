@@ -5,6 +5,7 @@ import ai.sol.next.core.agent.FocusedInputSnapshot
 import ai.sol.next.core.agent.UiElement
 import kotlinx.coroutines.CancellationException
 import java.security.MessageDigest
+import kotlin.math.roundToInt
 
 /** Only an absent capability permits another input method. A failed Binder reply
  * can arrive after the application has already handled the input. */
@@ -28,6 +29,12 @@ internal enum class CliSingleInput {
             if (supports(identity, version, TAP_ONCE)) return true
             if (identity.size > 3 && identity[3] < 0) return false
             return probe()
+        }
+
+        /** Fractions in shared-screen observations use inclusive edges. */
+        fun pixel(fraction: Float, extent: Int): Int? {
+            if (!fraction.isFinite() || fraction !in 0f..1f || extent < 2) return null
+            return (fraction.toDouble() * (extent - 1)).roundToInt()
         }
 
         fun tapPacket(

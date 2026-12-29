@@ -3,6 +3,7 @@ package ai.sol.next.bg;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.view.Surface;
+import ai.sol.next.bg.ISolInputGuard;
 
 interface ISolBgShell {
     int createDisplay(in Surface surface, int width, int height, int dpi);
@@ -80,4 +81,6 @@ interface ISolBgShell {
     int createCalibrationDisplay(in Surface surface, int width, int height, int dpi);
     // Append only. A missing method on an older helper retains the existing wake policy.
     boolean setDisplayAwakeDemand(int displayId, boolean required);
+    // Append only. The caller must probe support without submitting a gesture.
+    boolean injectGuardedMultiTouch(int displayId, in int[] tracksFlat, ISolInputGuard guard);
 }

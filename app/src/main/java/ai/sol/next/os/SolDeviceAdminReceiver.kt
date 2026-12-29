@@ -12,15 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 
-/**
- * Android System Device Administrator receiver for Sol Next.
- *
- * Explicitly scoped to safe, non-destructive system management capabilities (`force-lock` only,
- * zero wipe/reset permissions) so Sol Next gains:
- *  - Instant 0-ADB hardware screen lock (`DevicePolicyManager.lockNow()`)
- *  - Elevated Android/OEM background process priority & reduced aggressive task killing
- *  - Transparent system-management elevation verifiable in Android Settings -> Device admin apps
- */
+/** Optional lock-screen policy only. Activation always belongs to Android. */
 class SolDeviceAdminReceiver : DeviceAdminReceiver() {
     override fun onEnabled(context: Context, intent: Intent) {
         super.onEnabled(context, intent)
@@ -51,7 +43,7 @@ class SolDeviceAdminReceiver : DeviceAdminReceiver() {
                 putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, componentName(context))
                 putExtra(
                     DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                    "授予 Sol Next 系统设备管理权限，用于强化底层锁屏控制、后台任务防杀保活与全自动执行稳定性（绝不包含清除数据或重置密码策略）。",
+                    context.getString(ai.sol.next.R.string.device_admin_desc),
                 )
             }
 

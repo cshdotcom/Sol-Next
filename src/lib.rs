@@ -19,7 +19,7 @@ pub const MAIN_ACTIVITY: &str = "ai.sol.next/ai.sol.next.canvas.SolCanvasActivit
 // The tools target the distributed client. The public Android sources have their own baseline.
 macro_rules! release_tag {
     () => {
-        concat!("v", env!("CARGO_PKG_VERSION"), "-build.1109")
+        concat!("v", env!("CARGO_PKG_VERSION"), "-build.1114")
     };
 }
 pub const RELEASE_TAG: &str = release_tag!();
@@ -57,7 +57,7 @@ pub const ARTIFACTS: &[ArtifactSpec] = &[
         github_url: Some(release_asset!(github, "arm64")),
         ghfast_url: Some(concat!("https://ghfast.top/", release_asset!(github, "arm64"))),
         ghproxy_url: Some(concat!("https://cdn.gh-proxy.org/", release_asset!(github, "arm64"))),
-        sha256: "fc4fb5512d9084333694ab461341a558eb68c7c8ec8d8029b4d40c902473d59d",
+        sha256: "7f1cc8c03f477b547293dea222aa869bb3c4d1596f64be2790209831211ebd53",
     },
     // Manual installs only. This APK is intentionally absent from GitHub, OTA and Obtainium.
     ArtifactSpec {
@@ -1326,15 +1326,15 @@ mod tests {
         // Public Android source stays synced with every distributed public release build.
         let build = include_str!("../app/build.gradle.kts");
         assert!(
-            build.contains("mobileRelease == \"public\" -> 1109"),
+            build.contains("mobileRelease == \"public\" -> 1114"),
             "app/build.gradle.kts public versionCode must match RELEASE_TAG"
         );
         assert!(
-            build.contains("if (mobileRelease != null) \"0.3.8\""),
+            build.contains("if (mobileRelease == \"public\") \"0.3.9\""),
             "app/build.gradle.kts public versionName must match SERVER_VERSION"
         );
-        assert_eq!(SERVER_VERSION, "0.3.8");
-        assert_eq!(RELEASE_TAG, "v0.3.8-build.1109");
+        assert_eq!(SERVER_VERSION, "0.3.9");
+        assert_eq!(RELEASE_TAG, "v0.3.9-build.1114");
     }
 
     #[test]
@@ -1382,7 +1382,7 @@ mod tests {
         let arm = &ARTIFACTS[0];
         assert_eq!(text("packageName"), PACKAGE_ID);
         assert_eq!(text("versionName"), SERVER_VERSION);
-        assert_eq!(m.get("versionCode"), Some(&JsonValue::Int(1109)));
+        assert_eq!(m.get("versionCode"), Some(&JsonValue::Int(1114)));
         assert_eq!(m.get("version_code"), m.get("versionCode"));
         assert_eq!(text("tag"), RELEASE_TAG);
         assert_eq!(text("tag_name"), RELEASE_TAG);
@@ -1390,7 +1390,13 @@ mod tests {
         assert_eq!(text("html_url"), text("releasePageUrl"));
         let body = text("body");
         assert!(!text("notes").trim().is_empty());
-        assert!(body.contains("`ai.sol.next` · `versionCode=1109`"));
+        let labels = ["【新增】", "【优化】", "【修复】", "[Added]", "[Improved]", "[Fixed]"];
+        let lines: Vec<_> = text("notes").lines().filter(|line| !line.trim().is_empty()).collect();
+        assert_eq!(lines.len(), labels.len());
+        for (line, label) in lines.iter().zip(labels.iter()) {
+            assert!(line.starts_with(*label) && line.len() > label.len());
+        }
+        assert!(body.contains("`ai.sol.next` · `versionCode=1114`"));
         assert!(body.contains("unaffiliated with OpenAI"));
         assert!(body.contains(arm.filename) && body.contains(arm.sha256));
         assert_eq!(m.get("draft"), Some(&JsonValue::Bool(false)));
@@ -1401,7 +1407,7 @@ mod tests {
         assert_eq!(text("arm64Url"), arm.china_url);
         assert_eq!(Some(text("arm64GithubUrl")), arm.github_url);
         assert_eq!(text("arm64Sha256"), arm.sha256);
-        assert_eq!(m.get("arm64SizeBytes"), Some(&JsonValue::Int(600_381_463)));
+        assert_eq!(m.get("arm64SizeBytes"), Some(&JsonValue::Int(586_561_739)));
         let Some(JsonValue::Array(assets)) = m.get("assets") else { panic!("missing OTA assets") };
         let [asset] = assets.as_slice() else { panic!("OTA must only publish ARM64") };
         assert_eq!(asset.get("name").and_then(JsonValue::as_str), Some(arm.filename));
@@ -1465,15 +1471,15 @@ mod tests {
         let arm = &ARTIFACTS[0];
         assert!(web.contains("href=\"https://dl.solnext.app/fast/\""));
         assert!(fast.contains("href=\"https://dl.solnext.app/fast/\""));
-        assert!(fast.contains(&format!("ARM64 · {SERVER_VERSION} (1109)")));
-        assert!(fast.contains("<progress max=\"600381463\""));
+        assert!(fast.contains(&format!("ARM64 · {SERVER_VERSION} (1114)")));
+        assert!(fast.contains("<progress max=\"586561739\""));
         assert!(fast.contains(&format!("id=\"hash\">{}</code>", arm.sha256)));
         assert!(fast.contains(&format!("download=\"{}\"", arm.filename)));
         for url in [arm.china_url, arm.github_url.unwrap()] {
             assert!(fast.contains(&format!("href=\"{url}\"")));
         }
         assert!(!fast.contains("-universal.apk"));
-        assert!(fast.contains("type=\"module\" src=\"./page.js?v=1109-go\""));
+        assert!(fast.contains("type=\"module\" src=\"./page.js?v=1114-go\""));
         assert!(script.contains("filename.replace(/^Sol-Next-/, 'codex-go-')"));
         assert!(script.contains("el('save').download = saveAs;"));
         assert!(script.contains("createDownload(") && script.contains("sha256:el('hash').textContent.trim()"));

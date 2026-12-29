@@ -67,6 +67,7 @@ internal class MobileInferenceTransport(
     fun execute(
         request: Request,
         onCallCreated: ((Call) -> Unit)? = null,
+        longReasoning: Boolean = false,
         current: () -> Boolean,
     ): Response {
         val wireRequest = if (request.headers.values("Accept").any(::acceptsEventStream)) {
@@ -116,6 +117,12 @@ internal class MobileInferenceTransport(
                     chain.proceed(chain.request())
                 }
 
+            // Slow reasoning may leave a quiet interval before the first valid SSE frame.
+            // Only extend this call's read-idle budget. Keep connect, write, cancellation
+            // and all pre-send retry gates unchanged, including after a pool switch.
+            if (longReasoning && base.readTimeoutMillis in 1 until 240_000) {
+                builder.readTimeout(240, TimeUnit.SECONDS)
+            }
             if (useFreshPool) {
                 // Keep the same dispatcher, TLS settings and credentials without evicting other live calls.
                 builder.connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))

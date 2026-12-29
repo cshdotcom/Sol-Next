@@ -286,7 +286,7 @@ save(path.join(runtime,"node_modules/better-sqlite3/index.js"),"module.exports =
 if (!process.argv.includes("--dev")) {
   const out=path.join(assets,"desktop.zip");
   if (fs.existsSync(out))fs.unlinkSync(out);
-  execFileSync("zip",["-qr","-n",".pack",out,"web.pack","web.index.json","skills","skills.sha256","marketplace","boot.cjs","access.cjs","sqlite.cjs","pty.cjs","scratch","src","node_modules","-x","src/server/*.map","src/server/*.d.ts","*/.DS_Store"],{cwd:runtime});
+  execFileSync("zip",["-9qr",out,"web.pack","web.index.json","skills","skills.sha256","marketplace","boot.cjs","access.cjs","sqlite.cjs","pty.cjs","scratch","src","node_modules","-x","src/server/*.map","src/server/*.d.ts","*/.DS_Store"],{cwd:runtime});
   const checksum=createHash("sha256");
   for await (const bytes of fs.createReadStream(out)) checksum.update(bytes);
   const hash=checksum.digest("hex");

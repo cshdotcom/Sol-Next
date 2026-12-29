@@ -546,4 +546,13 @@ class SolWebModelCatalogTest {
         assertEquals(fullLevels, options(models[4].jsonObject))
         assertEquals(listOf("none"), options(models[5].jsonObject))
     }
+
+    @Test fun freeformPatchIsOptedInForChatProfilesOnly() {
+        val model = "deepseek-v4.1-flash-1214"
+        val chat = catalog(model, "high")
+        assertEquals(JsonPrimitive("freeform"), chat["apply_patch_tool_type"])
+        assertFalse("apply_patch_tool_type" in catalog(model, "high", chat = false))
+        assertFalse("apply_patch_tool_type" in catalog(model, "high", native = true, chat = false))
+        assertFalse("apply_patch_tool_type" in catalog("text-embedding-3-small", "none"))
+    }
 }

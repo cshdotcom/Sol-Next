@@ -138,7 +138,7 @@ internal object SolWebModelCatalog {
     internal fun isGeminiThinkingModel(model: String): Boolean {
         val bare = SolAnyModelMasterEngine.normalizeBareModelId(model)
         return bare.startsWith("gemini-2.5") ||
-            bare.startsWith("gemini-3") ||
+            AiStudioInference.levelModel(bare) ||
             bare.startsWith("gemini-2.0-flash-thinking")
     }
 
@@ -427,7 +427,19 @@ internal object SolWebModelCatalog {
                     })
                 })
                 // Match the CLI's unknown-slug fallback instead of borrowing a GPT profile.
-                put("model_messages", buildJsonObject { put("instructions_template", metadata.prompt(readAsset)) })
+                // CLI 0.180 accepts only freeform. The Chat adapter translates the
+                // declared custom tool into a single input parameter.
+                val patch = spec.chatCompletions && !spec.nativeResponses && !isUtility
+                if (patch) put("apply_patch_tool_type", "freeform")
+                val basePrompt = metadata.prompt(readAsset)
+                val prompt = if (spec.chatCompletions && !spec.nativeResponses) mobileChatGuidance(basePrompt) else basePrompt
+                put("model_messages", buildJsonObject {
+                    put("instructions_template", if (!patch) prompt else prompt.lineSequence().joinToString("\n") {
+                        if (it.startsWith("- Use the `apply_patch` tool") && it.contains("\"command\""))
+                            "- Use `apply_patch` to edit files. Pass the full patch as the input string."
+                        else it
+                    })
+                })
                 put("shell_type", "unified_exec")
                 put("supports_parallel_tool_calls", true)
                 put(

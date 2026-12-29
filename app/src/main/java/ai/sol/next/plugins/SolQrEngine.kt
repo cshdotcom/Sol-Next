@@ -20,6 +20,11 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 
 /**
  * 100% Original, Zero-Dependency ISO/IEC 18004 QR Code Engine (Encoder, Styled Vector Renderer,
@@ -935,6 +940,46 @@ object SolQrEngine {
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
         return decodeQrPixels(pixels, w, h)
+    }
+
+    // At most two additional scans on the shared scheduler.
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val passiveWorkers by lazy { Dispatchers.IO.limitedParallelism(2) }
+
+    /** Takes ownership of an exact-size ARGB copy. Failures must abort screen delivery. */
+    internal suspend fun containsPassiveQrInPlace(pixels: IntArray, width: Int, height: Int): Boolean {
+        val parent = currentCoroutineContext()
+        parent.ensureActive()
+        require(width > 0 && height > 0 && width.toLong() * height == pixels.size.toLong())
+        if (width < 21 || height < 21) return false
+        // Use the same luma formula as decodeQrPixels, without another full-size IntArray.
+        for (i in pixels.indices) {
+            if ((i and 65535) == 0) parent.ensureActive()
+            val c = pixels[i]
+            pixels[i] = (306 * ((c ushr 16) and 255) + 601 * ((c ushr 8) and 255) + 117 * (c and 255)) ushr 10
+        }
+        // From here luma and hybrid are immutable. Joining all children propagates
+        // cancellation and decoder errors before the caller can release the frame.
+        return coroutineScope {
+            ensureActive()
+            val otsu = async(passiveWorkers) {
+                val bits = binarizeOtsu(pixels, width, height)
+                ensureActive()
+                decodeBinarizedImage(bits, width, height) != null
+            }
+            val hybrid = binarizeHybrid(pixels, width, height)
+            ensureActive()
+            val inverted = async(passiveWorkers) {
+                val bits = BooleanArray(hybrid.size) { !hybrid[it] }
+                ensureActive()
+                decodeBinarizedImage(bits, width, height) != null
+            }
+            val normalFound = decodeBinarizedImage(hybrid, width, height) != null
+            val otsuFound = otsu.await()
+            val invertedFound = inverted.await()
+            ensureActive()
+            normalFound || otsuFound || invertedFound
+        }
     }
 
     /**

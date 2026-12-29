@@ -2,7 +2,7 @@
 
 ## Project Metadata
 - **Author**: `codex go` (`chongyangzhang92@gmail.com`)
-- **Official Release**: `v0.3.8` (ARM64 Build 1109). Only ARM64 receives OTA updates. Universal Build 1059 remains available for manual installation. The public Android source remains at Build 1109. The official APK includes separately licensed components.
+- **Official Release**: `v0.3.9` (ARM64 Build 1114). Only ARM64 receives OTA updates. Universal Build 1059 remains available for manual installation. The public Android source remains at Build 1114. The official APK includes separately licensed components.
 - **Platform Scope**: Full virtual-screen phone automation on **Android 10–17 (API 29–37)**, plus native **iOS (SwiftUI, iOS 17+, prebuilt ARM64 `.ipa` in Release & source in `ios/`)** and **HarmonyOS (HarmonyOS 2/3/4 via ARM64 `.apk`, HarmonyOS NEXT 5.0+ native ArkTS source in `harmonyos/`)**. **Important**: iOS and HarmonyOS versions do not support virtual-screen tasks yet (`iOS 和鸿蒙版本暂不支持虚拟屏任务`).
 - **Model access and performance**. Use your account or configure your own provider with CC Switch. Available credit and rate limits depend on the provider and account. The phone gateway limits concurrent work to keep controls responsive.
 - **License**: **Apache License 2.0** (see `LICENSE` and `NOTICE`). Copyright (c) 2026 codex go.
@@ -10,6 +10,7 @@
 - AI-assisted development follows the same license. Third-party components retain their licenses.
 
 ## High-Level Engineering & Documentation Rules
+- **Release notes** Describe only user-visible changes in the order 【新增】 (Added), 【优化】 (Improved), 【修复】 (Fixed). Omit implementation details and technical explanations.
 - **Users First, Privacy First & Lawful Compliance**: Zero embedded API keys, zero ad SDKs, zero behavioral tracking, zero covert uploads; respect applicable laws and regulations worldwide.
 - **Public Documentation Scope**: Public documentation may describe the open-source implementation. The separately licensed encrypted research manuscript retains its copyright and access conditions. Do not publish plaintext copies of that manuscript without permission.
 - **Security Hygiene**: Never commit API keys, signing keystores, tokens, or private endpoints (`0` Python files; native Rust 2024 + Kotlin).

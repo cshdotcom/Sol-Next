@@ -263,31 +263,12 @@ class SolBgHelperHub(context: Context) {
 
         _shell.value = remote
         _connected.value = true
-        // Recovery and full automatic permission setup must run immediately on connect,
-        // even during first-run onboarding before the lazy virtual-screen pool is initialized.
+        // A new binder can mean a routine reconnect. Refresh health, never
+        // re-apply permission changes the user may have since revoked.
         CoroutineScope(Dispatchers.IO).launch {
             if (_shell.value === remote) VirtualScreenAudio.reconnect(app, remote)
             if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE && _shell.value === remote) {
-                runCatching {
-                    ai.sol.next.os.SolRomAdapter.applyCodexMobileAutoAllShellSetup(app) { cmd ->
-                        runShellCommand(cmd)
-                    }
-                }
-                runCatching {
-                    (app as? ai.sol.next.SolNextApp)?.permissionGuardian?.checkAndHealOnce(force = true)
-                }
-                // Second verification pass after 2.5s so Settings/AppOps/Accessibility settle reliably on MIUI/ColorOS/OneUI.
-                kotlinx.coroutines.delay(2_500L)
-                if (_shell.value === remote) {
-                    runCatching {
-                        ai.sol.next.os.SolRomAdapter.applyCodexMobileAutoAllShellSetup(app, force = true) { cmd ->
-                            runShellCommand(cmd)
-                        }
-                    }
-                    runCatching {
-                        (app as? ai.sol.next.SolNextApp)?.permissionGuardian?.checkAndHealOnce(force = true)
-                    }
-                }
+                runCatching { (app as? ai.sol.next.SolNextApp)?.permissionGuardian?.checkAndHealOnce(force = true) }
             }
         }
         _status.value = HelperStatus(

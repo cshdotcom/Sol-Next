@@ -26,6 +26,14 @@ class HomeAnnouncementsTest {
         assertNull(both.next(start) { true })
     }
 
+    @Test fun restoredServiceMessageStaysWithdrawnAcrossUpgradesAndRefreshes() {
+        val stale = row.replace("first", "model_recovery_20261226")
+        assertNull(feed(stale).next(start) { false })
+        val refreshed = feed(stale.replace("Restored", "Updated") + "," + row)
+        assertEquals("first", refreshed.next(start) { false }?.id)
+        assertNull(refreshed.next(start) { it == "first" })
+    }
+
     @Test fun withdrawalIsAValidEmptyFeed() {
         assertNull(feed("").next(start) { false })
     }

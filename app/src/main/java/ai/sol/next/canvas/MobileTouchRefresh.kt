@@ -26,15 +26,16 @@ internal class MobileRefreshPolicy(private val capHz: Float) {
     var saving = true
     var thermal: Int? = null
     var gesture = false
+    var sharing = false
 
     fun candidate(width: Int, height: Int, modeWidth: Int, modeHeight: Int, hz: Float): Float =
         if (width > 0 && height > 0 && modeWidth == width && modeHeight == height &&
-            hz > 60f && hz <= capHz) hz else 0f
+            hz > 60f && hz <= capHz + 0.01f) hz.coerceAtMost(capHz) else 0f
 
     fun targetHz(): Float {
         val status = thermal ?: return 0f
         val cool = status in PowerManager.THERMAL_STATUS_NONE until PowerManager.THERMAL_STATUS_MODERATE
-        return if (gesture && !saving && cool) displayHz else 0f
+        return if ((gesture || sharing) && !saving && cool) displayHz else 0f
     }
 }
 
@@ -87,6 +88,14 @@ internal class MobileTouchRefresh(
 
     fun start() {
         updateWindow()
+        (activity.application as? ai.sol.next.SolNextApp)?.let { app ->
+            scope.launch {
+                app.computerUseShare.state.collect { active ->
+                    policy.sharing = active != null
+                    updateWindow()
+                }
+            }
+        }
         val pm = power ?: return
         val manager = displays ?: return
         listensToThermal = runCatching { pm.addThermalStatusListener(activity.mainExecutor, thermal) }.isSuccess
@@ -192,7 +201,11 @@ internal class MobileTouchRefresh(
     fun close() {
         if (closed) return
         closed = true
-        cancelGesture()
+        main.removeCallbacks(apply)
+        main.removeCallbacks(release)
+        policy.sharing = false
+        policy.gesture = false
+        updateWindow()
         scope.cancel()
         if (listensToDisplay) runCatching { displays?.unregisterDisplayListener(listener) }
         if (listensToPower) runCatching { activity.unregisterReceiver(saver) }

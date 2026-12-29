@@ -330,6 +330,38 @@ class ManagedResponsesStreamTest {
         assertTrue("first token, coalesced drain, and terminal flushes", out.flushes <= 4)
     }
 
+    @Test fun sameFrameReversedCallsKeepTheirOwnFragmentsAndRejectIndexGaps() {
+        val first = chunk("""{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"ins","arguments":"{\"b\":"}},{"index":0,"id":"call_a","function":{"name":"inspect","arguments":"{\"a\":"}}]}""")
+        val last = chunk("""{"tool_calls":[{"index":1,"function":{"name":"pect","arguments":"2"}},{"index":0,"function":{"arguments":"1}"}},{"index":1,"function":{"arguments":"}"}}]}""", "tool_calls")
+        val stream = events(forward(role + first + last + usage, chatRequest))
+        assertEquals("response.completed", stream.last().type())
+        val calls = stream.last().getValue("response").jsonObject.getValue("output").jsonArray
+        assertEquals(listOf(JsonPrimitive("call_a"), JsonPrimitive("call_b")), calls.map { it.jsonObject["call_id"] })
+        assertEquals(listOf(JsonPrimitive("""{"a":1}"""), JsonPrimitive("""{"b":2}""")), calls.map { it.jsonObject["arguments"] })
+        for (bad in listOf(first.replace("\"index\":1", "\"index\":2"), first.replace("call_b", "call_a"))) {
+            val wire = forward(role + bad + last + usage, chatRequest)
+            assertFailed(wire)
+            assertTrue(wire.contains("invalid_tool_batch"))
+        }
+    }
+
+    @Test fun managedIncompleteTurnsExplainTheFailureWithoutReleasingTools() {
+        val text = role + chunk("""{"content":"partial"}""", "stop")
+        val tools = role + call(0, "call_a", "inspect", "{}")
+        val end = chunk("{}", "tool_calls")
+        for ((input, code) in listOf(
+            text + usage.removeSuffix(done) to "completion_truncated",
+            tools + end + usage.trimEnd() to "completion_truncated",
+            text + done to "missing_usage",
+            tools + call(1, "call_b", "inspect", "{") + end + usage to "invalid_tool_batch"
+        )) {
+            val wire = forward(input, chatRequest)
+            assertFailed(wire)
+            assertTrue(wire, wire.contains(code))
+            assertFalse(wire.contains("模型响应未完成"))
+        }
+    }
+
     @Test fun interleavedCallsPreserveSyntheticIdsAndNamespacesExactlyOnce() {
         val request = Json.parseToJsonElement("""{"tools":[{"type":"namespace","name":"mcp__sol_bridge","tools":[{"type":"function","name":"sol_vscreen_exec"}]},{"type":"function","name":"inspect"}]}""").jsonObject
         val input = role + chunk("""{"content":"准备"}""") +
@@ -392,6 +424,7 @@ class ManagedResponsesStreamTest {
         assertEquals("response.failed", stream.last().type())
         assertFalse("response.completed" in wire)
         assertFalse("response.function_call_arguments" in wire)
+        assertFalse("custom_tool_call" in wire)
         assertFalse("\"type\":\"function_call\"" in wire)
         assertFalse("private" in wire)
     }
@@ -595,6 +628,76 @@ class ManagedResponsesStreamTest {
         assertFailed(chat(call(0, "a1", "inspect", "{}") + chunk("{}", "tool_calls") + done.trimEnd()))
     }
 
+    @Test fun aiStudioKeepsSeparateThinkingUsageWithoutWeakeningOtherRoutesOrAcceptingMissingFinish() {
+        val route = ToolReasoningCache().Route("owner", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-pro")
+        val prefix = chunk("""{"content":"answer"}""")
+        val end = chunk("{}", "stop")
+        val counts = """data: {"choices":[],"usage":{"prompt_tokens":758,"completion_tokens":102,"total_tokens":1725}}""" + "\n\n"
+        val leading = """data: {"choices":[],"usage":{"prompt_tokens":758}}""" + "\n\n"
+        val response = events(chat(leading + prefix + end + counts + done, route)).last()
+        assertEquals("response.completed", response.type())
+        val tokens = response.getValue("response").jsonObject.getValue("usage").jsonObject
+        assertEquals(JsonPrimitive(967), tokens["output_tokens"])
+        assertEquals(JsonPrimitive(1725), tokens["total_tokens"])
+        assertFalse("output_tokens_details" in tokens)
+        val split = counts.replace("\"total_tokens\"", "\"completion_tokens_details\":{\"reasoning_tokens\":865},\"total_tokens\"")
+        val detailed = events(chat(prefix + end + split, route)).last().getValue("response").jsonObject.getValue("usage").jsonObject
+        assertEquals(JsonPrimitive(967), detailed["output_tokens"])
+        assertEquals(JsonPrimitive(865), detailed.getValue("output_tokens_details").jsonObject["reasoning_tokens"])
+        assertFailed(chat(prefix + counts + done, route))
+        assertFailed(chat(prefix + end + counts.replace("1725", "859") + done, route))
+        assertFailed(chat(prefix + end + counts + done))
+        assertFailed(forward(prefix + end + counts + done))
+    }
+
+    @Test fun aiStudioLowercaseStopAfterToolsStillNeedsDoneAndAValidatedBatch() {
+        val route = ToolReasoningCache().Route("owner", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3-flash-preview")
+        val tool = chunk("""{"role":"assistant","tool_calls":[{"extra_content":{"google":{"thought_signature":"private-sig"}},"function":{"arguments":"{}","name":"inspect"},"id":"call_1","type":"function"}]}""")
+        val stop = chunk("""{"role":"assistant"}""", "stop")
+        assertFailed(chat(tool + stop, route))
+        assertFailed(chat(tool + stop + done))
+        assertFailed(chat(tool + call(1, "call_2", "unknown", "{}") + stop + done, route))
+        assertNull(route.geminiSignature("call_1"))
+        val result = chat(tool + stop + done, route)
+        assertEquals("response.completed", events(result).last().type())
+        assertEquals(1, events(result).count { it.type() == "response.function_call_arguments.done" })
+        assertFalse("private" in result)
+        assertEquals("private-sig", route.geminiSignature("call_1"))
+    }
+
+    @Test fun aiStudioStreamsSignaturesOnlyToTheirCallsAfterValidToolCompletion() {
+        val route = ToolReasoningCache().Route("owner", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3-flash-preview")
+        val first = call(0, "a1", "inspect", "{")
+        val second = call(1, "a2", "inspect", "{}")
+        val signed = chunk("""{"tool_calls":[{"index":0,"extra_content":{"google":{"thought_signature":"private-sig"}}}]}""")
+        val tail = call(0, null, null, "}") + chunk("{}", "tool_calls")
+        assertFailed(chat(first + signed + second + tail, route))
+        assertNull(route.geminiSignature("a1"))
+        assertFailed(chat(first + signed + signed.replace("private-sig", "other") + tail + done, route))
+        assertNull(route.geminiSignature("a1"))
+        val result = chat(first + second + signed + tail + done, route)
+        assertEquals("response.completed", events(result).last().type())
+        assertFalse("private" in result)
+        assertEquals("private-sig", route.geminiSignature("a1"))
+        assertNull(route.geminiSignature("a2"))
+    }
+
+    @Test fun geminiRelayStopOnlyCompletesTextAndNeverReleasesAnInvalidToolBatch() {
+        fun relay(input: String): String {
+            val out = ByteArrayOutputStream()
+            ManagedResponsesStream.forwardChat(Buffer().writeUtf8(input), out, "gemini-2.5",
+                chatRequest, ManagedResponsesStream.Delivery())
+            return out.toString("UTF-8")
+        }
+        val partial = chunk("""{"content":"hello"}""", "FINISH_REASON_UNSPECIFIED")
+        val stop = chunk("{}", "STOP")
+        assertTrue("response.completed" in relay(partial + stop + done))
+        assertFailed(relay(partial + done))
+        assertFailed(relay(partial + chunk("{}", "MAX_TOKENS") + done))
+        assertFailed(relay(call(0, "call_a", "inspect", "{}") + stop + done))
+        assertFailed(forward(role + stop + usage))
+    }
+
     @Test fun repeatedEquivalentUsageDoesNotDoubleBillAndConflictsStayFatal() {
         val text = chunk("""{"content":"answer"}""", "stop")
         val trailer = usage.removeSuffix(done)
@@ -607,9 +710,23 @@ class ManagedResponsesStreamTest {
         assertFailed(forward(text + "event: ping\ndata: {\"error\":\"private\"}\n\n" + usage))
     }
 
+    @Test fun managedEarlyFailuresSurviveTransportWithoutProviderDetails() {
+        for (code in listOf("completion_timeout", "completion_truncated", "completion_failed")) {
+            val error = assertThrows(IOException::class.java) {
+                forward("data: " + """{"error":{"code":"$code","message":"private"}}""" + "\n\n")
+            }
+            val mapped = ai.sol.next.auth.ModelServiceUnavailable.stream(error)
+            val failure = ai.sol.next.auth.managedFailure(mapped)
+            assertEquals(code, failure.type)
+            assertFalse(failure.message.contains("private"))
+            assertFalse(mapped.transientStream)
+            assertFalse(mapped.rejectedPayload)
+        }
+    }
+
     @Test fun managedFailureCategoriesPreserveProgressWithoutForwardingRawMessages() {
         val prefix = chunk("""{"content":"partial"}""")
-        for (code in listOf("completion_timeout", "completion_truncated")) {
+        for (code in listOf("completion_timeout", "completion_truncated", "completion_failed")) {
             val wire = forward(prefix + "data: " + """{"error":{"code":"$code","message":"private"}}""" + "\n\n")
             assertFailed(wire)
             assertTrue(wire.contains(code))
@@ -667,5 +784,60 @@ class ManagedResponsesStreamTest {
         assertEquals(JsonPrimitive("你好！"), stream.single { it.type() == "response.output_text.done" }["text"])
         val counts = stream.last().getValue("response").jsonObject.getValue("usage").jsonObject
         assertEquals(JsonPrimitive(8), counts["total_tokens"])
+    }
+
+    private val patchReq = Json.parseToJsonElement("""
+        {"tools":[{"type":"custom","name":"apply_patch","format":{"type":"grammar","syntax":"lark"}}],"input":"edit"}
+    """).jsonObject
+    private val patch = "*** Begin Patch\n*** Add File: a.txt\n+ok: \"value\"\n*** End Patch"
+    private val patchArgs = buildJsonObject { put("input", patch) }.toString()
+
+    @Test fun customPatchSurvivesChatRoundTripAndBothResponsesPaths() {
+        val stream = role + call(0, "call_a", "apply_patch", patchArgs.take(9)) +
+            call(0, null, null, patchArgs.drop(9)) + chunk("{}", "tool_calls") + usage
+        val buffered = Json.parseToJsonElement("""
+            {"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[
+                {"id":"call_a","type":"function","function":{"name":"apply_patch","arguments":${JsonPrimitive(patchArgs)}}}
+            ]}}]}
+        """).jsonObject
+        for (wire in listOf(forward(stream, patchReq), chat(stream, request = patchReq),
+            SolEmbeddedAgentRuntime.buildResponsesSseFromChat(buffered, patchReq))) {
+            val events = events(wire)
+            assertEquals("response.completed", events.last().type())
+            assertEquals(JsonPrimitive(patch), events.single { it.type() == "response.custom_tool_call_input.delta" }["delta"])
+            assertEquals(JsonPrimitive(patch), events.single { it.type() == "response.custom_tool_call_input.done" }["input"])
+            val item = events.single { it.type() == "response.output_item.done" }.getValue("item").jsonObject
+            assertEquals("custom_tool_call", item.type())
+            assertEquals(JsonPrimitive(patch), item["input"])
+            assertFalse("arguments" in item)
+            val history = JsonObject(patchReq + ("input" to buildJsonArray {
+                add(buildJsonObject { put("role", "user"); put("content", "edit") })
+                add(item)
+                add(buildJsonObject { put("type", "custom_tool_call_output"); put("call_id", "call_a"); put("output", "ok") })
+            }))
+            val translated = SolEmbeddedAgentRuntime.translateResponsesRequestToChat(history, "deepseek-flash", "high")
+            val fn = translated.getValue("tools").jsonArray.single().jsonObject.getValue("function").jsonObject
+            assertEquals(JsonPrimitive("apply_patch"), fn["name"])
+            assertEquals(JsonPrimitive(false), fn.getValue("parameters").jsonObject["additionalProperties"])
+            val messages = translated.getValue("messages").jsonArray.map { it.jsonObject }
+            assertEquals(listOf("user", "assistant", "tool"), messages.map { it.getValue("role").jsonPrimitive.content })
+            val prev = messages[1].getValue("tool_calls").jsonArray.single().jsonObject.getValue("function").jsonObject
+            assertEquals(JsonPrimitive(patchArgs), prev["arguments"])
+            assertEquals(JsonPrimitive("call_a"), messages.last()["tool_call_id"])
+            assertFailed(forward(stream, history))
+        }
+    }
+
+    @Test fun patchRequiresAnExplicitDeclarationAndExactlyOneCompleteStringInput() {
+        fun send(args: String, req: JsonObject? = patchReq) =
+            forward(role + call(0, "call_a", "apply_patch", args) + chunk("{}", "tool_calls") + usage, req)
+        assertFailed(send(patchArgs, null))
+        assertFailed(send(patchArgs, chatRequest))
+        for (args in listOf("""{"input":false}""", """{"command":["apply_patch"]}""",
+            patchArgs.replace("*** End Patch", ""), patchArgs.replace("*** Begin Patch", "echo"),
+            patchArgs.dropLast(1) + ""","command":"echo"}""", """{"input":"other",${patchArgs.drop(1)}""")) {
+            assertFailed(send(args))
+        }
+        assertFailed(forward(role + call(0, "call_a", "apply_patch", patchArgs), patchReq))
     }
 }

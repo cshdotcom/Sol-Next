@@ -433,6 +433,7 @@ class SolDualDisplayDriver(
         val frames = vd.liveFrames
         val viewport = vd.viewportFlow
         val directActive = vd.directGpuActive
+        val directAvailable = vd.directAvailable
         val content = vd.displayState
     }
     private val _virtualPreviewSource = MutableStateFlow<PreviewSource?>(null)
@@ -5861,8 +5862,11 @@ class SolDualDisplayDriver(
             val (vd, slotErr) = requireIsolatedSlotVdOrFail(allowEnsure = true)
             if (slotErr != null) return@withContext slotErr
             val requestedApp = params.app.trim()
+            val resolved = requestedApp.takeIf { it.isNotEmpty() }?.let {
+                SolOsAccessibilityService.resolveInstalledPackage(app, it)
+            }
             val cfg = SolVisualServoEngine.Config(
-                app = requestedApp,
+                app = resolved?.first ?: requestedApp,
                 menuPath = params.menuPath,
                 autoRetry = params.autoRetry,
                 durationMs = params.durationMs,
@@ -5887,7 +5891,6 @@ class SolDualDisplayDriver(
                     return@withContext "实时游戏引擎需要后台独立屏或无障碍服务，请先开启无障碍权限后重试。"
                 }
                 if (requestedApp.isNotEmpty()) {
-                    val resolved = SolOsAccessibilityService.resolveInstalledPackage(app, requestedApp)
                     val targetPkg = resolved?.first ?: requestedApp
                     val curFg = currentForegroundPackage()
                     if (!curFg.equals(targetPkg, ignoreCase = true)) {
@@ -5903,7 +5906,6 @@ class SolDualDisplayDriver(
                 )
             }
             if (requestedApp.isNotEmpty()) {
-                val resolved = SolOsAccessibilityService.resolveInstalledPackage(app, requestedApp)
                 val pkg = resolved?.first ?: requestedApp
                 val curTop = vd.topPackage()
                 if (!curTop.equals(pkg, ignoreCase = true)) {

@@ -5,7 +5,24 @@ import java.io.IOException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-internal enum class ManagedFailureStage { QUEUE, TICKET, NETWORK, INTERRUPTED, RESPONSE }
+internal enum class ManagedFailureStage(val streamCode: String? = null, val hint: String? = null) {
+    QUEUE, TICKET, NETWORK, INTERRUPTED, RESPONSE, CAPACITY,
+    FAILED("completion_failed", "内置模型服务未能完成本次回复。请核对已完成的操作，稍后从上次进度继续，未自动重发。"),
+    TIMED_OUT("completion_timeout", "等待模型超时。请先核对进度，再从上次完成处继续。"),
+    TRUNCATED("completion_truncated", "回复传输中断。请核对文件或屏幕进度，再继续任务。"),
+    INVALID_TOOLS("invalid_tool_batch", "模型返回的工具名称、顺序或参数不完整，本批工具未交给 CLI 执行。请核对之前的进度后继续。"),
+    MISSING_USAGE("missing_usage", "内置模型未返回完整用量信息，无法确认本轮结束。请核对任务进度，未自动重发。"),
+    OUTPUT_LIMIT("output_limit", "已达到本次输出上限。请核对已写入的内容，再分段继续。"),
+    FILTERED("content_filtered", "模型服务已停止输出。请调整请求后继续。")
+}
+
+// Carry a closed category through transport errors before the first SSE event.
+// Neither provider text nor parser exception messages cross this boundary.
+internal interface ManagedFailureSignal {
+    val managedStage: ManagedFailureStage
+}
+
+internal const val MANAGED_CAPACITY_UNAVAILABLE = "managed_capacity_unavailable"
 
 // The service issues five-minute grants. HTTP Date is precise to one second.
 // Count the entire trip against the lifetime, and use elapsed time including device sleep.
@@ -44,6 +61,11 @@ internal data class ManagedFailure(val code: Int, val label: String, val type: S
 internal fun managedFailure(error: Exception): ManagedFailure {
     val failure = error as? ModelServiceUnavailable
     val status = failure?.httpStatus
+    val stage = failure?.stage
+    if (stage?.streamCode != null && stage.hint != null) {
+        val code = status ?: if (stage == ManagedFailureStage.TIMED_OUT) 504 else 502
+        return ManagedFailure(code, "Model Request Failed", stage.streamCode, stage.hint)
+    }
     return when {
         error is ModelServiceDenied && error.needsLogin ->
             ManagedFailure(401, "Unauthorized", "login_required", "登录已失效，请重新登录后继续。")
@@ -63,6 +85,12 @@ internal fun managedFailure(error: Exception): ManagedFailure {
             ManagedFailure(502, "Bad Gateway", "not_sent", "未能建立模型连接，本条尚未发出。请检查网络后继续。")
         failure?.stage == ManagedFailureStage.TICKET ->
             ManagedFailure(502, "Bad Gateway", "ticket_unavailable", "模型授权暂时未能完成，本条尚未发送。请检查网络和模型服务状态。")
+        failure?.stage == ManagedFailureStage.CAPACITY ->
+            ManagedFailure(503, "Service Unavailable", MANAGED_CAPACITY_UNAVAILABLE,
+                "内置模型服务暂时不可用，无需个人充值。请核对任务进度，稍后继续或切换模型。")
+        status == 502 || status == 503 ->
+            ManagedFailure(status, "Model Request Failed", "upstream_error",
+                "内置模型暂时无法回复。请先核对已完成的操作，再从上次进度继续或切换模型。")
         status != null && status in 400..599 ->
             ManagedFailure(status, "Model Request Failed", "upstream_error", "模型服务返回 HTTP $status。请核对任务进度后继续。")
         failure?.stage == ManagedFailureStage.INTERRUPTED || failure?.stage == ManagedFailureStage.NETWORK ->

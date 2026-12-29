@@ -12,31 +12,41 @@ import okio.BufferedSource
 import okio.ByteString.Companion.encodeUtf8
 
 /** Repair only virtual-screen calls that this request advertised unambiguously. */
-internal class NativeScreenResponse private constructor(private val namespaced: Map<String, Boolean>) {
+internal class NativeScreenResponse private constructor(private val aliases: Map<String, Target>) {
+    private data class Target(val name: String, val group: String?)
+
     companion object {
         private const val GROUP = "mcp__sol_bridge"
-        private const val PREFIX = "mcp__sol_bridge__"
+        private const val ANDROID_GROUP = NativeComputerUseProtocol.ANDROID_GROUP
         private const val MAX_EVENT = 256L * 1024
         private val functionCall = "function_call".encodeUtf8()
-        private val screenTools = setOf("sol_vscreen_exec", "sol_task_bridge", MobileScreenSteps.TOOL, MobileFrameApproval.TOOL)
+        private val screenTools = mapOf(
+            GROUP to setOf("sol_vscreen_exec", "sol_task_bridge", MobileScreenSteps.TOOL,
+                MobileFrameApproval.TOOL, MobileComputerUseShare.TOOL, "computer"),
+            ANDROID_GROUP to setOf("computer", "status", "stop", "watch"),
+        )
 
         fun forRequest(request: JsonObject): NativeScreenResponse? {
             val tools = request["tools"] as? JsonArray ?: return null
             val seen = mutableSetOf<String>()
-            val candidates = mutableMapOf<String, Boolean>()
+            val candidates = mutableMapOf<String, Target>()
+            // Never guess an ambiguous short name. A fully qualified reply may still
+            // uniquely identify one group while both old and new servers are loaded.
+            fun registerAlias(alias: String, target: Target?) {
+                if (!seen.add(alias)) candidates.remove(alias)
+                else if (target != null) candidates[alias] = target
+            }
             fun register(tool: JsonObject, group: String?) {
                 val name = tool.string("name") ?: return
                 val short = name.substringAfterLast("__")
-                if (short !in screenTools) return
-                // A second declaration (including a top-level, custom or foreign tool)
-                // blocks guessing even if its schema would not be used by Chat.
-                if (!seen.add(short)) {
-                    candidates.remove(short)
-                    return
-                }
-                if (tool.string("type") != "function") return
-                if (group == GROUP && name == short) candidates[short] = true
-                if (group == null && name == PREFIX + short) candidates[short] = false
+                if (screenTools.values.none { short in it }) return
+                val qualified = if (group == null) name else "${group}__$short"
+                val server = group ?: name.removeSuffix("__$short")
+                val valid = tool.string("type") == "function" && short in screenTools[server].orEmpty() &&
+                    (name == "${server}__$short" || group != null && name == short)
+                val target = if (valid) Target(name, group) else null
+                registerAlias(short, target)
+                if (qualified != short) registerAlias(qualified, target)
             }
             for (entry in tools) {
                 val tool = entry as? JsonObject ?: continue
@@ -56,13 +66,12 @@ internal class NativeScreenResponse private constructor(private val namespaced: 
     private fun repair(item: JsonObject): JsonObject {
         if (item.string("type") != "function_call" || (item["namespace"] ?: JsonNull) != JsonNull) return item
         val name = item.string("name") ?: return item
-        val short = name.removePrefix(PREFIX)
-        val grouped = namespaced[short] ?: return item
-        return when {
-            grouped -> JsonObject(item + mapOf("name" to JsonPrimitive(short), "namespace" to JsonPrimitive(GROUP)))
-            name == short -> JsonObject(item + ("name" to JsonPrimitive(PREFIX + short)))
-            else -> item
-        }
+        val target = aliases[name] ?: return item
+        if (target.group == null && name == target.name) return item
+        val fields = item.toMutableMap()
+        fields["name"] = JsonPrimitive(target.name)
+        target.group?.let { fields["namespace"] = JsonPrimitive(it) }
+        return JsonObject(fields)
     }
 
     private fun rewrite(event: JsonObject): JsonObject? {

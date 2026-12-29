@@ -8,6 +8,7 @@ package ai.sol.next.core.net
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
+import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -281,25 +282,37 @@ object SolSharedHttp {
     @Volatile
     var trialPoPHeadersProvider: ((method: String, path: String, bodyBytes: ByteArray) -> Map<String, String>)? = null
 
+    // Exact origin of SolTrialGatewayClient.DEFAULT_TRIAL_GATEWAY_URL. A model provider's
+    // base URL (including its path) must never grant it access to the device signer.
+    private const val TRIAL_HOST = "webui.67-230-181-51.sslip.io"
+
+    /** Null for ordinary traffic, empty for a trusted trial request that could not be signed. */
+    internal fun trialPoPHeaders(url: HttpUrl, method: String, body: () -> ByteArray): Map<String, String>? {
+        if (!url.isHttps || url.host != TRIAL_HOST || url.port != 443 ||
+            url.username.isNotEmpty() || url.password.isNotEmpty() ||
+            !url.encodedPath.startsWith("/v2/trial/v1/")
+        ) return null
+        val provider = trialPoPHeadersProvider ?: return emptyMap()
+        return runCatching { provider(method, url.encodedPath, body()) }.getOrDefault(emptyMap())
+    }
+
     private val trialPoPInterceptor = Interceptor { chain ->
         val req = chain.request()
-        val provider = trialPoPHeadersProvider
-        if (provider == null || !req.url.encodedPath.contains("/v2/trial/v1/")) {
+        val host = req.header("Host")
+        if (host != null && !host.equals(TRIAL_HOST, true) && !host.equals("$TRIAL_HOST:443", true)) {
             return@Interceptor chain.proceed(req)
         }
-        val bodyBytes = runCatching {
-            val body = req.body ?: return@runCatching ByteArray(0)
-            val buf = Buffer()
-            body.writeTo(buf)
-            buf.readByteArray()
-        }.getOrDefault(ByteArray(0))
-        val headers = runCatching {
-            provider(req.method, req.url.encodedPath, bodyBytes)
-        }.getOrDefault(emptyMap())
-        if (headers.isEmpty()) return@Interceptor chain.proceed(req)
-        val b = req.newBuilder()
-        headers.forEach { (k, v) -> if (v.isNotBlank()) b.header(k, v) }
-        chain.proceed(b.build())
+        val headers = trialPoPHeaders(req.url, req.method) {
+            val buffer = Buffer()
+            req.body?.writeTo(buffer)
+            buffer.readByteArray()
+        }
+        if (headers.isNullOrEmpty()) return@Interceptor chain.proceed(req)
+        val signed = req.newBuilder()
+        headers.forEach { (k, v) -> if (v.isNotBlank()) signed.header(k, v) }
+        // Keep proofs local to this exchange. Redirects and retries must start from
+        // the unsigned request and re-evaluate the destination before signing.
+        chain.proceed(signed.build()).newBuilder().request(req).build()
     }
 
     val baseClient: OkHttpClient by lazy {
@@ -317,7 +330,7 @@ object SolSharedHttp {
             .pingInterval(25, TimeUnit.SECONDS)
             .dns(resilientDns)
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .addInterceptor(trialPoPInterceptor)
+            .addNetworkInterceptor(trialPoPInterceptor)
             .connectTimeout(12_000, TimeUnit.MILLISECONDS)
             .writeTimeout(30_000, TimeUnit.MILLISECONDS)
             .readTimeout(90_000, TimeUnit.MILLISECONDS)

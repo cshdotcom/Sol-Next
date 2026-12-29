@@ -59,6 +59,7 @@ class SolShizukuBridge(
     private val _state = MutableStateFlow(ShizukuUiState())
     val state: StateFlow<ShizukuUiState> = _state.asStateFlow()
 
+    internal val permissionReview = WirelessAdminReview()
     private val started = AtomicBoolean(false)
     private val launchMutex = Mutex()
 
@@ -70,6 +71,7 @@ class SolShizukuBridge(
     }
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        permissionReview.clear()
         refreshStatus()
     }
 
@@ -78,8 +80,15 @@ class SolShizukuBridge(
         val granted = grantResult == PackageManager.PERMISSION_GRANTED
         refreshStatus()
         if (granted) {
-            scope.launch(Dispatchers.IO) { launchHelperViaShizuku(silent = false) }
+            // Only a fresh interactive grant may start a foreground permission review.
+            permissionReview.paired(android.os.SystemClock.elapsedRealtime())
+            scope.launch(Dispatchers.IO) {
+                if (launchHelperViaShizuku(silent = false) && hub.connected.value) {
+                    permissionReview.connected(android.os.SystemClock.elapsedRealtime())
+                } else permissionReview.clear()
+            }
         } else {
+            permissionReview.clear()
             _state.update { it.copy(busy = false, statusMessage = "Shizuku 授权未通过，可点击重试或改用内置无线调试") }
         }
     }
@@ -120,9 +129,9 @@ class SolShizukuBridge(
         }.getOrDefault(false)
         val uid = if (running) runCatching { Shizuku.getUid() }.getOrDefault(-1) else -1
         val msg = when {
-            hub.connected.value && granted -> "已通过 Shizuku 启动并配齐权限"
+            hub.connected.value && granted -> "Shizuku 已授权 · 助手已连接"
             running && granted -> "Shizuku 运行中 · 已授权"
-            running -> "Shizuku 运行中 · 点此一键授权并配齐全部权限"
+            running -> "Shizuku 运行中 · 授权后自动配置可用权限"
             installed -> "已安装 Shizuku（未启动）· 点此打开 Shizuku"
             else -> "未安装 Shizuku（可直接使用内置无线调试）"
         }
@@ -227,7 +236,7 @@ class SolShizukuBridge(
                 _state.update {
                     it.copy(
                         busy = false,
-                        statusMessage = if (online) "✓ 已通过 Shizuku 一键启动，全部权限正在自动配齐"
+                        statusMessage = if (online) "✓ 已通过 Shizuku 一键启动，正在检查可用权限"
                         else "Shizuku 启动后台引擎超时，请重试或使用无线调试",
                     )
                 }

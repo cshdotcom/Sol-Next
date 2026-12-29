@@ -59,6 +59,15 @@ class SolBootCompletedReceiver : BroadcastReceiver() {
             app.appScope.launch(Dispatchers.IO) {
                 try {
                     val completedInTime = withTimeoutOrNull(ASYNC_RECEIVER_TIMEOUT_MS) {
+                        // Only observe an existing pairing, after Android unlocks the user.
+                        // Time changes and alarm broadcasts must not restart connection work.
+                        if (BuildConfig.SOL_CODEX_MOBILE && restoresPairing(action)) {
+                            runCatching {
+                                if (ai.sol.next.bg.SolWirelessAdb.hasSavedPairing(app)) {
+                                    app.wirelessAdb.resumeSavedMonitoring()
+                                }
+                            }.onFailure { Log.w(TAG, "Saved connection check deferred to foreground") }
+                        }
                         if (!BuildConfig.SOL_CODEX_MOBILE) {
                             runCatching { app.personalPerception.refreshLivePerceptionAsync() }
                             runCatching {
@@ -96,6 +105,9 @@ class SolBootCompletedReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "SolBootCompletedReceiver"
         internal const val ASYNC_RECEIVER_TIMEOUT_MS = 7_500L
+
+        internal fun restoresPairing(action: String?): Boolean =
+            action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED
 
         /**
          * Determines whether starting [ai.sol.next.calls.SolCallStandbyService] via `startForegroundService()`

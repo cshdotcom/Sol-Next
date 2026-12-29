@@ -917,6 +917,56 @@
   const visibleWorkHomeHeroSelector='[data-feature="game-source"] .heading-xl:not([aria-hidden="true"]):not([inert]):not(.invisible)';
   const homeIcon=homeGroup+'[data-testid="home-icon"][aria-hidden="true"]';
   const homeFeedComposer="[data-home-feed-composer]";
+  let downloadSnapshot=null,downloadRow=null;
+  function downloadLabel(locale){
+    if(/^zh-(?:Hant|TW|HK|MO)(?:-|$)/i.test(locale))return "全球動態即時使用者總數：";
+    return ({
+      zh:"全球动态实时用户总数：",
+      ja:"世界のユーザー総数",
+      ko:"전 세계 사용자 수",
+      fr:"Utilisateurs dans le monde",
+      es:"Usuarios en todo el mundo",
+      de:"Nutzer weltweit",
+      pt:"Usuários no mundo",
+      ar:"إجمالي المستخدمين عالميًا",
+      ru:"Пользователи по всему миру",
+    })[locale.split("-")[0].toLowerCase()]||"Live global user count:";
+  }
+  function renderDownloadCount(){
+    const value=downloadSnapshot?.downloads;
+    const show=port && location.pathname==="/" && !active && !preview && !busy &&
+      !taskRunning && !browserSurfaces.size && value!=null;
+    // Some home layouts omit the feed. Stay outside the editor and transcript.
+    const bar=homeCommunityBar?.isConnected?homeCommunityBar:null;
+    const host=show && (bar || current?.closest(homeGroup.trim()));
+    if(!host?.isConnected){
+      downloadRow?.el.remove();
+      downloadRow=null;
+      return;
+    }
+    const locale=activeLocaleTag().replaceAll("_","-");
+    if(!downloadRow?.el.isConnected || downloadRow.host!==host || downloadRow.locale!==locale){
+      downloadRow?.el.remove();
+      const el=document.createElement("div"),label=document.createElement("span");
+      const number=document.createElement("bdi");
+      const title=downloadLabel(locale);
+      el.dataset.phoneCommunityCounts="";
+      // Standalone rows inherit the same IME, narrow-screen and drawer rules as the pills.
+      if(!bar)el.dataset.phoneHomeCommunity="";
+      el.setAttribute("aria-live","off");
+      // Only the community bar is horizontal. A 100% basis on the home column would fill the screen.
+      el.setAttribute("style",(bar?"flex:0 1 100%;":"flex:0 0 auto;row-gap:0;")+
+        "min-width:0;text-align:center;font-size:13px;line-height:1.45;overflow-wrap:anywhere;pointer-events:none");
+      label.textContent=title.endsWith("：")?title:title+" ";
+      number.setAttribute("style","font-weight:650;font-variant-numeric:tabular-nums;color:var(--phone-blue,currentColor)");
+      el.append(label,number);
+      host.prepend(el);
+      downloadRow={el,number,locale,host};
+    }
+    let text;
+    try{text=value.toLocaleString(locale)}catch{text=value.toLocaleString("en-US")}
+    if(downloadRow.number.textContent!==text)downloadRow.number.textContent=text;
+  }
   let modelOffer="", offerDismissed=false;
   const offerRows={home:null,sidebar:null};
   let homeCommunityBar=null;
@@ -1800,6 +1850,7 @@
       syncHomeHeroWirelessNote();
       mountOffers();
       mountHomeCommunity();
+      renderDownloadCount();
       if(pendingSystemLocale?.posted)maybeApplyPendingSystemLocale();
       mount=true;
     }
@@ -1864,6 +1915,9 @@
     removeOffer("home");
     removeOffer("sidebar");
     removeHomeCommunity();
+    downloadSnapshot=null;
+    downloadRow?.el.remove();
+    downloadRow=null;
     removeHomeHeroWirelessNote();
     homeHeadingTextObserver.disconnect();
     watchedHomeSource=null;
@@ -1885,6 +1939,15 @@
       let msg;
       try {msg=JSON.parse(e.data)}catch{return}
       if(!msg || typeof msg.type!=="string")return;
+      if(msg.type==="community-counts"){
+        const {downloads,updatedAt}=msg;
+        if(!Number.isSafeInteger(updatedAt) || updatedAt<0 || updatedAt<(downloadSnapshot?.updatedAt??0) ||
+            (downloads!==null && (!Number.isSafeInteger(downloads) || downloads<0)))return;
+        downloadSnapshot={downloads,updatedAt};
+        // No composer synchronization or outbound layout traffic for a count refresh.
+        renderDownloadCount();
+        return;
+      }
       if(msg.type==="system-locale"){
         const locale=typeof msg.locale==="string"?msg.locale.trim():"";
         const rawPreferred=Array.isArray(msg.preferredLanguages)?msg.preferredLanguages:

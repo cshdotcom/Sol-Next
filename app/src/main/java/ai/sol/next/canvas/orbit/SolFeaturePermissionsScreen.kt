@@ -61,6 +61,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -144,6 +145,28 @@ internal fun resolveWirelessAutoSetupStep(
     else -> WirelessAutoSetupStep.STEP_PAIR_CODE
 }
 
+/** Advance only the foreground setup the owner just started. Returning without
+ * enabling a setting stops the sequence rather than sending them back to it. */
+internal fun nextSetupAfterSettings(
+    previous: WirelessAutoSetupStep, ageMs: Long, connected: Boolean, busy: Boolean,
+    wifi: Boolean, developer: Boolean, wireless: Boolean?, paired: Boolean,
+): WirelessAutoSetupStep? {
+    if (ageMs !in 0L..300_000L || connected || busy || !wifi) return null
+    when (previous) {
+        WirelessAutoSetupStep.STEP_WIFI -> Unit
+        WirelessAutoSetupStep.STEP_DEV_OPTIONS -> if (!developer) return null
+        WirelessAutoSetupStep.STEP_ENABLE_WIRELESS -> if (wireless != true) return null
+        else -> return null
+    }
+    return when {
+        !developer && previous == WirelessAutoSetupStep.STEP_WIFI -> WirelessAutoSetupStep.STEP_DEV_OPTIONS
+        !developer -> null
+        wireless != true -> WirelessAutoSetupStep.STEP_ENABLE_WIRELESS
+        paired -> WirelessAutoSetupStep.RECONNECT_PAIRED
+        else -> WirelessAutoSetupStep.STEP_PAIR_CODE
+    }
+}
+
 private data class WizardEnvSnapshot(
     val loaded: Boolean = false,
     val notifOk: Boolean = false,
@@ -193,6 +216,7 @@ internal fun SolFeaturePermissionsScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
     val helperConnected by app.bgHelper.connected.collectAsState()
+    val helperStatus by app.bgHelper.status.collectAsState()
     val autoSetupRev by SolRomAdapter.minimalSetupRevision.collectAsState()
     val lastAutoSetupSummary by SolRomAdapter.lastAutoSetupSummary.collectAsState()
     val securityBlocked by SolRomAdapter.lastAutoSetupSecurityBlocked.collectAsState()
@@ -230,9 +254,24 @@ internal fun SolFeaturePermissionsScreen(
         }
     }
 
+    var settingsStep by rememberSaveable { mutableStateOf<WirelessAutoSetupStep?>(null) }
+    var settingsAt by rememberSaveable { mutableLongStateOf(0L) }
+    var returnedFromSettings by rememberSaveable { mutableStateOf(false) }
+    fun openSetupPage(step: WirelessAutoSetupStep) {
+        returnedFromSettings = false
+        settingsStep = step
+        settingsAt = android.os.SystemClock.elapsedRealtime()
+        when (step) {
+            WirelessAutoSetupStep.STEP_WIFI -> if (!SolRomAdapter.openWifiSettings(context)) settingsStep = null
+            WirelessAutoSetupStep.STEP_DEV_OPTIONS -> if (!SolRomAdapter.openAboutPhoneSettings(context)) settingsStep = null
+            WirelessAutoSetupStep.STEP_ENABLE_WIRELESS -> app.wirelessAdb.openWirelessDebuggingSettings(context)
+            else -> settingsStep = null
+        }
+    }
     // Immediate refresh whenever returning from Android Settings (About Phone / Developer Options / Wi-Fi / Shizuku)
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE && settingsStep != null) returnedFromSettings = true
             if (event == Lifecycle.Event.ON_RESUME) {
                 scope.launch(Dispatchers.IO) {
                     runCatching { app.wirelessAdb.refreshEnvironmentStatus() }
@@ -274,6 +313,32 @@ internal fun SolFeaturePermissionsScreen(
             )
         }
     }
+    LaunchedEffect(lifecycleState, returnedFromSettings, settingsStep, page) {
+        val prior = settingsStep ?: return@LaunchedEffect
+        if (!returnedFromSettings || lifecycleState != Lifecycle.State.RESUMED) return@LaunchedEffect
+        if (!isCodexMobile || page == MobilePermissionPage.MAIN_SCREEN) {
+            settingsStep = null
+            return@LaunchedEffect
+        }
+        // Android may report the old network briefly as Settings closes.
+        delay(450L)
+        withContext(Dispatchers.IO) { app.wirelessAdb.refreshEnvironmentStatus() }
+        if (lifecycleOwner.lifecycle.currentState != Lifecycle.State.RESUMED || settingsStep != prior) return@LaunchedEffect
+        val state = app.wirelessAdb.state.value
+        val next = nextSetupAfterSettings(
+            prior, android.os.SystemClock.elapsedRealtime() - settingsAt,
+            app.bgHelper.connected.value, state.busy || state.recovering || state.autoWatching || shizuku.busy,
+            state.wifiConnected, state.devOptionsEnabled, state.wirelessEnabled, state.paired,
+        )
+        returnedFromSettings = false
+        settingsStep = null
+        when (next) {
+            WirelessAutoSetupStep.STEP_DEV_OPTIONS, WirelessAutoSetupStep.STEP_ENABLE_WIRELESS -> openSetupPage(next)
+            WirelessAutoSetupStep.STEP_PAIR_CODE -> if (WirelessPairingGuide.canPair(Build.VERSION.SDK_INT)) onPair()
+            WirelessAutoSetupStep.RECONNECT_PAIRED -> scope.launch { app.wirelessAdb.connectAndLaunchHelper() }
+            else -> Unit
+        }
+    }
     val liveNotifOk = env.notifOk
     val liveBatteryOk = env.batteryOk
     val liveOverlayOk = env.overlayOk
@@ -313,8 +378,8 @@ internal fun SolFeaturePermissionsScreen(
                 autoSetupHint = msg
                 refresh++
                 // Give Android up to 3.2s to bind SolOsAccessibilityService after shell settings write
-                repeat(8) {
-                    if (SolOsAccessibilityService.connected.value) return@repeat
+                for (attempt in 1..8) {
+                    if (SolOsAccessibilityService.connected.value || !app.bgHelper.connected.value) break
                     delay(400L)
                     refresh++
                 }
@@ -325,11 +390,30 @@ internal fun SolFeaturePermissionsScreen(
         }
     }
 
-    // As soon as Wireless Debugging (or Shizuku) connects, automatically grant ALL permissions without extra taps!
-    // Wait until env.loaded == true so returning to Settings when already ready never flickers or re-runs shell setup.
-    LaunchedEffect(helperConnected, env.loaded) {
-        if (isCodexMobile && env.loaded && helperConnected && !allCoreReady) {
-            triggerFullAutoGrant(force = false)
+    // Reconnection refreshes the inventory above. Run setup only in
+    // response to the user's setup action, never just because a binder returned.
+    // Pairing authorizes the transport only. Android owns the optional lock-screen grant.
+    val adminReview = app.wirelessAdb.adminReview
+    val adminTicket by adminReview.ready.collectAsState()
+    val bridgeReview = app.shizukuBridge.permissionReview
+    val bridgeTicket by bridgeReview.ready.collectAsState()
+    var automaticReview by rememberSaveable { mutableStateOf(false) }
+    var reviewIncomplete by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(adminTicket, bridgeTicket, helperConnected, lifecycleState, autoSetupBusy, wirelessState.busy,
+        wirelessState.paired, shizuku.busy, shizuku.permissionGranted, page, env.loaded) {
+        if (!isCodexMobile || !helperConnected) {
+            automaticReview = false
+            return@LaunchedEffect
+        }
+        if (adminTicket == null && bridgeTicket == null) return@LaunchedEffect
+        if (lifecycleState != Lifecycle.State.RESUMED || !env.loaded || autoSetupBusy || wirelessState.busy ||
+            shizuku.busy || page == MobilePermissionPage.MAIN_SCREEN) return@LaunchedEffect
+        val now = android.os.SystemClock.elapsedRealtime()
+        val pairedNow = adminTicket?.let { adminReview.take(it, now) } == true && wirelessState.paired
+        val bridgeNow = bridgeTicket?.let { bridgeReview.take(it, now) } == true && shizuku.permissionGranted
+        if (pairedNow || bridgeNow) {
+            automaticReview = true
+            reviewIncomplete = false
         }
     }
 
@@ -371,8 +455,8 @@ internal fun SolFeaturePermissionsScreen(
             OrbitOnboardingStepHeader(palette, 2, Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
         } else if (page == MobilePermissionPage.VIRTUAL_SCREEN) {
             OrbitSubPageTopBar(palette, solTr("连接虚拟屏与自动配权", "Connect virtual screen"), onBack)
-            LaunchedEffect(allCoreReady, lifecycleState) {
-                if (allCoreReady && lifecycleState == Lifecycle.State.RESUMED && app.bgHelper.connected.value) {
+            LaunchedEffect(allCoreReady, lifecycleState, adminTicket, bridgeTicket, autoSetupBusy, shizuku.busy, automaticReview, reviewIncomplete) {
+                if (adminTicket == null && bridgeTicket == null && !autoSetupBusy && !shizuku.busy && !automaticReview && !reviewIncomplete && allCoreReady && lifecycleState == Lifecycle.State.RESUMED && app.bgHelper.connected.value) {
                     delay(600L)
                     onBack()
                 }
@@ -390,6 +474,30 @@ internal fun SolFeaturePermissionsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) content@{
             if (isCodexMobile && page != MobilePermissionPage.MAIN_SCREEN) {
+                if (helperConnected && helperStatus.connected) Text(
+                    when (helperStatus.helperUid) {
+                        0 -> solTr("当前连接 · 已授权的 Root 助手", "Connected · Authorized root helper")
+                        2000 -> solTr("当前连接 · 系统调试助手（Shell）", "Connected · Android shell helper")
+                        else -> solTr("正在核对助手权限…", "Checking helper access…")
+                    },
+                    style = SolType.Caption, color = palette.ink2,
+                )
+                if (helperConnected && (automaticReview || reviewIncomplete)) {
+                    MobilePermissionRows(
+                        palette, app, permissionRefreshTick + refresh, accessibility,
+                        onChange = { refresh++ }, onDevices = { showAdvancedManual = true },
+                        full = true, automaticReview = automaticReview,
+                        onReviewFinished = { complete ->
+                            automaticReview = false
+                            reviewIncomplete = !complete
+                        },
+                    )
+                }
+                if (!helperConnected) Text(
+                    solTr("从设置返回后自动继续。配对或授权 Shizuku 后，自动配置本应用可用的权限，包括文件、通知、麦克风、电话与联系人。锁屏需在系统中激活设备管理员，可跳过。",
+                        "Setup resumes on return. Pairing or authorizing Shizuku configures available permissions including files, notifications, microphone, calls and contacts. Screen lock requires optional Android device admin activation."),
+                    style = SolType.Caption, color = palette.ink2,
+                )
                 val romTip = remember(language) { SolRomAdapter.developerOptionsTip(language = language) }
                 val primaryBusy = autoSetupBusy || wirelessState.busy || shizuku.busy
                 val accentColor = if (wizardStep == WirelessAutoSetupStep.ALL_READY) palette.green else palette.blue
@@ -462,7 +570,7 @@ internal fun SolFeaturePermissionsScreen(
                                 WirelessAutoSetupStep.ALL_READY ->
                                     solTr("本机助手在线，核心权限已就绪", "Local helper online · Core permissions ready")
                                 WirelessAutoSetupStep.AUTO_CONFIGURING ->
-                                    solTr("本机助手在线，正在检查权限", "Local helper online · Checking permissions")
+                                    solTr("本机助手在线，还有权限待确认", "Local helper online · Review permissions")
                                 WirelessAutoSetupStep.SHIZUKU_FAST_TRACK ->
                                     if (shizuku.permissionGranted) {
                                         solTr("Shizuku 已授权，可直接启动本机助手", "Shizuku authorized · Start the local helper")
@@ -684,8 +792,8 @@ internal fun SolFeaturePermissionsScreen(
                             WirelessAutoSetupStep.AUTO_CONFIGURING -> {
                                 Text(
                                     text = autoSetupHint.ifBlank { lastAutoSetupSummary }.takeIf { it.isNotBlank() }?.let(SolLabels::show) ?: solTr(
-                                        "正在检查无障碍、通知和后台运行权限。可在下方查看进度。",
-                                        "Checking accessibility, notifications and background access. See progress below.",
+                                        "下方列出了仍需确认的权限。重连不会重新打开你已关闭的权限。",
+                                        "Review outstanding permissions below. Reconnecting will not undo your permission choices.",
                                     ),
                                     color = palette.ink2,
                                     style = SolType.Body,
@@ -845,8 +953,8 @@ internal fun SolFeaturePermissionsScreen(
                                     WirelessAutoSetupStep.RECONNECT_PAIRED -> {
                                         scope.launch { app.wirelessAdb.connectAndLaunchHelper() }
                                     }
-                                    WirelessAutoSetupStep.STEP_WIFI -> SolRomAdapter.openWifiSettings(context)
-                                    WirelessAutoSetupStep.STEP_DEV_OPTIONS -> SolRomAdapter.openAboutPhoneSettings(context)
+                                    WirelessAutoSetupStep.STEP_WIFI,
+                                    WirelessAutoSetupStep.STEP_DEV_OPTIONS -> openSetupPage(wizardStep)
                                     WirelessAutoSetupStep.STEP_ENABLE_WIRELESS -> {
                                         if (writeSecureSettingsOk && wirelessState.wifiConnected) {
                                             scope.launch {
@@ -866,7 +974,7 @@ internal fun SolFeaturePermissionsScreen(
                                             app.wirelessAdb.armMasterSwitchAutoToggleOnce()
                                             onPair()
                                         } else {
-                                            app.wirelessAdb.openWirelessDebuggingSettings(context)
+                                            openSetupPage(WirelessAutoSetupStep.STEP_ENABLE_WIRELESS)
                                         }
                                     }
                                     WirelessAutoSetupStep.STEP_PAIR_CODE -> {
@@ -906,7 +1014,7 @@ internal fun SolFeaturePermissionsScreen(
                                     wizardStep == WirelessAutoSetupStep.RECONNECT_PAIRED ->
                                         Message.RECONNECT.text(language)
                                     wizardStep == WirelessAutoSetupStep.STEP_WIFI ->
-                                        solTr("去连接 Wi-Fi →", "Open Wi-Fi settings →")
+                                        solTr("开始配置 · 连接 Wi-Fi →", "Open Wi-Fi settings →")
                                     wizardStep == WirelessAutoSetupStep.STEP_DEV_OPTIONS ->
                                         solTr("① 去「关于手机」连点版本号 7 次 →", "1. Open About phone (tap Build 7x) →")
                                     wizardStep == WirelessAutoSetupStep.STEP_ENABLE_WIRELESS && writeSecureSettingsOk && wirelessState.wifiConnected && wirelessState.paired ->
@@ -1102,9 +1210,10 @@ internal fun SolFeaturePermissionsScreen(
                         )
                     }
 
-                    MobilePermissionRows(
+                    if (!helperConnected || (!automaticReview && !reviewIncomplete)) MobilePermissionRows(
                         palette, app, permissionRefreshTick + refresh, accessibility,
                         onChange = { refresh++ }, onDevices = { showAdvancedManual = true },
+                        full = helperConnected || wirelessState.paired,
                     )
                     if (helperConnected) {
                         var rescueBusy by remember { mutableStateOf(false) }

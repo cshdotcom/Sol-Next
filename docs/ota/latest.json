@@ -1,160 +1,62 @@
 {
   "packageName": "ai.sol.next",
-  "tag": "v0.3.8-build.1109",
-  "versionName": "0.3.8",
-  "versionCode": 1109,
-  "version_code": 1109,
-  "publishedAt": "2026-12-27T12:01:51Z",
-  "releasePageUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1109",
-  "notes": "改善 ChatGPT 登录、API 模型切换和 Google AI Studio 兼容性。修复发送后文字残留，减少长任务中的附件中断、子任务调用失败和虚拟屏误报过期。\n\nImproved ChatGPT sign-in, API model switching and Google AI Studio compatibility. Fixed text remaining in the composer after sending and reduced interruptions involving attachments, subtasks and long virtual-screen sessions.",
+  "tag": "v0.3.9-build.1114",
+  "versionName": "0.3.9",
+  "versionCode": 1114,
+  "version_code": 1114,
+  "publishedAt": "2026-12-29T05:25:37Z",
+  "releasePageUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1114",
+  "notes": "【新增】聊天首页新增动态更新的全球用户统计。\n【优化】改善重启和断网后的自动重连，提升多人交错时的目标跟踪稳定性。内置聊天模型停止发放新用户体验额度，搜索、语音等功能继续免费。\n【修复】解决部分手机配对后仍需手动重连的问题，减少目标重叠时的误操作，移除旧的服务恢复提示。\n\n[Added] The chat home page now shows a live global community counter.\n[Improved] Smoother reconnection after restarts and network changes, and steadier tracking when people cross paths. New trial credits for built-in chat have ended. Search and voice remain free.\n[Fixed] Some phones no longer need a manual reconnection after pairing. Overlapping targets are less likely to trigger unintended actions. Removed the old service recovery notice.",
   "mirrors": [],
-  "tag_name": "v0.3.8-build.1109",
-  "name": "codex go 0.3.8 · Build 1109",
-  "html_url": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1109",
-  "published_at": "2026-12-27T12:01:51Z",
+  "tag_name": "v0.3.9-build.1114",
+  "name": "codex go 0.3.9 · Build 1114",
+  "html_url": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1114",
+  "published_at": "2026-12-29T05:25:37Z",
   "draft": false,
   "prerelease": false,
   "assets": [
     {
-      "name": "Sol-Next-v0.3.8-build.1109-arm64.apk",
-      "size": 600381463,
-      "digest": "sha256:fc4fb5512d9084333694ab461341a558eb68c7c8ec8d8029b4d40c902473d59d",
-      "sha256": "fc4fb5512d9084333694ab461341a558eb68c7c8ec8d8029b4d40c902473d59d",
-      "browser_download_url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1109-arm64.apk",
+      "name": "Sol-Next-v0.3.9-build.1114-arm64.apk",
+      "size": 586561739,
+      "digest": "sha256:7f1cc8c03f477b547293dea222aa869bb3c4d1596f64be2790209831211ebd53",
+      "sha256": "7f1cc8c03f477b547293dea222aa869bb3c4d1596f64be2790209831211ebd53",
+      "browser_download_url": "https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1114-arm64.apk",
       "content_type": "application/vnd.android.package-archive",
       "state": "uploaded"
     }
   ],
-  "arm64Url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1109-arm64.apk",
-  "arm64SizeBytes": 600381463,
-  "arm64Sha256": "fc4fb5512d9084333694ab461341a558eb68c7c8ec8d8029b4d40c902473d59d",
-  "body": "## codex go 0.3.8 · Build 1109\n\n改善 ChatGPT 登录、API 模型切换和 Google AI Studio 兼容性。修复发送后文字残留，减少长任务中的附件中断、子任务调用失败和虚拟屏误报过期。\n\nImproved ChatGPT sign-in, API model switching and Google AI Studio compatibility. Fixed text remaining in the composer after sending and reduced interruptions involving attachments, subtasks and long virtual-screen sessions.\n\nThis project is independently developed and unaffiliated with OpenAI.\n\nAndroid ARM64 · `ai.sol.next` · `versionCode=1109` · Android 10+\n\n- [Sol-Next-v0.3.8-build.1109-arm64.apk](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1109-arm64.apk) · 600,381,463 bytes (572.6 MiB)\n- SHA-256 `fc4fb5512d9084333694ab461341a558eb68c7c8ec8d8029b4d40c902473d59d`\n",
-  "arm64GithubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1109/Sol-Next-v0.3.8-build.1109-arm64.apk",
+  "arm64Url": "https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1114-arm64.apk",
+  "arm64SizeBytes": 586561739,
+  "arm64Sha256": "7f1cc8c03f477b547293dea222aa869bb3c4d1596f64be2790209831211ebd53",
+  "body": "## codex go 0.3.9 · Build 1114\n\n【新增】聊天首页新增动态更新的全球用户统计。\n\n【优化】改善重启和断网后的自动重连，提升多人交错时的目标跟踪稳定性。内置聊天模型停止发放新用户体验额度，搜索、语音等功能继续免费。\n\n【修复】解决部分手机配对后仍需手动重连的问题，减少目标重叠时的误操作，移除旧的服务恢复提示。\n\n[Added] The chat home page now shows a live global community counter.\n\n[Improved] Smoother reconnection after restarts and network changes, and steadier tracking when people cross paths. New trial credits for built-in chat have ended. Search and voice remain free.\n\n[Fixed] Some phones no longer need a manual reconnection after pairing. Overlapping targets are less likely to trigger unintended actions. Removed the old service recovery notice.\n\nThis project is independently developed and unaffiliated with OpenAI.\n\nAndroid ARM64 · `ai.sol.next` · `versionCode=1114` · Android 10+\n\n- [Sol-Next-v0.3.9-build.1114-arm64.apk](https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1114-arm64.apk) · 586,561,739 bytes (559.4 MiB)\n- SHA-256 `7f1cc8c03f477b547293dea222aa869bb3c4d1596f64be2790209831211ebd53`\n",
+  "arm64GithubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1114/Sol-Next-v0.3.9-build.1114-arm64.apk",
   "patchV1": {
     "index": {
-      "name": "arm64-1109.sidx",
-      "size": 1684988,
-      "sha256": "e334df7b55eed81746c20207c51a441c0ce361730dd516b0f35c502087c6fb5b"
+      "name": "arm64-1114.sidx",
+      "size": 1664668,
+      "sha256": "b1bc43f169a4d9dc581828eb26a985ddb475a211138b5baf21fc085b8e8932c4"
     },
     "from": [
       {
-        "versionCode": 1108,
-        "baseSha256": "273ce948e2174384dbb79857e3bbb326c5e399baace66108e624ad8ce1de2523",
-        "name": "arm64-1108-1109.snd.gz",
-        "size": 44310077,
-        "sha256": "bab5c02a998d410732b2c56fb7f8404af2915d6c8e1a10281a96a68e843c94b5"
+        "versionCode": 1112,
+        "baseSha256": "56929113ce409f947eaba541aa0c7a1ee3d6a0b44a5e1ef0e69b2f47c9cb7499",
+        "name": "arm64-1112-1114.snd.gz",
+        "size": 31344103,
+        "sha256": "4668aec68e39a70031f8a271372d6dc2322f46ae7518c378125c5b10433a6908"
       },
       {
-        "versionCode": 1107,
-        "baseSha256": "608f176426577d3e892e879538032b875626d1f333980849ae71613c15118d53",
-        "name": "arm64-1107-1109.snd.gz",
-        "size": 44279687,
-        "sha256": "71446388e0fe78a0cf767cc65ee0c06e39c24781b78e837b7a8df45061cabef7"
+        "versionCode": 1111,
+        "baseSha256": "3ac1e856a219b3f424b94c44fc75b1aacaa093657bd3a7470a9e1dda0b6597c1",
+        "name": "arm64-1111-1114.snd.gz",
+        "size": 40035004,
+        "sha256": "b8fd2988d5fd349d9af02a631315ddbeade44d7eca30ec54c059442402e28295"
       },
       {
-        "versionCode": 1106,
-        "baseSha256": "0ea1086c97dec7f4ca41e626f31f4c32fea2e214adffc89344307c6858211cb4",
-        "name": "arm64-1106-1109.snd.gz",
-        "size": 44258507,
-        "sha256": "3f9e9e37af17c72037e91d30b2a1c7398f972afff04793563656ce69e550163b"
-      },
-      {
-        "versionCode": 1105,
-        "baseSha256": "2fb852a1a977ce5414691a77a17bbb9c468549693d6b3ae895fb8e7cd93771c3",
-        "name": "arm64-1105-1109.snd.gz",
-        "size": 44331112,
-        "sha256": "1dee874f6c3ac882446750c0cd0a50368011964a42daa22a14a80a0a4faf1342"
-      },
-      {
-        "versionCode": 1104,
-        "baseSha256": "d1caa5eacd3c45da5064579319ee880f82dfa4ec399b37e02ae5ba29ab3a8276",
-        "name": "arm64-1104-1109.snd.gz",
-        "size": 44486019,
-        "sha256": "574cdcb956814f005d478b6f70e3498867995a370abaa1a12554b1d5894f758f"
-      },
-      {
-        "versionCode": 1103,
-        "baseSha256": "3bc5ba8f0dcb5145b7e1617707332e7b933e73cbc7b2c05e4f56aca87145b3ca",
-        "name": "arm64-1103-1109.snd.gz",
-        "size": 44400894,
-        "sha256": "a8486926462a480f075a54113d497e58f5c8c3e803f4d616df8c7526675f4189"
-      },
-      {
-        "versionCode": 1102,
-        "baseSha256": "2bfd1907540eae9c7125af8cde4d0534550b5e3bdbac2717bc8728bebc4f79f9",
-        "name": "arm64-1102-1109.snd.gz",
-        "size": 44830606,
-        "sha256": "260df3270dfc5c0acff19d6fb678724bdf6eae2fde4f997b238b77a69b2b75d5"
-      },
-      {
-        "versionCode": 1101,
-        "baseSha256": "c3722044a9b13486083ddf813d9bb8be24310748f2598fa7cf04b8ea4c6f8543",
-        "name": "arm64-1101-1109.snd.gz",
-        "size": 52864713,
-        "sha256": "1d0099a8344eb52385fa2ad04799ea67261bd9977e2a1724555ee3301f50b314"
-      },
-      {
-        "versionCode": 1100,
-        "baseSha256": "0dcfdaf3b876f268c9704fc33536eafa6a62c3326d54427be4247de0c94f8fd6",
-        "name": "arm64-1100-1109.snd.gz",
-        "size": 53152789,
-        "sha256": "e77418744cf7058f3fa1079904add182bf8341b75a73ac12b11567fe67ce02e4"
-      },
-      {
-        "versionCode": 1099,
-        "baseSha256": "0651e3c2f29ab48256e5d88cb968922c7e8639d7ea09728807987b50709f8951",
-        "name": "arm64-1099-1109.snd.gz",
-        "size": 57620762,
-        "sha256": "bf60786864be2eaafbb27b20b70fd74fbe7836f8a4a754aaa1967233355e21de"
-      },
-      {
-        "versionCode": 1098,
-        "baseSha256": "f421d4696f93e9e8b6316729c5a2605e369ae8cb3678dfe54e75cc093e24da0e",
-        "name": "arm64-1098-1109.snd.gz",
-        "size": 187634228,
-        "sha256": "4c97a3d2464caedb80a4f0cb36397ff3bbd4059c0112a2fca1dd64e1f84ef5d1"
-      },
-      {
-        "versionCode": 1097,
-        "baseSha256": "86a0424b78de8e667e5d98d4afa35cd661998aedfeae74c5f280b824a94913a8",
-        "name": "arm64-1097-1109.snd.gz",
-        "size": 187486868,
-        "sha256": "e9505d990e5eddf4965bd4054952449d5f0d2a6a85b0427005c41424d1c9b2fb"
-      },
-      {
-        "versionCode": 1096,
-        "baseSha256": "593bb395e267024aa9f09d0efe63b1c23a9787221090fba9f2cad0e55c8012e7",
-        "name": "arm64-1096-1109.snd.gz",
-        "size": 187501221,
-        "sha256": "6b78d978c274252a24b26049cc9525de07092743ffc9910426676baf1a695744"
-      },
-      {
-        "versionCode": 1094,
-        "baseSha256": "8b8d8cc119dcec5f0bc904d4bcc177a0091e8bd79317753437ac03c1a85225cf",
-        "name": "arm64-1094-1109.snd.gz",
-        "size": 187831435,
-        "sha256": "7fe7d1c9738937bf45675a5a5c20892892380a736ca0bd2e518ad8e90fdc5587"
-      },
-      {
-        "versionCode": 1093,
-        "baseSha256": "8e386b0fcf402d748f135cef7c577fb38fdfd46b1f318c4ac248d336c46f7e19",
-        "name": "arm64-1093-1109.snd.gz",
-        "size": 393883918,
-        "sha256": "207db5d332089e6e205048af105c3587a131778ded1d92c740a8d4a0651c679d"
-      },
-      {
-        "versionCode": 1086,
-        "baseSha256": "dcc4efdf777103b2e90f9a1ab7c48890efbfd51687d4085b91e5bdd74ee5e3d0",
-        "name": "arm64-1086-1109.snd.gz",
-        "size": 399562320,
-        "sha256": "fe917a55a9424e1dccac940fd46e53896e4356ca892db65f2d24357cd98ea307"
-      },
-      {
-        "versionCode": 1085,
-        "baseSha256": "39e315c5c355317868d0a76e24238a6bc317ca2a98146f47df3f02ee5290d660",
-        "name": "arm64-1085-1109.snd.gz",
-        "size": 406083331,
-        "sha256": "1ac1df92d8ede28deb6ca836e38d776accb8bb99133a21c71a33ce65af0232db"
+        "versionCode": 1110,
+        "baseSha256": "b46e1397b2e7b3dc6f02853b37a5741abc229f7f96ff1f4bda278b3c1a7d2cad",
+        "name": "arm64-1110-1114.snd.gz",
+        "size": 40111510,
+        "sha256": "5aad920f7864e3250ff7b01d5b01ade51a71cf61ed7a7cbe954506a66c192c28"
       }
     ]
   },

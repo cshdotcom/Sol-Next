@@ -21,6 +21,33 @@ class ComputerUseObservationTest {
         pkg = slot.appPkg, elements = listOf(node),
     )
 
+    @Test fun animatedReadsMustStillMatchControlTreeAndDisplay() {
+        assertTrue(policy.sameUi(page, page.copy(snapshotId = 19)))
+        assertFalse(policy.sameUi(page, page.copy(displayId = 0)))
+        assertFalse(policy.sameUi(page, page.copy(pkg = "other")))
+        assertFalse(policy.sameUi(page, page.copy(elements = listOf(node.copy(label = "new")))))
+        assertFalse(policy.sameUi(page, page.copy(imeVisible = true)))
+        assertEquals(59, SharedFrameStream.frameRate(60, 1010))
+        assertEquals(0, SharedFrameStream.frameRate(60, 0))
+    }
+
+    @Test fun controlCentersFollowJpegDimensionsAndDoNotExposeHandles() {
+        val button = node.copy(clickable = true, resourceId = "hidden", bounds = UiBounds(200, 700, 300, 800))
+        assertEquals("\"Calculate\" -> (144,960)\n", policy.clickHints(listOf(button), 576, 1280))
+        assertEquals("\"Calculate\" -> (320,432)\n", policy.clickHints(listOf(button), 1280, 576))
+        val multiline = button.copy(label = "a\nb")
+        assertEquals(1, policy.clickHints(listOf(multiline), 576, 1280).count { it == '\n' })
+        assertTrue(policy.clickHints(List(800) { button }, 576, 1280).length <= 3072)
+    }
+
+    @Test fun skipUngroundedDisabledAndEditableControls() {
+        val button = node.copy(clickable = true)
+        val skipped = listOf(node, button.copy(enabled = false), button.copy(editable = true),
+            button.copy(fromOcr = true), button.copy(bounds = UiBounds(0, 0, 0, 10)),
+            button.copy(bounds = UiBounds(-1, 0, 20, 20)), button.copy(label = "", resourceId = "secret"))
+        assertEquals("", policy.clickHints(skipped, 576, 1280))
+    }
+
     @Test fun rejectsMainSyntheticProtectedBusyTakenOverAndUnconfirmedTargets() {
         assertTrue(policy.eligible(slot))
         for (blocked in listOf(

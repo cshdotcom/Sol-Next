@@ -6,6 +6,24 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class MobileTouchRefreshTest {
+    @Test fun sharingHoldsTheNativeRateAcrossTouchReleaseButNotPowerSavingOrHeat() {
+        val policy = MobileRefreshPolicy(144f)
+        policy.displayHz = policy.candidate(1080, 2400, 1080, 2400, 144.00002f)
+        policy.thermal = PowerManager.THERMAL_STATUS_NONE
+        policy.saving = false
+        policy.sharing = true
+        policy.gesture = false
+        assertEquals(144f, policy.targetHz(), 0f)
+        policy.saving = true
+        assertEquals(0f, policy.targetHz(), 0f)
+        policy.saving = false
+        policy.thermal = PowerManager.THERMAL_STATUS_MODERATE
+        assertEquals(0f, policy.targetHz(), 0f)
+        policy.thermal = PowerManager.THERMAL_STATUS_NONE
+        policy.sharing = false
+        assertEquals(0f, policy.targetHz(), 0f)
+    }
+
     @Test fun picksAnAdvertisedRateForTheCurrentPanelOnly() {
         val policy = MobileRefreshPolicy(144f)
         fun best(w: Int, h: Int) = maxOf(

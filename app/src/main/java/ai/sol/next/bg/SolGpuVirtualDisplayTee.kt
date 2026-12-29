@@ -132,6 +132,7 @@ class SolGpuVirtualDisplayTee private constructor(
             targetRefreshHz: Float = 144f,
             onFrameStats: ((frameTimeMs: Long, producerFps: Float) -> Unit)? = null,
             onPreviewStateChanged: ((Boolean) -> Unit)? = null,
+            previousProducer: Long = 0L,
         ): SolGpuVirtualDisplayTee? {
             if (bufferWidth <= 0 || bufferHeight <= 0) return null
             val tee = SolGpuVirtualDisplayTee(
@@ -141,6 +142,9 @@ class SolGpuVirtualDisplayTee private constructor(
                 onFrameStats = onFrameStats,
                 onPreviewStateChanged = onPreviewStateChanged,
             )
+            // A live switch from the CPU reader must not reset launch fences.
+            tee.totalFrames.set(previousProducer)
+            tee.invalidatedThrough.set(previousProducer)
             return if (tee.initSync()) tee else {
                 tee.release()
                 null
@@ -158,6 +162,78 @@ class SolGpuVirtualDisplayTee private constructor(
     private val lastNotifiedPreviewActive = AtomicBoolean(false)
     private val aiCapturePending = AtomicBoolean(false)
     private val aiContinuousIntervalMs = AtomicLong(0L)
+    private var lastSourceNs = Long.MIN_VALUE
+    private var videoWindow = EGL14.EGL_NO_SURFACE
+    private var video: SharedVideoEncoder? = null
+    private var videoAllowed: (() -> Boolean)? = null
+    private var videoFailed: (() -> Unit)? = null
+    private val sharedThermal = AtomicBoolean()
+    private var lastVisibleNs = 0L
+
+    internal fun setSharedThermalLimit(active: Boolean) { sharedThermal.set(active) }
+
+    /** Attach directly to the codec input queue. No Bitmap, JPEG or network hop. */
+    internal fun offerVideo(
+        output: SharedVideoEncoder, allowed: () -> Boolean, failed: () -> Unit,
+    ): Boolean = !released.get() && glHandler.post {
+        if (released.get() || !allowed()) {
+            output.close()
+            return@post
+        }
+        clearVideo()
+        val surface = runCatching {
+            EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, output.surface, intArrayOf(EGL14.EGL_NONE), 0)
+        }.getOrNull()
+        if (surface == null || surface == EGL14.EGL_NO_SURFACE) {
+            output.close()
+            failed()
+            return@post
+        }
+        videoWindow = surface
+        video = output
+        videoAllowed = allowed
+        videoFailed = failed
+        // An idle screen can stay still for minutes. Bootstrap a new sink
+        // once from the current texture, retaining its original timestamp.
+        // This is not a new producer epoch or a new model observation.
+        if (lastSourceNs > 0L && acceptsProducer(totalFrames.get())) encodeOnThread(lastSourceNs)
+    }
+
+    internal fun removeVideo(output: SharedVideoEncoder) {
+        if (released.get() || !glHandler.post {
+                if (video === output) clearVideo() else output.close()
+            }) output.close()
+    }
+
+    private fun clearVideo() {
+        if (videoWindow != EGL14.EGL_NO_SURFACE) {
+            if (EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW) == videoWindow)
+                EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)
+            EGL14.eglDestroySurface(eglDisplay, videoWindow)
+            videoWindow = EGL14.EGL_NO_SURFACE
+        }
+        video?.close()
+        video = null
+        videoAllowed = null
+        videoFailed = null
+    }
+
+    private fun encodeOnThread(pts: Long) {
+        val output = video ?: return
+        if (videoAllowed?.invoke() != true || !output.shouldSubmit(pts)) return
+        val ok = runCatching {
+            if (!EGL14.eglMakeCurrent(eglDisplay, videoWindow, videoWindow, eglContext)) return@runCatching false
+            GLES20.glViewport(0, 0, output.width, output.height)
+            drawOesQuad(identityMatrix)
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, videoWindow, pts) &&
+                EGL14.eglSwapBuffers(eglDisplay, videoWindow)
+        }.getOrDefault(false)
+        if (!ok) {
+            val callback = videoFailed
+            clearVideo()
+            callback?.invoke()
+        }
+    }
     private val previewRotation = AtomicInteger(Surface.ROTATION_0)
     private val lastFrameAtMs = AtomicLong(0L)
     private val totalFrames = AtomicLong(0L)
@@ -165,13 +241,19 @@ class SolGpuVirtualDisplayTee private constructor(
     private val invalidatedThrough = AtomicLong(0L)
     private val aiProducers = AiFrameProducers()
 
-    internal fun aiProducer(timestamp: Long): Long = aiProducers.source(timestamp)
+    private val acquiredAi = AtomicLong()
+    private var previousAi = 0L
+    private var latestAi = 0L
+    internal fun aiProducer(timestamp: Long): Long = aiProducers.source(timestamp).also { acquiredAi.set(it) }
     internal fun acceptsProducer(sequence: Long): Boolean = sequence > invalidatedThrough.get()
 
     @Synchronized fun invalidatePreviewFrame(through: Long = totalFrames.get()) {
         invalidatedThrough.set(maxOf(through, invalidatedThrough.get()))
         aiCapturePending.set(true)
-        if (totalFrames.get() <= through) notifyPreviewState(false)
+        if (totalFrames.get() <= through) {
+            localSink?.hide()
+            notifyPreviewState(false)
+        }
     }
 
     @Synchronized private fun notifyPreviewState(active: Boolean, sequence: Long = 0L) {
@@ -203,6 +285,90 @@ class SolGpuVirtualDisplayTee private constructor(
     private val mvpMatrix = FloatArray(16)
     private val identityMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
     private val eglDimBuf = IntArray(2)
+
+    // A private, full-size output for the collapsed view. The system compositor
+    // fits the buffer to the window. It does not need an AVC round trip.
+    @Volatile private var localSink: SharedFrameStream.LocalStream? = null
+    private var localWindow: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var localSequence = -1L
+
+    internal fun addLocal(sink: SharedFrameStream.LocalStream): Boolean =
+        !released.get() && ::glHandler.isInitialized && glHandler.post {
+            if (released.get() || !sink.attached(this)) return@post
+            removeLocalOnGl()
+            val window = runCatching {
+                EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, sink.surface, intArrayOf(EGL14.EGL_NONE), 0)
+            }.getOrNull()
+            if (window == null || window == EGL14.EGL_NO_SURFACE) {
+                sink.failed()
+                return@post
+            }
+            localSink = sink
+            localWindow = window
+            val exact = EGL14.eglQuerySurface(eglDisplay, window, EGL14.EGL_WIDTH, eglDimBuf, 0) &&
+                EGL14.eglQuerySurface(eglDisplay, window, EGL14.EGL_HEIGHT, eglDimBuf, 1) &&
+                eglDimBuf[0] == bufferWidth && eglDimBuf[1] == bufferHeight
+            if (exact) presentLocal() else {
+                removeLocalOnGl()
+                sink.failed()
+            }
+        }
+
+    internal fun removeLocal(sink: SharedFrameStream.LocalStream) {
+        if (!released.get() && ::glHandler.isInitialized) glHandler.post {
+            if (localSink === sink) removeLocalOnGl()
+        }
+    }
+
+    internal fun refreshLocal(sink: SharedFrameStream.LocalStream) {
+        if (!released.get() && ::glHandler.isInitialized) glHandler.post {
+            if (localSink === sink) presentLocal()
+        }
+    }
+
+    private fun removeLocalOnGl() {
+        val prior = localSink
+        localSink = null
+        localSequence = -1L
+        if (localWindow != EGL14.EGL_NO_SURFACE) {
+            if (EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW) == localWindow)
+                EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)
+            EGL14.eglDestroySurface(eglDisplay, localWindow)
+            localWindow = EGL14.EGL_NO_SURFACE
+        }
+        prior?.hide()
+    }
+
+    private fun presentLocal() {
+        val sink = localSink ?: return
+        if (released.get() || !sink.attached(this)) {
+            removeLocalOnGl()
+            return
+        }
+        val sequence = totalFrames.get()
+        if (!acceptsProducer(sequence) || sequence <= 0L || !sink.allowed(this)) {
+            sink.hide()
+            return
+        }
+        if (sequence == localSequence) return
+        val ok = runCatching {
+            if (!EGL14.eglMakeCurrent(eglDisplay, localWindow, localWindow, eglContext)) return@runCatching false
+            GLES20.glViewport(0, 0, bufferWidth, bufferHeight)
+            drawOesQuad(identityMatrix)
+            // Allow the compositor to use its own present clock. The original
+            // producer timestamps still go to the encoder and frame metadata.
+            sink.allowed(this) && acceptsProducer(sequence) && EGL14.eglSwapBuffers(eglDisplay, localWindow)
+        }.getOrDefault(false)
+        if (ok) {
+            localSequence = sequence
+            sink.submitted(System.nanoTime())
+        } else if (!sink.allowed(this) || !acceptsProducer(sequence)) {
+            sink.hide()
+        } else {
+            removeLocalOnGl()
+            sink.failed()
+        }
+    }
 
     // Attached direct preview surface (TextureView / SurfaceView)
     @Volatile
@@ -337,7 +503,7 @@ class SolGpuVirtualDisplayTee private constructor(
 
         val st = SurfaceTexture(oesTextureId).apply {
             setDefaultBufferSize(bufferWidth, bufferHeight)
-            setOnFrameAvailableListener({ onProducerFrameAvailableOnThread() }, glHandler)
+            setOnFrameAvailableListener({ if (it === surfaceTexture) onProducerFrameAvailableOnThread() }, glHandler)
         }
         surfaceTexture = st
         producerSurface = Surface(st)
@@ -661,6 +827,53 @@ class SolGpuVirtualDisplayTee private constructor(
         }
     }
 
+    /** Static apps may never render again. A new queue asks SurfaceFlinger
+     * for a real composite, without re-stamping the previous texture. */
+    internal fun requestFreshComposite(swap: (Surface) -> Boolean) {
+        if (released.get()) return
+        val expected = totalFrames.get()
+        glHandler.post {
+            if (released.get() || expected != totalFrames.get()) return@post
+            if (!EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)) return@post
+            val names = IntArray(1)
+            GLES20.glGenTextures(1, names, 0)
+            if (names[0] == 0) return@post
+            var pending: SurfaceTexture? = null
+            var queue: Surface? = null
+            try {
+                GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, names[0])
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                pending = SurfaceTexture(names[0])
+                pending.setDefaultBufferSize(bufferWidth, bufferHeight)
+                pending.setOnFrameAvailableListener({ if (it === surfaceTexture) onProducerFrameAvailableOnThread() }, glHandler)
+                queue = Surface(pending)
+                if (!swap(queue)) return@post
+                val oldSurface = producerSurface
+                val oldTexture = surfaceTexture
+                producerSurface = queue
+                surfaceTexture = pending
+                queue = null
+                pending = null
+                val oldName = oesTextureId
+                oesTextureId = names[0]
+                names[0] = oldName
+                lastSourceNs = Long.MIN_VALUE
+                aiCapturePending.set(true)
+                runCatching { oldSurface?.release() }
+                runCatching { oldTexture?.release() }
+            } catch (_: RuntimeException) {
+                // The prior producer remains live on allocation/swap failure.
+            } finally {
+                queue?.release()
+                pending?.release()
+                GLES20.glDeleteTextures(1, names, 0)
+            }
+        }
+    }
+
     private fun onProducerFrameAvailableOnThread() {
         if (released.get()) return
         val st = surfaceTexture ?: return
@@ -673,7 +886,12 @@ class SolGpuVirtualDisplayTee private constructor(
         }
 
         val nowMs = SystemClock.uptimeMillis()
-        val ptsNs = runCatching { st.timestamp }.getOrDefault(SystemClock.elapsedRealtimeNanos())
+        val timestamp = st.timestamp
+        // Coalesced callbacks can point to the same texture. Do not count
+        // those twice or submit a duplicate video frame.
+        if (timestamp > 0L && timestamp == lastSourceNs) return
+        lastSourceNs = timestamp
+        val ptsNs = if (timestamp > 0L) timestamp else System.nanoTime()
         lastFrameAtMs.set(nowMs)
         val frameSeq = totalFrames.incrementAndGet()
 
@@ -689,8 +907,10 @@ class SolGpuVirtualDisplayTee private constructor(
             onFrameStats?.invoke(nowMs, fps)
         }
 
-        // 1. Zero-copy direct GPU blit to visible TextureView (60–120 FPS!)
-        if (previewEglSurface != EGL14.EGL_NO_SURFACE) {
+        val present = !sharedThermal.get() || ptsNs - lastVisibleNs >= 65_000_000L || ptsNs <= lastVisibleNs
+        if (present) lastVisibleNs = ptsNs
+        if (present && localSink != null) presentLocal()
+        if (present && previewEglSurface != EGL14.EGL_NO_SURFACE) {
             blitToPreviewOnThread(ptsNs)
         }
 
@@ -704,18 +924,24 @@ class SolGpuVirtualDisplayTee private constructor(
             } else {
                 0L
             }
-            val shouldBlitAi = frameSeq <= 2L ||
-                aiCapturePending.compareAndSet(true, false) ||
-                (effectiveInterval > 0L && (nowMs - lastAiBlitMs) >= effectiveInterval)
+            // Do not fill the reader queue and stall all GPU outputs when two
+            // full-size readbacks are still pending. Keep the final frame even
+            // if the app becomes static. Explicit snapshots take priority.
+            val backlogged = localSink != null && effectiveInterval == 1L && previousAi > acquiredAi.get()
+            val due = if (backlogged) 16L else effectiveInterval
+            val shouldBlitAi = aiCapturePending.getAndSet(false) || frameSeq <= 2L ||
+                due == 1L || (due > 0L && (nowMs - lastAiBlitMs) >= due)
             if (shouldBlitAi) {
                 lastAiBlitMs = nowMs
                 blitToAiOnThread(ptsNs)
             } else if (previewEglSurface == EGL14.EGL_NO_SURFACE && effectiveInterval in 1L..33L) {
                 // The collapsed preview consumes the ImageReader too. A static
                 // page has no next vsync to deliver a skipped final keypress.
-                deferredBlit.defer(frameSeq, lastAiBlitMs + effectiveInterval)
+                deferredBlit.defer(frameSeq, lastAiBlitMs + due)
             }
         }
+        // A slower codec must never defer publication of this frame to the reader.
+        if (present && video != null && acceptsProducer(frameSeq)) encodeOnThread(ptsNs)
     }
 
     private fun blitToPreviewOnThread(ptsNs: Long) {
@@ -797,6 +1023,8 @@ class SolGpuVirtualDisplayTee private constructor(
         GLES20.glViewport(0, 0, aiWidth, aiHeight)
         drawOesQuad(identityMatrix)
         val stamp = aiProducers.record(ptsNs, totalFrames.get())
+        previousAi = latestAi
+        latestAi = totalFrames.get()
         runCatching { EGLExt.eglPresentationTimeANDROID(eglDisplay, surf, stamp) }
         if (!EGL14.eglSwapBuffers(eglDisplay, surf)) {
             destroyAiSurfaceOnThread()
@@ -863,6 +1091,8 @@ class SolGpuVirtualDisplayTee private constructor(
             }
             destroyPreviewSurfaceOnThread()
             destroyAiSurfaceOnThread()
+            removeLocalOnGl()
+            clearVideo()
             runCatching { surfaceTexture?.setOnFrameAvailableListener(null) }
             runCatching { producerSurface?.release() }
             producerSurface = null

@@ -10,7 +10,7 @@ import { runInNewContext } from "node:vm";
 const source = readFileSync(new URL("../android/boot.cjs", import.meta.url), "utf8");
 const exclude = 'shell_environment_policy.exclude=["SOL_RT_PROXY_TOKEN", "SOL_WEB_*", "CODEX_WEB_*"]';
 
-function boot(parent = "4242", realPipe = false, apiKey = "") {
+function boot(parent = "4242", realPipe: boolean|string = false, apiKey = "", stdin?: PassThrough) {
   const apiArgs = ["-c", 'cli_auth_credentials_store="ephemeral"', "-c", 'forced_login_method="api"',
     "-c", 'model_provider="openai"'];
   const env = {
@@ -21,11 +21,11 @@ function boot(parent = "4242", realPipe = false, apiKey = "") {
     SOL_WEB_PARENT: parent,
   };
   const hostStdout: string[]=[];
-  const host = Object.assign(new EventEmitter(), { env, exit() {} });
+  const host = Object.assign(new EventEmitter(), { stdin, env, exit() {} });
   const cp = {
     spawn(file: string, argv: string[], opts: { env: Record<string,string>,stdio?:string[] } = { env: {} }) {
       // Exercise Bun's actual subprocess streams with a local echo process.
-      if(realPipe)return launch(process.execPath,["-e","process.stdin.pipe(process.stdout)"],
+      if(realPipe)return launch(process.execPath,["-e",typeof realPipe==="string"?realPipe:"process.stdin.pipe(process.stdout)"],
         {stdio:["pipe","pipe","pipe"],env:{}}) as any;
       const raw = new PassThrough();
       return Object.assign(new EventEmitter(), {
@@ -238,4 +238,181 @@ test("failed API initialization never forwards private RPC or falls back to pers
   expect(output).toEqual([]);
   expect(hostStdout.filter(line => line==="SOL_API_LOGIN_ERROR")).toHaveLength(1);
   expect(hostStdout.join(" ")).not.toContain("private-key");
+});
+
+function screenHarness(){
+  const host=new PassThrough();
+  const {spawn,hostStdout}=boot("4242",false,"",host);
+  const child=spawn("codex",["app-server"]);
+  const threadId=randomUUID(), outgoing:string[]=[], desktop:string[]=[];
+  child.stdin.on("data",(b:Buffer)=>outgoing.push(b.toString()));
+  child.stdout.on("data",(b:Buffer)=>desktop.push(b.toString()));
+  child.stdout.read(0);
+  const start=(id="user")=>child.raw.write(notification("turn/started",threadId,id));
+  const finish=(id="user",status="completed")=>child.raw.write(
+    notification("turn/completed",threadId,id).replace('"status":"completed"','"status":"'+status+'"'));
+  const signal=()=>{
+    const token=randomUUID();
+    host.write(JSON.stringify({threadId,signal:token})+"\n");
+    return token;
+  };
+  const stages=()=>hostStdout.filter(x=>x.startsWith("SOL_SCREEN_"));
+  return {host,child,threadId,start,finish,signal,stages,outgoing,desktop,spawn,hostStdout};
+}
+
+test("only the last screen signal wakes that same CLI, without a user message or leaked RPC",()=>{
+  const {host,child,threadId,start,finish,signal,stages,outgoing,desktop,hostStdout}=screenHarness();
+  start();
+  const skipped=signal(), latest=signal();
+  expect(outgoing).toHaveLength(0);
+  expect(stages()).toEqual(["SOL_SCREEN_ABORT "+skipped]);
+  finish();
+  expect(outgoing).toHaveLength(1);
+  const rpc=JSON.parse(outgoing[0]!);
+  expect(rpc).toEqual({id:rpc.id,method:"turn/start",params:{
+    threadId,input:[],turnTrigger:"virtual_screen",toolOutput:{name:"live_virtual_screen",output:latest}
+  }});
+  host.write(JSON.stringify({cancel:latest})+"\n");
+  start("screen");
+  const reply=JSON.stringify({id:rpc.id,result:{turn:{id:"screen",status:"inProgress"}}})+"\n";
+  const ordinary=JSON.stringify({id:99,result:{answer:"hello"}})+"\n";
+  child.raw.write(ordinary+reply.slice(0,15));
+  child.raw.write(reply.slice(15)+ordinary);
+  expect(stages()).toEqual(["SOL_SCREEN_ABORT "+skipped,"SOL_SCREEN_ACK "+latest]);
+  const queued=signal();
+  expect(outgoing).toHaveLength(1);
+  finish("screen");
+  expect(stages().at(-1)).toBe("SOL_SCREEN_DONE "+latest);
+  expect(JSON.parse(outgoing[1]!).params.toolOutput.output).toBe(queued);
+  expect(desktop.join("")).toContain(ordinary+ordinary);
+  expect(desktop.join("")).not.toContain(rpc.id);
+  expect(hostStdout.join("")).not.toContain(threadId);
+  child.emit("close");
+  expect(stages().at(-1)).toBe("SOL_SCREEN_ABORT "+queued);
+});
+
+test("screen routing rejects ambiguous, foreign, oversized, malformed and replayed commands",()=>{
+  const {host,child,threadId,start,finish,signal,stages,outgoing,spawn}=screenHarness();
+  const unknown=signal();
+  start();finish();
+  const token=randomUUID(), good=JSON.stringify({threadId,signal:token});
+  for(const value of [
+    "?",good.replace(threadId,"bad"),good.replace(token,"not-an-id"),
+    good.replace('{"threadId"', '{"signal":"duplicate","threadId"'),
+    JSON.stringify({threadId,signal:token,op:"open"}),JSON.stringify({threadId,signal:unknown}),
+    " ".repeat(279)+good,
+  ])host.write(value+"\n");
+  expect(outgoing).toHaveLength(0);
+  host.write(good.slice(0,8));
+  host.write(good.slice(8)+"\n"+good+"\n");
+  expect(outgoing).toHaveLength(1);
+  const id=JSON.parse(outgoing[0]!).id;
+  child.raw.write(JSON.stringify({id,error:{message:"private"}})+"\n");
+  const other=spawn("codex",["app-server"]);
+  other.stdout.on("data",()=>{});
+  other.stdout.read(0);
+  other.raw.write(notification("turn/started",threadId,"other"));
+  const ambiguous=signal();
+  expect(stages()).toEqual([unknown,token,ambiguous].map(id=>"SOL_SCREEN_ABORT "+id));
+  child.emit("close");other.emit("close");
+});
+
+test("foreground input, interrupt, cancel or failed turn cannot restart queued work",()=>{
+  for(const action of ["turn/interrupt","turn/start","turn/steer","cancel","failed","interrupted"]){
+    const {host,child,threadId,start,finish,signal,stages,outgoing}=screenHarness();
+    start();
+    const token=signal();
+    if(action==="cancel")host.write(JSON.stringify({cancel:token})+"\n");
+    if(action.startsWith("turn/")){
+      const message=JSON.stringify({method:action,id:1,params:{threadId}})+"\n";
+      child.stdin.write(message.slice(0,6));
+      child.stdin.write(message.slice(6));
+    }
+    finish("user",["failed","interrupted"].includes(action)?action:"completed");
+    expect(outgoing.join("")).not.toContain("live_virtual_screen");
+    expect(stages()).toEqual(["SOL_SCREEN_ABORT "+token]);
+    child.emit("close");
+  }
+});
+
+test("a completion can race the reply, and interruption blocks subsequent work",()=>{
+  for(const status of ["completed","interrupted"]){
+    const {child,start,finish,signal,stages,outgoing}=screenHarness();
+    start();finish();
+    const first=signal(), second=signal(),rpc=JSON.parse(outgoing[0]!);
+    start("screen");
+    finish("screen",status);
+    child.raw.write(JSON.stringify({id:rpc.id,result:{turn:{id:"screen"}}})+"\n");
+    expect(stages()).toContain("SOL_SCREEN_ACK "+first);
+    if(status==="completed"){
+      expect(stages()).toContain("SOL_SCREEN_DONE "+first);
+      expect(outgoing).toHaveLength(2);
+    }else{
+      expect(stages()).toContain("SOL_SCREEN_ABORT "+first);
+      expect(stages()).toContain("SOL_SCREEN_ABORT "+second);
+      expect(outgoing).toHaveLength(1);
+    }
+    child.emit("close");
+  }
+});
+
+test("large terminal items keep their real terminal status and preserve all bytes",()=>{
+  for(const status of ["completed","failed"]){
+    const {child,start,threadId,signal,desktop,outgoing,stages}=screenHarness();
+    start();
+    const token=signal();
+    const large=notification("turn/completed",threadId,"user",[{text:"xyz".repeat(52000)}])
+      .replace('"status":"completed"','"status":"'+status+'"');
+    const bytes=Buffer.from(large);
+    for(let i=0;i<bytes.length;i+=299)child.raw.write(bytes.subarray(i,i+299));
+    expect(outgoing.length).toBe(status==="completed"?1:0);
+    expect(stages()).toEqual(status==="completed"?[]:["SOL_SCREEN_ABORT "+token]);
+    expect(desktop.join("")).toEndWith(large);
+    child.emit("close");
+  }
+});
+
+test("ordinary input arriving after screen ACK prevents another wake on completion",()=>{
+  const {child,start,finish,threadId,signal,outgoing,stages}=screenHarness();
+  start();finish();
+  const first=signal(),rpc=JSON.parse(outgoing[0]!);
+  child.raw.write(JSON.stringify({id:rpc.id,result:{turn:{id:"wake"}}})+"\n");
+  start("wake");
+  const queued=signal();
+  child.stdin.write(JSON.stringify({id:99,method:"turn/steer",params:{threadId}})+"\n");
+  finish("wake");
+  expect(stages()).toEqual(["SOL_SCREEN_ACK "+first,"SOL_SCREEN_ABORT "+queued,"SOL_SCREEN_DONE "+first]);
+  expect(outgoing.filter(x=>x.includes("live_virtual_screen"))).toHaveLength(1);
+  child.emit("close");
+});
+
+test("actual Bun child pipe consumes private screen replies and preserves desktop notifications",async()=>{
+  const host=new PassThrough(),thread=randomUUID(),signal=randomUUID();
+  const terminal=notification("turn/started",thread,"one")+notification("turn/completed",thread,"one");
+  const follow=notification("turn/started",thread,"two")+notification("turn/completed",thread,"two");
+  const program=[
+    "process.stdout.write("+JSON.stringify(terminal)+");",
+    "process.stdin.once('data',b=>{",
+    " const rpc=JSON.parse(b);",
+    " process.stdout.write(JSON.stringify({id:rpc.id,result:{turn:{id:'two'}}})+'\\n'+"+JSON.stringify(follow)+");",
+    " process.stdin.pause();",
+    "});",
+  ].join("\n");
+  const {spawn,hostStdout}=boot("4242",program,"",host);
+  const child=spawn("codex",["app-server"]);
+  const closed=once(child,"close");
+  let received="";
+  child.stdout.on("data",(b:Buffer)=>{
+    received+=b.toString();
+    if(received===terminal)host.write(JSON.stringify({threadId:thread,signal})+"\n");
+    if(received.endsWith(follow))child.stdin.end();
+  });
+  const timer=setTimeout(()=>child.kill(),2000);
+  try{
+    expect((await closed)[0]).toBe(0);
+    expect(received).toBe(terminal+follow);
+    expect(hostStdout.filter(s=>s.startsWith("SOL_SCREEN"))).toEqual([
+      "SOL_SCREEN_ACK "+signal,"SOL_SCREEN_DONE "+signal
+    ]);
+  }finally{clearTimeout(timer)}
 });

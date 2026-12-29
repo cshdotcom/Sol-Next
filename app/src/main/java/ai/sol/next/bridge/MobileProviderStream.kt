@@ -9,7 +9,7 @@ import okio.BufferedSource
 
 /** Pull native events on the HTTP reader thread. The Chat bridge owns delivery and tool validation. */
 internal object MobileProviderStream {
-    private const val MAX_BYTES = 8L * 1024 * 1024
+    private const val MAX_ANTHROPIC_BYTES = 8L * 1024 * 1024
     private const val MAX_EVENT = 2L * 1024 * 1024
 
     fun forward(
@@ -22,9 +22,23 @@ internal object MobileProviderStream {
         replay: ToolReasoningCache.Route? = null,
     ) {
         ManagedResponsesStream.forwardNative(out, model, request, delivery, replay) { writer ->
-            val adapter = if (gemini) Gemini(source, replay, writer) else Anthropic(source, replay, writer)
+            val adapter = if (gemini) Gemini(source, writer) else Anthropic(source, replay, writer)
             adapter.consume()
         }
+    }
+
+    // A relay may ignore alt=sse. Apply the same STOP, tool, usage and safety
+    // validation to its one JSON object. Never resend a successful HTTP request.
+    fun forwardGeminiJson(
+        body: JsonObject,
+        out: OutputStream,
+        model: String,
+        request: JsonObject,
+        delivery: ManagedResponsesStream.Delivery,
+        replay: ToolReasoningCache.Route? = null,
+    ) = ManagedResponsesStream.forwardNative(out, model, request, delivery, replay) { writer ->
+        check((body["error"] ?: JsonNull) == JsonNull)
+        Gemini(okio.Buffer(), writer).accept(null, body)
     }
 
     private fun JsonObject.string(key: String): String? = when (val value = get(key)) {
@@ -53,8 +67,10 @@ internal object MobileProviderStream {
     private abstract class Adapter(
         private val source: BufferedSource,
         protected val writer: ManagedResponsesStream.NativeTurn,
+        private val maxBytes: Long = MAX_ANTHROPIC_BYTES,
     ) {
-        private var remaining = MAX_BYTES
+        private var remaining = maxBytes
+        private var afterCr = false
         private var done = false
         private val eventData = SseEventData()
         protected var calls = 0
@@ -62,29 +78,64 @@ internal object MobileProviderStream {
 
         fun consume() { while (!done) nextEvent() }
 
+        // A clean EOF may delimit a final, complete text-only Gemini STOP JSON object.
+        // Never infer tool completion, accept a partial object, or recover on a socket error.
+        protected open fun textEnd(body: JsonObject) = false
+
+        private fun dispatch(event: String?, eof: Boolean) {
+            if (!eventData.isEmpty()) {
+                val from = eventData.offset
+                val rawEvent = eventData.take()
+                if (eof || !acceptFast(event, rawEvent, from)) {
+                    val body = Json.parseToJsonElement(rawEvent.substring(from)).jsonObject
+                    check((body["error"] ?: JsonNull) == JsonNull)
+                    if (eof) check(calls == 0 && textEnd(body))
+                    accept(event, body)
+                }
+            } else check(event == null || event == "ping")
+            if (eof) check(done)
+            if (!done) {
+                if (!ManagedResponsesStream.hasCompleteBufferedEvent(source)) writer.drainBufferedText()
+                // Only real provider frames can refresh the local stream. Do not echo thoughts.
+                writer.progressIfIdle()
+            }
+        }
+
         // Bound the native input too, including discarded thoughts, signatures and comments.
         private fun nextEvent() {
             var size = 0L
             var event: String? = null
             while (true) {
-                val length = source.indexOf(10.toByte(), 0L, minOf(remaining, MAX_EVENT - size))
-                check(length >= 0)
+                val followedCrLf = afterCr && source.request(1) && source.buffer[0] == 10.toByte()
+                if (followedCrLf) {
+                    source.skip(1)
+                    remaining--
+                    size++
+                }
+                check(remaining > 0 && size < MAX_EVENT)
+                val length = ManagedResponsesStream.lineLength(source, minOf(remaining, MAX_EVENT - size))
+                if (length < 0) {
+                    if (source.buffer.size > 0) {
+                        val line = source.buffer.readByteArray().decodeToString(throwOnInvalidSequence = true)
+                        check(line.startsWith("data:"))
+                        eventData.append(line)
+                    }
+                    dispatch(event, eof = true)
+                    return
+                }
+                afterCr = source.buffer[length] == 13.toByte()
                 val raw = eventData.readLine(source, length)
-                val line = if (remaining == MAX_BYTES) raw.removePrefix("\uFEFF") else raw
+                val line = if (remaining == maxBytes) raw.removePrefix("\uFEFF") else raw
                 size += length + 1
                 remaining -= length + 1
                 when {
                     line.isEmpty() -> {
-                        if (!eventData.isEmpty()) {
-                            val from = eventData.offset
-                            val rawEvent = eventData.take()
-                            if (!acceptFast(event, rawEvent, from)) {
-                                val body = Json.parseToJsonElement(rawEvent.substring(from)).jsonObject
-                                check((body["error"] ?: JsonNull) == JsonNull)
-                                accept(event, body)
-                            }
-                            if (!ManagedResponsesStream.hasCompleteBufferedEvent(source)) writer.drainBufferedText()
-                        } else check(event == null || event == "ping")
+                        // With CRLF framing a final bare CR is an incomplete
+                        // delimiter. Never publish an action on that boundary.
+                        // A CR-only stream does not need this lookahead.
+                        if (followedCrLf && afterCr && calls > 0)
+                            check(source.request(1) && source.buffer[0] == 10.toByte())
+                        dispatch(event, eof = false)
                         return
                     }
                     line.startsWith("data:") -> eventData.append(line)
@@ -106,10 +157,10 @@ internal object MobileProviderStream {
             if (part.isNotEmpty()) writer.text(part)
         }
 
-        protected fun toolStart(id: String, name: String): Int {
+        protected fun toolStart(id: String, name: String, signature: String? = null): Int {
             check(writer.toolCount < 128)
             calls++
-            return writer.toolStart(id, name)
+            return writer.toolStart(id, name, signature)
         }
 
         protected fun finish(input: Long?, output: Long?, cached: Int?, reasoning: Int? = null) {
@@ -297,13 +348,20 @@ internal object MobileProviderStream {
 
     private class Gemini(
         source: BufferedSource,
-        private val replay: ToolReasoningCache.Route? = null,
         writer: ManagedResponsesStream.NativeTurn,
-    ) : Adapter(source, writer) {
+    ) : Adapter(source, writer, ManagedResponsesStream.MAX_WIRE_BYTES) {
         private val fields = SseJsonDeltaFastPath.Cursor(geminiPlan)
         private var responseId: String? = null
-        private var lastThoughtSignature: String? = null
-        private val capturedCallSignatures = mutableListOf<Pair<String, String>>()
+        private var pendingUsage: JsonObject? = null
+
+        override fun textEnd(body: JsonObject): Boolean {
+            val candidate = body["candidates"]?.jsonArray?.singleOrNull()?.jsonObject ?: return false
+            return candidate.string("finishReason") == "STOP" &&
+                candidate["content"]?.jsonObject?.get("parts")?.jsonArray.orEmpty().all {
+                    val part = it.jsonObject
+                    "functionCall" !in part && "function_call" !in part
+                }
+        }
 
         override fun acceptFast(event: String?, raw: String, from: Int): Boolean {
             if ((event != null && event != "message") || !fields.scan(raw, from)) return false
@@ -320,11 +378,12 @@ internal object MobileProviderStream {
                 if (responseId != null && responseId != id) return false
                 responseId = id
             }
+            if (fragment.isNotEmpty()) pendingUsage = null
             if (thought.scalar != "true") text(fragment)
             return true
         }
 
-        override fun accept(event: String?, body: JsonObject) {
+        public override fun accept(event: String?, body: JsonObject) {
             check(event == null || event == "message")
             check(body["promptFeedback"]?.jsonObject?.string("blockReason") == null)
             body.string("responseId")?.let {
@@ -334,6 +393,9 @@ internal object MobileProviderStream {
             val candidates = body["candidates"]?.jsonArray
             if (candidates.isNullOrEmpty()) {
                 check("usageMetadata" in body || "promptFeedback" in body)
+                // A usage-only frame can precede a separate STOP. It never
+                // authorizes completion and is stale if generation continues.
+                (body["usageMetadata"] as? JsonObject)?.let { pendingUsage = it }
                 return
             }
             val candidate = candidates.single().jsonObject
@@ -344,7 +406,7 @@ internal object MobileProviderStream {
                 val part = element.jsonObject
                 val partSig = part.string("thoughtSignature")?.takeIf { it.isNotBlank() }
                     ?: part.string("thought_signature")?.takeIf { it.isNotBlank() }
-                if (partSig != null) lastThoughtSignature = partSig
+                if (!part.string("text").isNullOrEmpty() || "functionCall" in part) pendingUsage = null
                 val thought = part["thought"]?.jsonPrimitive
                 if (thought != null) {
                     check(!thought.isString)
@@ -355,22 +417,17 @@ internal object MobileProviderStream {
                     // This route requests complete functionCall objects, never partial arguments.
                     check("partialArgs" !in call && "willContinue" !in call)
                     val id = call.string("id") ?: "call_${UUID.randomUUID()}"
-                    val sig = partSig ?: lastThoughtSignature
-                    if (replay != null && !sig.isNullOrBlank()) {
-                        capturedCallSignatures += id to sig
-                    }
-                    val toolIndex = toolStart(id, checkNotNull(call.string("name")))
+                    // A signature belongs to this exact part. In a parallel
+                    // batch only the first call normally has one.
+                    val toolIndex = toolStart(id, checkNotNull(call.string("name")), partSig)
                     writer.toolArguments(toolIndex, call["args"]?.jsonObject?.toString() ?: "{}")
                 }
             }
             val reason = candidate.string("finishReason")?.takeIf { it.isNotEmpty() } ?: return
-            check(if (calls == 0) reason in setOf("STOP", "MAX_TOKENS") else reason == "STOP")
-            if (replay != null && capturedCallSignatures.isNotEmpty()) {
-                for ((id, sig) in capturedCallSignatures) {
-                    replay.rememberGeminiSignature(id, sig)
-                }
-            }
-            val counts = body["usageMetadata"]?.jsonObject
+            if (reason == "FINISH_REASON_UNSPECIFIED") return
+            if (reason == "MAX_TOKENS") writer.truncated()
+            check(reason == "STOP")
+            val counts = (body["usageMetadata"] as? JsonObject) ?: pendingUsage
             val thoughts = counts?.count("thoughtsTokenCount")
             val input = counts?.count("promptTokenCount")?.let {
                 it.toLong() + (counts.count("toolUsePromptTokenCount") ?: 0)

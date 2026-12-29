@@ -6,11 +6,28 @@ internal object SolTouchTimeline {
     const val TICK = 7L
     const val MAX_DURATION_MS = 12_000L
     const val MAX_POINTS = 1024
+    // MotionEvent uses integer uptime milliseconds. Round absolute sample
+    // indices so 144 Hz uses both 6 and 7 ms gaps without accumulating drift.
+    class Cadence(hz: Int) {
+        val rate = hz.coerceIn(1, 144)
+        val minGapMs = (500L / rate).coerceAtLeast(1L)
+        private fun deadline(frame: Long) = (frame * 1000L + rate / 2) / rate
+
+        fun nextAfter(elapsedMs: Long): Long {
+            val frame = elapsedMs.coerceAtLeast(0L) * rate / 1000L + 1L
+            val next = deadline(frame)
+            return if (next > elapsedMs) next else deadline(frame + 1)
+        }
+    }
+
+    fun refreshHz(actual: Float): Int =
+        if (actual.isFinite() && actual >= 1f) (actual + 0.5f).toInt().coerceIn(1, 144) else 60
+
     data class Point(val x: Float, val y: Float, val time: Long)
     data class Path(val points: List<Point>) {
         val start get() = points.first().time
         val end get() = points.last().time
-        fun at(time: Long): Point {
+        fun at(time: Long, smooth: Boolean = false): Point {
             if (time <= start) return points.first()
             if (time >= end) return points.last()
             val index = points.binarySearchBy(time) { it.time }
@@ -18,7 +35,8 @@ internal object SolTouchTimeline {
             val next = -index - 1
             val a = points[next - 1]
             val b = points[next]
-            val u = (time - a.time).toFloat() / (b.time - a.time)
+            val t = (time - a.time).toFloat() / (b.time - a.time)
+            val u = if (smooth) t * t * t * (10f + t * (-15f + 6f * t)) else t
             return Point(a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u, time)
         }
     }
@@ -97,32 +115,111 @@ internal object SolTouchTimeline {
         return Plan(-1,listOf(path)).takeIf {valid(path)}
     }
 
+    /** Use the monotonic clock at nanosecond resolution. No spin waits.
+     * Interruption belongs to cancellation, including while parked. */
+    fun playRealtime(
+        plan: Plan, owns: () -> Boolean, hz: Int, smooth: Boolean = false, phase: () -> Long = { 0L }, dispatch: (Event) -> Boolean,
+    ): Boolean = playTimed(
+        plan, System::nanoTime, { java.util.concurrent.locks.LockSupport.parkNanos(it) },
+        { !Thread.currentThread().isInterrupted && owns() }, hz, smooth, true, phase, dispatch,
+    )
+
+    /** Retain the millisecond clock entry point for deterministic simulations. */
+    fun play(
+        plan: Plan, now: () -> Long, wait: (Long) -> Unit, owns: () -> Boolean,
+        hz: Int = 144, smooth: Boolean = false, dispatch: (Event) -> Boolean,
+    ): Boolean = playTimed(plan, { now() * NS }, { wait(it / NS) }, owns, hz, smooth, false, { 0L }, dispatch)
+
+    private const val NS = 1_000_000L
+
     /** Absolute deadlines avoid drift. Skip only stale interpolated samples, never an explicit point. */
-    fun play(plan: Plan, now: () -> Long, wait: (Long) -> Unit, owns: () -> Boolean, dispatch: (Event) -> Boolean): Boolean {
+    internal fun playTimed(
+        plan: Plan, now: () -> Long, wait: (Long) -> Unit, owns: () -> Boolean,
+        hz: Int, smooth: Boolean, fractional: Boolean, phase: () -> Long, dispatch: (Event) -> Boolean,
+    ): Boolean {
         if (plan.paths.size !in 1..5 || !plan.paths.all(::valid)) return false
         val paths = plan.paths
-        val anchors = paths.flatMap { path -> path.points.map { it.time } }.toSortedSet()
+        val anchors = paths.flatMapTo(java.util.TreeSet<Long>()) { path -> path.points.map { it.time } }
         val deadlines = anchors.toMutableSet()
+        val cadence = Cadence(hz)
         paths.forEach { path ->
             path.points.zipWithNext().forEach { (a,b) ->
-                if (a.x != b.x || a.y != b.y) for (t in a.time + TICK until b.time step TICK) deadlines += t
+                if (a.x != b.x || a.y != b.y) {
+                    var t = cadence.nextAfter(a.time)
+                    while (t < b.time) {
+                        // A single global grid for all fingers, even for staggered DOWNs.
+                        if (t - a.time >= cadence.minGapMs && b.time - t >= cadence.minGapMs) deadlines += t
+                        t = cadence.nextAfter(t)
+                    }
+                }
             }
         }
         val active = ArrayList<Int>(5)
+        val ordered = deadlines.sorted()
+        val step = cadence.minGapMs * NS
+        // Android event times and explicit waypoints stay in milliseconds.
+        // Only the wake-up instant for interpolated moves uses fractional vsync.
+        var bias = 0L
+        var fixed = false
+        val period = 1_000_000_000L / cadence.rate
+        fun offset(ms: Long): Long {
+            if (!fixed || ms in anchors) return ms * NS
+            val frame = (ms * cadence.rate + 500L) / 1000L
+            val target = frame * 1_000_000_000L / cadence.rate + bias
+            // Even a half-frame phase shift must never overtake another finger's
+            // DOWN, UP or explicit waypoint. Drop stale interpolation below.
+            val before = anchors.lower(ms) ?: return ms * NS
+            val after = anchors.higher(ms) ?: return ms * NS
+            return target.coerceIn((before + 1L) * NS, (after - 1L) * NS)
+        }
         var origin = now()
         var last = 0L
+        var sentAt = origin - step
         fun emit(kind: Kind, index: Int, time: Long) =
-            dispatch(Event(kind,index,active.map { id -> Finger(id,paths[id].at(time)) },time))
+            dispatch(Event(kind,index,active.map { id -> Finger(id,paths[id].at(time, smooth)) },time))
         return try {
-            for (time in deadlines.sorted()) {
+            for (time in ordered) {
                 if (!owns()) return false
-                var remaining = origin + time - now()
-                while (remaining > 0) {
-                    wait(minOf(remaining, TICK))
-                    if (!owns()) return false
-                    remaining = origin + time - now()
+                if (fractional && !fixed && time !in anchors) {
+                    val phaseAt = phase()
+                    if (phaseAt > 0 && now() - phaseAt in 0L..100_000_000L) {
+                        // Send after this frame's input collection, leaving most
+                        // of a period for the next dispatch and app redraw.
+                        val target = phaseAt + period / 3
+                        val diff = (target - origin) % period
+                        val shift = if (diff > period / 2) diff - period
+                            else if (diff < -period / 2) diff + period else diff
+                        // Phase only affects interpolated positions.
+                        bias = shift.coerceIn(-period / 2, period / 2)
+                        fixed = true
+                    }
                 }
-                if (time !in anchors && remaining <= -TICK) continue
+                val deadline = origin + offset(time)
+                var remaining = deadline - now()
+                while (remaining > 0) {
+                    wait(minOf(remaining, TICK * NS))
+                    if (!owns()) return false
+                    remaining = deadline - now()
+                }
+                if (time !in anchors) {
+                    // Ownership may involve a display query. Read the clock after it,
+                    // so a slow check cannot send an obsolete pre-check position.
+                    if (!owns()) return false
+                    val actual = now()
+                    val nextFrame = cadence.nextAfter(time)
+                    val nextAnchor = anchors.higher(time) ?: continue
+                    // Another finger's DOWN, corner or UP can come before the next
+                    // frame. That event already carries every held finger's position.
+                    if (actual - sentAt < step || actual >= origin + offset(nextFrame) ||
+                        origin + nextAnchor * NS - actual < step) continue
+                    // Catch up within this frame without shifting future deadlines or
+                    // replaying missed frames. Exclude the intentional vsync bias.
+                    last = minOf(time + (actual - deadline) / NS, nextFrame - 1L, nextAnchor - 1L)
+                    sentAt = actual
+                    if (active.isNotEmpty() && !emit(Kind.MOVE, -1, last)) return false
+                    continue
+                }
+                sentAt = now()
                 last = time
                 var transitioned = false
                 for (idx in active.indices.reversed()) {
@@ -136,9 +233,10 @@ internal object SolTouchTimeline {
                     if (!owns()) return false
                     // A preceding Binder call may have delayed this DOWN. Keep the full
                     // requested hold/drag after its actual arrival instead of releasing early.
-                    val late=now()-(origin+time)
-                    if(late>0)origin+=late
+                    val late = now() - (origin + time * NS)
+                    if (late > 0) origin += late
                     active += id
+                    sentAt = now()
                     if (!emit(Kind.DOWN, active.lastIndex, time)) return false
                     transitioned = true
                 }

@@ -14,6 +14,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CliSingleInputTest {
+    @Test fun landscapeTapRoundTripsEvenAtNativeResolution() {
+        for (extent in listOf(1080, 2400, 3840)) {
+            for (px in 0 until extent) {
+                assertEquals(px, CliSingleInput.pixel(px.toFloat() / (extent - 1), extent))
+            }
+        }
+        for (bad in listOf(Float.NaN, Float.POSITIVE_INFINITY, -0.001f, 1.01f)) {
+            assertNull(CliSingleInput.pixel(bad, 2400))
+        }
+        assertNull(CliSingleInput.pixel(0f, 1))
+    }
+
     private val list = UiElement(7, "list", "", bounds = UiBounds(70, 150, 800, 840), scrollable = true)
 
     @Test fun strictTapUsesOnlyAConfirmedProtocolBeforeDispatch() {

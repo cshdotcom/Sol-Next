@@ -23,6 +23,7 @@ import ai.sol.next.core.net.LiveUsage
 import ai.sol.next.core.net.SolMeshClient
 import ai.sol.next.os.SolOsAccessibilityService
 import ai.sol.next.os.SeriesPackages
+import ai.sol.next.plugins.SolQrEngine
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -43,6 +44,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,7 +81,81 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+// Reuse the strip including its tail on a partial last row group, matching
+// historical Bitmap.getPixels signatures for all display dimensions.
+private inline fun sharedStripSignature(width: Int, height: Int, read: (IntArray, Int, Int) -> Unit): Long {
+    val strip = IntArray(width * 16)
+    var signature = (width.toLong() shl 32) or height.toLong()
+    for (y in 0 until height step 16) {
+        read(strip, y, minOf(16, height - y))
+        signature = signature * 1_000_003L + strip.contentHashCode()
+    }
+    return signature
+}
+
+internal fun sharedArgbSignature(pixels: IntArray, width: Int, height: Int): Long {
+    require(width > 0 && height > 0 && width.toLong() * height == pixels.size.toLong())
+    return sharedStripSignature(width, height) { strip, y, rows ->
+        pixels.copyInto(strip, 0, y * width, (y + rows) * width)
+    }
+}
+
+/** One live shared-screen observation. Node bounds and actions use [width] x [height] pixels. */
+internal data class SharedScreen(
+    val nodes: String,
+    val jpeg: ByteArray?,
+    val width: Int,
+    val height: Int,
+    val frameEpoch: Long,
+    val sourceWidth: Int,
+    val sourceHeight: Int,
+    val inputWidth: Int,
+    val inputHeight: Int,
+    val nodeHandles: Map<Int, SolOsAccessibilityService.LiveElementHandle>,
+    val capturedAtUptimeMs: Long,
+    val visualSignature: Long,
+    val clickHints: String,
+    // Local only, never an attachment or action handle. Cleared with the grant.
+    val passiveArgb: IntArray? = null,
+    val rotation: Int = -1,
+)
+
+/** A passive change report. Deliberately cannot be used as an input observation. */
+internal data class SharedUpdate(
+    val nodes: String,
+    val argb: IntArray?,
+    val width: Int,
+    val height: Int,
+    val frameEpoch: Long,
+    val capturedAtUptimeMs: Long,
+    val visualSignature: Long,
+)
+
+/** Reject a mismatched capture mode even if a future caller accidentally used an action read. */
+internal fun SharedScreen.passiveUpdate(includeImage: Boolean): SharedUpdate? {
+    if (nodeHandles.isNotEmpty() || clickHints.isNotEmpty() || jpeg != null ||
+        includeImage != (passiveArgb != null)) return null
+    if (includeImage && (width !in 1..960 || height !in 1..960 || passiveArgb?.size != width * height)) return null
+    return SharedUpdate(nodes, passiveArgb, width, height, frameEpoch, capturedAtUptimeMs, visualSignature)
+}
+
+/** A mirror never owns a handoff. A handoff never doubles as a mirror. */
+internal fun SolMultiVirtualScreenPool.SlotView.matchesSharedRead(
+    expected: SolMultiVirtualScreenPool.SlotView, mirror: Boolean, workerIdle: Boolean,
+): Boolean {
+    if (isSecureProtected || expected.isSecureProtected || !contentReady || taskActive ||
+        appPkg != expected.appPkg || inputWidth != expected.inputWidth || inputHeight != expected.inputHeight ||
+        expected.backendMode != "shell_vd" || expected.displayId <= 0 ||
+        appPkg.startsWith("ai.sol.next") || !ComputerUseObservation.shareablePackage(appPkg)) return false
+    if (!mirror) return expected.humanTakeover && humanTakeover && matchesTarget(expected)
+    return workerIdle && !humanTakeover && !expected.humanTakeover &&
+        frameWidth == expected.frameWidth && frameHeight == expected.frameHeight &&
+        ComputerUseObservation.eligible(expected) && ComputerUseObservation.sameTarget(expected, this)
+}
 
 /**
  * **Sol Next Multi-Virtual-Screen Parallel Pool & Human Takeover Controller**
@@ -204,6 +281,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 pause.manual = value
             }
         var controlEpoch = 0L
+        var computerEpoch = -1L
         var launchingPackage = ""
         var pendingQuestions = 0
         var displayBinding: SlotDisplayBinding<SolVirtualDisplay>? = null
@@ -375,7 +453,9 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             java.util.concurrent.ThreadFactory { work -> Thread(work, "sol-vd-provision").apply { isDaemon = true } },
         ).apply { allowCoreThreadTimeOut(true) }
     }
-    /** 0ms 144Hz (6.94ms) 5-pointer sub-pixel live touch streaming for Multi-Screen Focus Mode (strict FIFO, zero lock-held Binder IPC!). */
+    private val slotLiveFrames = LiveFrameQueue(slotLiveTouchExecutor)
+
+    /** Preserve gesture boundaries. A busy helper only needs the latest pending position. */
     fun commitSlotMultiTouch(
         slotId: String,
         pointerIds: IntArray,
@@ -393,27 +473,40 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         }
         if (!vd.aliveCached) return false
         val safeCount = minOf(count.coerceIn(0, 5), pointerIds.size, normXs.size, normYs.size, states.size)
-        val target = if (!(expected?.humanTakeover ?: slot.humanTakeover) && safeCount > 0) {
+        val humanDown = (0 until safeCount).any { states[it] == 0 }
+        val revokingComputer = synchronized(lock) {
+            if (slots[slotId] !== slot || slot.vd !== vd) return false
+            slot.humanTakeover && slot.computerEpoch == slot.controlEpoch
+        }
+        if (revokingComputer && !humanDown) return false
+        val target = if ((!(expected?.humanTakeover ?: slot.humanTakeover) || revokingComputer) && safeCount > 0) {
             val accepted = setHumanTakeover(slotId, true, expected).first
-            if (!accepted && expected != null) return false
+            if (!accepted) return false
             // Only the handoff initiated by this DOWN may advance the accepted task generation.
             expected?.copy(humanTakeover = true, status = "human_takeover", controlEpoch = expected.controlEpoch + 1)
         } else expected
-        fun stillCurrent(): Boolean = target == null || synchronized(lock) {
-            slots[slotId] === slot && slot.acceptsPipTouch(target, vd)
+        val epoch = synchronized(lock) { slot.controlEpoch }
+        fun stillCurrent(): Boolean = synchronized(lock) {
+            slots[slotId] === slot && slot.vd === vd && slot.controlEpoch == epoch &&
+                slot.humanTakeover && slot.computerEpoch != epoch && (target == null || slot.acceptsPipTouch(target, vd))
         }
         val idsCopy = pointerIds.copyOf(safeCount)
         val normXsCopy = FloatArray(safeCount) { i -> normXs[i].takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f }
         val normYsCopy = FloatArray(safeCount) { i -> normYs[i].takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f }
         val stCopy = states.copyOf(safeCount)
         if (!stillCurrent()) return false
-        slotLiveTouchExecutor.execute {
-            if (!stillCurrent()) return@execute
+        val observed = vd.viewportFlow.value
+        val movesOnly = safeCount > 0 && stCopy.all { it == 1 }
+        return slotLiveFrames.offer(vd, idsCopy, observed?.rotation ?: -1, movesOnly, epoch) {
+            if (!stillCurrent()) return@offer
+            if (observed != vd.viewportFlow.value || !vd.aliveCached || vd.isSecureProtected) {
+                vd.releaseTouchFrame()
+                return@offer
+            }
             val t0 = System.nanoTime()
             runCatching { vd.commitMultiTouchFrameNorm(idsCopy, normXsCopy, normYsCopy, stCopy, safeCount) }
             ai.sol.next.os.SolAdpfEngine.reportHotWork(System.nanoTime() - t0)
         }
-        return true
     }
 
     /** Strict FIFO release of all held pointers on a Focus Mode slot (guaranteed zero ghost fingers). */
@@ -422,9 +515,9 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             val slot = slots[slotId] ?: return
             if (expected == null) slot.vd else slot.previewDisplay(expected)
         } ?: return
-        slotLiveTouchExecutor.execute {
+        slotLiveFrames.offer(vd, IntArray(0), -1, false) {
             // A task can finish while the finger is down. Release that display, never its replacement.
-            if (expected != null && synchronized(lock) { slots[slotId]?.previewDisplay(expected) !== vd }) return@execute
+            if (expected != null && synchronized(lock) { slots[slotId]?.previewDisplay(expected) !== vd }) return@offer
             runCatching { vd.releaseTouchFrame() }
         }
     }
@@ -1326,17 +1419,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                     }
                     for (slot in wanted) restoreSlot(slot, null)
                     if (BuildConfig.SOL_CODEX_MOBILE) {
-                        // 1. Full zero-click shell permission auto-configuration (Accessibility + notifications +
-                        //    battery whitelist + all declared on-demand capabilities via user-authorized uid=2000 shell)
-                        scope.launch(Dispatchers.IO) {
-                            runCatching {
-                                ai.sol.next.os.SolRomAdapter.applyCodexMobileAutoAllShellSetup(app) { cmd ->
-                                    app.bgHelper.runShellCommand(cmd)
-                                }
-                            }
-                            runCatching { app.permissionGuardian.checkAndHealOnce(force = true) }
-                        }
-                        // 2. Pre-warm launchable app index & 1 silent standby Skydive VirtualDisplay so
+                        // Pre-warm launchable app index & 1 silent standby Skydive VirtualDisplay so
                         //    the first Codex CLI phone command acts in <200ms with zero cold-provision delay!
                         scope.launch(Dispatchers.IO) {
                             runCatching { app.skydiveCore.prewarmAppIndex() }
@@ -2277,7 +2360,10 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
     }
 
     /** Human Takeover toggle on a specific Virtual Screen slot (other slots keep running!). */
-    fun setHumanTakeover(slotId: String, takeover: Boolean, expected: SlotView? = null): Pair<Boolean, String> {
+    fun setHumanTakeover(slotId: String, takeover: Boolean, expected: SlotView? = null): Pair<Boolean, String> =
+        changeTakeover(slotId, takeover, expected, computer = false)
+
+    private fun changeTakeover(slotId: String, takeover: Boolean, expected: SlotView?, computer: Boolean): Pair<Boolean, String> {
         val (vdToWake, title) = synchronized(lock) {
             val slot = slots[slotId] ?: return false to "未找到虚拟屏 $slotId"
             val before = if (expected != null || (!takeover && slot.humanTakeover)) slot.toView() else null
@@ -2288,6 +2374,13 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 (before.isSecureProtected || before.waitingForConfirmation || !app.bgHelper.connected.value))
                 return false to "当前不能交回，请核对连接、受保护画面或待确认操作。"
             if (takeover && slot.vd == null) return false to "请先连接虚拟屏助手 · Connect virtual screen helper"
+            if (takeover && !slot.humanTakeover) {
+                val display = checkNotNull(slot.vd)
+                val queued = display.servoInput.handoff { release ->
+                    slotLiveFrames.offer(display, IntArray(0), -1, false, send = release)
+                }
+                if (!queued) return false to "触控队列不可用，未切换控制权"
+            }
             var wake = takeover
             if (takeover) {
                 slot.takeoverGeneration.incrementAndGet()
@@ -2298,7 +2391,10 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                     slot.lastExecutionStatus = slot.status
                 }
             }
-            if (slot.humanTakeover != takeover) slot.controlEpoch++
+            // Manual and Computer Use both pause the normal worker, but cannot share an input lease.
+            if (slot.humanTakeover != takeover || (takeover && !computer && slot.computerEpoch == slot.controlEpoch))
+                slot.controlEpoch++
+            slot.computerEpoch = if (computer) slot.controlEpoch else -1L
             slot.humanTakeover = takeover
             if (takeover) {
                 slot.status = "human_takeover"
@@ -2580,18 +2676,426 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
     internal fun acquireComputerUse(expected: SlotView): SlotView? {
         if (expected.backendMode != "shell_vd" || expected.displayId <= 0 ||
             expected.isSecureProtected || !expected.contentReady || !expected.idleForNewTask()) return null
-        val (ok, _) = setHumanTakeover(expected.id, true, expected)
+        val (ok, _) = changeTakeover(expected.id, true, expected, computer = true)
         if (!ok) return null
-        return snapshotStates().singleOrNull { it.id == expected.id }?.takeIf {
-            it.displayId == expected.displayId && it.previewEpoch == expected.previewEpoch &&
-                it.humanTakeover && !it.taskActive && !it.isSecureProtected && it.contentReady
+        val leased = snapshotStates().singleOrNull { it.id == expected.id } ?: return null
+        // Never release a later handoff if the human took back control during acquisition.
+        if (leased.displayId != expected.displayId || leased.previewEpoch != expected.previewEpoch ||
+            leased.controlEpoch != expected.controlEpoch + 1 || !leased.humanTakeover || leased.taskActive) return null
+        if (leased.appPkg == expected.appPkg && !leased.isSecureProtected && leased.contentReady) return leased
+        setHumanTakeover(expected.id, false, leased)
+        return null
+    }
+
+    /** Called only under the slot lock. A completed or absent worker is required
+     * for Skydive's read-only mirror, even if status already looks idle. */
+    private fun LiveSlot.sharedReadGranted(expected: SlotView, mirror: Boolean): Boolean =
+        pendingQuestions == 0 && launchingPackage.isBlank() && ownsSession(worker?.request) &&
+            toView().matchesSharedRead(expected, mirror, workerIdle = job?.isCompleted != false)
+
+    internal fun openSharedFeed(expected: SlotView, mirror: Boolean = false): SharedFrameStream? {
+        if (!sharedScreenSafe(expected, mirror)) return null
+        return synchronized(lock) {
+            val slot = slots[expected.id] ?: return null
+            val vd = slot.vd ?: return null
+            if (!slot.sharedReadGranted(expected, mirror) || !vd.aliveCached || vd.isSecureProtected ||
+                vd.displayId != expected.displayId || vd.displayId <= 0) return null
+            SharedFrameStream(vd, expected.appPkg)
         }
     }
 
     /** Release only the exact display generation and handoff acquired by Codex. */
     internal fun releaseComputerUse(expected: SlotView): Boolean {
         if (!expected.humanTakeover || expected.taskActive || expected.isSecureProtected) return false
+        if (synchronized(lock) { slots[expected.id]?.computerEpoch != expected.controlEpoch }) return false
         return setHumanTakeover(expected.id, false, expected).first
+    }
+
+    /** Fast lease and local secure-surface check used before starting a shared-screen stream. */
+    internal fun sharedScreenSafe(expected: SlotView, mirror: Boolean = false): Boolean {
+        if (expected.humanTakeover == mirror) return false
+        val (slot, vd) = synchronized(lock) {
+            val slot = slots[expected.id] ?: return false
+            if (!slot.sharedReadGranted(expected, mirror)) return false
+            slot to (slot.vd?.takeIf { it.aliveCached } ?: return false)
+        }
+        val leaseCurrent = synchronized(lock) {
+            slots[expected.id] === slot && slot.vd === vd && vd.aliveCached && !vd.isSecureProtected &&
+                slot.sharedReadGranted(expected, mirror)
+        }
+        return leaseCurrent && sharedScreenGeometryMatches(vd, expected)
+    }
+
+    /** Capture an accessibility tree and optional JPEG from the leased real virtual display. */
+    internal suspend fun readSharedScreen(
+        expected: SlotView,
+        includeImage: Boolean,
+        current: () -> Boolean,
+    ): SharedScreen? = readSharedFrame(expected, includeImage, current, retryTransition = true)
+
+    /**
+     * Read only on a coalesced change signal, never on each display tick. The caller
+     * owns the session mutex and checks the same lease again before delivering.
+     * The frame for QR detection stays local even on the text-only path.
+     */
+    internal suspend fun readSharedText(expected: SlotView, current: () -> Boolean): String? =
+        readSharedUpdate(expected, false, current)?.nodes
+
+    internal suspend fun readSharedUpdate(
+        expected: SlotView,
+        includeImage: Boolean,
+        current: () -> Boolean,
+    ): SharedUpdate? = readSharedUpdate(expected, includeImage, current, mirror = false)
+
+    internal suspend fun readSharedUpdate(
+        expected: SlotView,
+        includeImage: Boolean,
+        current: () -> Boolean,
+        mirror: Boolean,
+    ): SharedUpdate? {
+        val screen = readSharedFrame(expected, includeImage, current, retryTransition = true, passive = true, mirror = mirror)
+            ?: return null
+        if (!current() || !sharedScreenSafe(expected, mirror) || !current()) return null
+        return screen.passiveUpdate(includeImage)
+    }
+
+    private suspend fun readSharedFrame(
+        expected: SlotView,
+        includeImage: Boolean,
+        current: () -> Boolean,
+        retryTransition: Boolean,
+        passive: Boolean = false,
+        mirror: Boolean = false,
+    ): SharedScreen? {
+        if (mirror && !passive) return null
+        if (!current() || !sharedScreenSafe(expected, mirror)) return null
+        val owner = app.auth.account.value?.takeIf { it.uid.isNotBlank() } ?: return null
+        val helper = app.bgHelper.currentShell() ?: return null
+        val accessibility = SolOsAccessibilityService.instance ?: return null
+        val (slot, vd) = synchronized(lock) {
+            val slot = slots[expected.id] ?: return null
+            if (!slot.sharedReadGranted(expected, mirror)) return null
+            slot to (slot.vd?.takeIf { it.aliveCached && !it.isSecureProtected } ?: return null)
+        }
+        fun live(): Boolean {
+            if (!current() || app.auth.account.value !== owner || !app.bgHelper.connected.value ||
+                app.bgHelper.currentShell() !== helper || SolOsAccessibilityService.instance !== accessibility ||
+                app.session.paused.value || app.session.pendingConfirmation.value != null ||
+                ai.sol.next.interaction.SolTaskInteractionHub.pendingPrompts.value.any { it.turnId == "slot_${expected.id}" }) return false
+            return synchronized(lock) {
+                slots[expected.id] === slot && slot.vd === vd && vd.aliveCached && !vd.isSecureProtected &&
+                    slot.sharedReadGranted(expected, mirror)
+            }
+        }
+        fun windowSafe(): Boolean {
+            val start = android.os.SystemClock.uptimeMillis()
+            val safe = helper.runShellCommand(
+                SolBgShellService.INTERNAL_DISPLAY_SECURE_CMD_PREFIX + vd.displayId,
+            ) == "OK:0"
+            if (passive && BuildConfig.DEBUG) android.util.Log.d("SolLiveReactions",
+                "secure_ms=${android.os.SystemClock.uptimeMillis() - start}")
+            return safe
+        }
+        fun healthy(): Boolean {
+            if (vd.topPackage().trim() != expected.appPkg || !live()) return false
+            val raw = helper.runShellCommand(SolBgShellService.INTERNAL_DISPLAY_HEALTH_DETAIL_CMD_PREFIX + vd.displayId)
+                ?.takeIf { it.startsWith("OK:alive=1;") && ";group=" in it } ?: return false
+            val health = vd.parseShellDisplayHealth(raw) ?: return false
+            return ComputerUseObservation.independent(health, expected.appPkg)
+        }
+        if (!live()) return null
+        val checkStarted = android.os.SystemClock.uptimeMillis()
+        val ready = if (passive) coroutineScope {
+            val secure = async(Dispatchers.IO) { windowSafe() }
+            healthy() && secure.await()
+        } else healthy() && windowSafe()
+        if (!ready || !live()) return null
+        val checkedAt = android.os.SystemClock.uptimeMillis()
+
+        // Bracket animated frame capture with two independent, same-display accessibility
+        // reads. A moving surface may be observed but never authorizes stale coordinates.
+        val before = accessibility.captureGroundedUiSnapshot(
+            vd.displayId, "background_virtual_display", vd.width, vd.height, pinnedPackage = expected.appPkg,
+            publishHandles = !passive,
+        ) ?: return null
+        // A passive frame published during tree validation is already after the first
+        // snapshot. Keep the exact same two-sided checks and the active observation fence.
+        val treeEpoch = if (passive) vd.frameEpoch else 0L
+        val treeFrameMs = if (passive) vd.lastNonBlackFrameMs else 0L
+        val treeAt = if (passive) android.os.SystemClock.uptimeMillis() else 0L
+        if (!ComputerUseObservation.safePage(expected, before) || !live() ||
+            SolOsAccessibilityService.recentPasswordRectsNorm(vd.displayId).isNotEmpty()) return null
+        val baseEpoch = if (passive) treeEpoch else vd.frameEpoch
+        val baseMs = if (passive) treeFrameMs else vd.lastNonBlackFrameMs
+        val requestedMs = if (passive) treeAt else android.os.SystemClock.uptimeMillis()
+        fun fresh() = ComputerUseObservation.fresh(baseEpoch, baseMs, requestedMs, vd.frameEpoch, vd.lastNonBlackFrameMs)
+        val wait = VirtualFrameWait(1_100L, android.os.SystemClock::uptimeMillis)
+        fun done() = !vd.aliveCached || vd.isSecureProtected || !current() || fresh()
+        val graceMs = if (passive) vd.passiveGraceMs(baseMs, requestedMs) else 50L
+        if (!passive || !fresh()) vd.requestImmediateFrame()
+        if (!wait.await(vd.frameSequence, wait.untilElapsed(graceMs), ::done) && live()) {
+            vd.requestStaticSharedFrame(baseEpoch, wait, current)
+            wait.await(vd.frameSequence, ready = ::done)
+        }
+        if (!fresh() || !live()) return null
+        if (passive && BuildConfig.DEBUG) android.util.Log.d("SolLiveReactions",
+            "check_ms=${checkedAt - checkStarted} tree_ms=${requestedMs - checkedAt} wait_ms=${android.os.SystemClock.uptimeMillis() - requestedMs} grace_ms=$graceMs")
+
+        data class FramePayload(val jpeg: ByteArray?, val width: Int, val height: Int,
+            val signature: Long, val epoch: Long, val uptimeMs: Long, val argb: IntArray? = null)
+        val logicalWidth = vd.width
+        val logicalHeight = vd.height
+        val sampledRotation = vd.viewportFlow.value?.rotation ?: return null
+        val inputWidth = vd.inputWidth
+        val inputHeight = vd.inputHeight
+        if (logicalWidth <= 1 || logicalHeight <= 1 || inputWidth != expected.inputWidth ||
+            inputHeight != expected.inputHeight) return null
+        fun readAfter(checkWindow: Boolean = true): ai.sol.next.core.agent.UiSnapshot? {
+            if (!live()) return null
+            val ui = accessibility.captureGroundedUiSnapshot(
+                vd.displayId, "background_virtual_display", logicalWidth, logicalHeight,
+                pinnedPackage = expected.appPkg, publishHandles = !passive,
+            ) ?: return null
+            if (!ComputerUseObservation.safePage(expected, ui) || !live() ||
+                SolOsAccessibilityService.recentPasswordRectsNorm(vd.displayId).isNotEmpty() ||
+                vd.width != logicalWidth || vd.height != logicalHeight ||
+                vd.inputWidth != inputWidth || vd.inputHeight != inputHeight ||
+                vd.topPackage().trim() != expected.appPkg) return null
+            return ui.takeIf { live() && sharedScreenSafe(expected, mirror) && (!checkWindow || windowSafe()) && live() }
+        }
+
+        fun jpeg(bitmap: Bitmap, quality: Int): ByteArray? {
+            val output = ByteArrayOutputStream(64 * 1024)
+            return if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)) output.toByteArray() else null
+        }
+
+        data class OwnedFrame(val pixels: IntArray, val width: Int, val height: Int,
+            val preview: Bitmap?, val outWidth: Int, val outHeight: Int, val epoch: Long, val time: Long)
+
+        suspend fun passiveFrame(onCopied: () -> Unit): FramePayload? {
+            val start = android.os.SystemClock.uptimeMillis()
+            val captureJob = currentCoroutineContext()
+            val frame = vd.withTimedFrameSnapshot { bitmap, epoch, frameMs ->
+                onCopied()
+                captureJob.ensureActive()
+                val w = bitmap.width
+                val h = bitmap.height
+                val pixels = IntArray(Math.multiplyExact(w, h))
+                bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+                // Text-only reads preserve the regular observation coordinate space.
+                val scale = minOf(1f, (if (includeImage) 960f else 1_280f) / maxOf(w, h))
+                val outW = (w * scale).roundToInt().coerceAtLeast(1)
+                val outH = (h * scale).roundToInt().coerceAtLeast(1)
+                val preview = when {
+                    !includeImage -> null
+                    outW == w && outH == h -> checkNotNull(bitmap.copy(Bitmap.Config.ARGB_8888, false))
+                    else -> Bitmap.createScaledBitmap(bitmap, outW, outH, true)
+                }
+                OwnedFrame(pixels, w, h, preview, outW, outH, epoch, frameMs)
+            } ?: return null
+            // Only owned pixels leave the lock. Hash the original ARGB before QR
+            // converts it to luma in place. Only retain a comparison buffer after the scan.
+            try {
+                val copied = android.os.SystemClock.uptimeMillis()
+                val signature = sharedArgbSignature(frame.pixels, frame.width, frame.height)
+                val hashed = android.os.SystemClock.uptimeMillis()
+                if (SolQrEngine.containsPassiveQrInPlace(frame.pixels, frame.width, frame.height)) return null
+                val scanned = android.os.SystemClock.uptimeMillis()
+                val argb = frame.preview?.let { scaled ->
+                    IntArray(frame.outWidth * frame.outHeight).also {
+                        scaled.getPixels(it, 0, frame.outWidth, 0, 0, frame.outWidth, frame.outHeight)
+                    }
+                }
+                if (BuildConfig.DEBUG) android.util.Log.d("SolLiveReactions",
+                    "copy_ms=${copied-start} hash_ms=${hashed-copied} qr_ms=${scanned-hashed} argb_ms=${android.os.SystemClock.uptimeMillis()-scanned}")
+                return FramePayload(null, frame.outWidth, frame.outHeight, signature, frame.epoch, frame.time, argb)
+            } finally {
+                frame.preview?.recycle()
+            }
+        }
+
+        suspend fun copyChecked(onCopied: () -> Unit): FramePayload? = try {
+            if (passive) passiveFrame(onCopied) else vd.withTimedFrameSnapshot { bitmap, epoch, frameMs ->
+                if (SolQrEngine.decodeQrBitmap(bitmap) != null) return@withTimedFrameSnapshot null
+                val scale = minOf(1f, 1_280f / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1))
+                val outWidth = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+                val outHeight = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+                val scaled = if (includeImage && (outWidth != bitmap.width || outHeight != bitmap.height)) {
+                    Bitmap.createScaledBitmap(bitmap, outWidth, outHeight, true)
+                } else bitmap
+                try {
+                    val bytes = if (includeImage) jpeg(scaled, 76) else null
+                    FramePayload(bytes, outWidth, outHeight, sharedPixelSignature(bitmap), epoch, frameMs)
+                } finally {
+                    if (scaled !== bitmap && !scaled.isRecycled) scaled.recycle()
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+        val (payload, passiveUi) = coroutineScope {
+            var post: Deferred<ai.sol.next.core.agent.UiSnapshot?>? = null
+            val frame = copyChecked {
+                if (passive) post = async(Dispatchers.IO) {
+                    // Both checks start after the immutable copy. Neither can authorize a send alone.
+                    val secure = async(Dispatchers.IO) { windowSafe() }
+                    readAfter(checkWindow = false)?.takeIf { secure.await() && live() }
+                }
+            } ?: return@coroutineScope null
+            if (!live()) return@coroutineScope null
+            frame to post?.await()
+        } ?: return null
+        val capturedEpoch = payload.epoch
+        val frameMs = payload.uptimeMs
+        if (!ComputerUseObservation.fresh(baseEpoch, baseMs, requestedMs, capturedEpoch, frameMs) ||
+            (passive && includeImage != (payload.argb != null)) ||
+            (!passive && includeImage && (payload.jpeg == null || payload.jpeg.size !in 4..512 * 1024 ||
+                payload.jpeg[0] != 0xff.toByte() || payload.jpeg[1] != 0xd8.toByte())) ||
+            android.os.SystemClock.uptimeMillis() - frameMs !in 0L..SolVirtualDisplay.MAX_AI_FRAME_AGE_MS ||
+            !fresh() || !live()) return null
+
+        val ui = (if (passive) passiveUi else readAfter()) ?: return null
+        if (SolOsAccessibilityService.recentPasswordRectsNorm(vd.displayId).isNotEmpty() ||
+            !sharedScreenSafe(expected, mirror) || !live()) return null
+
+        // A transition between two safe trees may tear the observation. Discard it
+        // and re-run all checks once. Never replay input, or retry a privacy failure.
+        if (!ComputerUseObservation.sameUi(before, ui) && !sameSharedPixels(vd, capturedEpoch, payload.signature)) {
+            return if (retryTransition && live()) readSharedFrame(expected, includeImage, current, false, passive, mirror) else null
+        }
+
+        val out = StringBuilder(4_096)
+        out.append("display=").append(expected.displayId).append(" size=").append(payload.width).append('x')
+            .append(payload.height).append(" app=").append(expected.appPkg).append('\n')
+        for (node in ui.elements) {
+            val left = (node.bounds.left * (payload.width - 1) / 999f).roundToInt().coerceIn(0, payload.width - 1)
+            val top = (node.bounds.top * (payload.height - 1) / 999f).roundToInt().coerceIn(0, payload.height - 1)
+            val right = (node.bounds.right * (payload.width - 1) / 999f).roundToInt().coerceIn(left, payload.width - 1)
+            val bottom = (node.bounds.bottom * (payload.height - 1) / 999f).roundToInt().coerceIn(top, payload.height - 1)
+            val label = node.label.ifBlank { node.hint }.ifBlank { node.value }
+                .replace('\n', ' ').replace('\r', ' ').replace('\t', ' ').take(160)
+            val resource = node.resourceId.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ').take(120)
+            out.append('#').append(node.id).append(' ').append(node.role.ifBlank { "element" })
+                .append(" [").append(left).append(',').append(top).append(',').append(right).append(',').append(bottom).append(']')
+                .append(" enabled=").append(if (node.enabled) 1 else 0)
+            if (label.isNotBlank()) out.append(" text=\"").append(label.replace('"', '\'' )).append('"')
+            if (resource.isNotBlank()) out.append(" id=\"").append(resource.replace('"', '\'' )).append('"')
+            if (node.clickable) out.append(" click")
+            if (node.longClickable) out.append(" long_click")
+            if (node.editable) out.append(" editable")
+            if (node.scrollable) out.append(" scroll")
+            if (node.checkable) out.append(if (node.checked) " checked" else " unchecked")
+            if (node.selected) out.append(" selected")
+            if (node.focused) out.append(" focused")
+            out.append('\n')
+            if (out.length > 32_768) return null
+        }
+        if (out.isBlank() || !ComputerUseObservation.safeText(out.toString()) || !live()) return null
+        val nodeHandles = if (passive) emptyMap() else ui.elements.mapNotNull { element ->
+            val handle = accessibility.peekGroundedHandle(vd.displayId, element.id) ?: return@mapNotNull null
+            (element.id to handle).takeIf { handle.element === element }
+        }.toMap()
+        if (vd.viewportFlow.value?.rotation != sampledRotation) return null
+        return SharedScreen(
+            out.toString(), payload.jpeg, payload.width, payload.height, capturedEpoch,
+            logicalWidth, logicalHeight, inputWidth, inputHeight, nodeHandles, frameMs, payload.signature,
+            if (includeImage && !passive) ComputerUseObservation.clickHints(ui.elements, payload.width, payload.height) else "",
+            payload.argb, sampledRotation,
+        )
+    }
+
+    private fun sharedScreenPackageAllowed(pkg: String): Boolean = pkg.isNotBlank() &&
+        !pkg.startsWith("ai.sol.next") && ComputerUseObservation.shareablePackage(pkg)
+
+    private fun sharedScreenGeometryMatches(vd: SolVirtualDisplay, expected: SlotView): Boolean {
+        val viewport = vd.viewportFlow.value ?: return false
+        return vd.aliveCached && viewport.logicalWidth == expected.frameWidth &&
+            viewport.logicalHeight == expected.frameHeight && expected.frameWidth > 1 && expected.frameHeight > 1 &&
+            viewport.inputWidth == expected.inputWidth && viewport.inputHeight == expected.inputHeight
+    }
+
+    // Compare every upright pixel in bounded strips. A sparse preview grid can miss
+    // a small dialog or a button changing under the model's selected coordinates.
+    private fun sharedPixelSignature(bitmap: Bitmap): Long =
+        sharedStripSignature(bitmap.width, bitmap.height) { strip, y, rows ->
+            bitmap.getPixels(strip, 0, bitmap.width, 0, y, bitmap.width, rows)
+        }
+
+    private fun sameSharedPixels(vd: SolVirtualDisplay, epoch: Long, signature: Long): Boolean =
+        vd.frameEpoch == epoch || (vd.frameEpoch > epoch &&
+            vd.withFullFrameSnapshot { sharedPixelSignature(it) } == signature)
+
+    /** Computer Use actions use the last model-visible frame while the live producer continues
+     * publishing frames. Keep the display lease, target package and geometry pinned, and bound
+     * how long that visual coordinate basis may be reused. */
+    internal fun sharedScreenObservationUsable(
+        expected: SlotView,
+        observed: SharedScreen,
+        maxAgeMs: Long = 30_000L,
+    ): Boolean {
+        if (maxAgeMs < 0L ||
+            android.os.SystemClock.uptimeMillis() - observed.capturedAtUptimeMs !in 0L..maxAgeMs) return false
+        val (slot, vd) = synchronized(lock) {
+            val slot = slots[expected.id] ?: return false
+            if (!slot.toView().let {
+                    it.matchesTarget(expected) && it.humanTakeover && !it.taskActive && !it.isSecureProtected &&
+                        it.contentReady && it.appPkg == expected.appPkg && it.inputWidth == expected.inputWidth &&
+                        it.inputHeight == expected.inputHeight && ownsSession(slot.worker?.request)
+                }) return false
+            slot to (slot.vd?.takeIf { it.aliveCached && !it.isSecureProtected } ?: return false)
+        }
+        if (observed.rotation !in 0..3 || vd.viewportFlow.value?.rotation != observed.rotation ||
+            vd.topPackage().trim() != expected.appPkg ||
+            SolOsAccessibilityService.recentPasswordRectsNorm(vd.displayId).isNotEmpty() ||
+            !sameSharedPixels(vd, observed.frameEpoch, observed.visualSignature)) return false
+        return synchronized(lock) {
+            slots[expected.id] === slot && slot.vd === vd && vd.aliveCached && !vd.isSecureProtected &&
+                expected.frameWidth == observed.sourceWidth && expected.frameHeight == observed.sourceHeight &&
+                expected.inputWidth == observed.inputWidth && expected.inputHeight == observed.inputHeight &&
+                sharedScreenGeometryMatches(vd, expected) && slot.toView().let {
+                    it.matchesTarget(expected) && it.humanTakeover && !it.taskActive && !it.isSecureProtected &&
+                        it.contentReady && it.appPkg == expected.appPkg && ownsSession(slot.worker?.request)
+                } && sharedScreenPackageAllowed(expected.appPkg)
+        }
+    }
+
+    /** Execute a node ID from that exact observation through the live, revalidating A11y handle. */
+    internal fun sharedScreenNodeClick(
+        expected: SlotView,
+        observed: SharedScreen,
+        nodeId: Int,
+        longPress: Boolean,
+        currentSession: () -> Boolean,
+    ): Boolean {
+        val handle = observed.nodeHandles[nodeId] ?: return false
+        if (!currentSession() || !sharedScreenSafe(expected)) return false
+        val accessibility = SolOsAccessibilityService.instance ?: return false
+        val (slot, vd) = synchronized(lock) {
+            val slot = slots[expected.id] ?: return false
+            if (!slot.toView().let {
+                    it.matchesTarget(expected) && it.humanTakeover && !it.taskActive && !it.isSecureProtected &&
+                        it.contentReady && it.appPkg == handle.pkg && ownsSession(slot.worker?.request)
+                }) return false
+            slot to (slot.vd?.takeIf { it.aliveCached && !it.isSecureProtected } ?: return false)
+        }
+        if (vd.topPackage().trim() != handle.pkg ||
+            accessibility.peekGroundedHandle(vd.displayId, nodeId) !== handle) return false
+        val attempt = accessibility.attemptGroundedHandleClick(
+            displayId = vd.displayId,
+            id = nodeId,
+            longPress = longPress,
+            expected = handle,
+            claimOnce = currentSession,
+        ) ?: return false
+        return attempt.dispatched && currentSession() && synchronized(lock) {
+            slots[expected.id] === slot && slot.vd === vd && vd.aliveCached && !vd.isSecureProtected &&
+                slot.toView().let {
+                    it.matchesTarget(expected) && it.humanTakeover && !it.taskActive && !it.isSecureProtected &&
+                        it.contentReady && it.appPkg == handle.pkg && ownsSession(slot.worker?.request)
+                }
+        }
     }
 
     /** Capture a fresh real display frame, refusing synthetic placeholders and secure content. */
@@ -2627,14 +3131,28 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         keyCode: Int = -1,
         durationMs: Long = 320L,
         packageName: String = "",
+        currentSession: () -> Boolean = { true },
+        expectedFrame: SharedScreen? = null,
+        dragPath: List<Pair<Int, Int>> = emptyList(),
+        tracks: List<ai.sol.next.core.graph.MultiTouchTrack> = emptyList(),
     ): Boolean {
-        if (action !in setOf("tap", "swipe", "type", "key", "launch")) return false
+        if (action !in setOf("tap", "swipe", "drag", "gesture", "type", "key", "launch")) return false
+        if (action == "gesture" && (expectedFrame == null || tracks.size !in 1..5 ||
+                tracks.any { it.startMs < 0L || it.endMs <= it.startMs || it.endMs > 1_200L } ||
+                tracks.minOf { it.startMs } != 0L || tracks.maxOf { it.endMs } != durationMs)) return false
+        if (action == "drag" && (expectedFrame == null || dragPath.size !in 2..64 ||
+                dragPath.all { it == dragPath.first() })) return false
         if (action in setOf("tap", "swipe") && listOf(x, y, x2, y2).any { !it.isFinite() || it !in 0f..1f }) return false
         if (action == "type" && text.length !in 1..2_000) return false
         if (action == "key" && keyCode !in setOf(
                 android.view.KeyEvent.KEYCODE_BACK, android.view.KeyEvent.KEYCODE_HOME,
                 android.view.KeyEvent.KEYCODE_ENTER, android.view.KeyEvent.KEYCODE_TAB,
-                android.view.KeyEvent.KEYCODE_DEL, android.view.KeyEvent.KEYCODE_ESCAPE,
+                android.view.KeyEvent.KEYCODE_DEL, android.view.KeyEvent.KEYCODE_FORWARD_DEL,
+                android.view.KeyEvent.KEYCODE_ESCAPE, android.view.KeyEvent.KEYCODE_SPACE,
+                android.view.KeyEvent.KEYCODE_DPAD_UP, android.view.KeyEvent.KEYCODE_DPAD_DOWN,
+                android.view.KeyEvent.KEYCODE_DPAD_LEFT, android.view.KeyEvent.KEYCODE_DPAD_RIGHT,
+                android.view.KeyEvent.KEYCODE_PAGE_UP, android.view.KeyEvent.KEYCODE_PAGE_DOWN,
+                android.view.KeyEvent.KEYCODE_MOVE_END,
             )) return false
         if (action == "launch" && packageName.isBlank()) return false
         val (slot, vd) = synchronized(lock) {
@@ -2644,18 +3162,53 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 view.isSecureProtected || !view.contentReady) return false
             slot to (slot.vd?.takeIf { it.aliveCached } ?: return false)
         }
-        fun current() = synchronized(lock) {
+        fun current() = currentSession() && synchronized(lock) {
             slots[expected.id] === slot && slot.vd === vd && slot.toView().let {
                 it.matchesTarget(expected) && it.humanTakeover && !it.taskActive &&
-                    !it.isSecureProtected && it.contentReady
+                    !it.isSecureProtected && it.contentReady &&
+                    it.inputWidth == expected.inputWidth && it.inputHeight == expected.inputHeight
             }
+        }
+        if (!current() || vd.inputWidth != expected.inputWidth || vd.inputHeight != expected.inputHeight ||
+            (action != "launch" && vd.topPackage().trim() != expected.appPkg)) return false
+        if (expectedFrame != null && !vd.requestImmediateFrameAndAwait()) return false
+        fun safeForInput(observed: SharedScreen): Boolean {
+            val helper = app.bgHelper.currentShell() ?: return false
+            val ui = SolOsAccessibilityService.instance?.captureGroundedUiSnapshot(
+                vd.displayId, "background_virtual_display", vd.width, vd.height, pinnedPackage = expected.appPkg,
+            ) ?: return false
+            return ComputerUseObservation.safePage(expected, ui) &&
+                helper.runShellCommand(SolBgShellService.INTERNAL_DISPLAY_SECURE_CMD_PREFIX + vd.displayId) == "OK:0" &&
+                sharedScreenObservationUsable(expected, observed) && current()
+        }
+        // Recheck after calibration. A failed Binder reply may follow a successful
+        // press, so never retry through a second input path.
+        fun canPress() = current() && vd.belongsTo(app.bgHelper.currentShell()) &&
+            expectedFrame != null && sharedScreenObservationUsable(expected, expectedFrame)
+        fun stillOwned() = current() && vd.belongsTo(app.bgHelper.currentShell()) &&
+            expectedFrame != null && vd.viewportFlow.value?.rotation == expectedFrame.rotation &&
+            vd.cachedTopPackage().trim() == expected.appPkg &&
+            SolOsAccessibilityService.recentPasswordRectsNorm(vd.displayId).isEmpty()
+        fun tapOnce(): Boolean {
+            if (!vd.supportsCliInput(app.bgHelper.currentShell(), CliSingleInput.TAP_ONCE)) return false
+            val px = CliSingleInput.pixel(x, expected.inputWidth) ?: return false
+            val py = CliSingleInput.pixel(y, expected.inputHeight) ?: return false
+            return vd.cliTapOnce(px, py, false, expected.inputWidth, expected.inputHeight, ::canPress) ==
+                CliSingleInput.ACCEPTED
         }
         val ok = awaitSlotInput(
             enqueue = { run, dropped -> slot.inputChannel.trySend(SlotIoItem(run, dropped)).isSuccess },
             deliver = {
-                if (!current() || !vd.aliveCached) false else when (action) {
-                    "tap" -> vd.injectTapFraction(x, y)
-                    "swipe" -> vd.injectSwipeFraction(x, y, x2, y2, durationMs.coerceIn(100L, 1_200L))
+                if (!current() || !vd.aliveCached || vd.inputWidth != expected.inputWidth ||
+                    vd.inputHeight != expected.inputHeight ||
+                    (action != "launch" && vd.topPackage().trim() != expected.appPkg) ||
+                    (expectedFrame != null && !safeForInput(expectedFrame))) false else when (action) {
+                    "drag" -> vd.injectPathDragNorm(dragPath, durationMs.coerceIn(100L, 1_200L),
+                        canStart = ::canPress, stillOwned = ::stillOwned)
+                    "gesture" -> vd.injectTimedMultiTouchNorm(tracks, ::canPress, ::stillOwned)
+                    "tap" -> tapOnce()
+                    "swipe" -> vd.injectSwipeFraction(x, y, x2, y2, durationMs.coerceIn(100L, 1_200L),
+                        canStart = ::canPress, stillOwned = ::stillOwned)
                     "type" -> vd.injectText(text)
                     "key" -> vd.injectKey(keyCode)
                     "launch" -> vd.startApp(packageName)
@@ -2664,6 +3217,8 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             },
         )
         if (!ok || !current()) return false
+        SolOsAccessibilityService.instance?.invalidateHierarchyHashCache(vd.displayId)
+        vd.requestImmediateFrame()
         if (action == "launch") {
             synchronized(lock) {
                 if (current()) {

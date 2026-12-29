@@ -310,6 +310,72 @@ fn messages(body: &Value) -> Result<(usize, usize)> {
     Ok((list.len(), images))
 }
 
+// Older mobile catalogs embed a static CLI prompt which advertises optional tools,
+// including when the CLI did not register them. Match only the shipped text in
+// the first system message. Preserve any leading/trailing app instructions, all
+// conversation data, the exact tool allowlist, and the original billing limits.
+fn align_mobile_instructions(body: &mut Value, tools: &HashSet<String>) {
+    use sha2::{Digest, Sha256};
+    const PREFIX: &str =
+        "You are a coding agent running in the Codex CLI, a terminal-based coding assistant.";
+    const PROMPT_BYTES: usize = 20902;
+    const DIGEST: &str = "ebfcbdce4a6c353e85d6cde37e508b89c77a902bd27771c91caba5fd494bdb83";
+    if tools.is_empty() || (tools.contains("update_plan") && tools.contains("apply_patch")) {
+        return;
+    }
+    let Some(first) = body
+        .get_mut("messages")
+        .and_then(Value::as_array_mut)
+        .and_then(|a| a.first_mut())
+    else {
+        return;
+    };
+    if first["role"] != "system" {
+        return;
+    }
+    let Some(Value::String(text)) = first.get_mut("content") else {
+        return;
+    };
+    let Some(start) = text.find(PREFIX) else {
+        return;
+    };
+    let Some(original) = text.get(start..start + PROMPT_BYTES) else {
+        return;
+    };
+    if format!("{:x}", Sha256::digest(original.as_bytes())) != DIGEST {
+        return;
+    }
+    let revised = align_tool_hints(original, tools);
+    if revised.len() <= original.len() {
+        text.replace_range(start..start + PROMPT_BYTES, &revised);
+    }
+}
+
+fn align_tool_hints(original: &str, tools: &HashSet<String>) -> String {
+    let mut instructions = original.to_owned();
+    if !tools.contains("update_plan") {
+        if let Some((head, _)) = instructions.split_once("## `update_plan`") {
+            instructions = head.trim_end().to_owned();
+        }
+        if let Some((head, tail)) = instructions.split_once("## Planning")
+            && let Some((_, task)) = tail.split_once("## Task execution")
+        {
+            instructions = format!(
+                "{head}## Planning\n\nKeep track of progress internally. Give concise progress updates as text. Call only functions in this request's tools list, using their exact names.\n\n## Task execution{task}"
+            );
+        }
+    }
+    if !tools.contains("apply_patch") {
+        let edit = if tools.contains("exec_command") {
+            "- For permitted edits, use the declared exec_command function with its cmd parameter. Only call exact tool names listed in this request."
+        } else {
+            "- Use only the exact available function names in this request for permitted edits."
+        };
+        instructions = instructions.replace(r#"- Use the `apply_patch` tool to edit files (NEVER try `applypatch` or `apply-patch`, only `apply_patch`): {"command":["apply_patch","*** Begin Patch\\n*** Update File: path/to/file.py\\n@@ def example():\\n- pass\\n+ return 123\\n*** End Patch"]}"#,edit).replace("after calling `apply_patch` on them", "after editing them").replace("modified files using `apply_patch`", "modified files");
+    }
+    instructions
+}
+
 /// Also cap the raw HTTP request body at MAX_BODY_BYTES before deserialization.
 /// The reservation ceiling is a byte-based safety margin, not a token quote.
 /// Actual usage outside either bound fails closed before settlement.
@@ -351,6 +417,7 @@ pub fn prepare(mut body: Value, public_alias: &str, max_output_tokens: u64) -> R
 
     let (count, images) = messages(&body)?;
     let (tools, require_tool) = tools(&body)?;
+    align_mobile_instructions(&mut body, &tools);
     require(body.get("n").is_none_or(|n| n.as_u64() == Some(1)))?;
     for (k, lo, hi) in [
         ("temperature", 0., 2.),
@@ -585,7 +652,7 @@ impl PrivateRoute {
                 if word && prior(&lower, pos, preceding) == Some(b'.') {
                     continue;
                 }
-                return Err(FAILED);
+                return Err(rejected());
             }
             if !done {
                 stop = stop.min(partial(&lower, needle, preceding, true));
@@ -647,13 +714,14 @@ impl Pending {
                 decoded.push(byte);
                 i += len;
             }
-            let view = std::str::from_utf8(&decoded).map_err(|_| FAILED)?;
+            let view = std::str::from_utf8(&decoded).map_err(|_| rejected())?;
             let safe = guard.cut(view, self.previous, done)?;
             // Map the safe decoded prefix back to the exact original bytes.
             // No per-byte offset table and no rewriting of tool arguments.
             let mut position = 0;
             for _ in 0..safe {
-                let (byte, len) = escaped_byte(&raw.as_bytes()[position..], done).ok_or(FAILED)?;
+                let (byte, len) =
+                    escaped_byte(&raw.as_bytes()[position..], done).ok_or_else(|| rejected())?;
                 if position + len > cut {
                     break;
                 }
@@ -666,12 +734,13 @@ impl Pending {
         }
         valid(!done || cut == raw.len())?;
         self.previous = last.or(self.previous);
-        self.raw.push_str(raw.get(cut..).ok_or(FAILED)?);
+        self.raw.push_str(raw.get(cut..).ok_or_else(|| rejected())?);
         Ok(raw[..cut].to_owned())
     }
 }
 
 struct Call {
+    upstream_id: Option<String>,
     name: String,
     args: String,
     pending: Pending,
@@ -680,6 +749,8 @@ struct Call {
 struct Decoder<'a> {
     request: &'a Prepared,
     content: Pending,
+    upstream_id: Option<String>,
+    upstream_model: Option<String>,
     public_id: String,
     created: u64,
     calls: Vec<Call>,
@@ -691,18 +762,48 @@ struct Decoder<'a> {
     payload: Vec<u8>,
 }
 
+// Record the validation site only. Never log event bodies, request identifiers,
+// tool arguments, model names or account data.
+#[track_caller]
+fn rejected() -> ProxyError {
+    tracing::warn!(
+        site = std::panic::Location::caller().line(),
+        "managed_stream_rejected"
+    );
+    FAILED
+}
+
+#[track_caller]
 fn valid(ok: bool) -> Result<()> {
-    if ok { Ok(()) } else { Err(FAILED) }
+    if ok { Ok(()) } else { Err(rejected()) }
+}
+
+// Omitted identities on later fragments are normal. Check any supplied identity
+// before replacing it with our local alias/ID, including on usage-only trailers.
+fn bind_identity(bound: &mut Option<String>, field: &Value) -> Result<()> {
+    if field.is_null() {
+        return Ok(());
+    }
+    let value = field.as_str().ok_or_else(|| rejected())?;
+    valid(value.len() <= 256 && !value.trim().is_empty())?;
+    match bound {
+        Some(previous) => valid(previous == value),
+        None => {
+            *bound = Some(value.to_owned());
+            Ok(())
+        }
+    }
 }
 
 impl Decoder<'_> {
     fn usage(&mut self, raw: &Value) -> Result<Value> {
-        let input = raw["prompt_tokens"].as_u64().ok_or(FAILED)?;
-        let output = raw["completion_tokens"].as_u64().ok_or(FAILED)?;
-        let total = input.checked_add(output).ok_or(FAILED)?;
+        let input = raw["prompt_tokens"].as_u64().ok_or_else(|| rejected())?;
+        let output = raw["completion_tokens"]
+            .as_u64()
+            .ok_or_else(|| rejected())?;
+        let total = input.checked_add(output).ok_or_else(|| rejected())?;
         valid(
-            self.usage.is_none()
-                && input > 0
+            input > 0
                 && input <= self.request.max_input_tokens
                 && output > 0
                 && output <= self.request.max_output_tokens
@@ -727,11 +828,13 @@ impl Decoder<'_> {
                     n <= input && ((hit.is_none() && standard.is_none()) || n == input - cached)
                 }),
         )?;
-        self.usage = Some(Usage {
+        let verified = Usage {
             input_tokens: input,
             output_tokens: output,
             cached_tokens: cached,
-        });
+        };
+        valid(self.usage.is_none_or(|previous| previous == verified))?;
+        self.usage = Some(verified);
         let mut usage =
             json!({"prompt_tokens":input,"completion_tokens":output,"total_tokens":total});
         if hit.or(standard).is_some() {
@@ -741,10 +844,16 @@ impl Decoder<'_> {
     }
 
     fn calls(&mut self, raw: &Value) -> Result<Value> {
-        let parts = raw.as_array().ok_or(FAILED)?;
+        let parts = raw.as_array().ok_or_else(|| rejected())?;
         valid(parts.len() <= MAX_CALLS)?;
+        // Parallel calls can first appear in reverse index order in one delta.
+        // Keep fragments for each index in wire order; never fill gaps or infer owners.
+        let mut parts: Vec<_> = parts.iter().collect();
+        if self.request.stream && parts.len() > 1 {
+            parts.sort_by_key(|part| part["index"].as_u64());
+        }
         let mut clean = Vec::with_capacity(parts.len());
-        for (position, part) in parts.iter().enumerate() {
+        for (position, part) in parts.into_iter().enumerate() {
             valid(
                 part.is_object()
                     && part
@@ -752,7 +861,7 @@ impl Decoder<'_> {
                         .is_none_or(|t| t == "function" || t.is_null()),
             )?;
             let index = if self.request.stream {
-                let n = part["index"].as_u64().ok_or(FAILED)?;
+                let n = part["index"].as_u64().ok_or_else(|| rejected())?;
                 valid(n < MAX_CALLS as u64)?;
                 n as usize
             } else {
@@ -769,6 +878,7 @@ impl Decoder<'_> {
                 out["id"] = json!(format!("call_{}", Uuid::new_v4().simple()));
                 out["type"] = json!("function");
                 self.calls.push(Call {
+                    upstream_id: None,
                     name: String::new(),
                     args: String::new(),
                     pending: Pending::default(),
@@ -776,10 +886,16 @@ impl Decoder<'_> {
             }
             let f = &part["function"];
             valid(f.is_object())?;
+            if self.request.stream && !part["id"].is_null() && part["id"] != "" {
+                bind_identity(&mut self.calls[index].upstream_id, &part["id"])?;
+                valid(self.calls.iter().enumerate().all(|(i, other)| {
+                    i == index || other.upstream_id != self.calls[index].upstream_id
+                }))?;
+            }
             let call = &mut self.calls[index];
             for (key, dst) in [("name", &mut call.name), ("arguments", &mut call.args)] {
                 if !f[key].is_null() {
-                    let text = f[key].as_str().ok_or(FAILED)?;
+                    let text = f[key].as_str().ok_or_else(|| rejected())?;
                     // Count only bytes actually retained, independent of tool framing.
                     self.retained += text.len();
                     valid(self.retained <= MAX_REPLY_BYTES)?;
@@ -837,7 +953,7 @@ impl Decoder<'_> {
             let text = if msg["content"].is_null() {
                 ""
             } else {
-                msg["content"].as_str().ok_or(FAILED)?
+                msg["content"].as_str().ok_or_else(|| rejected())?
             };
             self.has_text |= !text.is_empty();
             clean["content"] = Value::String(self.content.accept(
@@ -855,7 +971,7 @@ impl Decoder<'_> {
         let mut out = json!({"index":0,"finish_reason":null});
         out[key] = clean;
         if !raw["finish_reason"].is_null() {
-            let finish = raw["finish_reason"].as_str().ok_or(FAILED)?;
+            let finish = raw["finish_reason"].as_str().ok_or_else(|| rejected())?;
             valid(matches!(
                 finish,
                 "stop" | "tool_calls" | "length" | "content_filter"
@@ -864,7 +980,10 @@ impl Decoder<'_> {
                 // Reasoning can consume the whole output allowance. Preserve
                 // the terminal reason and verify usage, even without text.
                 // Never finalize a partial tool or flush its held-back suffix.
-                out[key].as_object_mut().ok_or(FAILED)?.remove("tool_calls");
+                out[key]
+                    .as_object_mut()
+                    .ok_or_else(|| rejected())?
+                    .remove("tool_calls");
                 out["finish_reason"] = json!("length");
             } else if self.calls.is_empty() {
                 valid(finish != "tool_calls" && !self.request.require_tool && self.has_text)?;
@@ -887,7 +1006,7 @@ impl Decoder<'_> {
                         }
                         msg["tool_calls"]
                             .as_array_mut()
-                            .ok_or(FAILED)?
+                            .ok_or_else(|| rejected())?
                             .push(json!({"index":index,"function":{"arguments":rest}}));
                     }
                 }
@@ -899,13 +1018,17 @@ impl Decoder<'_> {
     }
 
     fn event(&mut self, data: &[u8]) -> Result<()> {
-        let raw: Value = serde_json::from_slice(data).map_err(|_| FAILED)?;
-        valid(raw.is_object() && raw["error"].is_null() && self.usage.is_none())?;
-        let choices = raw["choices"].as_array().ok_or(FAILED)?;
+        let raw: Value = serde_json::from_slice(data).map_err(|_| rejected())?;
+        valid(raw.is_object() && raw["error"].is_null())?;
+        if self.request.stream {
+            bind_identity(&mut self.upstream_id, &raw["id"])?;
+            bind_identity(&mut self.upstream_model, &raw["model"])?;
+        }
+        let choices = raw["choices"].as_array().ok_or_else(|| rejected())?;
         let clean_choices = match choices.as_slice() {
             [choice] => vec![self.choice(choice)?],
             [] if self.request.stream && self.finished && !raw["usage"].is_null() => Vec::new(),
-            _ => return Err(FAILED),
+            _ => return Err(rejected()),
         };
         let kind = if self.request.stream {
             "chat.completion.chunk"
@@ -916,9 +1039,16 @@ impl Decoder<'_> {
             "model":self.request.alias, "choices":clean_choices});
         if !raw["usage"].is_null() {
             valid(self.finished)?;
+            let repeated = self.usage.is_some();
             event["usage"] = self.usage(&raw["usage"])?;
+            // Some gateways repeat the final counts after the stop chunk.
+            // choice() rejects any further choice, so only validated empty
+            // usage trailers can reach here. Emit exactly one accounting record.
+            if repeated {
+                return Ok(());
+            }
         }
-        let bytes = serde_json::to_vec(&event).map_err(|_| FAILED)?;
+        let bytes = serde_json::to_vec(&event).map_err(|_| rejected())?;
         self.produced += bytes.len() + if self.request.stream { 8 } else { 0 };
         let wire_limit = if self.request.stream {
             MAX_STREAM_BYTES
@@ -946,6 +1076,8 @@ fn decoder(request: &Prepared) -> Decoder<'_> {
     Decoder {
         request,
         content: Pending::default(),
+        upstream_id: None,
+        upstream_model: None,
         public_id: format!("chatcmpl-{}", Uuid::new_v4().simple()),
         created: SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -975,7 +1107,7 @@ struct Framing {
 
 impl Framing {
     fn boundary(&mut self, decoder: &mut Decoder<'_>) -> Result<()> {
-        let line = std::str::from_utf8(&self.line).map_err(|_| FAILED)?;
+        let line = std::str::from_utf8(&self.line).map_err(|_| rejected())?;
         let line = if self.started {
             line
         } else {
@@ -1205,6 +1337,12 @@ fn pooled_client(endpoint: &str) -> Result<reqwest::Client> {
 fn check_sub2_response(status: StatusCode) -> Result<()> {
     match status {
         StatusCode::OK => Ok(()),
+        // Sub2 has no upstream available. Keep this distinct from an individual
+        // user's quota and never replay the request or relay provider details.
+        StatusCode::SERVICE_UNAVAILABLE => Err(ProxyError {
+            code: "managed_capacity_unavailable",
+            status,
+        }),
         StatusCode::PAYMENT_REQUIRED => Err(ProxyError {
             code: "insufficient_quota",
             status,
@@ -1217,6 +1355,49 @@ fn check_sub2_response(status: StatusCode) -> Result<()> {
         StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => Err(TIMED_OUT),
         StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => Err(INVALID),
         _ => Err(FAILED),
+    }
+}
+
+// Sub2 also returns 403 for a depleted wallet. Only classify the specific
+// loopback billing envelope. A key/permission failure is not a request to pay.
+fn sub2_credit_exhausted(body: &[u8]) -> bool {
+    let Ok(envelope) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    // The API-key precheck uses a flat code. Later, the billing middleware
+    // uses a nested envelope instead. Both are HTTP 403 on the same route.
+    if let Some(code) = envelope.get("code") {
+        return code == "INSUFFICIENT_BALANCE" && envelope.get("error").is_none();
+    }
+    let error = &envelope["error"];
+    error["type"] == "billing_error"
+        && error["message"]
+            .as_str()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("insufficient balance"))
+}
+
+async fn sub2_forbidden(mut response: reqwest::Response) -> ProxyError {
+    const MAX: usize = 4096;
+    if response.content_length().is_some_and(|n| n > MAX as u64) {
+        return FAILED;
+    }
+    let read = async {
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
+            if chunk.len() > MAX - body.len() {
+                return Err(FAILED);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(sub2_credit_exhausted(&body))
+    };
+    if matches!(timeout(Duration::from_secs(2), read).await, Ok(Ok(true))) {
+        ProxyError {
+            status: StatusCode::PAYMENT_REQUIRED,
+            code: "insufficient_quota",
+        }
+    } else {
+        FAILED
     }
 }
 
@@ -1288,6 +1469,9 @@ async fn open(
         .await
         .map_err(transport_error)?;
     if endpoint == SUB2_LOOPBACK {
+        if response.status() == StatusCode::FORBIDDEN {
+            return Err(sub2_forbidden(response).await);
+        }
         check_sub2_response(response.status())?;
     }
     let max_wire = if request.stream {
@@ -1440,6 +1624,12 @@ fn live_with_deadline(
             .unwrap_or(Err(TIMED_OUT));
         let _ = finish.send(result);
         if let Err(error) = result {
+            let kind = match error {
+                TIMED_OUT => "timeout",
+                TRUNCATED => "truncated",
+                _ => "response",
+            };
+            tracing::warn!(kind, "managed_stream_interrupted");
             // HTTP headers may already be committed. Do not imply success with [DONE].
             let frame = match error {
                 TIMED_OUT => SSE_TIMEOUT,
@@ -1650,6 +1840,39 @@ mod tests {
             "tool_choice":"auto",
             "reasoning_effort":"high"
         })
+    }
+
+    #[test]
+    fn hints_follow_actual_tool_catalog_without_modifying_chat_or_custom_system_prompts() {
+        let legacy = "before\n## Planning\ncall update_plan\n## Task execution\nedits\n## `update_plan`\nsteps";
+        let allowed = HashSet::from(["exec_command".to_owned()]);
+        let fixed = align_tool_hints(legacy, &allowed);
+        assert!(!fixed.contains("update_plan"));
+        assert!(fixed.contains("before") && fixed.contains("edits"));
+        let all = HashSet::from(["update_plan".to_owned(), "apply_patch".to_owned()]);
+        assert_eq!(align_tool_hints(legacy, &all), legacy);
+        let mut body = json!({"messages":[{"role":"system","content":legacy},{"role":"user","content":legacy}]});
+        let original = body.clone();
+        align_mobile_instructions(&mut body, &allowed);
+        assert_eq!(body, original);
+    }
+
+    #[test]
+    fn legacy_mobile_prompt_is_repaired_only_for_undeclared_tools() {
+        let prompt =
+            include_str!("../../../app/src/codexMobile/assets/solnext-models/prompt.md").trim();
+        let mut req = request(true);
+        let content = format!("before\n{prompt}\nafter");
+        req["messages"] =
+            json!([{"role":"system","content":content},{"role":"user","content":prompt}]);
+        req["tools"][0]["function"]["name"] = json!("exec_command");
+        let prepared = prepare(req.clone(), PUBLIC, 4096).unwrap();
+        let result = prepared.body["messages"][0]["content"].as_str().unwrap();
+        assert!(result.starts_with("before\n") && result.ends_with("\nafter"));
+        assert!(result.contains("exec_command"));
+        assert!(!result.contains("update_plan") && !result.contains("apply_patch"));
+        assert_eq!(prepared.body["messages"][1]["content"], prompt);
+        assert_eq!(prepared.body["tools"], req["tools"]);
     }
 
     fn ready(stream: bool) -> Prepared {
@@ -1914,6 +2137,115 @@ mod tests {
     );
     const STOP: &str = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
 
+    #[tokio::test]
+    async fn repeated_final_usage_is_emitted_once_and_bound_to_one_response() {
+        let counts = json!({"prompt_tokens":9,"completion_tokens":5,"total_tokens":14,
+            "prompt_cache_hit_tokens":3,"prompt_cache_miss_tokens":6});
+        let stop = json!({"id":"private-raw-id","model":"private-raw-model",
+            "choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}],"usage":counts});
+        let trailer = json!({"id":"private-raw-id","model":"private-raw-model","choices":[],
+            "usage":{"prompt_tokens":9,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":3}}});
+        let wire = |first: &Value, last: &Value| {
+            format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n")
+        };
+        let text = body(simulated(guarded(true), wire(&stop, &trailer).as_bytes()).unwrap()).await;
+        assert_eq!(text.matches("\"usage\":").count(), 1);
+        assert!(text.ends_with("data: [DONE]\n\n"));
+        let first = json!({"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]});
+        let duplicate = format!("data: {first}\n\n{}", wire(&trailer, &trailer));
+        assert_eq!(
+            body(simulated(ready(true), duplicate.as_bytes()).unwrap())
+                .await
+                .matches("\"usage\":")
+                .count(),
+            1
+        );
+        for (key, value) in [
+            ("id", json!("different-response")),
+            ("model", json!("other-model")),
+            ("usage", json!({"prompt_tokens":9,"completion_tokens":6})),
+            (
+                "usage",
+                json!({"prompt_tokens":9,"completion_tokens":5,"prompt_cache_hit_tokens":1}),
+            ),
+            ("choices", json!([{"delta":{"content":"extra"}}])),
+            ("error", json!({"message":"private-raw-error"})),
+        ] {
+            let mut bad = trailer.clone();
+            bad[key] = value;
+            assert_eq!(
+                simulated(ready(true), wire(&stop, &bad).as_bytes()).err(),
+                Some(FAILED)
+            );
+        }
+        let mut without_usage = stop.clone();
+        without_usage["usage"] = Value::Null;
+        let mut other = trailer.clone();
+        other["id"] = json!("different-response");
+        assert_eq!(
+            simulated(ready(true), wire(&without_usage, &other).as_bytes()).err(),
+            Some(FAILED)
+        );
+        assert_eq!(
+            simulated(
+                ready(true),
+                wire(&stop, &trailer).replace("data: [DONE]", "").as_bytes()
+            )
+            .err(),
+            Some(TRUNCATED)
+        );
+    }
+
+    #[tokio::test]
+    async fn parallel_tool_fragments_follow_explicit_indices_within_one_chunk() {
+        let first = json!({"choices":[{"delta":{"tool_calls":[
+            {"index":1,"id":"private-raw-b","function":{"name":"ins","arguments":"{\"b\":"}},
+            {"index":0,"id":"private-raw-a","function":{"name":"inspect","arguments":"{\"a\":"}}
+        ]}}]});
+        let last = json!({"choices":[{"delta":{"tool_calls":[
+            {"index":0,"function":{"arguments":"1}"}},
+            {"index":1,"function":{"name":"pect","arguments":"2}"}}
+        ]},"finish_reason":"tool_calls"}]});
+        let wire =
+            |start: &Value, end: &Value| format!("data: {start}\n\ndata: {end}\n\n{FINAL_USAGE}");
+        let result = body(simulated(guarded(true), wire(&first, &last).as_bytes()).unwrap()).await;
+        let calls: Vec<_> = result
+            .split("\n\n")
+            .take(2)
+            .map(|s| {
+                let event: Value = serde_json::from_str(s.strip_prefix("data: ").unwrap()).unwrap();
+                event["choices"][0]["delta"]["tool_calls"].clone()
+            })
+            .collect();
+        for (i, expected) in [r#"{"a":1}"#, r#"{"b":2}"#].iter().enumerate() {
+            assert_eq!(calls[0][i]["index"], i);
+            let args: String = calls
+                .iter()
+                .map(|parts| parts[i]["function"]["arguments"].as_str().unwrap())
+                .collect();
+            assert_eq!(args, *expected);
+        }
+        assert_ne!(calls[0][0]["id"], calls[0][1]["id"]);
+        let mut gap = first.clone();
+        gap["choices"][0]["delta"]["tool_calls"][0]["index"] = json!(2);
+        assert_eq!(
+            simulated(ready(true), wire(&gap, &last).as_bytes()).err(),
+            Some(FAILED)
+        );
+        let mut changed = last.clone();
+        changed["choices"][0]["delta"]["tool_calls"][0]["id"] = json!("private-raw-b");
+        assert_eq!(
+            simulated(ready(true), wire(&first, &changed).as_bytes()).err(),
+            Some(FAILED)
+        );
+        let mut partial = last.clone();
+        partial["choices"][0]["delta"]["tool_calls"][1]["function"]["arguments"] = json!("2");
+        assert_eq!(
+            simulated(ready(true), wire(&first, &partial).as_bytes()).err(),
+            Some(FAILED)
+        );
+    }
+
     async fn first_frame(body: &mut Body) -> String {
         use axum::body::HttpBody;
         use std::{future::poll_fn, pin::Pin};
@@ -2039,11 +2371,43 @@ mod tests {
     }
 
     #[test]
+    fn sub2_wallet_denial_is_distinct_from_forbidden_keys_and_other_billing_errors() {
+        assert!(sub2_credit_exhausted(
+            br#"{"code":"INSUFFICIENT_BALANCE","message":"Insufficient account balance"}"#
+        ));
+        assert!(sub2_credit_exhausted(
+            br#"{"error":{"message":"Insufficient balance","type":"billing_error"}}"#
+        ));
+        for other in [
+            r#"{"code":"PERMISSION_DENIED","message":"Insufficient account balance"}"#,
+            r#"{"code":"INSUFFICIENT_BALANCE","error":{"type":"permission_error"}}"#,
+            r#"{"error":{"type":"permission_error","message":"insufficient balance"}}"#,
+            r#"{"error":{"type":"billing_error","message":"plan expired"}}"#,
+            r#"{"error":{"type":"billing_error","message":"insufficient balance of provider"}}"#,
+            r#"{"message":"insufficient balance"}"#,
+            "insufficient balance",
+        ] {
+            assert!(!sub2_credit_exhausted(other.as_bytes()));
+        }
+        assert_eq!(check_sub2_response(StatusCode::FORBIDDEN), Err(FAILED));
+    }
+
+    #[test]
     fn sub2_errors_retain_actionable_categories_only() {
         for code in [400, 402, 413, 429] {
             let status = StatusCode::from_u16(code).unwrap();
             assert_eq!(check_sub2_response(status).unwrap_err().status, status);
         }
+        let unavailable = check_sub2_response(StatusCode::SERVICE_UNAVAILABLE).unwrap_err();
+        assert_eq!(unavailable.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(unavailable.code, "managed_capacity_unavailable");
+        assert_eq!(
+            check_sub2_response(StatusCode::PAYMENT_REQUIRED)
+                .unwrap_err()
+                .code,
+            "insufficient_quota"
+        );
+        assert_eq!(check_sub2_response(StatusCode::BAD_GATEWAY), Err(FAILED));
         for status in [StatusCode::REQUEST_TIMEOUT, StatusCode::GATEWAY_TIMEOUT] {
             assert_eq!(check_sub2_response(status), Err(TIMED_OUT));
         }

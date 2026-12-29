@@ -48,7 +48,7 @@ internal object MobilePermissionInventory {
 
     @Suppress("DEPRECATION")
     @WorkerThread
-    fun inspect(context: Context): List<MobilePermissionEntry> {
+    fun inspect(context: Context, full: Boolean = false): List<MobilePermissionEntry> {
         val app = context.applicationContext ?: context
         val pm = app.packageManager
         val pkg = runCatching {
@@ -105,7 +105,7 @@ internal object MobilePermissionInventory {
                     }
                 }.getOrNull()
             })
-        return if (BuildConfig.SOL_CODEX_MOBILE) filterGuidedForCodexMobile(raw) else raw
+        return if (BuildConfig.SOL_CODEX_MOBILE && !full) filterGuidedForCodexMobile(raw) else raw
     }
 
     /** null from a probe means there is no grantable permission or settings entry on this device. */

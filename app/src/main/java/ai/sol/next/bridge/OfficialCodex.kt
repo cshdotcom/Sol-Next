@@ -33,6 +33,12 @@ internal enum class OfficialCodex(val method: String) {
                 url.encodedPath.trimEnd('/') in setOf("", "/v1", "/v1/responses")
         }
 
+        // An explicitly selected Responses API profile uses the same account-bound Android
+        // transport as other Responses profiles. Subscription OAuth remains CLI-only.
+        fun webMode(selected: SolBuilderModelSelector.SelectedBuilderRoute): OfficialCodex? =
+            mode(selected)?.takeUnless { it == API &&
+                SolProviderGateway.normalizeProtocol(selected.routeSnapshot.protocol) == SolProviderGateway.PROTO_OPENAI_RESPONSES }
+
         fun mode(selected: SolBuilderModelSelector.SelectedBuilderRoute): OfficialCodex? {
             val route = selected.routeSnapshot
             if (selected.candidate.profileId == PROFILE && selected == subscription()) return SUBSCRIPTION

@@ -180,6 +180,25 @@ class MobileInferenceTransportTest {
         assertEquals(1, started)
     }
 
+    @Test fun slowReasoningBudgetAppliesOnlyToThatCallAndNeverReplaysALostResponse() {
+        val readTimeouts = mutableListOf<Int>()
+        // Count actual network exchanges. A dead pooled connection can require
+        // another application interceptor entry before any bytes are sent.
+        val base = client().addNetworkInterceptor { chain ->
+            readTimeouts += chain.readTimeoutMillis()
+            chain.proceed(chain.request())
+        }.build()
+        val transport = MobileInferenceTransport(base)
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        server.enqueue(MockResponse().setBody("ok"))
+        fails { transport.execute(request(), longReasoning = true) { true }.use { it.body!!.string() } }
+        assertEquals(1, server.requestCount)
+        transport.execute(request()) { true }.use { assertEquals("ok", it.body!!.string()) }
+        assertEquals(listOf(240_000, 2_000), readTimeouts)
+        assertEquals(2_000, base.readTimeoutMillis)
+        assertEquals(2, server.requestCount)
+    }
+
     @Test fun lostReceiptAndTruncatedStreamCannotReplay() {
         val transport = MobileInferenceTransport(client().build())
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))

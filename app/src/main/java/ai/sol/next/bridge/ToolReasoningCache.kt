@@ -15,8 +15,10 @@ internal class ToolReasoningCache(
     private val geminiSignatures = LinkedHashMap<Key, String>(16, .75f, true)
     private var chars = 0
     private var thinkingChars = 0
+    private var signatureChars = 0
 
     inner class Route(private val owner: String, private val endpoint: String, private val model: String) {
+        val googleStudio = AiStudioInference.isStudio(endpoint)
         private val deepSeek = SolProviderGateway.isDeepSeekFamilyTarget(model, endpoint)
         private fun key(id: String) = Key(owner, endpoint, model, id)
 
@@ -63,11 +65,15 @@ internal class ToolReasoningCache(
         }
 
         fun rememberGeminiSignature(id: String, signature: String?) = synchronized(geminiSignatures) {
-            if (id.isBlank() || id.length > 512 || signature.isNullOrBlank() || signature.length > maxChars) return@synchronized
+            if (id.isBlank() || id.length > 512) return@synchronized
             val key = key(id)
+            signatureChars -= geminiSignatures.remove(key)?.length ?: 0
+            if (signature.isNullOrBlank() || signature.length > maxChars) return@synchronized
             geminiSignatures[key] = signature
-            while (geminiSignatures.size > maxCalls) {
+            signatureChars += signature.length
+            while (geminiSignatures.size > maxCalls || signatureChars > maxChars) {
                 val oldest = geminiSignatures.entries.iterator().next()
+                signatureChars -= oldest.value.length
                 geminiSignatures.remove(oldest.key)
             }
         }
@@ -83,6 +89,19 @@ internal class ToolReasoningCache(
                     return@mapIndexed msg
                 val calls = msg["tool_calls"] as? JsonArray ?: return@mapIndexed msg
                 if (calls.isEmpty()) return@mapIndexed msg
+                // Gemini's OpenAI endpoint validates the opaque signature on the exact
+                // call that produced it. Parallel siblings must not inherit the first one.
+                if (googleStudio) {
+                    val signed = JsonArray(calls.map { element ->
+                        val call = element as? JsonObject ?: return@map element
+                        val id = (call["id"] as? JsonPrimitive)?.contentOrNull ?: return@map call
+                        val signature = geminiSignature(id) ?: return@map call
+                        JsonObject(call + ("extra_content" to buildJsonObject {
+                            put("google", buildJsonObject { put("thought_signature", signature) })
+                        }))
+                    })
+                    return@mapIndexed JsonObject(msg + ("tool_calls" to signed))
+                }
                 val text = synchronized(values) {
                     calls.firstNotNullOfOrNull { call ->
                         (call as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull?.let { values[key(it)] }

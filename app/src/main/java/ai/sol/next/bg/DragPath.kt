@@ -72,16 +72,17 @@ internal object DragPath {
  * and cancellations always form barriers. Coalescing only happens while the executor is busy.
  */
 internal class LiveFrameQueue(private val executor:java.util.concurrent.Executor) {
-    private class Slot(val surface:Any,val ids:IntArray,val rotation:Int,var send:()->Unit)
+    private class Slot(val surface:Any,val ids:IntArray,val rotation:Int,val generation:Long,var send:()->Unit)
     private var tail:Slot?=null
 
-    @Synchronized fun offer(surface:Any,ids:IntArray,rotation:Int,movesOnly:Boolean,send:()->Unit):Boolean {
+    @Synchronized fun offer(surface:Any,ids:IntArray,rotation:Int,movesOnly:Boolean,generation:Long=0L,send:()->Unit):Boolean {
         val last=tail
-        if(movesOnly && last!=null && last.surface===surface && last.rotation==rotation && ids.contentEquals(last.ids)) {
+        if(movesOnly && last!=null && last.surface===surface && last.rotation==rotation &&
+            last.generation==generation && ids.contentEquals(last.ids)) {
             last.send=send
             return true
         }
-        val item=Slot(surface,ids,rotation,send)
+        val item=Slot(surface,ids,rotation,generation,send)
         tail=if(movesOnly)item else null
         return try {
             executor.execute {

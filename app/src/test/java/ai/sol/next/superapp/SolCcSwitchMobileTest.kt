@@ -14,6 +14,26 @@ class SolCcSwitchMobileTest {
     private val primary = ProviderProfile(id = "user", name = "Primary", kind = "custom",
         baseUrl = "https://first.test/v1", apiKey = "test-only", chatModel = "m1")
 
+    @Test fun studioProbePicksAChatCandidateAndKeepsSpecialistsAndExplicitChoices() {
+        val profile = primary.copy(baseUrl = "https://generativelanguage.googleapis.com/v1beta", chatModel = "")
+        val models = listOf("models/gemini-2.5-flash-image", "gemini-2.5-pro-preview-tts",
+            "gemini-live-flash", "gemini-other", "gemini-embedding-001", "models/gemini-3-flash", "gemini-3-flash")
+        val facts = listOf(
+            SolProviderGateway.ModelMetadata("gemini-other", supportsGenerateContent = false),
+            SolProviderGateway.ModelMetadata("models/gemini-3-flash", supportsGenerateContent = true),
+        )
+        fun checked(p: ProviderProfile, ids: List<String> = models) =
+            SolCcSwitchStore.applyCatalogResult(p, p, true, ids, 16L, "", facts)!!
+        val refreshed = checked(profile)
+        assertEquals("gemini-3-flash", refreshed.chatModel)
+        assertEquals(6, refreshed.cachedModels.size)
+        assertTrue("gemini-2.5-flash-image" in refreshed.cachedModels)
+        assertEquals("gemini-3-flash", refreshed.modelMetadata.first().id)
+        assertEquals("", checked(profile, models.take(5)).chatModel)
+        assertEquals("models/chosen", checked(profile.copy(chatModel = "models/chosen")).chatModel)
+        assertEquals(models.first(), checked(primary.copy(chatModel = "")).chatModel)
+    }
+
     @Test fun selectedModelsBeyondCacheLimitKeepTheirReturnedMetadata() {
         val returned = (1..100).map { "model-$it" }
         val current = primary.copy(chatModel = "model-100", agentModel = "model-99")

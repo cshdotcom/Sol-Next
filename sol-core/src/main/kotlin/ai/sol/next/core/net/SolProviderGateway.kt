@@ -14,8 +14,10 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.booleanOrNull
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import okhttp3.Response
 import java.net.URI
 import java.net.URLDecoder
 import java.util.Base64
@@ -143,12 +145,15 @@ object SolProviderGateway {
     fun validEffort(raw: String): String? =
         raw.trim().lowercase(Locale.ROOT).takeIf(reasoningLevel::matches)
 
+    private fun HttpUrl.isStudioOrigin() = isHttps && host == "generativelanguage.googleapis.com" &&
+        port == 443 && username.isEmpty() && password.isEmpty()
+
     /** Google lists resource names as models/<id>. Keep other providers' namespaces intact. */
     fun catalogId(model: String, baseUrl: String): String {
         val id = model.trim()
         if (!id.startsWith("models/")) return id
         val url = baseUrl.toHttpUrlOrNull()
-        return if (url?.isHttps == true && url.host == "generativelanguage.googleapis.com" && url.port == 443)
+        return if (url?.isStudioOrigin() == true)
             id.removePrefix("models/") else id
     }
 
@@ -162,6 +167,7 @@ object SolProviderGateway {
         val supportsReasoning: Boolean? = null,
         val reasoningEfforts: List<String> = emptyList(),
         val outputModalities: List<String> = emptyList(),
+        val supportsGenerateContent: Boolean? = null,
     ) {
         val supportedLevels: List<String>
             get() = if (supportsReasoning == false) emptyList() else reasoningEfforts.mapNotNull(::validEffort).distinct()
@@ -1110,13 +1116,29 @@ object SolProviderGateway {
     fun sanitizeHeaderValue(raw: String): String =
         raw.filter { ch -> ch == '\t' || ch in '\u0020'..'\u007E' }.trim()
 
-    internal fun catalogRequest(httpUrl: okhttp3.HttpUrl, cleanKey: String, protocol: String): Request {
+    private const val MAX_STUDIO_PAGES = 6
+
+    internal fun catalogRequest(httpUrl: HttpUrl, cleanKey: String, protocol: String): Request {
+        val wire = resolveWireProtocol(httpUrl.toString().removeSuffix("/models"), protocol)
+        val apiVersion = if (httpUrl.isStudioOrigin()) when (httpUrl.encodedPath) {
+            "/v1/models", "/v1/openai/models" -> "v1"
+            "/openai/models", "/v1beta/models", "/v1beta/openai/models" -> "v1beta"
+            else -> null
+        } else null
+        // Users can change the protocol on an existing Google card. Use the matching
+        // path and authentication together, without rewriting any custom gateway.
+        val endpoint = when {
+            apiVersion == null -> httpUrl
+            wire == PROTO_GEMINI -> httpUrl.newBuilder().encodedPath("/$apiVersion/models")
+                .setQueryParameter("pageSize", "1000").build()
+            wire == PROTO_OPENAI -> httpUrl.newBuilder().encodedPath("/v1beta/openai/models").build()
+            else -> httpUrl
+        }
         val reqBuilder = Request.Builder()
-            .url(httpUrl)
+            .url(endpoint)
             .get()
             .header("Accept", "application/json")
         if (cleanKey.isNotEmpty()) {
-            val wire = resolveWireProtocol(httpUrl.toString().removeSuffix("/models"), protocol)
             val reqHost = httpUrl.host.lowercase(Locale.ROOT)
             val isAnthropicOfficial = reqHost == "api.anthropic.com" || reqHost.endsWith(".anthropic.com")
             if (wire == PROTO_GEMINI) {
@@ -1164,40 +1186,65 @@ object SolProviderGateway {
                 .readTimeout(12, TimeUnit.SECONDS)
                 .build()
             val request = catalogRequest(httpUrl, cleanKey, protocol)
-            client.newCall(request).execute().use { resp ->
-                val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    return@use ModelsFetchResult(
-                        ok = false,
-                        latencyMs = ms,
-                        message = "拉取模型列表失败 (HTTP ${resp.code} · ${ms} ms)",
-                    )
-                }
-                val returned = parseModelsResponse(body, cleanBase)
-                val models = filterAllowedModels(returned, cleanBase)
-                val modelIds = models.toHashSet()
-                val metadata = parseModelMetadataResponse(body, cleanBase)
-                    .filter { it.id in modelIds }
-                if (models.isEmpty()) {
-                    ModelsFetchResult(false, latencyMs = ms, catalogReceived = returned.isNotEmpty(),
-                        message = "接口已连通 (${ms} ms)，但未返回可用模型列表")
-                } else {
-                    ModelsFetchResult(
-                        ok = true,
-                        models = models,
-                        latencyMs = ms,
-                        message = "✓ 已拉取 ${models.size} 个可用模型 · ${ms} ms",
-                        modelMetadata = metadata,
-                    )
-                }
-            }
+            readCatalog(request, cleanBase, t0) { client.newCall(it).execute() }
         }.getOrElse { err ->
             val safe = SolMeshClient.sanitizeErrorText(err.message.orEmpty(), listOf(apiKey.trim(), cleanKey))
                 .ifBlank { err.javaClass.simpleName }
                 .take(80)
             ModelsFetchResult(false, message = "拉取模型列表异常：$safe")
         }
+    }
+
+    /** Only native Google ListModels has an opaque nextPageToken. Always start
+     * from the original URL. An incomplete snapshot must never replace a saved one. */
+    internal fun readCatalog(
+        first: Request, cleanBase: String, t0: Long = System.nanoTime(), execute: (Request) -> Response,
+    ): ModelsFetchResult {
+        fun elapsed() = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+        fun incomplete() = ModelsFetchResult(false, latencyMs = elapsed(),
+            message = "Google AI Studio 模型目录分页不完整，已保留原有模型。")
+        val paginated = first.url.isStudioOrigin() && first.url.encodedPath in setOf("/v1beta/models", "/v1/models")
+        val tokens = mutableSetOf<String>()
+        val pages = mutableListOf<JsonElement>()
+        var request = first
+        var body: String
+        while (true) {
+            body = execute(request).use { resp ->
+                if (!resp.isSuccessful) {
+                    val ms = elapsed()
+                    return ModelsFetchResult(false, latencyMs = ms,
+                        message = "拉取模型列表失败 (HTTP ${resp.code} · ${ms} ms)")
+                }
+                resp.body?.string().orEmpty()
+            }
+            if (!paginated) break
+            val root = runCatching { lenientJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
+            if (root == null) {
+                if (tokens.isNotEmpty()) return incomplete()
+                break
+            }
+            val next = root["nextPageToken"]
+            val token = (next as? JsonPrimitive)?.takeIf { it.isString }?.content
+            if (next != null && token == null) return incomplete()
+            if (tokens.isEmpty() && token.isNullOrEmpty()) break
+            val models = root["models"] as? JsonArray ?: return incomplete()
+            pages.addAll(models)
+            if (token.isNullOrEmpty()) {
+                body = JsonArray(pages).toString()
+                break
+            }
+            if (tokens.size >= MAX_STUDIO_PAGES - 1 || token.length > 4096 || !tokens.add(token)) return incomplete()
+            request = first.newBuilder()
+                .url(first.url.newBuilder().setQueryParameter("pageToken", token).build()).build()
+        }
+        val returned = parseModelsResponse(body, cleanBase)
+        val models = filterAllowedModels(returned, cleanBase)
+        val ids = models.toHashSet()
+        val metadata = parseModelMetadataResponse(body, cleanBase).filter { it.id in ids }
+        val ms = elapsed()
+        if (models.isEmpty()) return ModelsFetchResult(false, latencyMs = ms, catalogReceived = returned.isNotEmpty(),
+            message = "接口已连通 (${ms} ms)，但未返回可用模型列表")
+        return ModelsFetchResult(true, models, ms, "✓ 已拉取 ${models.size} 个可用模型 · ${ms} ms", metadata)
     }
 
     private fun catalogEntryId(entry: JsonElement, baseUrl: String): String? {
@@ -1235,6 +1282,7 @@ object SolProviderGateway {
     /** Retains conservative capability facts from common OpenAI-compatible model catalogs. */
     fun parseModelMetadataResponse(rawJson: String, baseUrl: String = ""): List<ModelMetadata> {
         if (rawJson.isBlank()) return emptyList()
+        val studio = baseUrl.toHttpUrlOrNull()?.isStudioOrigin() == true
         return runCatching {
             val root = lenientJson.parseToJsonElement(rawJson)
             val arr = when (root) {
@@ -1295,8 +1343,13 @@ object SolProviderGateway {
                     listOf("contextLength"), listOf("inputTokenLimit"))
                 val maxOutput = number(listOf("max_output_tokens"), listOf("maxOutputTokens"),
                     listOf("outputTokenLimit"), listOf("top_provider", "max_completion_tokens"))
-                if (context == null && maxOutput == null && input.isEmpty() && reasoning == null && levels.isEmpty()) null
-                else ModelMetadata(id, context, maxOutput, input, reasoning, if (reasoning == false) emptyList() else levels)
+                val generateContent = if (studio) (item["supportedGenerationMethods"] as? JsonArray)?.any {
+                    (it as? JsonPrimitive)?.contentOrNull.equals("generateContent", ignoreCase = true)
+                } else null
+                if (context == null && maxOutput == null && input.isEmpty() && reasoning == null && levels.isEmpty() &&
+                    generateContent == null) null
+                else ModelMetadata(id, context, maxOutput, input, reasoning, if (reasoning == false) emptyList() else levels,
+                    supportsGenerateContent = generateContent)
             }.distinctBy(ModelMetadata::id)
         }.getOrDefault(emptyList())
     }

@@ -122,12 +122,13 @@ internal fun isWebTouchInComposerZone(touchY: Float, viewHeight: Int, space: Com
 @Composable
 private fun ChatPreviewAtComposer(
     app: SolNextApp, screens: List<MobileScreen>, preferred: String?, bounds: State<ComposerSpace>, visible: Boolean,
+    owner: String?, chatPath: String,
     revealEvent: Pair<Long, String>? = null,
 ) {
     val preview by remember(bounds) {
         derivedStateOf(structuralEqualityPolicy()) { bounds.value.chatPreviewSpace() }
     }
-    MobileChatPreview(app, screens, preferred, preview, visible, revealEvent = revealEvent)
+    MobileChatPreview(app, screens, preferred, preview, visible, owner, chatPath, revealEvent)
 }
 
 /** A private, origin-bound channel. Only the top-level, local document receives a port. */
@@ -382,6 +383,9 @@ internal fun CodexMobileRoot(
     }
     var leftClient by remember { mutableStateOf(false) }
     var routeChange by remember { mutableStateOf(CodexMobileHost.RouteChange.NONE) }
+    LaunchedEffect(owner, routeChange) {
+        if (owner != null && routeChange != CodexMobileHost.RouteChange.NONE) app.computerUseShare.stop(owner)
+    }
     val applyRoute = routeChange != CodexMobileHost.RouteChange.NONE
     var editingDraftForReconnect by remember(routeChange, native) { mutableStateOf(false) }
     var epoch by remember { mutableIntStateOf(0) }
@@ -892,11 +896,26 @@ internal fun CodexMobileRoot(
         else if (mayShowOffer) modelNotice?.refresh()
     }
     val modelOffer = if (mayShowOffer && modelNotice?.available == true) "plans" else ""
+    val shareCommunityCount = visible && interactive && channel?.acknowledged == true &&
+        lifecycle.value == Lifecycle.State.RESUMED && account != null && !tasks && !running && !preview && failure == null
+    LaunchedEffect(channel, connected, shareCommunityCount) {
+        val port = channel ?: return@LaunchedEffect
+        if (!shareCommunityCount) return@LaunchedEffect
+        while (isActive && port.acknowledged) {
+            val totals = withContext(Dispatchers.IO) { MobileCommunityFeed.read() }
+            if (!isActive || channel !== port || !port.acknowledged) break
+            port.post(JSONObject().put("type", "community-counts")
+                .put("downloads", totals?.downloads ?: JSONObject.NULL)
+                .put("updatedAt", totals?.updatedAt ?: JSONObject.NULL))
+            delay(60_000L)
+        }
+    }
     var webDocument by remember { mutableIntStateOf(0) }
     var tabs by remember(epoch) { mutableStateOf(MobileTabs()) }
     val documentTabs = tabs
     DisposableEffect(documentTabs) { onDispose { documentTabs.dispose() } }
     fun replaceDocument() {
+        if (owner != null) app.computerUseShare.stop(owner)
         desktopLayout = false
         resetWebLocaleDocumentState()
         // The new port may start sending before Compose runs its next frame.
@@ -952,6 +971,7 @@ internal fun CodexMobileRoot(
     }
     fun mode(task:Boolean) {
         if(request!=null)return
+        if (task && owner != null) app.computerUseShare.stop(owner)
         tasks=task
         if(task)expanded=true
         update()
@@ -964,7 +984,9 @@ internal fun CodexMobileRoot(
         if(accepted)blur()
     }
     fun setChatPath(event: JSONObject) {
-        chatPath = mobileChatPath(event.optString("path"))
+        val nextPath = mobileChatPath(event.optString("path"))
+        if (chatPath != nextPath && owner != null) app.computerUseShare.stop(owner)
+        chatPath = nextPath
         CodexVoiceHandoffs.setPath(owner, chatPath)
         speech.navigated(chatPath)
     }
@@ -1546,6 +1568,7 @@ internal fun CodexMobileRoot(
         if (preview) {
             ChatPreviewAtComposer(app, screens, preferredSlot, bounds,
                 visible = visible && interactive && endpoint != null && failure == null && !applyRoute,
+                owner = owner, chatPath = chatPath,
                 revealEvent = skydiveRevealEvent)
         }
         if (speech.active && allowSpeech) ConversationVoiceBar(speech, webDark)

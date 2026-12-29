@@ -146,3 +146,35 @@ class MobileWirelessUiTest {
         assertEquals(WirelessAutoSetupStep.RECONNECT_PAIRED, step(false, true, null))
     }
 }
+
+class WirelessContinuationTest {
+    private fun after(step: WirelessAutoSetupStep, wifi: Boolean = true, developer: Boolean = true,
+                      enabled: Boolean? = true, paired: Boolean = false, age: Long = 1L,
+                      connected: Boolean = false, busy: Boolean = false) =
+        nextSetupAfterSettings(step, age, connected, busy, wifi, developer, enabled, paired)
+
+    @Test fun shortSetupOpensOnlyTheNextMissingPage() {
+        val wifi = WirelessAutoSetupStep.STEP_WIFI
+        assertEquals(WirelessAutoSetupStep.STEP_DEV_OPTIONS, after(wifi, developer = false))
+        assertEquals(WirelessAutoSetupStep.STEP_ENABLE_WIRELESS, after(wifi, enabled = false))
+        assertEquals(WirelessAutoSetupStep.STEP_PAIR_CODE, after(wifi))
+        assertEquals(WirelessAutoSetupStep.RECONNECT_PAIRED, after(wifi, paired = true))
+    }
+
+    @Test fun cancellationOrUnknownStateDoesNotLaunchAnotherPairing() {
+        assertEquals(null, after(WirelessAutoSetupStep.STEP_WIFI, wifi = false))
+        assertEquals(null, after(WirelessAutoSetupStep.STEP_DEV_OPTIONS, developer = false))
+        assertEquals(null, after(WirelessAutoSetupStep.STEP_ENABLE_WIRELESS, enabled = false))
+        assertEquals(null, after(WirelessAutoSetupStep.STEP_ENABLE_WIRELESS, enabled = null))
+        assertEquals(null, after(WirelessAutoSetupStep.STEP_PAIR_CODE))
+    }
+
+    @Test fun neverReopensSettingsAfterExpiryConcurrentSetupOrConnection() {
+        val wireless = WirelessAutoSetupStep.STEP_ENABLE_WIRELESS
+        assertEquals(null, after(wireless, age = 300_001L))
+        assertEquals(null, after(wireless, age = -1L))
+        assertEquals(null, after(wireless, connected = true))
+        assertEquals(null, after(wireless, busy = true))
+        assertEquals(WirelessAutoSetupStep.RECONNECT_PAIRED, after(wireless, paired = true))
+    }
+}

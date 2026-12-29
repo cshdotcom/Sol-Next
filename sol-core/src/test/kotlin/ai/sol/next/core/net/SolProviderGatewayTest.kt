@@ -2,6 +2,10 @@ package ai.sol.next.core.net
 
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -12,6 +16,84 @@ import org.junit.Test
 import java.util.Base64
 
 class SolProviderGatewayTest {
+    private val studio = "https://generativelanguage.googleapis.com/v1beta"
+    private fun reply(request: Request, body: String, status: Int = 200) = Response.Builder()
+        .request(request).protocol(Protocol.HTTP_1_1).code(status).message("fixture")
+        .body(body.toResponseBody()).build()
+
+    @Test fun studioCatalogUsesTheSelectedWireAndPaginatesOnTheSameOrigin() {
+        val gateway = SolProviderGateway
+        val first = gateway.catalogRequest("$studio/openai/models".toHttpUrl(), "fixture", "gemini")
+        val openAi = gateway.catalogRequest("$studio/models".toHttpUrl(), "fixture", "openai")
+        assertEquals("$studio/openai/models", openAi.url.toString())
+        assertEquals("Bearer fixture", openAi.header("Authorization"))
+        for (path in listOf("/v1/openai/models", "/openai/models")) {
+            val alias = studio.toHttpUrl().newBuilder().encodedPath(path).build()
+            assertEquals(openAi.url, gateway.catalogRequest(alias, "fixture", "auto").url)
+        }
+        val urls = mutableListOf<String>()
+        val result = gateway.readCatalog(first, "$studio/openai") { request ->
+            urls += request.url.toString()
+            assertEquals("fixture", request.header("x-goog-api-key"))
+            assertEquals(null, request.header("Authorization"))
+            assertEquals("1000", request.url.queryParameter("pageSize"))
+            assertEquals("generativelanguage.googleapis.com", request.url.host)
+            assertEquals("/v1beta/models", request.url.encodedPath)
+            if (urls.size == 1) reply(request, """{"models":[{"name":"models/gemini-other",
+                "supportedGenerationMethods":["embedContent"]}],"nextPageToken":"a+/=&x=7"}""")
+            else {
+                assertEquals("a+/=&x=7", request.url.queryParameter("pageToken"))
+                assertEquals(setOf("pageSize", "pageToken"), request.url.queryParameterNames)
+                reply(request, """{"models":[{"name":"models/gemini-3-flash","inputTokenLimit":4096,
+                  "outputTokenLimit":512,"supportedGenerationMethods":["generateContent"]}]}""")
+            }
+        }
+        assertTrue(result.ok)
+        assertEquals(2, urls.size)
+        assertEquals(setOf("gemini-other", "gemini-3-flash"), result.models.toSet())
+        val details = result.modelMetadata.associateBy { it.id }
+        assertEquals(false, details.getValue("gemini-other").supportsGenerateContent)
+        assertEquals(true, details.getValue("gemini-3-flash").supportsGenerateContent)
+        assertEquals(512L, details.getValue("gemini-3-flash").maxOutputTokens)
+    }
+
+    @Test fun studioCatalogNeverPublishesPartialOrRepeatedPages() {
+        val first = SolProviderGateway.catalogRequest("$studio/models".toHttpUrl(), "fixture", "auto")
+        for (mode in listOf("loop", "limit", "error", "broken")) {
+            var calls = 0
+            val result = SolProviderGateway.readCatalog(first, studio) { request ->
+                calls++
+                assertTrue(calls <= 6)
+                val token = if (mode == "limit") "next$calls" else "same"
+                when {
+                    calls > 1 && mode == "error" -> reply(request, "{}", 429)
+                    calls > 1 && mode == "broken" -> reply(request, "{")
+                    else -> reply(request, """{"models":[{"name":"models/a"}],"nextPageToken":"$token"}""")
+                }
+            }
+            assertFalse(result.ok)
+            assertFalse(result.catalogReceived)
+            assertTrue(result.models.isEmpty())
+            assertEquals(if (mode == "limit") 6 else 2, calls)
+            if (mode == "error") assertTrue(result.message.contains("HTTP 429"))
+        }
+    }
+
+    @Test fun customCatalogDoesNotAdoptGooglePathsOrPagination() {
+        val base = "https://relay.example/v1beta/openai"
+        val first = SolProviderGateway.catalogRequest("$base/models".toHttpUrl(), "fixture", "gemini")
+        assertEquals("$base/models", first.url.toString())
+        var calls = 0
+        val result = SolProviderGateway.readCatalog(first, base) {
+            calls++
+            reply(it, """{"models":[{"name":"models/test","supportedGenerationMethods":["batch"]}],
+                "nextPageToken":"ignored"}""")
+        }
+        assertEquals(1, calls)
+        assertEquals(listOf("models/test"), result.models)
+        assertTrue(result.modelMetadata.isEmpty())
+    }
+
     @Test fun modelIdsAndMetadataStripResourcePrefixesOnlyForGoogleCatalogs() {
         val body = """{"models":[
             {"id":"models/custom","context_length":8192},

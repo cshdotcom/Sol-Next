@@ -23,6 +23,7 @@ internal class WirelessRecovery(
     private val canWait: () -> Boolean = { true },
 ) {
     private var worker: Job? = null
+    private var lastForegroundCheck: Long? = null
     private var active: CompletableDeferred<Unit>? = null
     @Volatile private var generation = 0L
 
@@ -37,7 +38,31 @@ internal class WirelessRecovery(
         job.start()
     }
 
-    private fun startLocked(burst: Boolean): Job {
+    /** Wake a long passive wait after the user comes back. Repeated activity
+     * resumes must neither interrupt a connection nor keep restarting its backoff. */
+    fun onForeground() {
+        val job = synchronized(this) {
+            if (!eligible() || active != null) return
+            val now = nowMs()
+            val last = lastForegroundCheck
+            if (worker != null && last != null && now - last in 0L until FOREGROUND_GAP_MS) return
+            lastForegroundCheck = now
+            startLocked(burst = worker == null, earlyProbe = true)
+        }
+        job.start()
+    }
+
+    /** Pairing succeeded but the local TLS service may still be starting. Do not
+     * keep the pairing UI busy or try a second pairing. Only probe for readiness. */
+    fun awaitService() {
+        val job = synchronized(this) {
+            if (!eligible() || active != null || worker != null) return
+            startLocked(burst = false, earlyProbe = true)
+        }
+        job.start()
+    }
+
+    private fun startLocked(burst: Boolean, earlyProbe: Boolean = false): Job {
         val ticket = ++generation
         worker?.cancel()
         return scope.launch(start = CoroutineStart.LAZY) {
@@ -56,7 +81,7 @@ internal class WirelessRecovery(
                     if (tryConnect() || !current() || !eligible()) return@launch
                 }
             }
-            var interval = INITIAL_CHECK_MS
+            var interval = if (earlyProbe) POST_PAIR_CHECK_MS else INITIAL_CHECK_MS
             var nextDiscovery = 0L
             while (current()) {
                 synchronized(this@WirelessRecovery) {
@@ -71,7 +96,11 @@ internal class WirelessRecovery(
                 interval = (interval * 2).coerceAtMost(MAX_CHECK_MS)
                 if (!current() || !eligible() || !canWait()) return@launch
                 val allowDiscovery = nowMs() >= nextDiscovery
-                if (allowDiscovery) nextDiscovery = nowMs() + DISCOVERY_INTERVAL_MS
+                if (allowDiscovery) {
+                    // Some ROMs advertise the TLS endpoint after pairing has closed.
+                    // Permit a small readiness window before returning to normal backoff.
+                    nextDiscovery = nowMs() + if (earlyProbe && interval <= 16_000L) interval else DISCOVERY_INTERVAL_MS
+                }
                 val ready = try {
                     serviceReady(allowDiscovery)
                 } catch (e: CancellationException) {
@@ -145,6 +174,8 @@ internal class WirelessRecovery(
 
     private companion object {
         val RETRY_DELAYS_MS = longArrayOf(600L, 1_800L, 4_500L)
+        const val FOREGROUND_GAP_MS = 20_000L
+        const val POST_PAIR_CHECK_MS = 2_000L
         const val INITIAL_CHECK_MS = 30_000L
         const val MAX_CHECK_MS = 15 * 60_000L
         const val DISCOVERY_INTERVAL_MS = 5 * 60_000L

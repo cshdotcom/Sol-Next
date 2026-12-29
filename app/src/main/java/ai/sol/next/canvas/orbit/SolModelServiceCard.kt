@@ -63,6 +63,20 @@ import kotlinx.coroutines.launch
 private enum class ModelConfirmation { ACTIVATE, SELECT }
 private enum class ModelNotice { REFRESH, VERIFY_ACTIVATION, RETRY_PORTAL, BALANCE, SIGN_IN }
 
+@Composable
+internal fun BuiltInBillingNotice(palette: OrbitPalette) {
+    Text(
+        text = solTr(
+            "内置模型对话按用量计费。搜索、语音等功能继续免费。",
+            "Built-in model chats are billed by usage. Search and voice remain free.",
+        ),
+        modifier = Modifier.fillMaxWidth(),
+        color = palette.ink2,
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
+    )
+}
+
 private data class ServiceStatusBadgeSpec(
     val label: String,
     val containerColor: Color,
@@ -106,6 +120,8 @@ internal fun rememberModelServiceCard(
             val status = panel.status
             if (client.current() && panel.visible) {
                 val enabled = !panel.busy && phase == Lifecycle.State.RESUMED
+                val showBillingNotice = status != null && (!status.linked || status.trialOnly) &&
+                    (selected != null || ai.sol.next.os.SolPermissionBootstrap.mobileChatModel(app).isBlank())
                 val cardBorder = if (selected != null) {
                     BorderStroke(1.dp, palette.green.copy(alpha = if (palette.isDark) 0.50f else 0.42f))
                 } else {
@@ -317,10 +333,11 @@ internal fun rememberModelServiceCard(
                                     modifier = Modifier.padding(14.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
+                                    if (showBillingNotice) BuiltInBillingNotice(palette)
                                     Text(
                                         text = solTr(
-                                            "手机上无需自备密钥。开通后即可查看额度与优惠。首次充值核实到账后，可在这里创建独立 API 密钥。",
-                                            "No key needed on your phone. Activate to see your credit and offers. Once your first top-up is verified, you can create a separate API key here.",
+                                            "手机上无需自备密钥。首次充值核实到账后，可在这里创建独立 API 密钥。",
+                                            "No key needed on your phone. Once your first top-up is verified, you can create a separate API key here.",
                                         ),
                                         color = palette.ink2,
                                         fontSize = 13.sp,
@@ -398,17 +415,10 @@ internal fun rememberModelServiceCard(
                                             )
                                         }
                                     } else {
-                                        val creditHeadline = when {
-                                            status.trialOnly -> if (status.creditAvailable) {
-                                                solTr("体验额度可用", "Trial credit available")
-                                            } else {
-                                                solTr("体验额度已用完", "Trial credit used up")
-                                            }
-                                            else -> if (status.creditAvailable) {
-                                                solTr("额度可用", "Credit available")
-                                            } else {
-                                                solTr("暂无可用额度", "No credit available")
-                                            }
+                                        val creditHeadline = if (status.creditAvailable) {
+                                            solTr("额度可用", "Credit available")
+                                        } else {
+                                            solTr("暂无可用额度", "No credit available")
                                         }
                                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text(
@@ -425,6 +435,7 @@ internal fun rememberModelServiceCard(
                                                 fontWeight = FontWeight.Bold,
                                             )
                                         }
+                                        if (showBillingNotice) BuiltInBillingNotice(palette)
                                     }
 
                                     if (selected != null) {
@@ -771,7 +782,8 @@ internal fun rememberModelServiceCard(
                             )
                         },
                         text = {
-                            Column(Modifier.verticalScroll(rememberScrollState())) {
+                            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (activate) BuiltInBillingNotice(palette)
                                 Text(
                                     text = if (activate) solTr(
                                         "开通后，当前登录账号将绑定新建的 Sub2 账号。Sub2 管理额度和优惠并负责结算。是否用于对话由你决定。",

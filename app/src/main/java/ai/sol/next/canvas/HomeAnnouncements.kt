@@ -59,7 +59,8 @@ internal data class AnnouncementFeed(val schema: Int, val notices: List<HomeNoti
                 require(n.title.isNotBlank() && n.title.length <= 100)
                 for (body in listOf(n.zh, n.en)) require(body.isNotBlank() && body.length <= 2000)
             }
-            return feed
+            // Older installs can still have a valid copy cached when they upgrade offline.
+            return feed.copy(notices = feed.notices.filterNot { it.id == "model_recovery_20261226" })
         }
     }
 }

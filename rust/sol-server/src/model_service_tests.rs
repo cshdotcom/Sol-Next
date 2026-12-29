@@ -1280,12 +1280,15 @@ mod external_keys {
             if u.key.as_deref() != Some(key) {
                 return Err(StatusCode::UNAUTHORIZED);
             }
-            if prompt == "quota" {
-                return Ok((
-                    StatusCode::PAYMENT_REQUIRED,
-                    Json(json!({"provider":PRIVATE_HOST,"debug":key})),
-                )
-                    .into_response());
+            if matches!(prompt, "quota" | "capacity") {
+                let status = if prompt == "quota" {
+                    StatusCode::PAYMENT_REQUIRED
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                };
+                return Ok(
+                    (status, Json(json!({"provider":PRIVATE_HOST,"debug":key}))).into_response()
+                );
             }
             u.balance -= 0.125;
         }
@@ -1523,15 +1526,29 @@ mod external_keys {
                 && app_reply["choices"][0]["message"]["content"] == "同步成功"
         );
         assert_eq!(status(&f, &session).await["balance_usd"], "1.625");
-        // Both clients must see the same sanitized quota category. No fallback
-        // request may consume user credit when the managed alias is rejected.
-        let managed = http
-            .post(format!("{base}/v1/chat/completions"))
-            .bearer_auth(ticket["ticket"].as_str().unwrap())
-            .json(&synthetic_chat(ALIAS, "quota", true));
-        let denied = wire(managed, StatusCode::PAYMENT_REQUIRED, &derived, None).await;
-        assert_eq!(parse(&denied)["error"]["code"], "insufficient_quota");
-        assert_eq!(status(&f, &session).await["balance_usd"], "1.625");
+        // A capacity outage must not look like a personal quota rejection.
+        // Each rejected app request reaches Sub2 once and leaves the ledger intact.
+        for (prompt, expected, code) in [
+            (
+                "capacity",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "managed_capacity_unavailable",
+            ),
+            ("quota", StatusCode::PAYMENT_REQUIRED, "insufficient_quota"),
+        ] {
+            let before = peer.calls.lock().unwrap().len();
+            let managed = http
+                .post(format!("{base}/v1/chat/completions"))
+                .bearer_auth(ticket["ticket"].as_str().unwrap())
+                .json(&synthetic_chat(ALIAS, prompt, true));
+            let denied = wire(managed, expected, &derived, None).await;
+            assert_eq!(
+                parse(&denied),
+                json!({"error":{"code":code,"message":code}})
+            );
+            assert_eq!(peer.calls.lock().unwrap().len(), before + 1);
+            assert_eq!(status(&f, &session).await["balance_usd"], "1.625");
+        }
         let quota = wire(
             chat("quota", false),
             StatusCode::PAYMENT_REQUIRED,
@@ -1579,7 +1596,7 @@ mod external_keys {
         }
         assert_eq!(
             *peer.calls.lock().unwrap(),
-            [false, true, false, true, false, false, true]
+            [false, true, false, true, true, false, false, true]
         );
         // Only this external credential was revoked. Reissue from the Android API,
         // verify the same ledger and revoke from the web portal in the other direction.
@@ -1612,7 +1629,7 @@ mod external_keys {
                     .contains(revoked)
             );
         }
-        assert_eq!(peer.calls.lock().unwrap().len(), 8);
+        assert_eq!(peer.calls.lock().unwrap().len(), 9);
         assert_eq!(f.native.lock().unwrap().keys, 1);
         app_task.abort();
         native_task.abort();

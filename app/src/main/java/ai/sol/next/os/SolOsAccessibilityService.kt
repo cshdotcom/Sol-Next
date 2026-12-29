@@ -151,8 +151,47 @@ class SolOsAccessibilityService : AccessibilityService() {
         val blockedReason: String? = null,
     )
 
+    // Only during an explicitly authorized live grant. Retain the service's current
+    // event filters and restore its original batching interval on every exit path.
+    private val liveObservers = mutableSetOf<Any>()
+    private var originalEventDelay = 0L
+
+    @androidx.annotation.MainThread
+    internal fun beginLiveEvents(): AutoCloseable {
+        val token = Any()
+        if (instance !== this) return AutoCloseable {}
+        if (liveObservers.isEmpty()) {
+            val config = runCatching { serviceInfo }.getOrNull() ?: return AutoCloseable {}
+            originalEventDelay = config.notificationTimeout
+            if (originalEventDelay <= 0L) return AutoCloseable {}
+            if (runCatching {
+                    config.notificationTimeout = 0L
+                    serviceInfo = config
+                }.isFailure) return AutoCloseable {}
+        }
+        liveObservers.add(token)
+        return AutoCloseable {
+            if (liveObservers.remove(token) && liveObservers.isEmpty()) restoreEventDelay()
+        }
+    }
+
+    private fun restoreEventDelay() {
+        liveObservers.clear()
+        val delay = originalEventDelay
+        originalEventDelay = 0L
+        if (delay <= 0L) return
+        runCatching {
+            val config = serviceInfo ?: return@runCatching
+            if (config.notificationTimeout == 0L) {
+                config.notificationTimeout = delay
+                serviceInfo = config
+            }
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
+        restoreEventDelay()
         // Defensively detach any prior overlays if Android reconnects without invoking onDestroy().
         runCatching { capsuleOverlay?.detach() }
         capsuleOverlay = null
@@ -908,6 +947,7 @@ class SolOsAccessibilityService : AccessibilityService() {
     }
 
     private fun teardownOverlaysAndCaches() {
+        restoreEventDelay()
         pairingEvents.clear()
         wirelessPairingNavigator.reset()
         activeImeBinding = null
@@ -1416,8 +1456,9 @@ class SolOsAccessibilityService : AccessibilityService() {
      * Sol Next 8.0 Live-Bound Grounded UI Snapshot:
      * Walks up to 3 top visible windows (excluding SystemUI bars), captures up to 80 rich semantic
      * [ai.sol.next.core.agent.UiElement]s with exact `[left,top,right,bottom]` bounds, icon inference,
-     * toggle/focus/selection states, and binds EVERY `#id` directly to its live [AccessibilityNodeInfo]
-     * reference + pixel [Rect] so repeated list items NEVER misclick Item #1!
+     * toggle/focus/selection states. With [publishHandles] enabled, each id is bound to
+     * its live [AccessibilityNodeInfo] and pixel [Rect]. Passive reads leave the
+     * previous action bindings untouched.
      */
     fun captureGroundedUiSnapshot(
         displayId: Int = Display.DEFAULT_DISPLAY,
@@ -1426,6 +1467,7 @@ class SolOsAccessibilityService : AccessibilityService() {
         explicitHeight: Int? = null,
         pinnedPackage: String? = null,
         expanded: Boolean = false,
+        publishHandles: Boolean = true,
     ): ai.sol.next.core.agent.UiSnapshot? {
         if (pinnedPackage != null && (displayId <= Display.DEFAULT_DISPLAY || pinnedPackage.isBlank())) return null
         val allRoots = allAppRootsOnDisplay(displayId)
@@ -1715,7 +1757,9 @@ class SolOsAccessibilityService : AccessibilityService() {
                 enabled = c.enabled,
             )
             uiElements += el
-            handles[id] = LiveElementHandle(
+            // Passive shared-screen notifications must neither publish action targets
+            // nor replace handles from the model's last explicit observation.
+            if (publishHandles) handles[id] = LiveElementHandle(
                 element = el,
                 node = c.node,
                 boundsPx = c.rectPx,
@@ -1729,7 +1773,7 @@ class SolOsAccessibilityService : AccessibilityService() {
             if (c.editable && c.focused) focusedElementId = id
         }
 
-        groundedHandlesByDisplay.put(displayId, handles)
+        if (publishHandles) groundedHandlesByDisplay.put(displayId, handles)
         updatePasswordRectsNorm(displayId, passwordRectsNorm)
         // Recycle only transient traversal AccessibilityNodeInfo instances on API < 33; NEVER recycle
         // shared groundedHandlesByDisplay entries (previousHandles) while concurrent slot clicks may inspect them!
