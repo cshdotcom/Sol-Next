@@ -6,6 +6,8 @@ const path = require("node:path");
 const env = process.env;
 const args = JSON.parse(env.SOL_WEB_ARGS);
 delete env.SOL_WEB_ARGS;
+const actionGuard=env.SOL_WEB_ACTION_GUARD;
+delete env.SOL_WEB_ACTION_GUARD;
 // Only the isolated app-server login RPC receives the key, never the desktop renderer or shell.
 const openaiKey = env.SOL_WEB_OPENAI_KEY;
 delete env.SOL_WEB_OPENAI_KEY;
@@ -188,18 +190,30 @@ function screenCommand(line){
 // Retain only a bounded prefix of fragmented records. Discard an oversized
 // command to the next LF, never treating its suffix as a fresh command.
 function lines(limit,consume){
-  let pending="",overflow=false;
+  // Decode after reassembly so a UTF-8 split inside a spoken correction
+  // cannot strand a task on the wrong user-message digest.
+  let pending=null,used=0,overflow=false;
   return chunk=>{
-    const text=typeof chunk==="string"?chunk:chunk.toString("utf8");
-    for(let i=0;i<text.length;){
-      const lf=text.indexOf("\n",i),end=lf===-1?text.length:lf;
-      if(pending.length+end-i>limit)overflow=true;
-      if(!overflow)pending+=text.slice(i,end);
+    const bytes=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+    for(let i=0;i<bytes.length;){
+      const lf=bytes.indexOf(10,i),end=lf===-1?bytes.length:lf;
+      if(used+end-i>limit)overflow=true;
+      if(!overflow){
+        if(!used && lf!==-1){
+          consume(bytes.toString("utf8",i,end));
+          i=lf+1;
+          continue;
+        }
+        pending??=Buffer.allocUnsafe(limit);
+        bytes.copy(pending,used,i,end);
+        used+=end-i;
+      }
       if(lf<0)break;
-      consume(overflow?null:pending);
-      pending="";overflow=false;i=end+1;
+      consume(overflow?null:pending.toString("utf8",0,used));
+      pending?.fill(0,0,used);
+      used=0;overflow=false;i=end+1;
     }
-    return overflow || pending.length>0;
+    return overflow || used>0;
   };
 }
 
@@ -248,6 +262,33 @@ function filterScreenReplies(child,waiting,receive){
 function screenServer(child){
   const input=child.stdin, write=input.write;
   const routes=new Map(), requests=new Map(), expired=new Set();
+  // Per-host opaque identifiers. Never log messages or expose this key to the CLI.
+  const pendingSteers=new Map();
+  const digest=s=>require("node:crypto").createHash("sha256").update(s).digest("hex");
+  function actionKey(thread,turn){
+    if(!isUUID(actionGuard) || !isUUID(thread) || typeof turn!=="string" ||
+       !/^[a-zA-Z0-9_-]{1,128}$/.test(turn))return;
+    return digest(actionGuard+":"+thread+":"+turn);
+  }
+  function userText(items){
+    if(!Array.isArray(items))return "";
+    const text=items.filter(i=>i?.type==="text" && typeof i.text==="string").map(i=>i.text.trim()).join("\n").trim();
+    return text?digest(text):"";
+  }
+  function revoke(route,rpc){
+    if(!Object.hasOwn(rpc,"id") || rpc.id==null)return;
+    const steer=rpc.method==="turn/steer";
+    const turn=steer?rpc.params.expectedTurnId:rpc.params.turnId;
+    if(!route.busy.has(turn))return;
+    const key=actionKey(route.threadId,turn);
+    if(!key)return;
+    if(steer){
+      const mark=userText(rpc.params.input);
+      if(!mark)return;
+      pendingSteers.set(key,mark);
+    }else pendingSteers.delete(key);
+    originalLog("SOL_ACTION "+(steer?"steer ":"interrupt ")+key);
+  }
   let partial=false,closed=false;
   function cancelPending(route){
     if(route.pending)abortSignal(route.pending);
@@ -319,7 +360,10 @@ function screenServer(child){
     if(!line.includes('"turn/'))return;
     try{rpc=JSON.parse(line)}catch{return}
     const route=routes.get(rpc?.params?.threadId);
-    if(route && ["turn/start","turn/steer","turn/interrupt"].includes(rpc.method))block(route);
+    if(route && ["turn/start","turn/steer","turn/interrupt"].includes(rpc.method)){
+      block(route);
+      if(rpc.method!=="turn/start")revoke(route,rpc);
+    }
   });
   input.write=function(chunk,...rest){
     const previous=partial;
@@ -330,6 +374,18 @@ function screenServer(child){
   };
   const server={
     has:thread=>routes.has(thread),
+    waiting:()=>pendingSteers.size>0,
+    delivered(msg){
+      if(closed || !msg || Object.hasOwn(msg,"id") ||
+         (msg.method!=="item/started" && msg.method!=="item/completed"))return;
+      const {threadId,turnId,item}=msg.params||{};
+      if(item?.type!=="userMessage" || typeof item.id!=="string" || !item.id ||
+         !routes.get(threadId)?.busy.has(turnId))return;
+      const key=actionKey(threadId,turnId);
+      if(!key || !pendingSteers.has(key) || pendingSteers.get(key)!==userText(item.content))return;
+      pendingSteers.delete(key);
+      originalLog("SOL_ACTION resume "+key);
+    },
     offer(thread,signal){
       const route=routes.get(thread);
       if(route.blocked)return abortSignal(signal);
@@ -356,6 +412,7 @@ function screenServer(child){
         if(!route.job)route.blocked=false;
         route.busy.add(turn);
       }else if(route && route.busy.delete(turn)){
+        if(pendingSteers.size)pendingSteers.delete(actionKey(thread,turn));
         if(!success)block(route);
         if(route.job?.turn===turn)finish(route,success);
         else if(route.job && !route.job.turn)route.job.early={turn,success};
@@ -368,6 +425,7 @@ function screenServer(child){
       screenServers.delete(server);
       input.write=write;
       for(const route of routes.values()){cancelPending(route);finish(route,false)}
+      pendingSteers.clear();
       routes.clear();
     }
   };
@@ -406,6 +464,10 @@ function observeTurns(child) {
     if(before && !busyServers.size)originalLog("SOL_TURN_IDLE");
   }
   function inspect(bytes,oversize,tail) {
+    // A steer is applied within its existing turn, not a second turn/started.
+    if(!oversize && screen?.waiting() && (bytes.includes('"item/started"') || bytes.includes('"item/completed"'))){
+      try{screen.delivered(JSON.parse(bytes.toString("utf8")))}catch{}
+    }
     // Most lines are item deltas. Avoid decoding or parsing those.
     if(!bytes.includes('"turn/started"') && !bytes.includes('"turn/completed"'))return;
     let msg;
@@ -443,9 +505,13 @@ function observeTurns(child) {
   // Split on LF at byte boundaries. Keep a bounded prefix and status tail per
   // child, even when an image or tool result spans thousands of chunks.
   const limit=64*1024;
-  let prefix=null, used=0, oversize=false, tail=null;
+  const turnMarker=Buffer.from('"turn/');
+  let prefix=null, used=0, oversize=false, keepTail=false, tail=null;
   function onData(chunk){
     const bytes=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+    // A complete packet of item deltas needs no per-line slices or JSON work.
+    // Never skip a fragmented RPC, even if its method was in the last read.
+    if(!used && bytes.length<=limit && bytes[bytes.length-1]===10 && !bytes.includes(turnMarker) && !screen?.waiting())return;
     for(let pos=0;pos<bytes.length;){
       const lf=bytes.indexOf(10,pos);
       const end=lf===-1?bytes.length:lf;
@@ -458,8 +524,10 @@ function observeTurns(child) {
         if(count)bytes.copy(prefix,used,pos,pos+count);
         used+=count;
         if(count<end-pos){
+          // Once full the prefix cannot change until the next line.
+          if(!oversize)keepTail=!!screen && prefix.includes('"turn/completed"');
           oversize=true;
-          if(screen && prefix.includes('"turn/completed"')){
+          if(keepTail){
             const piece=bytes.subarray(Math.max(pos,end-1024),end);
             const before=tail??prefix.subarray(limit-1024);
             tail=Buffer.concat([before.subarray(piece.length),piece]);
@@ -469,7 +537,7 @@ function observeTurns(child) {
           inspect(prefix.subarray(0,used),oversize,tail);
           tail?.fill(0);tail=null;
           prefix.fill(0,0,used);
-          used=0;oversize=false;
+          used=0;oversize=false;keepTail=false;
         }
       }
       pos=end+1;
@@ -562,6 +630,29 @@ function signInApiServer(child) {
   Object.defineProperty(child, "stdout", {value:output,configurable:true});
   source.pipe(output);
 }
+// The static Linux CLI uses passwd + which("bash"), ignoring SHELL when
+// Android has no passwd entry. Honour the host's failed Bash probe before
+// the first command. Never retry a command or change the installed binaries.
+let shellDir;
+function useAndroidShell(childEnv) {
+  if (env.SHELL !== "/system/bin/sh" || !env.SOL_WEB_PARENT || !childEnv.PATH) return;
+  if (!shellDir) {
+    let dir;
+    try {
+      dir = fs.mkdtempSync(path.join(env.CODEX_WEB_USER_DATA, ".android-shell-"));
+      fs.symlinkSync(env.SHELL, path.join(dir, "bash"));
+      shellDir = dir;
+      process.once("exit", () => {
+        try { fs.unlinkSync(path.join(dir, "bash")); } catch {}
+        try { fs.rmdirSync(dir); } catch {}
+      });
+    } catch {
+      if (dir) { try { fs.rmdirSync(dir); } catch {} }
+      return;
+    }
+  }
+  childEnv.PATH = shellDir + path.delimiter + childEnv.PATH;
+}
 cp.spawn = function(file,argv,opts) {
   let observe=false, apiLogin=false;
   if(Array.isArray(argv) && argv.includes("app-server") && (file===cli || path.basename(file)==="codex")){
@@ -576,6 +667,7 @@ cp.spawn = function(file,argv,opts) {
     }
     const childEnv={...opts?.env,...process.env,SOL_RT_PROXY_TOKEN:bearer};
     delete childEnv.SOL_WEB_OPENAI_KEY;
+    useAndroidShell(childEnv);
     const workers=[opts?.env?.TOKIO_WORKER_THREADS,env.TOKIO_WORKER_THREADS]
       .find(value=>/^\d+$/.test(value) && Number.isSafeInteger(+value) && +value>0);
     childEnv.TOKIO_WORKER_THREADS=workers ?? appServerWorkers();

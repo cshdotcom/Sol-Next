@@ -37,11 +37,39 @@ internal enum class MobileVoiceBackend {
     SYSTEM_SPEECH,
 }
 
-/** Only speech activity renews the idle window. The session deadline never moves. */
+/** Waiting for a chat reply may renew the idle window. The session deadline never moves. */
 internal class MobileVoiceTimeout(private val started: Long) {
     private var lastHeard = started
     fun activity(now: Long) { lastHeard = now }
-    fun expired(now: Long) = now - lastHeard >= 60_000L || now - started >= 600_000L
+    fun expired(now: Long, awaitingReply: Boolean = false): Boolean {
+        if (awaitingReply) activity(now)
+        return now - lastHeard >= 60_000L || now - started >= 600_000L
+    }
+}
+
+/** The initial utterance and its corrections share a generation until the reply
+ * or stop arrives. A transcript from an older generation cannot start a new chat
+ * turn, interrupt fresh playback or update the new turn's caption. */
+internal class MobileChatUtterances {
+    @Volatile var generation = 0L
+        private set
+    fun finishTurn() { generation++ }
+    fun current(stamp: Long?) = stamp == generation
+
+    // MobileRealtimeWire delivers finals in capture order, including empty ones.
+    private val wire = ArrayDeque<Long>()
+    private var open = false
+    fun started(onset: Long = generation) { wire.addLast(onset); open = true }
+    fun ended() {
+        if (!open) wire.addLast(-1L) // No trustworthy onset for this utterance.
+        open = false
+    }
+    fun latest() = wire.lastOrNull()
+    fun completed(): Long? {
+        val stamp = wire.removeFirstOrNull()
+        if (wire.isEmpty()) open = false
+        return stamp
+    }
 }
 
 /** A chat accepts one utterance, then waits for a reply. Only an empty
@@ -81,7 +109,9 @@ internal class MobileLiveTalk(
     private val sponsored: SponsoredSpeech? = null,
     private val localEngine: SolSenseVoiceOnDeviceEngine? = null,
     private val onMissedSpeech: () -> Unit = {},
+    private val continuousChat: Boolean = false,
     private val onPartial: ((String) -> Unit)? = null,
+    private val awaitingReply: () -> Boolean = { false },
 ) {
     companion object {
         private var active:MobileLiveTalk? = null
@@ -137,7 +167,7 @@ internal class MobileLiveTalk(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val policy = MobileVoicePolicy(app)
     private val recognizer = SpokenRecognizer(app)
-    private val speaker = MobileDockVoice(app, sponsored = if (policy.localOnly) null else sponsored, onlyDevice = policy.localOnly)
+    private val speaker = MobileDockVoice(app, sponsored = if (policy.localOnly) null else sponsored, onlyDevice = policy.localOnly, offlineReader = chatPath != null)
     private val voiceBars = SolVoiceBars()
     private var spectrum: SolVoiceSpectrum? = null
     private var senseVoice: SolSenseVoiceOnDeviceEngine? = null
@@ -150,6 +180,8 @@ internal class MobileLiveTalk(
     private var playing=false
     private var echoUntil=0L
     private lateinit var timeout: MobileVoiceTimeout
+    private val chat = if (continuousChat && chatPath != null) MobileChatUtterances() else null
+    fun finishChatTurn() { chat?.finishTurn() }
     private var lastText=""
     private var deliveredAt=0L
     private var silentTurns=0
@@ -183,7 +215,8 @@ internal class MobileLiveTalk(
             while (isActive) {
                 delay(250)
                 if (!usable()) return@launch finish("已结束语音")
-                if (timeout.expired(now()))
+                if (playing) timeout.activity(now())
+                if (timeout.expired(now(), chat != null && awaitingReply()))
                     return@launch finish("本次语音已结束，任务保留")
             }
         }
@@ -198,7 +231,10 @@ internal class MobileLiveTalk(
             localOnly -> phoneTurn()
             inputProfile!=null && MobileRealtimeWire.supports(inputProfile) -> {
                 onInfo("正在连接实时语音…")
-                val socket=MobileRealtimeWire(transcriptionOnly = chatPath != null) { e -> scope.launch { handle(e) } }
+                val socket=MobileRealtimeWire(transcriptionOnly = chatPath != null) { e ->
+                    val captured = chat?.generation
+                    scope.launch { handle(e, captured) }
+                }
                 wire=socket
                 if (!policy.permitsCloud()) return finish(MobileDockVoice.SETTINGS_CHANGED)
                 if (!socket.connect(inputProfile)) return finish("实时语音连接失败，请检查语音模型")
@@ -229,14 +265,17 @@ internal class MobileLiveTalk(
         onLevels(voiceBars.heights.toList())
     }
 
-    private fun handle(e:Event) {
+    private fun handle(e:Event, captured: Long?) {
         if (!usable()) return finish("")
         when(e) {
             Event.Ready -> ready.complete(Unit)
-            Event.Started -> beginning()
-            Event.Ended -> recognizing()
-            is Event.Partial -> partial(e.text)
-            is Event.Final -> deliver(e.text)
+            Event.Started -> {
+                chat?.started(captured ?: -1L)
+                if (chat == null || chat.current(captured)) beginning()
+            }
+            Event.Ended -> { chat?.ended(); recognizing() }
+            is Event.Partial -> if (chat == null || chat.current(chat.latest())) partial(e.text)
+            is Event.Final -> if (chat == null || chat.current(chat.completed())) deliver(e.text)
             is Event.Answer -> if (chatPath == null && e.text.isNotBlank()) onAnswer(e.text.take(600))
             Event.Failure -> finish("实时语音已断开，任务保留")
         }
@@ -254,7 +293,7 @@ internal class MobileLiveTalk(
     private fun recognizing() {
         if (!usable()) return
         timeout.activity(now())
-        onInfo(if (chatPath != null && wire == null) "正在识别，已暂停收音…" else "正在识别…")
+        onInfo(if (chatPath != null && !continuousChat && wire == null) "正在识别，已暂停收音…" else "正在识别…")
     }
     private fun partial(text:String) {
         if (!usable() || text.isBlank()) return
@@ -302,12 +341,17 @@ internal class MobileLiveTalk(
         }
         if (!policy.current()) return finish(MobileDockVoice.SETTINGS_CHANGED)
         val speechLang = lang.speechLocaleTag
-        recognizer.start(speechLang,offline,::partial,{ text, code ->
+        var onset = chat?.generation
+        recognizer.start(speechLang,offline,{ text ->
+            if (chat == null || chat.current(onset)) partial(text)
+        },{ text, code ->
             watchdog?.cancel()
             emitBands(DoubleArray(SolVoiceSpectrum.BANDS))
             if (usable()) {
                 when {
-                    code==0 && !text.isNullOrBlank() -> deliver(text)
+                    code==0 && !text.isNullOrBlank() -> if (chat == null || chat.current(onset)) deliver(text)
+                    chat != null && awaitingReply() &&
+                        code in setOf(0, SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT) -> silentTurns=1
                     code in setOf(0, SpeechRecognizer.ERROR_NO_MATCH,SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
                         ++silentTurns<4 -> onInfo("正在听 · 点麦克风结束")
                     else -> return@start finish(when(code) {
@@ -320,7 +364,7 @@ internal class MobileLiveTalk(
                 }
                 scope.launch { delay(if (silentTurns>0) 500L else 150L); phoneTurn() }
             } else finish("")
-        },::beginning) { rmsDb ->
+        },{ onset = chat?.generation; beginning() }) { rmsDb ->
             emitBands(SolVoiceSpectrum.bandsFromRmsDb(rmsDb))
         }
     }
@@ -350,10 +394,16 @@ internal class MobileLiveTalk(
             coroutineScope {
                 // Do not lose the beginning of a correction during an HTTP transcription.
                 // Never build an unbounded queue of old commands on a slow link.
-                val clips = MobileVoiceClips(chatPath != null, if (useSenseVoice || useFreeCloud) 2 else 1)
+                val clips = MobileVoiceClips(chatPath != null && !continuousChat, if (useSenseVoice || useFreeCloud) 2 else 1)
+                // One producer, one ordered consumer. The bounded clip channel also
+                // bounds the number of generation stamps, even during slow ASR.
+                val stamps = if (chat != null) java.util.concurrent.ConcurrentLinkedQueue<Long>() else null
+                fun deliverClip(text: String) {
+                    if (chat == null || chat.current(stamps?.poll())) deliver(text)
+                }
                 val captureJob = launch(Dispatchers.IO) {
                     try {
-                        capture(socket, clips, rawPcm = useSenseVoice || useFreeCloud)
+                        capture(socket, clips, stamps, rawPcm = useSenseVoice || useFreeCloud)
                     } finally {
                         clips.audio.close()
                     }
@@ -364,7 +414,7 @@ internal class MobileLiveTalk(
                         timeout.activity(now())
                         val text=withTimeoutOrNull(9_000L) { route.transcribeClip(clip) }
                             ?: return@launch finish("语音模型未返回文字，任务保留")
-                        deliver(text)
+                        deliverClip(text)
                         if (text.isBlank()) clips.missed()
                     }
                 } else if (useSponsor && sponsored != null) launch {
@@ -394,7 +444,7 @@ internal class MobileLiveTalk(
                             })
                         }
                         if (!usable()) return@launch finish("")
-                        deliver(text)
+                        deliverClip(text)
                         if (text.isBlank()) clips.missed()
                     }
                 } else if (useFreeCloud) launch {
@@ -423,7 +473,7 @@ internal class MobileLiveTalk(
                         }
                         if (!usable()) return@launch finish("")
                         if (text.isNotEmpty()) {
-                            deliver(text)
+                            deliverClip(text)
                         } else if (!isEmptySpeech && SolFreeCloudVoice.isAsrCoolingDown() && !SolSenseVoiceModelManager.isReady(app)) {
                             fallbackToPhone = true
                             captureJob.cancel()
@@ -454,7 +504,7 @@ internal class MobileLiveTalk(
                         if (result == null) return@launch finish(MobileDockVoice.DOWNLOAD_ASR)
                         val text = result.text.trim()
                         if (text.isNotEmpty() || chatPath != null) {
-                            deliver(text)
+                            deliverClip(text)
                             if (text.isEmpty()) clips.missed()
                         } else {
                             onInfo(MobileVoiceRules.endVoicePromptHint(activeLanguage(), offlineSenseVoice = true))
@@ -473,7 +523,8 @@ internal class MobileLiveTalk(
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun capture(socket:MobileRealtimeWire?, clips:MobileVoiceClips, rawPcm:Boolean = false) {
+    private suspend fun capture(socket:MobileRealtimeWire?, clips:MobileVoiceClips,
+                                stamps: java.util.concurrent.ConcurrentLinkedQueue<Long>?, rawPcm:Boolean = false) {
         val rate=if(socket==null) 16000 else 24000
         val size=AudioRecord.getMinBufferSize(rate,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT)
         check(size>0)
@@ -487,6 +538,7 @@ internal class MobileLiveTalk(
             check(recorder.recordingState==AudioRecord.RECORDSTATE_RECORDING)
             val bytes=ByteArray(rate/25) // 20 ms, PCM16
             var gate=MobileVoiceGate()
+            var onset: Long? = null
             var offset=0
             var checked=0L
             var lastRead=now()
@@ -516,24 +568,30 @@ internal class MobileLiveTalk(
                 }
                 val hadVoice=gate.active
                 val done=gate.accept(bytes)
-                if (!hadVoice && gate.active) scope.launch { beginning() }
+                if (!hadVoice && gate.active) {
+                    val captured = chat?.generation
+                    onset = captured
+                    scope.launch { if (chat == null || chat.current(captured)) beginning() }
+                }
                 if (done) {
                     if (gate.speechDetected) {
                         scope.launch { recognizing() }
                         val payload = if (rawPcm) gate.audio() else encodePcm16ToWav(gate.audio())
+                        stamps?.add(onset ?: -1L)
                         clips.submit(payload, pause = {
                             recorder.stop()
-                            if (chatPath == null) scope.launch { if (usable()) onInfo("正在识别前面的指令，已暂停收音…") }
+                            if (chatPath == null || continuousChat) scope.launch { if (usable()) onInfo("正在识别前面的指令，已暂停收音…") }
                         }, resume = {
                             if (!closed) {
                                 recorder.startRecording()
                                 check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
                                 lastRead = now()
                                 checked = 0L
-                                if (chatPath == null) scope.launch { if (usable()) onInfo("正在听") }
+                                if (chatPath == null || continuousChat) scope.launch { if (usable()) onInfo("正在听") }
                             }
                         })
                     }
+                    onset = null
                     gate=MobileVoiceGate()
                 }
             }
@@ -545,15 +603,16 @@ internal class MobileLiveTalk(
         }
     }
 
-    fun speak(text:String) {
-        if (!usable() || text.isBlank()) return
+    fun speak(text:String, complete: ((Boolean) -> Unit)? = null) {
+        if (!usable() || text.isBlank()) { complete?.invoke(false); return }
         interrupt()
-        playback=text.take(300)
+        playback=text.take(if (continuousChat) 3500 else 300)
         playing=true
         speaker.speak(playback) { ok ->
             playing=false
             echoUntil=now()+3_000
             if (!ok && policy.localOnly && usable()) onInfo(MobileDockVoice.DOWNLOAD_TTS)
+            if (usable()) complete?.invoke(ok)
         }
     }
 

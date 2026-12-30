@@ -1,7 +1,9 @@
 // Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
 package ai.sol.next.superapp
 
+import ai.sol.next.auth.SolTrialGatewayClient
 import ai.sol.next.core.net.SolProviderGateway
+import ai.sol.next.core.net.SolProviderGateway.ModelMetadata
 import ai.sol.next.settings.SolSettingsStore.CustomModelProfile
 import ai.sol.next.superapp.SolCcSwitchStore.CcSwitchState
 import ai.sol.next.superapp.SolCcSwitchStore.ProviderProfile
@@ -84,7 +86,8 @@ class SolCcSwitchMobileTest {
         val second = primary.copy(id = "second", chatModel = "m2")
         val many = restart(one.copy(profiles = one.profiles + second))
         assertEquals(one.copy(profiles = many.profiles), many)
-        for (slot in slots) assertNull(SolCcSwitchStore.resolveExplicitOrSingleAutoModule(many,slot))
+        assertTrue(SolCcSwitchStore.resolveExplicitOrSingleAutoModule(many, "agent")?.agentModel in listOf("m1", "m2"))
+        for (slot in slots - "agent") assertNull(slot, SolCcSwitchStore.resolveExplicitOrSingleAutoModule(many, slot))
         assertNull(SolCcSwitchStore.conversationVoiceProfile(many))
         val manual = restart(many.copy(activeVoiceProfileId = "second", activeChatProfileId = "second",
             activeVisionProfileId = primary.id, profiles = many.profiles.map {
@@ -99,10 +102,97 @@ class SolCcSwitchMobileTest {
         for (slot in slots + "chat") assertEquals(primary.id,SolCcSwitchStore.resolveExplicitOrSingleAutoModule(back,slot)?.id)
         val again = restart(back.copy(profiles = back.profiles + second))
         assertEquals(primary.id,again.activeVisionProfileId)
-        for (slot in slots - "vision") assertNull(SolCcSwitchStore.resolveExplicitOrSingleAutoModule(again,slot))
+        assertEquals("", again.activeAgentProfileId)
+        assertTrue(SolCcSwitchStore.resolveExplicitOrSingleAutoModule(again, "agent")?.agentModel in listOf("m1", "m2"))
+        for (slot in listOf("voice", "image", "video")) assertNull(slot, SolCcSwitchStore.resolveExplicitOrSingleAutoModule(again, slot))
         val remainingSecond = restart(SolCcSwitchStore.afterRemoval(many,primary.id))
         assertEquals("m2",SolCcSwitchStore.conversationVoiceProfile(remainingSecond)?.voiceModel)
         assertNull(SolCcSwitchStore.singleAutoUniversalProfile(SolCcSwitchStore.afterRemoval(remainingSecond, second.id)))
+    }
+
+    @Test fun automaticAgentPrefersToolsAndHonorsChangesWithoutReassigningChat() {
+        val plain = primary.copy(modelMetadata = listOf(ModelMetadata("m1", supportsReasoning = true)))
+        val tools = primary.copy(id = "tools", chatModel = "m2",
+            modelMetadata = listOf(ModelMetadata("m2", supportsTools = true)))
+        val state = CcSwitchState(activeChatProfileId = plain.id, profiles = listOf(plain, tools))
+        fun agent(s: CcSwitchState) = SolCcSwitchStore.resolveExplicitOrSingleAutoModule(s, "agent")
+        assertEquals("m2", agent(state)?.agentModel)
+        assertEquals(plain.id, agent(state.copy(activeAgentProfileId = plain.id))?.id)
+        assertEquals("m1", agent(state.copy(profiles = listOf(plain, tools.copy(status = "degraded"))))?.agentModel)
+        assertEquals("m1", agent(state.copy(profiles = listOf(plain, tools.copy(
+            modelMetadata = listOf(ModelMetadata("m2", supportsTools = false))))))?.agentModel)
+        assertEquals(plain.id, SolCcSwitchStore.resolveExplicitOrSingleAutoModule(state, "chat")?.id)
+        assertEquals("", state.activeAgentProfileId)
+    }
+
+    @Test fun eachTaskCanUseADifferentConfiguredModelWithoutWritingAssignments() {
+        val models = listOf(
+            ModelMetadata("m1", inputModalities = listOf("text"), outputModalities = listOf("text")),
+            ModelMetadata("m2", supportsReasoning = true, outputModalities = listOf("text")),
+            ModelMetadata("m3", inputModalities = listOf("image", "text"), outputModalities = listOf("text")),
+            ModelMetadata("m4", outputModalities = listOf("audio")),
+            ModelMetadata("m5", outputModalities = listOf("image")),
+            ModelMetadata("m6", outputModalities = listOf("video")),
+        )
+        val profiles = models.map { fact ->
+            primary.copy(id = "p-${fact.id}", baseUrl = "https://${fact.id}.test/v1", chatModel = fact.id,
+                cachedModels = listOf(fact.id), modelMetadata = listOf(fact))
+        }
+        for (order in listOf(profiles, profiles.reversed())) {
+            val state = CcSwitchState(profiles = order, activeChatProfileId = "p-m1")
+            assertEquals("m1", SolCcSwitchStore.resolveExplicitOrSingleAutoModule(state, "chat")?.chatModel)
+            assertEquals("m2", SolCcSwitchStore.resolveExplicitOrSingleAutoModule(state, "agent")?.agentModel)
+            assertEquals("m3", SolCcSwitchStore.resolveExplicitOrSingleAutoModule(state, "vision")?.visionModel)
+            assertEquals("m4", SolCcSwitchStore.conversationVoiceProfile(state)?.voiceModel)
+            assertEquals("m5", SolCcSwitchStore.resolveExplicitOrSingleAutoModule(state, "image")?.imageModel)
+            assertEquals("m6", SolCcSwitchStore.resolveExplicitOrSingleAutoModule(state, "video")?.videoModel)
+            assertEquals(state, SolCcSwitchStore.autoBindSingleModelSlots(state))
+            for (slot in listOf("chat", "agent", "vision", "voice")) {
+                assertNull(slot, SolCcSwitchStore.resolveActiveModuleInState(state, slot, mobileEdition = true, charityActive = true))
+            }
+        }
+    }
+
+    @Test fun explicitModalitiesOverrideNameHintsAndCatalogEntriesAreNotConfiguredModels() {
+        val text = primary.copy(chatModel = "gpt-4o",
+            cachedModels = listOf("gpt-4o", "gpt-image-1", "sora-2", "gpt-realtime", "gpt-5.4"),
+            modelMetadata = listOf(
+                ModelMetadata("gpt-4o", inputModalities = listOf("text"), outputModalities = listOf("text")),
+                ModelMetadata("gpt-image-1", outputModalities = listOf("image")),
+                ModelMetadata("sora-2", outputModalities = listOf("video")),
+                ModelMetadata("gpt-realtime", outputModalities = listOf("audio")),
+                ModelMetadata("gpt-5.4", inputModalities = listOf("text", "image")),
+            ))
+        val other = primary.copy(id = "other", chatModel = "m2")
+        val state = CcSwitchState(profiles = listOf(text, other))
+        for (slot in listOf("vision", "voice", "image", "video")) {
+            assertNull(slot, SolCcSwitchStore.resolveExplicitOrSingleAutoModule(state, slot))
+        }
+        val updated = state.copy(profiles = listOf(text, other.copy(chatModel = "gpt-image-1")))
+        val image = SolCcSwitchStore.resolveExplicitOrSingleAutoModule(updated, "image")
+        assertEquals(other.id, image?.id)
+        assertEquals("gpt-image-1", image?.imageModel)
+    }
+
+    @Test fun automaticTextRoutesSkipMediaOnlyProfilesAndInvalidSpecialistsAreExcluded() {
+        val art = primary.copy(id = "art", category = "image", chatModel = "", imageModel = "custom-art")
+        val invalid = primary.copy(chatModel = "gpt-5.4", agentModel = "worker", visionModel = "reader",
+            voiceModel = "speech", videoModel = "movie")
+        val state = CcSwitchState(profiles = listOf(
+            invalid.copy(id = "no-key", apiKey = ""),
+            invalid.copy(id = "placeholder", baseUrl = "https://relay.example/v1"),
+            invalid.copy(id = SolTrialGatewayClient.TRIAL_PROFILE_ID),
+            art, primary,
+        ))
+        assertEquals(primary.id, SolCcSwitchStore.resolveExplicitOrSingleAutoModule(state, "chat")?.id)
+        assertEquals("m1", SolCcSwitchStore.resolveExplicitOrSingleAutoModule(state, "agent")?.agentModel)
+        assertEquals("custom-art", SolCcSwitchStore.resolveExplicitOrSingleAutoModule(state, "image")?.imageModel)
+        for (slot in listOf("vision", "voice", "video")) {
+            assertNull(slot, SolCcSwitchStore.resolveExplicitOrSingleAutoModule(state, slot))
+        }
+        assertEquals("", state.activeChatProfileId)
+        assertEquals("", state.activeAgentProfileId)
+        assertEquals("", state.activeImageProfileId)
     }
 
     @Test fun keepAnExistingKeyOnlyAtTheSameOrigin() {
@@ -193,7 +283,7 @@ class SolCcSwitchMobileTest {
         assertEquals("gpt-5.4", SolCcSwitchStore.resolveExplicitOrSingleAutoModule(bound, "image")?.imageModel)
     }
 
-    @Test fun singleModelHonorsExplicitPurposeOverrideAndStopsAutoFallbackWhenMultipleModelsExist() {
+    @Test fun addingAnotherModelRetainsTheConfiguredImageModelAndSelectsACapableVisionModel() {
         val soloWithCustomImage = ProviderProfile(
             id = "solo",
             name = "Solo",
@@ -215,8 +305,6 @@ class SolCcSwitchMobileTest {
         assertEquals("gpt-image-1", SolCcSwitchStore.resolveExplicitOrSingleAutoModule(singleState, "image")?.imageModel)
         assertEquals("gpt-5.4", SolCcSwitchStore.resolveExplicitOrSingleAutoModule(singleState, "vision")?.visionModel)
 
-        // Adding a 2nd configured model disables single-model auto-fallback for unassigned slots
-        // without leaving stale empty-model bindings in specialist slots!
         val boundBeforeSecond = SolCcSwitchStore.autoBindSingleModelSlots(singleState)
         val second = ProviderProfile(
             id = "second",
@@ -229,8 +317,10 @@ class SolCcSwitchMobileTest {
         val multiState = boundBeforeSecond.copy(profiles = listOf(soloWithCustomImage, second))
         assertNull(SolCcSwitchStore.singleAutoUniversalProfile(multiState))
         assertEquals("solo", SolCcSwitchStore.resolveExplicitOrSingleAutoModule(multiState, "chat")?.id)
-        assertNull(SolCcSwitchStore.resolveExplicitOrSingleAutoModule(multiState, "vision"))
-        assertNull(SolCcSwitchStore.resolveExplicitOrSingleAutoModule(multiState, "image"))
+        assertEquals("gpt-5.4", SolCcSwitchStore.resolveExplicitOrSingleAutoModule(multiState, "vision")?.visionModel)
+        assertEquals("gpt-image-1", SolCcSwitchStore.resolveExplicitOrSingleAutoModule(multiState, "image")?.imageModel)
+        assertEquals("", multiState.activeVisionProfileId)
+        assertEquals("", multiState.activeImageProfileId)
     }
 
     @Test fun mergeMobileProfilesDoesNotDuplicateCardsAcrossLegacyProtocolMigration() {

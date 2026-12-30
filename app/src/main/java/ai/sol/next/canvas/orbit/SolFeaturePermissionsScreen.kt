@@ -54,6 +54,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import ai.sol.next.bg.WirelessActivityProfile.Mode as ActivityMode
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -412,7 +413,8 @@ internal fun SolFeaturePermissionsScreen(
         val pairedNow = adminTicket?.let { adminReview.take(it, now) } == true && wirelessState.paired
         val bridgeNow = bridgeTicket?.let { bridgeReview.take(it, now) } == true && shizuku.permissionGranted
         if (pairedNow || bridgeNow) {
-            automaticReview = true
+            automaticReview = pairedNow
+            if (bridgeNow && !pairedNow) refresh++
             reviewIncomplete = false
         }
     }
@@ -493,9 +495,35 @@ internal fun SolFeaturePermissionsScreen(
                         },
                     )
                 }
+                val profile = app.wirelessAdb.activityProfile
+                val activityMode by profile.mode.collectAsState()
+                val activityIssue by profile.failure.collectAsState()
+                val canRestore = activityMode == ActivityMode.APPLIED || activityMode == ActivityMode.SAVED
+                val disabled = activityMode == ActivityMode.OFF || activityMode == ActivityMode.USER
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        when {
+                            activityMode == ActivityMode.RESTORE -> solTr("等待连接无线助手以恢复原设置", "Reconnect the wireless helper to restore the previous setting")
+                            activityIssue -> solTr("未能核实“不保留活动”，可在开发者选项检查", "Check Don’t keep activities in Developer options")
+                            activityMode == ActivityMode.APPLIED -> solTr("切换应用保护已开启，已关闭系统“不保留活动”", "App switching protected · Don’t keep activities turned off")
+                            activityMode == ActivityMode.READY -> solTr("切换应用保护 · 系统设置正常", "App switching · No changes needed")
+                            activityMode == ActivityMode.OFF -> solTr("已停用切换应用保护", "App switching protection off")
+                            activityMode == ActivityMode.USER -> solTr("已保留系统“不保留活动”设置，切换应用可能会重载", "Don’t keep activities is on. Switching apps may reload your work.")
+                            else -> solTr("配对后，如系统开启了“不保留活动”，会自动关闭以减少切换应用时重载。", "After pairing, turn off Don’t keep activities if needed to reduce reloads when switching apps.")
+                        },
+                        style = SolType.Caption, color = palette.ink2, modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { app.wirelessAdb.protectActivities(disabled || activityIssue && !canRestore && activityMode != ActivityMode.RESTORE) }) {
+                        Text(when {
+                            activityMode == ActivityMode.RESTORE || activityIssue -> solTr("重试", "Retry")
+                            canRestore -> solTr("恢复原值", "Restore")
+                            disabled -> solTr("开启", "Enable")
+                            else -> solTr("停用", "Disable")
+                        }, color = palette.blue)
+                    }
+                }
                 if (!helperConnected) Text(
-                    solTr("从设置返回后自动继续。配对或授权 Shizuku 后，自动配置本应用可用的权限，包括文件、通知、麦克风、电话与联系人。锁屏需在系统中激活设备管理员，可跳过。",
-                        "Setup resumes on return. Pairing or authorizing Shizuku configures available permissions including files, notifications, microphone, calls and contacts. Screen lock requires optional Android device admin activation."),
+                    solTr("从系统设置返回后自动继续。配对后会检查必要权限，其他权限用到时再申请。", "Setup resumes on return. Required permissions are checked after pairing. Other permissions are requested as needed."),
                     style = SolType.Caption, color = palette.ink2,
                 )
                 val romTip = remember(language) { SolRomAdapter.developerOptionsTip(language = language) }

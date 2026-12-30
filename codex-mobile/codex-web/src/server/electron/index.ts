@@ -7,7 +7,9 @@ import { createRequire } from "node:module";
 import { inspect } from "node:util";
 import { NetRequest } from "./net-request";
 import { mobileDirectory } from "../mobile-directories";
+import { reservePickerUpload } from "../mobile-transport";
 import { mobileConfig } from "../mobile-config";
+import { createMobileProject } from "../mobile-worktrees";
 
 type StubFunction = (...args: unknown[]) => unknown;
 type StubListener = (...args: unknown[]) => void;
@@ -765,6 +767,7 @@ class BrowserWindow {
   static avatarOverlayOwnerView: BrowserWindow | null = null;
   id: number;
   isAvatarOverlay = false;
+  private readonly previousFocusId = BrowserWindow.focusedWindow?.id;
   private destroyed = false;
   private visible = true;
   private ignoreMouseEvents = false;
@@ -836,10 +839,26 @@ class BrowserWindow {
 
   private markIfAvatarOverlay(url: string): void {
     if (!BrowserWindow.isAvatarOverlayUrl(url)) return;
-    this.isAvatarOverlay = true;
-    mobileViews.delete(this);
-    BrowserWindow.avatarOverlayWindow = this;
-    if (BrowserWindow.focusedWindow === this) {
+    // webContents.loadURL captures the raw instance. IPC, focus and window
+    // lifetime all use the registered BrowserWindow proxy.
+    const overlay = BrowserWindow.fromId(this.id);
+    if (!overlay) return;
+    overlay.isAvatarOverlay = true;
+    mobileViews.delete(overlay);
+    BrowserWindow.avatarOverlayWindow = overlay;
+    const focused = BrowserWindow.focusedWindow;
+    if (process.env.SOL_MOBILE === "1") {
+      // A hidden bootstrap window can precede the connected phone renderer.
+      // Preserve the live view that opened Mini, even with multiple views.
+      if (!focused || !mobileViews.has(focused)) {
+        const previous = this.previousFocusId == null ? null : BrowserWindow.fromId(this.previousFocusId);
+        // At cold start the original main window may still be awaiting its
+        // first IPC. Restore its focus without registering it as connected.
+        const prior = previous && !previous.isAvatarOverlay ? previous : null;
+        BrowserWindow.focusedWindow = prior && mobileViews.has(prior)
+          ? prior : BrowserWindow.resolveAvatarOverlayOwner() ?? prior;
+      }
+    } else if (focused === overlay) {
       BrowserWindow.focusedWindow = BrowserWindow.getAllWindows().find((w) => !w.isAvatarOverlay) ?? null;
     }
     BrowserWindow.notifyAvatarOverlay({
@@ -1500,7 +1519,7 @@ function pickMobileDirectory(sender: StubWebContents): Promise<string | null> {
     const timeout = setTimeout(cancel, 300_000);
     sender.on("destroyed", cancel);
     ipcMain.on("solnext:directory-result", receive);
-    sender.send("solnext:pick-directory", id);
+    try { sender.send("solnext:pick-directory", id); } catch { cancel(); }
   });
 }
 
@@ -1559,14 +1578,64 @@ function mobileMessageBox(args: unknown[]): Promise<{ response: number; checkbox
   });
 }
 
+type MobileOpenOptions = {
+  properties?: string[];
+  title?: string;
+  filters?: {extensions: string[]}[];
+};
+
+function pickMobileFiles(parent: BrowserWindow, options: MobileOpenOptions): Promise<string[]> {
+  const connected = () => parent.isFocused() && mobileViews.has(parent) &&
+    !parent.isDestroyed() && !!getIpcMainBridgeState().sendToRenderer;
+  if (!connected()) return Promise.resolve([]);
+  const multiple = options.properties?.includes("multiSelections") === true;
+  const raw = options.filters?.flatMap(filter => filter.extensions) ?? [];
+  if (raw.some(ext => typeof ext !== "string" || !/^(?:\*|[\p{L}\p{N}_.+-]+)$/u.test(ext))) return Promise.resolve([]);
+  const extensions = raw.includes("*") ? [] : raw.map(ext => ext.toLowerCase().replace(/^\./, ""));
+  const sender = parent.webContents as unknown as StubWebContents;
+  const upload = reservePickerUpload();
+  return new Promise(resolve => {
+    function close() {
+      ipcMain.off("solnext:files-result", receive);
+      sender.off("destroyed", cancel);
+      clearTimeout(timeout);
+    }
+    function cancel() {
+      close();
+      upload.cancel();
+      resolve([]);
+    }
+    const receive: StubListener = (event, id, success) => {
+      if (id !== upload.id || (event as IpcMainEvent).sender !== sender) return;
+      if (success !== true || !connected()) return cancel();
+      close();
+      void upload.take(multiple, extensions).then(
+        paths => resolve(connected() ? paths : []),
+        () => resolve([]),
+      );
+    };
+    const timeout = setTimeout(() => {
+      cancel();
+      try { sender.send("solnext:pick-files-close", upload.id); } catch {}
+    }, 300_000);
+    sender.on("destroyed", cancel);
+    ipcMain.on("solnext:files-result", receive);
+    try { sender.send("solnext:pick-files", upload.id, multiple, extensions); } catch { cancel(); }
+  });
+}
+
 const dialog = {
   async showOpenDialog(...args: unknown[]) {
-    const options = args.at(-1) as { properties?: string[]; title?: string } | undefined;
+    const options = (args.at(-1) ?? {}) as MobileOpenOptions;
     const parent = args.length > 1 ? args[0] : BrowserWindow.getFocusedWindow();
     if (process.env.SOL_MOBILE !== "1" || !(parent instanceof BrowserWindow) ||
-        parent.isDestroyed() || !options?.properties?.includes("openDirectory") ||
+        parent.isDestroyed() || !getIpcMainBridgeState().sendToRenderer ||
         options.title === "Choose Downloads Folder") {
       return { canceled: true, filePaths: [] };
+    }
+    if (!options.properties?.includes("openDirectory")) {
+      const filePaths = await pickMobileFiles(parent, options);
+      return { canceled: !filePaths.length, filePaths };
     }
     const selected = await pickMobileDirectory(parent.webContents as unknown as StubWebContents);
     return { canceled: selected == null, filePaths: selected ? [selected] : [] };
@@ -1604,6 +1673,12 @@ const net = {
 
 const autoUpdater = createEmitterStub("autoUpdater");
 const ipcMain = createIpcMainStub();
+ipcMain.handle("solnext:create-project", (event, command) => {
+  const sender = (event as IpcMainEvent).sender;
+  const view = BrowserWindow.fromWebContents(sender);
+  return createMobileProject(command, () => !!view && view.webContents === sender &&
+    view.isFocused() && mobileViews.has(view) && !!getIpcMainBridgeState().sendToRenderer);
+});
 if (process.env.SOL_MOBILE === "1") {
   ipcMain.handle("solnext:config-toml", (_event, command) => mobileConfig(command));
 }

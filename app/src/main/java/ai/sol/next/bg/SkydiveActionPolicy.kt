@@ -10,6 +10,7 @@ internal data class SkydiveActionOutcome(
     val mode: String,
     val elapsedMs: Long = 0L,
     val diffCells: Int = 0,
+    val messageUpdate: SkydiveFeedback.Update? = null,
 )
 
 internal object SkydiveActionPolicy {

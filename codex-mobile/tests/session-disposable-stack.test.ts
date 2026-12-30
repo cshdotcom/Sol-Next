@@ -4,6 +4,22 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 
 const session = readFileSync(new URL("../android/session.js", import.meta.url), "utf8");
+test("desktop browser availability is not a regional diagnosis or an authorization override", () => {
+  const root={lang:"zh-CN"};
+  const label=runInNewContext(session+"\n;globalThis.__mobileLabel",{
+    window:{fetch(){}},location:{hash:""},URL,URLSearchParams,document:{documentElement:root}
+  });
+  const id="settings.browserPlugin.restrictedAvailabilityDescription";
+  const original="已被你的组织停用，或在你所在地区不可用";
+  const template=Object.freeze([Object.freeze({type:0,value:original})]);
+  expect(label(original,id)).toContain("内置浏览器");
+  expect(label(template,id)[0].value).not.toContain("地区");
+  expect(label(template,"browser.auth.error.unsupportedRegion")).toBe(template);
+  expect(label(undefined,id)).toBeUndefined();
+  root.lang="en-US";
+  expect(label(template,id)[0].value).toContain("Desktop browser automation");
+  expect(label(original,"orbit.eligibility.regionTitle")).toBe(original);
+});
 function boot(native?: unknown, dispose?: symbol) {
   // Exercise both missing APIs even on a test runtime with native support.
   return runInNewContext(session + "\n;[globalThis.DisposableStack, Symbol.dispose]", {

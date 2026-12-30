@@ -287,3 +287,61 @@ test.skipIf(!existsSync(join(import.meta.dir, "../codex-web/src/browser/files.ts
     }
   });
 }, 30000);
+
+test.skipIf(!existsSync(join(import.meta.dir, "../codex-web/src/browser/files.ts")))(
+  "clipboard image streams and legacy arrays publish identical bytes, never empty or interrupted files", async () => {
+  await fixture(async (root, call) => {
+    const dir = join(root, "../src/browser");
+    mkdirSync(dir, {recursive: true});
+    const script = join(dir, "files.ts");
+    copyFileSync(join(import.meta.dir, "../codex-web/src/browser/files.ts"), script);
+    writeFileSync(join(dir, "shim.ts"), "export function emitRendererEvent(){} export function isRecord(){}");
+    const {adaptNativeFileServices} = await import(pathToFileURL(script).href);
+    let requests = 0;
+    const browser = {
+      window: {location: {href: "http://127.0.0.1/"}, dispatchEvent(){}},
+      sessionStorage: {getItem: (key: string) => key === "codex.mobile" ? "mobile" : null},
+      document: {documentElement: {lang:"en", setAttribute(){}, removeAttribute(){}}},
+      requestAnimationFrame: (fn: () => void) => fn(),
+      fetch: (url: URL, options: RequestInit) => {requests++; return call(url.pathname + url.search, options)},
+    };
+    const original = Object.getOwnPropertyDescriptors(globalThis);
+    try {
+      Object.assign(globalThis, browser);
+      const {fileAttachments} = adaptNativeFileServices({fileAttachments:{}});
+      const save=(bytes:unknown, mimeType="image/png")=>fileAttachments.persistImageFileToTemp({bytes,mimeType});
+      const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64");
+      const {runInNewContext}=await import("node:vm");
+      const foreign=runInNewContext("new Uint8Array([0,...data,0]).subarray(1,-1)",{data:Array.from(png)});
+      const stream=new ReadableStream({start(c){
+        c.enqueue(png.subarray(0,8)); c.enqueue(foreign.subarray(8)); c.close();
+      }});
+      for(const source of [stream,new Uint8Array(png),foreign,Uint8Array.from(png).buffer]){
+        const path=await save(source);
+        expect(path).toEndWith(".png");
+        expect(Buffer.from(await Bun.file(path).arrayBuffer()).equals(png)).toBe(true);
+      }
+      expect(stream.locked).toBe(false);
+      const before=requests;
+      const broken=new ReadableStream({
+        start(c){c.enqueue(png.subarray(0,8))},
+        pull(c){c.error(new Error("interrupted"))},
+      });
+      expect(await save(broken)).toBeNull();
+      expect(broken.locked).toBe(false);
+      expect(await save(new Uint8Array(0))).toBeNull();
+      expect(await save(new ReadableStream({start(c){c.close()}}))).toBeNull();
+      expect(await save({})).toBeNull();
+      let cancelled=false;
+      expect(await save(new ReadableStream({cancel(){cancelled=true}}),"image/svg+xml")).toBeNull();
+      expect(cancelled).toBe(true);
+      expect(requests).toBe(before);
+      expect(readdirSync(join(root,".uploads"))).toHaveLength(4);
+    } finally {
+      for (const key of Object.keys(browser)) {
+        if (original[key]) Object.defineProperty(globalThis,key,original[key]!);
+        else Reflect.deleteProperty(globalThis,key);
+      }
+    }
+  });
+});

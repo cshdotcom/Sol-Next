@@ -1,62 +1,46 @@
 {
   "packageName": "ai.sol.next",
-  "tag": "v0.3.9-build.1114",
+  "tag": "v0.3.9-build.1119",
   "versionName": "0.3.9",
-  "versionCode": 1114,
-  "version_code": 1114,
-  "publishedAt": "2026-12-29T05:25:37Z",
-  "releasePageUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1114",
-  "notes": "【新增】聊天首页新增动态更新的全球用户统计。\n【优化】改善重启和断网后的自动重连，提升多人交错时的目标跟踪稳定性。内置聊天模型停止发放新用户体验额度，搜索、语音等功能继续免费。\n【修复】解决部分手机配对后仍需手动重连的问题，减少目标重叠时的误操作，移除旧的服务恢复提示。\n\n[Added] The chat home page now shows a live global community counter.\n[Improved] Smoother reconnection after restarts and network changes, and steadier tracking when people cross paths. New trial credits for built-in chat have ended. Search and voice remain free.\n[Fixed] Some phones no longer need a manual reconnection after pairing. Overlapping targets are less likely to trigger unintended actions. Removed the old service recovery notice.",
+  "versionCode": 1119,
+  "version_code": 1119,
+  "publishedAt": "2026-12-29T17:47:33Z",
+  "releasePageUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1119",
   "mirrors": [],
-  "tag_name": "v0.3.9-build.1114",
-  "name": "codex go 0.3.9 · Build 1114",
-  "html_url": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1114",
-  "published_at": "2026-12-29T05:25:37Z",
+  "tag_name": "v0.3.9-build.1119",
+  "name": "codex go 0.3.9 · Build 1119",
+  "html_url": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1119",
+  "published_at": "2026-12-29T17:47:33Z",
   "draft": false,
   "prerelease": false,
   "assets": [
     {
-      "name": "Sol-Next-v0.3.9-build.1114-arm64.apk",
-      "size": 586561739,
-      "digest": "sha256:7f1cc8c03f477b547293dea222aa869bb3c4d1596f64be2790209831211ebd53",
-      "sha256": "7f1cc8c03f477b547293dea222aa869bb3c4d1596f64be2790209831211ebd53",
-      "browser_download_url": "https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1114-arm64.apk",
+      "name": "Sol-Next-v0.3.9-build.1119-arm64.apk",
+      "size": 597584075,
+      "digest": "sha256:598d672d91752fdea280f5a455f34ec359fc85efc68041d36285dbc18f4b0407",
+      "sha256": "598d672d91752fdea280f5a455f34ec359fc85efc68041d36285dbc18f4b0407",
+      "browser_download_url": "https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1119-arm64.apk",
       "content_type": "application/vnd.android.package-archive",
       "state": "uploaded"
     }
   ],
-  "arm64Url": "https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1114-arm64.apk",
-  "arm64SizeBytes": 586561739,
-  "arm64Sha256": "7f1cc8c03f477b547293dea222aa869bb3c4d1596f64be2790209831211ebd53",
-  "body": "## codex go 0.3.9 · Build 1114\n\n【新增】聊天首页新增动态更新的全球用户统计。\n\n【优化】改善重启和断网后的自动重连，提升多人交错时的目标跟踪稳定性。内置聊天模型停止发放新用户体验额度，搜索、语音等功能继续免费。\n\n【修复】解决部分手机配对后仍需手动重连的问题，减少目标重叠时的误操作，移除旧的服务恢复提示。\n\n[Added] The chat home page now shows a live global community counter.\n\n[Improved] Smoother reconnection after restarts and network changes, and steadier tracking when people cross paths. New trial credits for built-in chat have ended. Search and voice remain free.\n\n[Fixed] Some phones no longer need a manual reconnection after pairing. Overlapping targets are less likely to trigger unintended actions. Removed the old service recovery notice.\n\nThis project is independently developed and unaffiliated with OpenAI.\n\nAndroid ARM64 · `ai.sol.next` · `versionCode=1114` · Android 10+\n\n- [Sol-Next-v0.3.9-build.1114-arm64.apk](https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1114-arm64.apk) · 586,561,739 bytes (559.4 MiB)\n- SHA-256 `7f1cc8c03f477b547293dea222aa869bb3c4d1596f64be2790209831211ebd53`\n",
-  "arm64GithubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1114/Sol-Next-v0.3.9-build.1114-arm64.apk",
+  "arm64Url": "https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1119-arm64.apk",
+  "arm64SizeBytes": 597584075,
+  "arm64Sha256": "598d672d91752fdea280f5a455f34ec359fc85efc68041d36285dbc18f4b0407",
+  "arm64GithubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1119/Sol-Next-v0.3.9-build.1119-arm64.apk",
   "patchV1": {
     "index": {
-      "name": "arm64-1114.sidx",
-      "size": 1664668,
-      "sha256": "b1bc43f169a4d9dc581828eb26a985ddb475a211138b5baf21fc085b8e8932c4"
+      "name": "arm64-1119.sidx",
+      "size": 1697028,
+      "sha256": "1fae4b39cf3ac151605c95cbbe3f4ce3b6f58fe82873ff1b54b4592acc8e2024"
     },
     "from": [
       {
-        "versionCode": 1112,
-        "baseSha256": "56929113ce409f947eaba541aa0c7a1ee3d6a0b44a5e1ef0e69b2f47c9cb7499",
-        "name": "arm64-1112-1114.snd.gz",
-        "size": 31344103,
-        "sha256": "4668aec68e39a70031f8a271372d6dc2322f46ae7518c378125c5b10433a6908"
-      },
-      {
-        "versionCode": 1111,
-        "baseSha256": "3ac1e856a219b3f424b94c44fc75b1aacaa093657bd3a7470a9e1dda0b6597c1",
-        "name": "arm64-1111-1114.snd.gz",
-        "size": 40035004,
-        "sha256": "b8fd2988d5fd349d9af02a631315ddbeade44d7eca30ec54c059442402e28295"
-      },
-      {
-        "versionCode": 1110,
-        "baseSha256": "b46e1397b2e7b3dc6f02853b37a5741abc229f7f96ff1f4bda278b3c1a7d2cad",
-        "name": "arm64-1110-1114.snd.gz",
-        "size": 40111510,
-        "sha256": "5aad920f7864e3250ff7b01d5b01ade51a71cf61ed7a7cbe954506a66c192c28"
+        "versionCode": 1118,
+        "baseSha256": "fa5a61a698e5c23484ab3bcb45c6bc572e26d3c5c70863f2853bb6cda6dc2325",
+        "name": "arm64-1118-1119.snd.gz",
+        "size": 31949820,
+        "sha256": "347e7370374dbcf818eb122a75e16744524021a27494b25b404fe5d578f5a746"
       }
     ]
   },
@@ -65,5 +49,7 @@
     "size": 528958,
     "sha256": "d25fb69cc203ec5efa806d751ceba356a0d1cad44c28be73a9060b413281146f",
     "url": "https://dl.solnext.app/fast/solnext-updater-1094.apk"
-  }
+  },
+  "notes": "【新增】支持系统主题图标的手机也能显示圣诞帽造型。\n【优化】统一桌面、启动画面、登录页和聊天首页的圣诞特别版图标。\n【修复】修复深色模式可能显示旧图标，以及部分窄屏手机上更新信息挤成竖排的问题。\n\n[Added] The Christmas hat is now visible with themed app icons on supported phones.\n[Improved] The Christmas icon now matches across the launcher, startup screen, sign-in page and chat home.\n[Fixed] Fixed the old icon appearing in dark mode and update details wrapping one letter at a time on some narrow screens.",
+  "body": "## codex go 0.3.9 · Build 1119\n\n【新增】支持系统主题图标的手机也能显示圣诞帽造型。\n\n【优化】统一桌面、启动画面、登录页和聊天首页的圣诞特别版图标。\n\n【修复】修复深色模式可能显示旧图标，以及部分窄屏手机上更新信息挤成竖排的问题。\n\n[Added] The Christmas hat is now visible with themed app icons on supported phones.\n\n[Improved] The Christmas icon now matches across the launcher, startup screen, sign-in page and chat home.\n\n[Fixed] Fixed the old icon appearing in dark mode and update details wrapping one letter at a time on some narrow screens.\n\nThis project is independently developed and unaffiliated with OpenAI.\n\nAndroid ARM64 · `ai.sol.next` · `versionCode=1119` · Android 10+\n\n- [Sol-Next-v0.3.9-build.1119-arm64.apk](https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1119-arm64.apk) · 597,584,075 bytes (569.9 MiB)\n- SHA-256 `598d672d91752fdea280f5a455f34ec359fc85efc68041d36285dbc18f4b0407`\n"
 }

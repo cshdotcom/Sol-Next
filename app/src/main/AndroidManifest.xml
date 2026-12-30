@@ -305,7 +305,7 @@
             android:name=".skydive.SolSkydiveHomeActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:launchMode="singleTask"
+            android:launchMode="standard"
             android:resizeableActivity="true"
             android:taskAffinity="ai.sol.next.skydive.home"
             android:theme="@android:style/Theme.Material.NoActionBar" />

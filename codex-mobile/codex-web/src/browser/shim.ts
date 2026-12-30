@@ -8,11 +8,14 @@ import {
   adaptNativeFileServices,
   getUploadedFilePath,
   installNativeFileTransfer,
+  pickMobileFiles,
 } from "./files";
 import type { WorkspaceDirectoryEntries } from "./workspace-root-dialog";
+import type { ProjectResult } from "../server/mobile-worktrees";
 import { closeMobileConfirm, mobileConfirm } from "./mobile-confirm";
-import { adaptMobileClipboard, adaptMobileSettings, closeMobileMenu, showMobileMenu } from "./mobile-desktop";
+import { adaptMobileBrowser, adaptMobileClipboard, adaptMobileSettings, closeMobileMenu, showMobileMenu } from "./mobile-desktop";
 
+let filePicker: { id: string; controller: AbortController } | undefined;
 const shimLabel = (cn: string, en: string) => {
   const tr = (window as unknown as { __codexMobileI18n?: { t?: (k: string, l?: string) => string } }).__codexMobileI18n?.t;
   if (typeof tr === "function") return tr(cn, document.documentElement.lang);
@@ -24,8 +27,22 @@ const shimLabel = (cn: string, en: string) => {
 async function openSelectWorkspaceRootDialog(
   options: Parameters<typeof import("./workspace-root-dialog").openSelectWorkspaceRootDialog>[0],
 ): Promise<string | null> {
+  const owner = socket;
   const dialog = await import("./workspace-root-dialog");
-  return dialog.openSelectWorkspaceRootDialog(options);
+  if (options.mode === "browse" || !sessionStorage.getItem("codex.mobile"))
+    return dialog.openSelectWorkspaceRootDialog(options);
+  return dialog.openSelectWorkspaceRootDialog({
+    ...options,
+    createProject: async command => {
+      // Never queue a filesystem mutation to a future connection, even if
+      // the user expands this picker, switches accounts and then confirms.
+      if (!owner || socket !== owner || owner.readyState !== WebSocket.OPEN || document.hidden)
+        return { error: "connection" };
+      const result = await invokeMain("solnext:create-project", [command]);
+      if (socket !== owner || owner.readyState !== WebSocket.OPEN) return { error: "connection" };
+      return result as ProjectResult;
+    },
+  });
 }
 
 type IpcListener = (event: unknown, ...args: unknown[]) => void;
@@ -253,26 +270,146 @@ let avatarOverlayLastBounds: { x?: number; y?: number; width?: number; height?: 
 function applyAvatarOverlayPointerMode(): void {
   const frame = avatarOverlayFrame;
   if (!frame) return;
-  frame.style.pointerEvents = avatarOverlayIgnorePointer ? "none" : "auto";
+  const clipped = !!frame.style.clipPath;
+  const interactive = !avatarOverlayIgnorePointer || (clipped && avatarOverlayForwardPointer);
+  frame.style.pointerEvents = avatarOverlayOpen && interactive && (clipped || !refreshAvatarLayout) ? "auto" : "none";
 }
 
-// On touch screens, when Electron calls setIgnoreMouseEvents(true, { forward: true }),
-// pointer-events: none lets all transparent-region taps pass cleanly to chat while
-// tapping the central avatar hitbox restores iframe interaction cleanly.
-document.addEventListener("pointerdown", (ev) => {
-  if (isAvatarOverlayFrame || !avatarOverlayOpen || !avatarOverlayFrame) return;
-  if (!avatarOverlayIgnorePointer || !avatarOverlayForwardPointer) return;
-  const rect = avatarOverlayFrame.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return;
-  const cx = rect.left + rect.width / 2;
-  const cy = rect.top + rect.height / 2;
-  const rx = Math.min(rect.width * 0.32, 52);
-  const ry = Math.min(rect.height * 0.32, 52);
-  if (Math.abs(ev.clientX - cx) <= rx && Math.abs(ev.clientY - cy) <= ry) {
-    avatarOverlayIgnorePointer = false;
-    applyAvatarOverlayPointerMode();
+function presentAvatarOverlay(open: boolean): void {
+  avatarOverlayOpen = open;
+  const frame = avatarOverlayFrame;
+  if (!frame) return;
+  // Mini measures its content before Electron sends showInactive(). A frame
+  // with display:none never delivers the first nonzero ResizeObserver result.
+  // Keep layout live without making a pending or hidden window interactive.
+  if (!open) {
+    frame.style.clipPath = "";
+    if (document.activeElement === frame) frame.blur();
   }
-}, true);
+  frame.inert = !open;
+  frame.tabIndex = open ? 0 : -1;
+  if (open) frame.removeAttribute("aria-hidden");
+  else frame.setAttribute("aria-hidden", "true");
+  frame.style.opacity = open ? "1" : "0";
+  if (open) refreshAvatarLayout?.();
+  applyAvatarOverlayPointerMode();
+}
+
+// Electron lays out Mini against a desktop display. Its CSS coordinates can
+// extend well outside the phone iframe. Move the common scene as one unit so
+// React retains ownership of the individual sprite, tray and drag transforms.
+let stopAvatarLayout: (() => void) | undefined;
+let refreshAvatarLayout: (() => void) | undefined;
+function watchAvatarLayout(frame: HTMLIFrameElement): void {
+  stopAvatarLayout?.();
+  const doc = frame.contentDocument;
+  if (!doc?.body) return;
+  let scene: HTMLElement | null = null;
+  let pending = 0;
+  let dx = 0, dy = 0, scale = 1;
+  let lastWidth = 0, lastHeight = 0;
+  const update = () => {
+    pending = 0;
+    if (!avatarOverlayOpen || frame !== avatarOverlayFrame) return;
+    const anchor = doc.querySelector<HTMLElement>(".codex-avatar-button.relative, .codex-avatar-root");
+    let root: HTMLElement | null = anchor?.closest<HTMLElement>(".absolute.cursor-grab")?.parentElement ??
+      doc.querySelector<HTMLElement>("#root .relative.h-full.w-full.pointer-events-none");
+    // Mini wraps the sprite and tray in display:contents. That wrapper has
+    // no CSS box: transform is accepted inline but has no effect on layout.
+    const isContents = (node: Element) => doc.defaultView?.getComputedStyle(node).display === "contents";
+    while (root && isContents(root)) root = root.parentElement;
+    if (!root || root === doc.body || root === doc.documentElement || !frame.clientWidth || !frame.clientHeight) {
+      frame.style.clipPath = "";
+      applyAvatarOverlayPointerMode();
+      return;
+    }
+    if (scene !== root || doc.defaultView?.getComputedStyle(root).transform === "none") {
+      scene = root;
+      dx = dy = 0;
+      scale = 1;
+    }
+    // Walk through boxless wrappers when finding the actual painted children.
+    const layers = new Set<Element>();
+    const addLayer = (node: Element) => {
+      if (isContents(node)) Array.from(node.children).forEach(addLayer);
+      else layers.add(node);
+    };
+    Array.from(root.children).forEach(addLayer);
+    root.querySelectorAll("button, input, textarea, [contenteditable=true], [role=button]").forEach(addLayer);
+    const boxes = Array.from(layers).flatMap(node => {
+      const rect = node.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0) ||
+          (rect.width >= frame.clientWidth * scale && rect.height >= frame.clientHeight * scale &&
+            node.classList.contains("pointer-events-none"))) return [];
+      const style = doc.defaultView?.getComputedStyle(node);
+      if (style?.visibility === "hidden" || style?.opacity === "0") return [];
+      // After the greeting fades the desktop reserves its old tray rectangle,
+      // even though all descendants collapse. Leave that empty area to chat.
+      if (style?.pointerEvents === "none" && !node.textContent?.trim() &&
+          !Array.from(node.children).some(child => {
+            const box = child.getBoundingClientRect();
+            return box.width > 0 && box.height > 0;
+          })) return [];
+      return [{ x: (rect.left - dx) / scale, y: (rect.top - dy) / scale,
+        w: rect.width / scale, h: rect.height / scale }];
+    });
+    if (!boxes.length) {
+      frame.style.clipPath = "";
+      applyAvatarOverlayPointerMode();
+      return;
+    }
+    const l = Math.min(...boxes.map(r => r.x)), t = Math.min(...boxes.map(r => r.y));
+    const r = Math.max(...boxes.map(r => r.x + r.w)), b = Math.max(...boxes.map(r => r.y + r.h));
+    const width = frame.clientWidth, height = frame.clientHeight, pad = 8;
+    // Reapply the original desktop anchor on rotation, after removing the
+    // previous transform from the measured coordinates above.
+    if (lastWidth !== width || lastHeight !== height) {
+      dx = dy = 0;
+      lastWidth = width;
+      lastHeight = height;
+    }
+    scale = Math.min(1, (width - pad * 2) / (r - l), (height - pad * 2) / (b - t));
+    dx = Math.max(pad - l * scale, Math.min(dx, width - pad - r * scale));
+    dy = Math.max(pad - t * scale, Math.min(dy, height - pad - b * scale));
+    root.style.transformOrigin = "0 0";
+    root.style.transform = `translate(${dx}px,${dy}px) scale(${scale})`;
+    // A clipped iframe receives a real first touch on the pet even when the
+    // desktop requested hover forwarding. Gaps still hit the chat underneath.
+    const path = boxes.map(box => {
+      const x = box.x * scale + dx, y = box.y * scale + dy;
+      const left = Math.floor(x) - 4, top = Math.floor(y) - 4;
+      const right = Math.ceil(x + box.w * scale) + 4, bottom = Math.ceil(y + box.h * scale) + 4;
+      return `M${left} ${top}H${right}V${bottom}H${left}Z`;
+    }).join("");
+    frame.style.clipPath = `path("${path}")`;
+    applyAvatarOverlayPointerMode();
+  };
+  const schedule = () => {
+    if (!pending && avatarOverlayOpen) pending = requestAnimationFrame(update);
+  };
+  const mutations = new MutationObserver(records => {
+    if (records.some(m => m.type === "childList" || (m.target !== scene &&
+        !(m.target as Element).classList.contains("codex-avatar-root")))) schedule();
+  });
+  mutations.observe(doc.body, {
+    subtree: true, childList: true, attributes: true, attributeFilter: ["style", "class", "hidden"],
+  });
+  const sizes = new ResizeObserver(schedule);
+  sizes.observe(frame);
+  doc.addEventListener("transitionend", schedule, true);
+  doc.addEventListener("animationend", schedule, true);
+  refreshAvatarLayout = schedule;
+  applyAvatarOverlayPointerMode();
+  stopAvatarLayout = () => {
+    mutations.disconnect();
+    sizes.disconnect();
+    doc.removeEventListener("transitionend", schedule, true);
+    doc.removeEventListener("animationend", schedule, true);
+    if (pending) cancelAnimationFrame(pending);
+    refreshAvatarLayout = stopAvatarLayout = undefined;
+  };
+  schedule();
+}
 
 function layoutAvatarOverlayFrame(): void {
   const frame = avatarOverlayFrame;
@@ -298,6 +435,7 @@ function layoutAvatarOverlayFrame(): void {
   frame.style.height = `${Math.round(height)}px`;
   frame.style.left = `${Math.round(left)}px`;
   frame.style.top = `${Math.round(top)}px`;
+  refreshAvatarLayout?.();
 }
 
 function handleAvatarOverlayControl(payload: unknown): void {
@@ -317,18 +455,17 @@ function handleAvatarOverlayControl(payload: unknown): void {
     return;
   }
   if (action === "close") {
-    avatarOverlayOpen = false;
+    presentAvatarOverlay(false);
+    stopAvatarLayout?.();
     avatarOverlayIgnorePointer = false;
     avatarOverlayForwardPointer = false;
+    avatarOverlayLastBounds = null;
     avatarOverlayFrame?.remove();
     avatarOverlayFrame = null;
     return;
   }
   if (action === "hide") {
-    avatarOverlayOpen = false;
-    if (avatarOverlayFrame) {
-      avatarOverlayFrame.style.display = "none";
-    }
+    presentAvatarOverlay(false);
     return;
   }
   if (action === "mount" || action === "show" || action === "bounds") {
@@ -336,6 +473,9 @@ function handleAvatarOverlayControl(payload: unknown): void {
       const frame = document.createElement("iframe");
       frame.id = "solnext-avatar-overlay-frame";
       frame.title = "Codex Companion";
+      frame.onload = () => {
+        if (frame === avatarOverlayFrame) watchAvatarLayout(frame);
+      };
       frame.src = "/avatar-overlay";
       frame.setAttribute("allow", "microphone; autoplay; clipboard-read; clipboard-write");
       frame.setAttribute("allowtransparency", "true");
@@ -344,25 +484,22 @@ function handleAvatarOverlayControl(payload: unknown): void {
         border: "0",
         background: "transparent",
         zIndex: "9998",
-        display: action === "show" ? "block" : "none",
+        display: "block",
         colorScheme: "normal",
         overflow: "hidden",
       });
-      document.body.append(frame);
       avatarOverlayFrame = frame;
-      applyAvatarOverlayPointerMode();
-    }
-    if (action === "show") {
-      avatarOverlayOpen = true;
-      avatarOverlayFrame.style.display = "block";
+      layoutAvatarOverlayFrame();
+      presentAvatarOverlay(action === "show");
+      document.body.append(frame);
+      return;
     }
     layoutAvatarOverlayFrame();
+    if (action === "show") presentAvatarOverlay(true);
   }
 }
 
-window.addEventListener("resize", () => {
-  if (avatarOverlayOpen) layoutAvatarOverlayFrame();
-});
+window.addEventListener("resize", layoutAvatarOverlayFrame);
 
 function handleIncomingMessage(message: MainToRendererMessage): void {
   if (message.type === "ipc-main-event") {
@@ -435,15 +572,53 @@ function handleIncomingMessage(message: MainToRendererMessage): void {
       })));
       return;
     }
+    if (message.channel === "solnext:pick-files-close" && typeof event === "string") {
+      if (filePicker?.id === event) {
+        filePicker.controller.abort();
+        closeMobileConfirm(event);
+      }
+      return;
+    }
+    if (message.channel === "solnext:pick-files" && typeof event === "string" &&
+        sessionStorage.getItem("codex.mobile")) {
+      const owner = socket;
+      const multiple = message.args[1] === true;
+      const extensions = message.args[2];
+      const pick = async () => {
+        if (filePicker || document.hidden || !Array.isArray(extensions)) return false;
+        const controller = new AbortController();
+        filePicker = { id: event, controller };
+        try {
+          // A delayed IPC round trip can outlive Chromium's transient user
+          // activation. Only prompt for a fresh tap when the picker needs it.
+          if (navigator.userActivation && !navigator.userActivation.isActive) {
+            const label = shimLabel("选择文件", "Choose files");
+            const [choice] = await mobileConfirm(event, {
+              message: label, buttons: [label, shimLabel("取消", "Cancel")], cancelId: 1,
+            });
+            if (choice !== 0 || controller.signal.aborted) return false;
+          }
+          return await pickMobileFiles(event, multiple, extensions, controller.signal);
+        } finally {
+          if (filePicker?.controller === controller) filePicker = undefined;
+        }
+      };
+      void pick().catch(() => false).then(ok => {
+        if (owner && socket === owner && owner.readyState === WebSocket.OPEN)
+          ipcRenderer.send("solnext:files-result", event, ok);
+      });
+      return;
+    }
     if (message.channel === "solnext:pick-directory" && typeof event === "string" &&
         sessionStorage.getItem("codex.mobile")) {
+      const owner = socket;
       void openSelectWorkspaceRootDialog({
         listDirectory: requestWorkspaceDirectoryEntries,
         mode: "pick",
-      }).then(
-        root => ipcRenderer.send("solnext:directory-result", event, root),
-        () => ipcRenderer.send("solnext:directory-result", event, null),
-      );
+      }).catch(() => null).then(root => {
+        if (owner && socket === owner && owner.readyState === WebSocket.OPEN)
+          ipcRenderer.send("solnext:directory-result", event, root);
+      });
       return;
     }
     if (message.channel === "codex_desktop:message-for-view" && isRecord(event) && event.type === "browser-sidebar-state") {
@@ -580,6 +755,7 @@ function ensureSocket(): void {
     }
   });
   socket.addEventListener("close", () => {
+    filePicker?.controller.abort();
     closeMobileConfirm();
     closeMobileMenu();
     window.codexDesktopSignal?.("display", false);
@@ -651,8 +827,7 @@ function shouldCloseSidebarForMemoryPath(path: string): boolean {
   return (
     path === "/" ||
     path.startsWith("/local/") ||
-    path === "/skills" ||
-    path === "/automations"
+    /^\/(?:skills|plugins|automations|scheduled|library|explore)(?:\/|$)/.test(path)
   );
 }
 
@@ -776,10 +951,7 @@ export const ipcRenderer = {
         );
       }
       if (isRecord(message) && (message.type === "browser-sidebar-sync" || message.type === "browser-sidebar-command")) {
-        const handled = window.solnextBrowser?.handle(message, (state) => {
-          emitRendererEvent("codex_desktop:message-for-view", [{ ...state, type: "browser-sidebar-state" }]);
-        });
-        if (handled) return Promise.resolve();
+        if (handleBrowserMessage(message)) return Promise.resolve();
       }
       if (isOpenInBrowserMessage(args[0]) && !sessionStorage.getItem("codex.mobile")) {
         window.open(args[0].url, "_blank", "noopener,noreferrer");
@@ -919,7 +1091,13 @@ export const ipcRenderer = {
     }
 
     if (channel === "codex_desktop:start-file-drag") {
-      return false;
+      const file = _args[0] as {hostId?: unknown; path?: unknown} | null;
+      if (!file || file.hostId !== "local" || typeof file.path !== "string") return false;
+      // The top-level phone document accepts this only during a real drag.
+      // Android still requires a long-press on the read-only file preview.
+      return !window.dispatchEvent(new CustomEvent("solnext-local-file-drag", {
+        cancelable: true, detail: file.path,
+      }));
     }
 
     if (channel === "codex_desktop:get-sentry-init-options") {
@@ -994,8 +1172,13 @@ export const webUtils = {
   },
 };
 
+function handleBrowserMessage(message: Record<string, unknown>): boolean {
+  return window.solnextBrowser?.handle(message, state => {
+    emitRendererEvent("codex_desktop:message-for-view", [{ ...state, type: "browser-sidebar-state" }]);
+  }) ?? false;
+}
 Reflect.set(window, "__OPENBLUE_NATIVE_COMPAT__", (services: object) =>
-  adaptMobileSettings(adaptMobileClipboard(adaptNativeFileServices(services))));
+  adaptMobileBrowser(adaptMobileSettings(adaptMobileClipboard(adaptNativeFileServices(services))), handleBrowserMessage));
 installNativeFileTransfer();
 
 // Preserve Codex's link policy (including changes made under Browser settings).

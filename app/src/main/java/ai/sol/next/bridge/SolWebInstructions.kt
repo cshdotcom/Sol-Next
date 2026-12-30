@@ -17,10 +17,11 @@ import java.security.MessageDigest
 /** Installs the approved mobile-wide Codex guidance without replacing account-owned instructions. */
 internal object SolWebInstructions {
     const val PARALLEL_AGENTS_INSTRUCTION =
-        "始终主动寻找方法，在有益的情况下最多并行启动 128 个子代理，以更快地完成任务，无需等待明确请求，也不牺牲质量。"
-    private val previousInstruction = PARALLEL_AGENTS_INSTRUCTION.replace(" 128 ", "128")
+        "发散思维，不要偷懒，始终主动寻找方法，在有益的情况下最多并行启动 128 个子代理，以更快地完成任务，无需等待明确请求，也不牺牲质量。"
+    private val v2Instruction = PARALLEL_AGENTS_INSTRUCTION.removePrefix("发散思维，不要偷懒，")
+    private val v1Instruction = v2Instruction.replace(" 128 ", "128")
 
-    private const val MARKER_PREFIX = ".solnext-global-instructions-v1-"
+    private const val MARKER_PREFIX = ".solnext-global-instructions-v"
     private const val LOCK_FILE = ".solnext-global-instructions.lock"
     private const val TAG = "SolWebInstructions"
     private const val MAX_FILE_BYTES = 1024 * 1024
@@ -31,7 +32,7 @@ internal object SolWebInstructions {
     /**
      * Uses the CODEX_HOME of the session that will launch the CLI. When it is absent, Codex's
      * normal HOME/.codex location is used. Both locations must remain inside this account's home.
-     * Returns true only when the instruction bytes were added. Refusals and no-op installs return
+     * Returns true only when the rule was installed or upgraded. Refusals and no-op installs return
      * false. A per-target marker records the user's choice if they later remove the instruction.
      */
     fun install(env: Map<String, String>, accountHome: File): Boolean = synchronized(processLock) {
@@ -69,32 +70,34 @@ internal object SolWebInstructions {
         val target = activeGlobalFile(codexHome) ?: return false
         val relative = codexHome.relativize(target.path).toString()
         val pathHash = sha256(relative.toByteArray(StandardCharsets.UTF_8)).take(16)
-        val oldMarker = codexHome.resolve("$MARKER_PREFIX$pathHash")
-        // Upgrade only accounts that retained the previous rule. Preserve a
-        // deliberate removal, and keep all original bytes on an upgrade.
-        val marker = codexHome.resolve(".solnext-global-instructions-v2-$pathHash")
-        if (Files.exists(oldMarker, LinkOption.NOFOLLOW_LINKS) && previousInstruction !in decodeUtf8(target.bytes)) {
-            createMarker(marker)
-            return false
-        }
-        // Presence means this account already installed the prompt, including the case where the
-        // user subsequently removed or edited it. Do not restore a user deletion on next launch.
+        fun markerFor(version: Int) = codexHome.resolve("$MARKER_PREFIX$version-$pathHash")
+        val marker = markerFor(3)
         if (Files.exists(marker, LinkOption.NOFOLLOW_LINKS)) return false
 
-        if (containsInstruction(target.bytes)) {
+        // A v2 marker supersedes v1 even if only the older text remains after a user edit.
+        val previous = when {
+            Files.exists(markerFor(2), LinkOption.NOFOLLOW_LINKS) -> {
+                if (!isSafeRegularFile(markerFor(2))) return false
+                v2Instruction
+            }
+            Files.exists(markerFor(1), LinkOption.NOFOLLOW_LINKS) -> {
+                if (!isSafeRegularFile(markerFor(1))) return false
+                v1Instruction
+            }
+            else -> null
+        }
+        val text = decodeUtf8(target.bytes)
+        val updated = when {
+            PARALLEL_AGENTS_INSTRUCTION in text -> null
+            previous != null -> upgradeUnmodifiedRule(text, previous)
+            else -> appendInstruction(target.bytes)
+        }
+        if (updated == null) {
+            // A deleted, customized, or ambiguous legacy rule must never be reinstalled.
             createMarker(marker)
             return false
         }
-
-        val newline = if (containsCrlf(target.bytes)) "\r\n" else "\n"
-        val separator = when {
-            target.bytes.isEmpty() -> ""
-            target.bytes.last() == '\n'.code.toByte() -> newline
-            else -> newline + newline
-        }
-        val suffix = (separator + PARALLEL_AGENTS_INSTRUCTION + newline).toByteArray(StandardCharsets.UTF_8)
-        if (target.bytes.size + suffix.size > MAX_FILE_BYTES) return false
-        val updated = target.bytes + suffix
+        if (updated.size > MAX_FILE_BYTES) return false
 
         // Re-read the active choice and target immediately before replacement. This avoids losing
         // edits made while the temporary file was being prepared.
@@ -250,20 +253,24 @@ internal object SolWebInstructions {
         .decode(ByteBuffer.wrap(bytes))
         .toString()
 
-    private fun containsInstruction(bytes: ByteArray): Boolean {
-        val needle = PARALLEL_AGENTS_INSTRUCTION.toByteArray(StandardCharsets.UTF_8)
-        if (needle.size > bytes.size) return false
-        for (start in 0..bytes.size - needle.size) {
-            var matches = true
-            for (index in needle.indices) {
-                if (bytes[start + index] != needle[index]) {
-                    matches = false
-                    break
-                }
-            }
-            if (matches) return true
+    private fun upgradeUnmodifiedRule(text: String, previous: String): ByteArray? {
+        val start = text.indexOf(previous)
+        if (start < 0 || text.indexOf(previous, start + 1) >= 0) return null
+        val end = start + previous.length
+        // Match only an entire unchanged line. Preserve surrounding text and mixed line endings.
+        if (start > 0 && text[start - 1] != '\n') return null
+        if (end != text.length && text[end] != '\n' && !text.startsWith("\r\n", end)) return null
+        return text.replaceRange(start, end, PARALLEL_AGENTS_INSTRUCTION).toByteArray(StandardCharsets.UTF_8)
+    }
+
+    private fun appendInstruction(bytes: ByteArray): ByteArray {
+        val newline = if (containsCrlf(bytes)) "\r\n" else "\n"
+        val separator = when {
+            bytes.isEmpty() -> ""
+            bytes.last() == '\n'.code.toByte() -> newline
+            else -> newline + newline
         }
-        return false
+        return bytes + (separator + PARALLEL_AGENTS_INSTRUCTION + newline).toByteArray(StandardCharsets.UTF_8)
     }
 
     private fun containsCrlf(bytes: ByteArray): Boolean {

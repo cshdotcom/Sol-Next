@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import ai.sol.next.superapp.SolCcSwitchStore
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -280,7 +281,8 @@ internal fun MobileVoiceControls(
     }
 
     if (active || selected == null || surface == null) return
-    val profile = remember(selected) { app.ccSwitch.explicitModuleProfile("voice") }
+    val routes by app.ccSwitch.state.collectAsState()
+    val profile = remember(selected, routes) { SolCcSwitchStore.conversationVoiceProfile(routes) }
     val senseStatus by SolSenseVoiceModelManager.status.collectAsState()
     LaunchedEffect(Unit) { SolSenseVoiceModelManager.refreshStatus(app) }
     val backend = remember(selected, senseStatus) { MobileLiveTalk.resolveBackend(app, profile) }

@@ -288,7 +288,8 @@ internal class SolShellUiTree {
      *  - `actionType = 5` (`ACTION_SCROLL_BACKWARD`)
      * Returns `1` if executed, `0` if node/action not matched, `-1` if UiAutomation unavailable.
      */
-    fun performNodeAction(displayId: Int, query: String?, actionType: Int, textArg: String?): Int {
+    fun performNodeAction(displayId: Int, query: String?, actionType: Int, textArg: String?,
+                          onImeDispatch: (() -> Unit)? = null): Int {
         if (actionType == ACTION_SET_FOCUSED_TEXT && (displayId <= 0 || query.isNullOrBlank() || textArg.isNullOrEmpty())) return 0
         val ua = ensureConnected() ?: return -1
         return runCatching {
@@ -384,7 +385,10 @@ internal class SolShellUiTree {
                         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@runCatching 0
                         val editor = findFocusedOrUniqueEditableNode(roots, query = query) ?: return@runCatching 0
                         try {
-                            if (editor.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) 1 else 0
+                            val action = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+                            if (onImeDispatch != null && editor.actionList.none { it.id == action }) return@runCatching 0
+                            onImeDispatch?.invoke()
+                            if (editor.performAction(action)) 1 else 0
                         } finally {
                             if (roots.none { it === editor }) safeRecycle(editor)
                         }

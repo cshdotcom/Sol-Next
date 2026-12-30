@@ -7,7 +7,7 @@ import { runInNewContext } from "node:vm";
 const source = readFileSync(new URL("../android/boot.cjs", import.meta.url), "utf8");
 const exclude = 'shell_environment_policy.exclude=["SOL_RT_PROXY_TOKEN", "SOL_WEB_*", "CODEX_WEB_*"]';
 
-function boot(cores: number, workers?: string) {
+function boot(cores: number, workers?: string, fs: Record<string, unknown> = {}) {
   const env = {
     HOME: "/home", CODEX_HOME: "/home/.codex", CODEX_WEB_WORKSPACE: "/work",
     CODEX_WEB_USER_DATA: "/data", CODEX_CLI_PATH: "/bin/codex",
@@ -23,7 +23,7 @@ function boot(cores: number, workers?: string) {
   };
   const modules: Record<string,unknown> = {
     "node:child_process": cp, "node:path": path, "node:os": { availableParallelism: () => cores },
-    "node:fs": { existsSync: () => true, mkdirSync() {} }, "./access.cjs": { seedAccess() {} },
+    "node:fs": { existsSync: () => true, mkdirSync() {}, ...fs }, "./access.cjs": { seedAccess() {} },
     "./src/server/mobile-config.ts": { mobileAppServerArgs: (a: string[]) => a, seedMobileBrowserPreference() {} },
   };
   runInNewContext(source, { process, require: (id: string) => modules[id], console: { log() {} } });
@@ -62,4 +62,35 @@ test("shutdown skips failed spawns and exited children, and stops live children"
   exited.emit("exit", 0);
   process.emit("SIGTERM");
   expect([failed.killed, exited.killed, live.killed]).toEqual([false, false, true]);
+});
+
+test("honour the phone shell probe only inside app-server and never replay a command", () => {
+  const ops: string[] = [];
+  const { env, process, spawn } = boot(4, undefined, {
+    mkdtempSync(prefix: string) { ops.push(prefix); return prefix+"one"; },
+    symlinkSync(source: string, file: string) { ops.push(source, file); },
+    unlinkSync(file: string) { ops.push("unlink "+file); },
+    rmdirSync(dir: string) { ops.push("rmdir "+dir); },
+  });
+  const bin = "/data/bin:/system/bin";
+  Object.assign(env, { PATH:bin, SHELL:"/system/bin/sh" });
+  const launch = () => spawn("codex", ["app-server"]).opts.env.PATH;
+  expect(launch()).toBe(bin);
+  Object.assign(env, { SOL_WEB_PARENT:"234", SHELL:"/data/bin/bash" });
+  expect(launch()).toBe(bin);
+  Object.assign(env, { SHELL:"/system/bin/sh" });
+  const dir="/data/.android-shell-one";
+  expect(launch()).toBe(dir+":"+bin);
+  expect(launch()).toBe(dir+":"+bin);
+  expect(spawn("git", ["diff"], { env:{PATH:bin} }).opts.env.PATH).toBe(bin);
+  expect(Reflect.get(env,"PATH")).toBe(bin);
+  process.emit("exit");
+  expect(ops).toEqual(["/data/.android-shell-", "/system/bin/sh", dir+"/bash",
+    "unlink "+dir+"/bash", "rmdir "+dir]);
+});
+test("a failed shell setup never prepends an empty path", () => {
+  const { env, spawn }=boot(4,undefined,{symlinkSync(){ throw Error("EROFS"); },
+    mkdtempSync(){ return "/data/empty"; }});
+  Object.assign(env,{PATH:"/system/bin",SOL_WEB_PARENT:"123",SHELL:"/system/bin/sh"});
+  expect(spawn("codex",["app-server"]).opts.env.PATH).toBe("/system/bin");
 });

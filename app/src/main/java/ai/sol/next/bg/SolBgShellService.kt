@@ -1036,6 +1036,17 @@ class SolBgShellService(
         val cn = ComponentName.unflattenFromString(component.trim()) ?: return false
         if (cn.packageName == VirtualWechat.PKG && (mobileIsolation || wechatUsers.containsKey(displayId))) return false
         val intent = Intent().setComponent(cn).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (cn.flattenToShortString() == VirtualLaunchIsolation.HOME) {
+            if (component != VirtualLaunchIsolation.HOME) return false
+            // A standard, separate, ephemeral task. Never reparent the main app,
+            // a previously launched home task, or a home on another display.
+            intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NO_HISTORY)
+            return startActivityAsShell(displayId, intent, cn.packageName, virtualHome = true) {
+                exec("am", "start", "--user", "$myUser", "--display", "$displayId",
+                    "--windowingMode", "$WINDOWING_MODE_FULLSCREEN", "-f", "0x" + intent.flags.toString(16),
+                    "-n", VirtualLaunchIsolation.HOME) == 0
+            }
+        }
         return startActivityAsShell(displayId, intent, cn.packageName) {
             exec("am", "start", "--user", "$myUser", "--display", "$displayId",
                 "-n", cn.flattenToShortString()) == 0
@@ -1197,19 +1208,26 @@ class SolBgShellService(
         // Android <= 13 Anti-IME-Theft: submit Enter via pure Accessibility ACTION_IME_ENTER
         // without injecting any KeyEvent into InputDispatcher (zero focus steal on Display 0!).
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU && keyCode == KeyEvent.KEYCODE_ENTER) {
-            if (runCatching { shellUiTree.performNodeAction(displayId, null, SolShellUiTree.ACTION_IME_ENTER, null) == 1 }.getOrDefault(false)) {
-                return true
-            }
+            var dispatched = false
+            val handled = runCatching {
+                shellUiTree.performNodeAction(displayId, null, SolShellUiTree.ACTION_IME_ENTER, null) {
+                    dispatched = true
+                } == 1
+            }.getOrDefault(false)
+            if (handled || dispatched) return handled
         }
         val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
         val now = SystemClock.uptimeMillis()
         val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, 0, VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
         val up = KeyEvent(now, now + 12L, KeyEvent.ACTION_UP, keyCode, 0, 0, VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
         val targetUid = topTaskUid(displayId)
-        val ok = if (cliPackage != null) {
-            if (keyCode != KeyEvent.KEYCODE_BACK || cliPackage.isBlank()) return false
-            invalidateTopPackageCache(displayId)
-            if (topPackageOnDisplay(displayId) != cliPackage) return false
+        val singlePair = cliPackage != null || keyCode == KeyEvent.KEYCODE_ENTER
+        val ok = if (singlePair) {
+            if (cliPackage != null) {
+                if (keyCode != KeyEvent.KEYCODE_BACK || cliPackage.isBlank()) return false
+                invalidateTopPackageCache(displayId)
+                if (topPackageOnDisplay(displayId) != cliPackage) return false
+            }
             // Pick the available route before DOWN. Do not retry an ambiguous
             // DOWN/UP through another input API or the shell command fallback.
             val targeted = targetUid != null && cachedInjectToUidMethod != null
@@ -1226,7 +1244,7 @@ class SolBgShellService(
         if (ok && (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_HOME)) {
             invalidateTopPackageCache(displayId)
         }
-        if (ok || cliPackage != null) {
+        if (ok || singlePair) {
             restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 18L)
         }
         return ok
@@ -2826,8 +2844,14 @@ class SolBgShellService(
         displayId: Int,
         intent: Intent,
         targetPkg: String?,
+        virtualHome: Boolean = false,
         command: () -> Boolean,
     ): Boolean {
+        val home = if (virtualHome) VirtualLaunchIsolation.Home(displayId, myUser,
+            intent.component?.flattenToShortString(), topTaskId(Display.DEFAULT_DISPLAY) ?: return false) else null
+        val surface = synchronized(displays) { displays[displayId] } ?: return false
+        fun stillOwned() = ownDisplay(displayId) && synchronized(displays) { displays[displayId] === surface } &&
+            (home == null || topTaskId(Display.DEFAULT_DISPLAY) == home.mainTask)
         val tm = taskManager
         val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
         val optsObj = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
@@ -2858,7 +2882,7 @@ class SolBgShellService(
                 }
             }
         }
-        if (!targetPkg.isNullOrBlank()) {
+        if (home == null && !targetPkg.isNullOrBlank()) {
             hostedPackagesOnVirtualDisplay.add(targetPkg)
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
@@ -2871,8 +2895,8 @@ class SolBgShellService(
         // frame may mean the activity started. Only observe the target from then on.
         val d0FgPkg = foregroundPackageOnDisplay0()
         return VirtualLaunchIsolation.launch(
-            targetPkg, d0FgPkg, mobileIsolation, owned = { ownDisplay(displayId) },
-            binderAvailable = method != null,
+            targetPkg, d0FgPkg, mobileIsolation, owned = ::stillOwned,
+            home = home, binderAvailable = method != null,
             binder = {
                 invalidateTopPackageCache(displayId)
                 runCatching {
@@ -2923,7 +2947,9 @@ class SolBgShellService(
                 try {
                     if (method != null) setIsolatedHideImePolicy(displayId, retryForDisplayReady = false)
                     else setIsolatedHideImePolicy(displayId, allowShellFallback = false)
-                    if (!targetPkg.isNullOrBlank()) {
+                    if (home != null) {
+                        verifyVirtualHome(home, ::stillOwned)
+                    } else if (!targetPkg.isNullOrBlank()) {
                         enforceTaskPinnedToDisplay(displayId, targetPkg, d0ForegroundPkg = d0FgPkg)
                     } else {
                         !mobileIsolation && verifyAnyFreshTaskOnDisplay(displayId)
@@ -2944,6 +2970,29 @@ class SolBgShellService(
             topAct?.packageName.equals(targetPkg, ignoreCase = true) ||
                 baseAct?.packageName.equals(targetPkg, ignoreCase = true)
         }
+
+    // Observation only. The generic package fallback can relocate activities on
+    // older editions and cannot distinguish this component from the main chat.
+    private fun verifyVirtualHome(home: VirtualLaunchIsolation.Home, owned: () -> Boolean): Boolean {
+        for (delay in longArrayOf(0, 20, 40, 80, 120, 160)) {
+            if (delay > 0) SystemClock.sleep(delay)
+            if (!owned()) return false
+            val verified = runCatching {
+                val top = displayTasks?.top(home.display) ?: return@runCatching false
+                val component = taskTopActivity.get(top) as? ComponentName ?: return@runCatching false
+                home.matches(taskInfoClass.getField("displayId").getInt(top),
+                    taskInfoClass.getField("userId").getInt(top), component.flattenToShortString(),
+                    taskInfoClass.getField("taskId").getInt(top))
+            }.getOrDefault(false)
+            if (verified && owned()) {
+                wechatUsers.remove(home.display)
+                lastTopPkgByDisplay[home.display] = VirtualLaunchIsolation.HOME_PACKAGE
+                return true
+            }
+        }
+        invalidateTopPackageCache(home.display)
+        return false
+    }
 
     private fun verifiedTop(task: Any, displayId: Int, pkg: String, profile: Int): Boolean = runCatching {
         val component = taskInfoClass.getField("topActivity").get(task) as? ComponentName

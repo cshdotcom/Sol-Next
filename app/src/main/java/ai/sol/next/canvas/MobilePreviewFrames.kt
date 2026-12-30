@@ -16,17 +16,22 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlin.math.roundToInt
 
 // The first non-black copy can set ACTIVE before the upright preview is published.
 // A pre-launch bitmap is never evidence of a successful launch.
-internal fun missingChatPreview(state: DisplayContentState, hasBitmap: Boolean): Boolean = when (state) {
-    DisplayContentState.AWAITING_FIRST_FRAME, DisplayContentState.FRAME_UNAVAILABLE -> true
-    DisplayContentState.ACTIVE -> !hasBitmap
-    else -> false
-}
+internal fun missingChatPreview(state: DisplayContentState, hasBitmap: Boolean, directActive: Boolean = false): Boolean =
+    !directActive && when (state) {
+        DisplayContentState.AWAITING_FIRST_FRAME, DisplayContentState.FRAME_UNAVAILABLE -> true
+        DisplayContentState.ACTIVE -> !hasBitmap
+        else -> false
+    }
 
 /** Retry the existing refresh action only while this card is mounted and waiting.
  * Leave surface repair to the display watchdog. A late frame still removes the notice. */
@@ -54,22 +59,26 @@ internal class MobilePreviewUpdates {
     }
 }
 
+// The preview ring may publish A -> B -> A while Main is busy. Collecting the
+// StateFlow on Main would suppress the last A even though its pixels changed.
+// Only signal on the publishing thread. Never queue bitmaps or draw off Main.
+internal suspend fun <T> StateFlow<T>.collectPreviewUpdates(present: (T) -> Unit) {
+    map { Unit }.conflate().flowOn(Dispatchers.Unconfined).collect { present(value) }
+}
+
 /** One observer per mounted surface. Borrow the current bitmap only for the draw call. */
 internal class MobilePreviewFrames(private val source: StateFlow<Bitmap?>) {
     private val updates = MobilePreviewUpdates()
-    private var lastFrameRef: Bitmap? = null
     val dimensions get() = updates.dimensions
 
     init { publish(source.value) }
 
     private fun publish(frame: Bitmap?) {
-        if (frame === lastFrameRef && frame != null && !frame.isRecycled) return
-        lastFrameRef = frame
         if (frame == null || frame.isRecycled) updates.publish(0, 0)
         else updates.publish(frame.width, frame.height)
     }
 
-    suspend fun collect(): Nothing = source.collect { publish(it) }
+    suspend fun collect() = source.collectPreviewUpdates(::publish)
 
     @Composable
     fun painter(): Painter {

@@ -1,21 +1,21 @@
 > **¿Te gusta `codex go`?** Open-source independiente, BYOK y sin root. Apoya al autor con una **[☆ Estrella en GitHub](https://github.com/chongyangzhang92-hub/codex-go)** y **[💬 únete al grupo oficial en X](https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l)** ([@sqr5u4](https://x.com/sqr5u4)).
 
 <h1 align="center">codex go</h1>
-<p align="center"><sub>Android · ARM64 · 0.3.9 · Build 1114</sub></p>
+<p align="center"><sub>Android · ARM64 · 0.3.9 · Build 1119</sub></p>
 
 <p align="center"><strong>Codex CLI se ejecuta directamente en tu teléfono Android</strong></p>
 
 
 <p align="center">💬 <a href="https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l"><strong>Join Official X User Group · 加入官方 X 用户交流群</strong></a> · <a href="https://x.com/sqr5u4">@sqr5u4</a></p>
 
-> **Android Build 1114**
+> **Android Build 1119**
 >
-> - [Nuevo] Al volver a abrir la aplicación, se comprueba automáticamente la vinculación guardada de la depuración inalámbrica.
-> - [Mejoras] Mejor reconexión tras un corte de red o un reinicio del teléfono y seguimiento más estable cuando varias personas se cruzan.
-> - [Correcciones] Se corrigió la necesidad de reconectar manualmente tras la vinculación en algunos teléfonos y se redujeron las acciones involuntarias cuando los objetivos se superponen.
+> - [Nuevo] El gorro navideño también se ve al usar iconos temáticos en teléfonos compatibles.
+> - [Mejoras] El mismo icono navideño aparece en el lanzador, al abrir la app, al iniciar sesión y en la página principal del chat.
+> - [Correcciones] Se corrigieron el icono antiguo en modo oscuro y los saltos de línea entre letras en los detalles de actualización de algunas pantallas estrechas.
 > - **Platform Scope (Important)**: Full background virtual-screen automation is **Android 10–17 only**. Native **iOS (SwiftUI, iOS 17+)** and **HarmonyOS (2/3/4 & NEXT 5.0+)** editions are now available — **note: iOS and HarmonyOS versions do not support virtual-screen tasks yet (`iOS 和鸿蒙版本暂不支持虚拟屏任务`)**.
 > - **Which File to Download & How to Install**:
->   - **Android 10–17 & HarmonyOS 2/3/4**: Download [`Sol-Next-v0.3.9-build.1114-arm64.apk`](https://dl.solnext.app/fast/) and tap to install directly.
+>   - **Android 10–17 & HarmonyOS 2/3/4**: Download [`Sol-Next-v0.3.9-build.1119-arm64.apk`](https://dl.solnext.app/fast/) and tap to install directly.
 >   - **iOS 17+**: Download prebuilt [`CodexGo-v0.3.8-build.1085-iOS.ipa`](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa) and sideload via AltStore / SideStore / Sideloadly / TrollStore, or build [`ios/`](../../ios/README.md) in Xcode 16+.
 >   - **HarmonyOS NEXT 5.0+**: Open [`harmonyos/`](../../harmonyos/README.md) in Huawei DevEco Studio 5.0+ with Automatic Signing to build/install `.hap`, or open the ARM64 `.apk` via Huawei EasyAbroad (卓易通).
 
@@ -29,7 +29,7 @@
     </td>
     <td>
       This earlier recording shows DeepSeek V4.1 Flash (1214) opening Douyin on a floating virtual screen. The main chat and keyboard stay visible.<br><br>
-      <a href="https://dl.solnext.app/fast/?lang=en"><strong>Download Build 1114 (Android ARM64)</strong></a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1114">Release Notes</a> · <a href="https://solnext.app/demo.html">All Real-Phone Demos</a>
+      <a href="https://dl.solnext.app/fast/?lang=en"><strong>Download Build 1119 (Android ARM64)</strong></a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1119">Release Notes</a> · <a href="https://solnext.app/demo.html">All Real-Phone Demos</a>
     </td>
   </tr>
 </table>
@@ -150,15 +150,15 @@
 
 <p>En el mismo chat puedes hacer preguntas, encargarle una tarea a codex go y ajustar las instrucciones sobre la marcha. Con /assist accedes a 17 herramientas y con /circle seleccionas la parte de una imagen que quieres buscar. En dispositivos compatibles puedes elegir si quieres usar varias pantallas virtuales.</p>
 
-## Descargar · v0.3.9 · ARM64 Build 1114
+## Descargar · v0.3.9 · ARM64 Build 1119
 
-[ARM64 · 1114](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1114/Sol-Next-v0.3.9-build.1114-arm64.apk) · [Universal · ARM64 + x86_64 · Versión anterior 1059 · 779.7 MiB · solo actualización manual](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 1119](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1119/Sol-Next-v0.3.9-build.1119-arm64.apk) · [Universal · ARM64 + x86_64 · Versión anterior 1059 · 779.7 MiB · solo actualización manual](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
 <p>Instala la actualización sin desinstalar la aplicación. Algunas funciones requieren permisos o que configures un modelo de IA.</p>
 
-Android 10+ · ARM64 APK 1114 · [Apache-2.0](../../LICENSE) · [codex go](https://solnext.app/)
+Android 10+ · ARM64 APK 1119 · [Apache-2.0](../../LICENSE) · [codex go](https://solnext.app/)
 
-[Notas de la versión](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1114) · [Pruebas y limitaciones](../guides/v036-verification.md) · [Comunidad](https://github.com/chongyangzhang92-hub/codex-go/discussions/19) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[Notas de la versión](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1119) · [Pruebas y limitaciones](../guides/v036-verification.md) · [Comunidad](https://github.com/chongyangzhang92-hub/codex-go/discussions/19) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>Archivo de demostraciones anteriores</summary>

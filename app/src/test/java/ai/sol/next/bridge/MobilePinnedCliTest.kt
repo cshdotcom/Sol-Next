@@ -48,6 +48,11 @@ class MobilePinnedCliTest {
                 val model = "gpt-6.3-astra"
                 val desktop = SolEmbeddedAgentRuntime.webOverrides(model, effort, 34567, files.cwd, modelCatalog = catalog)
                 val minimal = SolEmbeddedAgentRuntime.pinnedOverrides(model, effort, 34567, files, catalog)
+                for (setting in listOf("tools.update_plan.enabled=true",
+                    "features.default_mode_request_user_input=true", "features.send_message_to_user_async=true")) {
+                    assertTrue(setting in desktop)
+                    assertFalse(setting in minimal)
+                }
                 val command = MobilePinnedCli.command(binary, minimal)
                 assertEquals(MobilePinnedCli.command(binary, desktop), command)
                 assertTrue("model_reasoning_effort=\"$effort\"" in command)

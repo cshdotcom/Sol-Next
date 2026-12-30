@@ -96,7 +96,11 @@ class SolRuntimeInstall(private val app: SolNextApp) {
     @Volatile private var listening = false
     private var thermalListening = false
     private var powerListening = false
+    // Capability updates can fire repeatedly on a single connection. Once a
+    // retry budget runs out, wait for a real reconnect or a new foreground entry.
+    @Volatile private var exhaustedNetwork: Network? = null
     private fun resumeIfReady() {
+        if (exhaustedNetwork?.let { it == network.activeNetwork } == true) return
         if (visible && !installed && status.value.step == Step.WAIT && !constrained()) prepare()
     }
     private val thermal = PowerManager.OnThermalStatusChangedListener { resumeIfReady() }
@@ -122,6 +126,7 @@ class SolRuntimeInstall(private val app: SolNextApp) {
             return
         }
         if (BuildConfig.SOL_RUNTIME_SHA.isEmpty() || installed) return
+        if (!visible) exhaustedNetwork = null
         visible = true
         if (pendingPermission) {
             pendingPermission = false
@@ -173,10 +178,11 @@ class SolRuntimeInstall(private val app: SolNextApp) {
         status.value = Status(Step.READY, message)
     }
 
-    private fun work(task: () -> Unit) {
+    private fun work(task: suspend () -> Unit) {
         if (installed || !running.compareAndSet(false, true)) return
         app.appScope.launch(Dispatchers.IO) {
             try { task() }
+            catch (cancel: CancellationException) { throw cancel }
             catch (_: SecurityException) { status.value = Status(Step.RETRY, "组件校验或权限检查失败") }
             catch (_: Exception) { status.value = Status(Step.RETRY, "组件未就绪，请检查网络、仓库权限或存储") }
             finally { running.set(false) }
@@ -290,7 +296,26 @@ class SolRuntimeInstall(private val app: SolNextApp) {
                 return@work
             }
             status.value = Status(Step.BUSY, "正在获取 ${ai.sol.next.agentDisplayName} + Termux")
-            try { artifact.fetch(client, request(), progress) } catch (_: Paused) { return@work }
+            try {
+                if (manual) {
+                    artifact.fetch(client, request(), progress)
+                } else {
+                    fun allowed() = visible && !installed && !constrained() &&
+                        (!github || app.githubHub.state.value.connected)
+                    exhaustedNetwork = null
+                    val complete = artifact.fetchOnOpen(client, ::request, ::allowed, progress) { wait ->
+                        status.value = Status(Step.BUSY, "网络暂时中断，正在自动恢复")
+                        kotlinx.coroutines.delay(wait)
+                    }
+                    if (!complete) {
+                        if (allowed()) exhaustedNetwork = network.activeNetwork
+                        status.value = if (github && !app.githubHub.state.value.connected) {
+                            Status(Step.CONNECT, "请连接已授权的账号")
+                        } else Status(Step.WAIT, "进度已保留，网络恢复或再次进入时自动继续")
+                        return@work
+                    }
+                }
+            } catch (_: Paused) { return@work }
         }
         ready()
     }
@@ -309,6 +334,9 @@ class SolRuntimeInstall(private val app: SolNextApp) {
         fun authenticated(path: String) = Request.Builder().url("$api/$path").header("Authorization", "Bearer $token")
         val metadata = authenticated("tags/${parts[4]}").build()
         val id = client.newCall(metadata).execute().use {
+            if (it.code in listOf(408, 429, 500, 502, 503, 504)) {
+                throw SolRuntimeArtifact.Transient("HTTP ${it.code}", it.header("Retry-After"))
+            }
             check(it.isSuccessful)
             val assets = JSONObject(checkNotNull(it.body).string()).getJSONArray("assets")
             (0 until assets.length()).map { i -> assets.getJSONObject(i) }

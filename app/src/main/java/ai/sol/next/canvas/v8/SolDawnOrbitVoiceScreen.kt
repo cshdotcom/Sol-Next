@@ -1963,7 +1963,7 @@ fun SolOrbitLogoMark(
     if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) {
         androidx.compose.foundation.Image(
             painter = androidx.compose.ui.res.painterResource(ai.sol.next.R.drawable.codex_go),
-            contentDescription = ai.sol.next.clientDisplayName, modifier = modifier.size(size),
+            contentDescription = ai.sol.next.clientDisplayName, modifier = modifier.size(size).clip(RoundedCornerShape(27)),
         )
         return
     }

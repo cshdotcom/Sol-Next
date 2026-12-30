@@ -107,6 +107,48 @@ test("coalescer flushes when maxChars cap is exceeded and drops timers on dispos
   expect(sent).toHaveLength(2);
 });
 
+test("a synchronous stream cannot starve the frame deadline or overtake a tool boundary", () => {
+  let time = 0;
+  const sent: any[] = [];
+  const coalescer = new MobileDeltaCoalescer<any>((_, msg) => sent.push(msg), 33, 16384, () => time);
+  const send = (text: string) => coalescer.send(1,deltaEvent("item/agentMessage/delta",text));
+  send("一");
+  expect(sent).toHaveLength(1);
+  time = 1;
+  send("二");
+  time = 33;
+  send("三");
+  expect(sent.map(m => m.args[0].params.delta)).toEqual(["一","二三"]);
+  send("四");
+  const tool = {type:"message-port-message",portId:"tool",data:{id:1,method:"item/tool/call"}};
+  coalescer.send(1,tool);
+  expect(sent[2].args[0].params.delta).toBe("四");
+  expect(sent[3]).toBe(tool);
+  send("五");
+  expect(sent).toHaveLength(5);
+  coalescer.dispose(1);
+});
+
+test("independent IDs, both reasoning indices and metadata-bearing frames stay distinct", () => {
+  const sent: any[] = [];
+  const c = new MobileDeltaCoalescer<any>((_, m) => sent.push(m), 33, 16384, () => 0);
+  const send = (text: string, fields: Record<string,unknown>) =>
+    c.send(1,deltaEvent("item/reasoning/textDelta",text,fields));
+  send("a",{threadId:"A|B",turnId:"C"});
+  send("b",{threadId:"A|B",turnId:"C"});
+  send("c",{threadId:"A",turnId:"B|C"});
+  send("d",{summaryIndex:0, contentIndex:1});
+  send("e",{summaryIndex:0, contentIndex:1});
+  send("f",{summaryIndex:0, contentIndex:2});
+  send("g",{summaryIndex:0, contentIndex:2, extra:true});
+  const completed = {type:"ipc-main-event",channel:"other",args:[{method:"turn/completed"}]};
+  c.send(1,completed);
+  expect(sent.pop()).toBe(completed);
+  expect(sent.map(m => m.args[0].params.delta)).toEqual(["a","b","c","d","e","f","g"]);
+  expect(sent.at(-1).args[0].params.extra).toBe(true);
+  c.dispose(1);
+});
+
 test("mobile-transport honors preferred SOL_WEB_PORT and falls back cleanly on EADDRINUSE", async () => {
   const dir = mkdtempSync(join(tmpdir(), "sol-pref-port-"));
   const saved = {

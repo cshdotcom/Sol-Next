@@ -25,6 +25,36 @@ class MobileCodexBrowserTest {
             tabs.serve(account) { id, target -> assertEquals(url, target); sent.add(id) }
         }
 
+    @Test fun onlyTheOpeningThreadCanControlItsTabUntilManualReplacementOrReconnect() = runTest {
+        val tabs = MobileBrowserRequests(StandardTestDispatcher(testScheduler))
+        var count = 0
+        val renderer = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            tabs.serve(owner, { id, op, _, _, valid ->
+                assertEquals("visible-tab", id)
+                assertEquals("read", op)
+                assertTrue(valid())
+                count++
+                true to "visible"
+            }) { id, _ -> sent.add(id) }
+        }
+        suspend fun read(thread: String? = "thread1", current: Boolean = true) =
+            tabs.act(owner, thread, "read", "", "") { current }.first
+        assertFalse(read())
+        val opening = async { tabs.open(owner, { true }, "thread1") { url } }
+        runCurrent()
+        assertFalse(read())
+        tabs.receive(owner, sent.single(), true, url, "", "", "visible-tab")
+        assertTrue(opening.await().first)
+        assertFalse(read(null))
+        assertFalse(read("thread2"))
+        assertFalse(read(current = false))
+        assertTrue(read())
+        renderer.cancelAndJoin()
+        bind(tabs)
+        assertFalse(read())
+        assertEquals(1, count)
+    }
+
     @Test fun onlyTheMatchingReceiptCanVerifyLoading() = runTest {
         val tabs = MobileBrowserRequests(StandardTestDispatcher(testScheduler))
         assertFalse(tabs.open(owner, { true }) { url }.first)

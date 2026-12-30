@@ -1,5 +1,5 @@
 /* All additions live in the app shell or inside the real Codex composer. */
-html[data-phone-client][data-phone-wide] {
+html[data-phone-client][data-phone-wide]:not([data-phone-compact]) {
   --codex-visible-height:100dvh !important;
   --codex-visible-top:0px !important;
   -webkit-text-size-adjust:100%;
@@ -24,6 +24,27 @@ html[data-phone-client][data-theme="dark"] {
   --phone-blue:#83baff;
   --phone-tint:#1c3653;
 }
+/* The hosted renderer does not ship arbitrary Tailwind sizes or the
+   dropdown-background foreground utility used by our workspace picker. */
+html[data-phone-client] #codex-web-workspace-root-dialog [role="dialog"] {
+  width:min(520px,calc(100vw - 24px));
+  max-width:calc(100vw - 24px);
+  box-sizing:border-box;
+  background:var(--phone-bg);
+  color:var(--phone-fg);
+  border:1px solid var(--phone-line);
+  box-shadow:0 12px 44px rgba(0,0,0,.14);
+}
+html[data-phone-client] #codex-web-workspace-root-dialog .codex-dialog-overlay {
+  background:rgba(0,0,0,.24);
+}
+html[data-phone-client] #codex-web-workspace-root-dialog button.bg-token-foreground {
+  background:var(--phone-fg) !important;
+  color:var(--phone-bg) !important;
+  min-height:44px;
+  justify-content:center;
+}
+
 [data-phone-client] [class~="group/settings"] [data-phone-settings] {
   display:flex;
   flex:0 0 auto;
@@ -142,7 +163,7 @@ html[data-phone-client][data-theme="dark"] {
   border-radius:50%;
   box-shadow:0 0 0 1px var(--phone-bg);
 }
-[data-phone-client] [data-codex-phone-primary] {display:none !important}
+[data-phone-client] [data-codex-phone-primary]:not([data-testid="stop-button"]) {display:none !important}
 #codex-phone-send {width:42px;height:42px;border-radius:50%;background:#1673e6;color:#fff}
 #codex-phone-send svg {width:23px;height:23px;stroke-width:2.4}
 #codex-phone-send:active {opacity:.8}
@@ -423,7 +444,7 @@ html[data-phone-client][data-theme="dark"] {
     height: 36px !important;
   }
 }
-[data-phone-client] #app-shell-sidebar button[data-sidebar-destination] {min-height:42px}
+[data-phone-client]:not([data-phone-wide]) #app-shell-sidebar button[data-sidebar-destination] {min-height:42px}
 [data-phone-shortcuts] {
   display:flex;
   flex-direction:column;
@@ -454,7 +475,7 @@ html[data-phone-client][data-theme="dark"] {
 [data-phone-shortcuts] > button svg {flex:none;width:18px;height:18px}
 [data-phone-shortcuts] > button:active {background:var(--phone-soft)}
 [data-phone-shortcuts] > button:focus-visible {outline:2px solid var(--phone-blue);outline-offset:-2px}
-[data-phone-shortcuts] > button span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[data-phone-shortcuts] > button span {min-width:0;white-space:normal;overflow-wrap:anywhere}
 #codex-phone-notice {
   position:fixed;left:50%;top:64px;transform:translateX(-50%);
   width:max-content;max-width:90vw;box-sizing:border-box;
@@ -494,4 +515,73 @@ html[data-phone-client][data-theme="dark"] {
 #codex-chat-voice-orb[data-fallback]::before {
   content:"";position:absolute;inset:24%;border-radius:50%;
   background:radial-gradient(at 63% 30%,#d6f4ff,#57bbff 46%,#206ee8);
+}
+
+/* A split workspace can have phone-sized content in a desktop-sized window.
+   Size the model picker by its own footer, including after dragging a divider. */
+@container composer-footer (max-width: 700px) {
+  [data-phone-wide] [data-composer-trailing-controls] span:has(> [class~="@container/composer-control"] [data-composer-navigation-target="reasoning"]) > .invisible[aria-hidden="true"] {
+    display:none !important;
+  }
+  [data-phone-wide] [class~="@container/composer-control"]:has([data-composer-navigation-target="reasoning"]) {
+    min-width:0;
+    width:100% !important;
+  }
+  [data-phone-wide] [data-composer-navigation-target="reasoning"] {
+    min-width:0;
+    max-width:100%;
+    overflow:hidden;
+  }
+  [data-phone-wide] [data-composer-navigation-target="reasoning"] :is([data-model-selection-label], [class*="ModelPickerTriggerModelText"]) {
+    min-width:0;
+    text-overflow:ellipsis;
+    overflow:hidden;
+    white-space:nowrap;
+  }
+  [data-phone-wide] [data-composer-trailing-controls] span:has(> [class~="@container/composer-control"] [data-composer-navigation-target="reasoning"]) {
+    min-width:0;
+    flex:1 1 0% !important;
+  }
+  [data-phone-wide] [data-composer-navigation-target="reasoning"] :is([class*="ModelPickerTriggerContent"],[class*="ModelPickerTriggerLabel"],[class*="ModelPickerTriggerModelGroup"],[class*="ComposerDropdownLabelValue"],span:has([class*="ModelPickerTriggerContent"])) {
+    flex-shrink:1;
+    min-width:0;
+    max-width:100%;
+  }  [data-phone-wide] [data-composer-leading-controls] .grow-2:has([data-composer-navigation-target="permissions"]) {
+    flex:0 0 auto;
+  }
+}
+@media (max-height: 520px) {
+  html[data-phone-client] #codex-web-workspace-root-dialog .h-70 {
+    height:clamp(124px,calc(92dvh - 227px),280px);
+    min-height:0;
+  }
+}
+.codex-phone-recovery {
+  display:block;
+  margin-top:10px;
+  border:1px solid currentColor;
+  border-radius:20px;
+  padding:6px 13px;
+  min-height:40px;
+  font-weight:500;
+  color:inherit;
+  cursor:pointer;
+}
+
+[data-phone-wide] [data-phone-shortcuts] {padding-block:0;margin-top:0;border-top:0}
+[data-phone-wide] [data-phone-shortcuts] > button {border-radius:var(--radius-md,8px)}
+
+@media (max-width:768px) {
+  /* Replace the desktop anchor margin once. Adding a second inset can hide
+     short titles on WebViews which already implement anchor-size(). */
+  html[data-phone-client] [data-app-shell-titlebar]:has([data-app-shell-header-slot="end"]) [data-app-shell-main-titlebar] {
+    margin-inline-end:var(--phone-header-end,54px) !important;
+  }
+  @media (max-width:340px) {
+    html[data-phone-client] [data-app-shell-titlebar]:has([data-app-shell-header-slot="end"]) [data-app-shell-main-titlebar] {
+      padding-inline-end:2px !important;
+    }
+  }
+  [data-phone-compact] [data-phone-shortcuts] > button {min-height:44px}
+  [data-phone-compact] [data-codex-mobile-drawer] [data-sidebar-destination] {min-height:42px}
 }

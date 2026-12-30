@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { subscribe } from "../codex-web/src/server/electron/parcel-watcher";
+import { gitConfigTargets, subscribe, watchGitConfig } from "../codex-web/src/server/electron/parcel-watcher";
 
 async function fixture(run: (root: string) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "solnext-watch-"));
@@ -77,10 +77,10 @@ test("ignores pruned, escaped and linked directories, reports root removal, rele
     const outside = resolve(root, "../outside");
     mkdirSync(outside);
     symlinkSync(outside, join(root, "link"));
-    for (const dir of [".git", "node_modules", "out", "file[1]"]) mkdirSync(join(root, dir));
-    const sub = await observe(root, [join(root, "out"), "file\\[1\\]{,/**}"]);
+    for (const dir of [".git", "node_modules", "out", "file[1]", "file[2]"]) mkdirSync(join(root, dir));
+    const sub = await observe(root, [join(root, "out"), "file\\[1\\]{,/**}", "@(file\\[2\\])/**"]);
     try {
-      for (const dir of [".git", "node_modules", "out", "file[1]", "link"])
+      for (const dir of [".git", "node_modules", "out", "file[1]", "file[2]", "link"])
         writeFileSync(join(root, dir, "ignore"), "ignore");
       const visible = join(root, "visible");
       writeFileSync(visible, "created");
@@ -127,5 +127,65 @@ test("replacing a watched subtree in one batch reattaches to the new directory i
       await sub.wait("create", child);
     } finally {
       await sub.unsubscribe();
+    }
+  }));
+
+test("Git config watches exact files, not inaccessible ancestors, and bounds the path set", () => {
+  const path = "/data/user/0/app/home/.gitconfig";
+  expect([...gitConfigTargets([path, path])]).toEqual([[path, new Set([path])]]);
+  expect(() => gitConfigTargets(["relative"])).toThrow();
+  expect(() => gitConfigTargets(Array.from({ length: 257 }, (_, i) => "/config" + i))).toThrow();
+});
+
+test("a missing Git exclude file can appear, be replaced and disappear without leaks", () =>
+  fixture(async (root) => {
+    const git = (...args: string[]) => Bun.spawnSync(["git", "-C", root, ...args]);
+    expect(git("init", "-q").exitCode).toBe(0);
+    const info = join(root, ".git", "info");
+    const path = join(info, "exclude");
+    rmSync(info, { recursive: true, force: true });
+    const events: string[][] = [];
+    const sub = await watchGitConfig({ path, recursive: false,
+      onChange: ({ changedPaths }) => events.push(changedPaths) });
+    async function wait(count: number) {
+      const until = Date.now() + 2500;
+      while (events.length < count && Date.now() < until) await Bun.sleep(25);
+      expect(events).toHaveLength(count);
+      expect(events[count - 1]).toEqual([path]);
+    }
+    try {
+      mkdirSync(info);
+      writeFileSync(path, "temp-a\n");
+      await wait(1);
+      expect(git("check-ignore", "-q", "temp-a").exitCode).toBe(0);
+      writeFileSync(path + ".lock", "temp-b\n");
+      renameSync(path + ".lock", path);
+      await wait(2);
+      expect(git("check-ignore", "-q", "temp-a").exitCode).toBe(1);
+      expect(git("check-ignore", "-q", "temp-b").exitCode).toBe(0);
+      rmSync(path);
+      await wait(3);
+    } finally {
+      await sub.dispose();
+      await sub.dispose();
+    }
+    expect(await sub.closed).toEqual({ reason: "disposed" });
+    writeFileSync(path, "temp-c\n");
+    await Bun.sleep(850);
+    expect(events).toHaveLength(3);
+  }), 10000);
+
+test("Git config watcher propagates real I/O errors at startup and during recovery", () =>
+  fixture(async (root) => {
+    const path = join(root, "loop");
+    const options = { path, recursive: false, onChange: () => {} };
+    const sub = await watchGitConfig(options);
+    try {
+      symlinkSync(path, path);
+      await expect(watchGitConfig(options)).rejects.toMatchObject({ code: "ELOOP" });
+      const result = await Promise.race([sub.closed, Bun.sleep(2500)]);
+      expect(result).toMatchObject({ reason: "watch-error", error: { code: "ELOOP" } });
+    } finally {
+      await sub.dispose();
     }
   }));

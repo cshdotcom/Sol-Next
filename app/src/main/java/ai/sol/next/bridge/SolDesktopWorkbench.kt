@@ -28,10 +28,27 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
+
+/** The remote guide, workbench and terminal follow the active chat theme. */
+internal fun remoteDesktopColors(dark: Boolean): ColorScheme {
+    val paper = if (dark) Color(0xFF1E1E1E) else Color.White
+    val ink = if (dark) Color(0xFFF2F2F2) else Color(0xFF202020)
+    val muted = if (dark) Color(0xFFB6B6B6) else Color(0xFF616161)
+    val fill = if (dark) Color(0xFF292929) else Color(0xFFF7F7F7)
+    val selected = if (dark) Color(0xFF383838) else Color(0xFFEDEDED)
+    val line = if (dark) Color(0xFF414141) else Color(0xFFE1E1E1)
+    return (if (dark) darkColorScheme() else lightColorScheme()).copy(
+        primary = ink, onPrimary = paper, primaryContainer = selected, onPrimaryContainer = ink,
+        secondary = muted, onSecondary = paper, secondaryContainer = selected, onSecondaryContainer = ink,
+        background = paper, onBackground = ink, surface = paper, onSurface = ink,
+        surfaceVariant = fill, onSurfaceVariant = muted, surfaceTint = Color.Transparent,
+        surfaceContainerLowest = paper, surfaceContainerLow = paper, surfaceContainer = fill,
+        surfaceContainerHigh = fill, surfaceContainerHighest = selected,
+        outline = if (dark) Color(0xFF686868) else Color(0xFFB9B9B9), outlineVariant = line,
+    )
+}
 
 private data class DesktopDispatch(val machineId:String,val machine:String,val workspace:String,val cli:DesktopCliKind,val text:String)
 
@@ -59,12 +76,12 @@ internal fun SolDesktopWorkbench(app:SolNextApp,isDark:Boolean,onDismiss:()->Uni
     var reviewTarget by remember(initialDraft, owner){mutableStateOf<DesktopReviewTarget?>(null)}
     var workspace by remember(state.activeMachineId){mutableStateOf(state.cwd.ifBlank {state.activeMachine?.defaultWorkspace.orEmpty()})}
     var pair by remember{mutableStateOf("")}
-    var message by remember{mutableStateOf("")}
+    var message by remember(owner,machineId){mutableStateOf("")}
     var pending by remember(owner,machineId){mutableStateOf<DesktopDispatch?>(null)}
     var disconnect by remember{mutableStateOf<PairedDesktopRecord?>(null)}
     var git by remember(owner,machineId){mutableStateOf("")}
     var gitWorkspace by remember(owner,machineId){mutableStateOf("")}
-    var gitReceipt by remember(owner,machineId){mutableLongStateOf(-1L)}
+    var gitReceipt by remember(owner,machineId){mutableStateOf("")}
     var gitBusy by remember(owner,machineId){mutableStateOf(false)}
     fun resolvedWorkspace(live:DesktopBridgeUiState) = workspace.trim().ifBlank {
         live.cwd.ifBlank { live.activeMachine?.defaultWorkspace.orEmpty() }.trim()
@@ -78,9 +95,7 @@ internal fun SolDesktopWorkbench(app:SolNextApp,isDark:Boolean,onDismiss:()->Uni
         "Компьютер или каталог изменился. Обновите изменения и проверьте черновик.")
     var sideBySide by remember{mutableStateOf(false)}
     var onlyErrors by remember{mutableStateOf(false)}
-    val colorScheme=if(isDark)darkColorScheme(primary=Color(0xffa9d9cb),surface=Color(0xff121820),
-        surfaceVariant=Color(0xff1b2430),background=Color(0xff0c1118)) else lightColorScheme(
-        primary=Color(0xff27675b),surface=Color(0xfff9fafb),surfaceVariant=Color(0xffedf1f5),background=Color.White)
+    val colorScheme = remember(isDark) { remoteDesktopColors(isDark) }
     fun copy(value:String) {
         (app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(ClipData.newPlainText("Sol",clean(value)))
         message=l("已复制脱敏内容","Redacted content copied","Содержимое скопировано без секретов")
@@ -90,30 +105,32 @@ internal fun SolDesktopWorkbench(app:SolNextApp,isDark:Boolean,onDismiss:()->Uni
         if (gitBusy || op !in setOf("git_status", "git_diff")) return
         val target=resolvedWorkspace(state)
         val requested=DesktopReviewTarget(owner,machine.machineId,target)
-        val before=state.lines.lastOrNull()?.id ?: -1L
         gitBusy=true
         message=l("等待电脑返回 Git 数据…","Waiting for Git data from the computer…","Ожидаем данные Git с компьютера…")
         scope.launch {
             try {
                 if (requested != liveTarget()) { message = targetChanged; return@launch }
-                withContext(Dispatchers.IO) {app.desktopBridge.handleAgentToolCall(op,"","",target,"",null)}
-                val received=withTimeoutOrNull(12000) {
-                    app.desktopBridge.state.first { next->
-                        next.activeMachine?.machineId!=machine.machineId ||
-                            next.lines.any {it.id>before && it.stream=="git"}
-                    }
+                val reply = withContext(Dispatchers.IO) { app.desktopBridge.queryGit(requested, op) }
+                if (requested != liveTarget()) { message = targetChanged; return@launch }
+                if (reply == null) {
+                    message=l("尚未收到本次查询回执，旧结果保留","No reply for this query yet. Previous results are retained.","Ответ ещё не получен. Предыдущий результат сохранён.")
+                    return@launch
                 }
-                if(received?.activeMachine?.machineId==machine.machineId) {
-                    val data=received.lines.lastOrNull {it.id>before && it.stream=="git"}
-                    if(requested != liveTarget()) message=targetChanged
-                    else if(data!=null) {
-                        val redacted=withContext(Dispatchers.Default){clean(data.text)}
-                        if(requested == liveTarget()){
-                            git=redacted;gitWorkspace=target;gitReceipt=data.id;message=""
-                        } else message=targetChanged
+                if (!reply.succeeded) {
+                    message = clean(reply.stderr.ifBlank { reply.stdout }.take(300)).ifBlank {
+                        l("电脑返回 Git 查询失败","Git query failed on the computer","Ошибка запроса Git на компьютере")
                     }
-                    else message=l("尚未收到本次查询回执，旧结果保留","No reply for this query yet. Previous results are retained.","Ответ ещё не получен. Предыдущий результат сохранён.")
-                } else message=l("未取得当前电脑的新回执","No new reply from the selected computer","Нового ответа выбранного компьютера нет")
+                    return@launch
+                }
+                val redacted = withContext(Dispatchers.Default) {
+                    val empty = l("本次查询没有输出","No output for this query","Нет вывода по запросу")
+                    clean(reply.summary(262144, empty))
+                }
+                if (requested == liveTarget()) {
+                    git=redacted;gitWorkspace=target;gitReceipt=reply.commandId;message=""
+                } else message=targetChanged
+            } catch(e:kotlinx.coroutines.CancellationException) {
+                throw e
             } catch(_:Exception) {
                 message=l("查询未完成，请检查电脑连接","Query did not finish. Check the connection.","Запрос не завершён. Проверьте подключение.")
             } finally {gitBusy=false}
@@ -130,32 +147,34 @@ internal fun SolDesktopWorkbench(app:SolNextApp,isDark:Boolean,onDismiss:()->Uni
     }
     MaterialTheme(colorScheme=colorScheme) {
         ModalBottomSheet(onDismissRequest=onDismiss,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
-            containerColor=MaterialTheme.colorScheme.surface) {
+            containerColor=colorScheme.surface,contentColor=colorScheme.onSurface,
+            shape=RoundedCornerShape(topStart=20.dp,topEnd=20.dp)) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(.94f).navigationBarsPadding().imePadding()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=8.dp),horizontalArrangement=Arrangement.SpaceBetween) {
-                    Column {
-                        Text(l("代码工作台","Coding workspace","Рабочая среда"),fontSize=24.sp,fontWeight=FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(l("代码工作台","Coding workspace","Рабочая среда"),fontSize=20.sp,lineHeight=26.sp,fontWeight=FontWeight.SemiBold)
                         Text(state.activeMachine?.machineName ?: l("连接你的电脑","Connect your computer","Подключите компьютер"),
                             style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     TextButton(onClick=onDismiss){Text(l("完成","Done","Готово"))}
                 }
-                Row(Modifier.padding(horizontal=20.dp).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.padding(horizontal=16.dp).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     AssistChip(onClick={app.desktopBridge.refreshStatus()},label={Text(
                         if(state.online) l("在线 · 加密连接","Online · encrypted","В сети · шифрование") else l("离线 · 刷新","Offline · refresh","Не в сети · обновить"))})
                     AssistChip(onClick={},enabled=false,label={Text(if(state.busy)l("电脑正在执行","Computer is running","Выполняется на компьютере")
                         else l("等待任务","Ready for a task","Ожидание задачи"))})
                 }
-                TabRow(selectedTabIndex=tab) {
+                TabRow(selectedTabIndex=tab,containerColor=colorScheme.surface,contentColor=colorScheme.onSurface) {
                     listOf(l("工作台","Workspace","Работа"),l("变更","Changes","Изменения"),l("连接","Connections","Подключения")).forEachIndexed {i,t->
-                        Tab(selected=tab==i,onClick={tab=i},text={Text(t)})
+                        Tab(selected=tab==i,onClick={tab=i},text={Text(t,fontWeight=if(tab==i) FontWeight.SemiBold else FontWeight.Normal,
+                            color=if(tab==i) colorScheme.onSurface else colorScheme.onSurfaceVariant)})
                     }
                 }
                 if(message.isNotBlank()) Surface(color=MaterialTheme.colorScheme.secondaryContainer,modifier=Modifier.fillMaxWidth()) {
-                    Text(message,modifier=Modifier.padding(horizontal=20.dp,vertical=10.dp),style=MaterialTheme.typography.bodySmall)
+                    Text(message,modifier=Modifier.padding(horizontal=16.dp,vertical=8.dp),style=MaterialTheme.typography.bodySmall)
                 }
                 Crossfade(targetState=tab,label="desktop-tab",modifier=Modifier.weight(1f)) {page->
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                         if(page!=2) {
                             OutlinedTextField(value=workspace,onValueChange={workspace=it},label={Text(l("项目工作目录","Project directory","Каталог проекта"))},
                                 placeholder={Text(state.cwd.ifBlank {l("使用电脑默认目录","Use computer default","Каталог по умолчанию")})},
@@ -178,7 +197,7 @@ internal fun SolDesktopWorkbench(app:SolNextApp,isDark:Boolean,onDismiss:()->Uni
                                         Text(entry.optString("device")+" · "+entry.optString("workspace"),style=MaterialTheme.typography.bodySmall)
                                         Text(entry.optString("id"),style=MaterialTheme.typography.labelSmall)
                                         Text(clean(entry.optString("task")).take(240),style=MaterialTheme.typography.bodySmall)
-                                        if(entry.optString("output").isNotBlank()) Text(clean(entry.optString("output")).take(1500),fontFamily=FontFamily.Monospace,fontSize=11.sp)
+                                        if(entry.optString("output").isNotBlank()) Text(clean(entry.optString("output")).take(1500),fontFamily=FontFamily.Monospace,fontSize=12.sp,lineHeight=18.sp)
                                         Row {
                                             TextButton(onClick={scope.launch {
                                                 message=withContext(Dispatchers.IO) { runCatching { journal?.export(entry.getString("id")) }.getOrNull().orEmpty() }
@@ -276,7 +295,7 @@ internal fun SolDesktopWorkbench(app:SolNextApp,isDark:Boolean,onDismiss:()->Uni
                                     Text(l("配对电脑","Pair a computer","Подключить компьютер"),fontWeight=FontWeight.Bold)
                                     Text(l("在电脑运行桥接器后，粘贴它生成的配对链接。","Run the bridge on your computer and paste its pairing link.",
                                         "Запустите мост на компьютере и вставьте ссылку сопряжения."))
-                                    OutlinedButton(onClick={copy(app.desktopBridge.oneLineInstallCommand())}){Text(l("复制启动命令","Copy start command","Копировать команду запуска"))}
+                                    OutlinedButton(onClick={copy(app.desktopBridge.oneLineInstallCommand())}){Text(l("复制 Linux x86_64 模板","Copy Linux x86_64 template","Скопировать шаблон Linux x86_64"))}
                                     OutlinedTextField(pair,{pair=it},label={Text(l("加密配对链接","Encrypted pairing link","Ссылка сопряжения"))},
                                         modifier=Modifier.fillMaxWidth(),visualTransformation=PasswordVisualTransformation())
                                     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -354,7 +373,7 @@ internal fun SolDesktopWorkbench(app:SolNextApp,isDark:Boolean,onDismiss:()->Uni
                                 withContext(Dispatchers.IO) { journal.mark(id,if(accepted) "awaiting_receipt" else "delivery_unknown") }
                                 records=withContext(Dispatchers.IO) { journal.list() }
                                 if (draft.trim()==request.text) { draft=""; reviewTarget=null }
-                                message=l("交接单已保存，等待匹配电脑回执；断线不会自动重发。","Handoff recorded. Awaiting a matching reply; no automatic resend.","Передача записана. Ожидаем ответ; повторной отправки нет.")
+                                message=l("交接单已保存。断线后不会自动重发。","Handoff saved. Reconnecting will not resend the task.","Передача записана. При переподключении задача не отправляется повторно.")
                             } catch(e:kotlinx.coroutines.CancellationException) { throw e }
                             catch(_:Exception) { message=l("交接未核验，请查看记录并确认电脑状态。","Handoff unverified. Check the record and computer.","Передача не проверена. Проверьте запись и компьютер.") }
                             finally { dispatching=false }
@@ -366,7 +385,7 @@ internal fun SolDesktopWorkbench(app:SolNextApp,isDark:Boolean,onDismiss:()->Uni
         }
         disconnect?.let {machine->
             AlertDialog(onDismissRequest={disconnect=null},title={Text(l("解除此电脑配对？","Unpair this computer?","Удалить сопряжение?"))},
-                text={Text(machine.machineName)},confirmButton={TextButton(onClick={app.desktopBridge.removeMachine(machine.machineId);disconnect=null}){Text(l("解除","Unpair","Удалить"))}},
+                text={Text(machine.machineName)},confirmButton={TextButton(onClick={app.desktopBridge.removeMachine(machine.machineId);disconnect=null}){Text(l("解除","Unpair","Удалить"),color=MaterialTheme.colorScheme.error)}},
                 dismissButton={TextButton(onClick={disconnect=null}){Text(l("取消","Cancel","Отмена"))}})
         }
     }
@@ -374,8 +393,9 @@ internal fun SolDesktopWorkbench(app:SolNextApp,isDark:Boolean,onDismiss:()->Uni
 
 @Composable
 private fun WorkbenchCard(content:@Composable ColumnScope.()->Unit) {
-    Surface(shape=RoundedCornerShape(14.dp),color=MaterialTheme.colorScheme.surfaceVariant,modifier=Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp),content=content)
+    Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.surfaceVariant,
+        contentColor=MaterialTheme.colorScheme.onSurface,modifier=Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp),content=content)
     }
 }
 @Composable
@@ -400,10 +420,10 @@ private fun WorkbenchDiff(value:String,before:String,after:String) {
                 else Row(Modifier.fillMaxWidth()) {
                     Text(if(line.startsWith("+"))"" else line.removePrefix("-"),Modifier.weight(1f).background(
                         if(line.startsWith("-"))Color(0x22e55858) else Color.Transparent).padding(3.dp),
-                        fontFamily=FontFamily.Monospace,fontSize=11.sp)
+                        fontFamily=FontFamily.Monospace,fontSize=12.sp,lineHeight=18.sp)
                     Text(if(line.startsWith("-"))"" else line.removePrefix("+"),Modifier.weight(1f).background(
                         if(line.startsWith("+"))Color(0x223cba8b) else Color.Transparent).padding(3.dp),
-                        fontFamily=FontFamily.Monospace,fontSize=11.sp)
+                        fontFamily=FontFamily.Monospace,fontSize=12.sp,lineHeight=18.sp)
                 }
             }
         }

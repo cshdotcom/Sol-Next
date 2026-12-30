@@ -324,8 +324,8 @@ fun SolOrbitLoginGateScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Image(
-                                painter = painterResource(ai.sol.next.R.drawable.codex_cloud),
-                                contentDescription = null, modifier = Modifier.size(60.dp),
+                                painter = painterResource(ai.sol.next.R.drawable.codex_go),
+                                contentDescription = null, modifier = Modifier.size(60.dp).clip(RoundedCornerShape(27)),
                             )
                             Text("codex go", color = palette.ink,
                                 style = SolType.Title.copy(fontSize = 28.sp, lineHeight = 34.sp,

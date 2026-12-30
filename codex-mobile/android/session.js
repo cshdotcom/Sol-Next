@@ -124,6 +124,22 @@
   };
   const cache = new WeakMap();
   globalThis.__mobileLabel = (value,id) => {
+    // 49173 uses the same description for an unavailable config read, an
+    // unmet policy and a disabled desktop rollout. It is not a geolocation
+    // result. Do not change any eligibility checks or provider errors.
+    if(id==="settings.browserPlugin.restrictedAvailabilityDescription"){
+      const original=typeof value==="string"?value:
+        (Array.isArray(value)&&value.length===1&&value[0]?.type===0?value[0].value:null);
+      if(typeof original!=="string")return value;
+      const lang=globalThis.document?.documentElement?.lang || "";
+      const message=/^zh[-_](?:Hant|HK|TW|MO)/i.test(lang)
+        ?"桌面瀏覽器自動化未啟用。可使用上方的內建瀏覽器。"
+        :/^zh\b/i.test(lang)?"桌面浏览器自动化未启用。可使用上方的内置浏览器。"
+        :/^en\b/i.test(lang) || original==="Disabled by your organization or unavailable in your region"
+          ?"Desktop browser automation is unavailable. Use the built-in browser above to browse manually."
+          :original;
+      return message===original?value:typeof value==="string"?message:[{...value[0],value:message}];
+    }
     if(!Array.isArray(value))return label(value,id);
     if(cache.has(value))return cache.get(value);
     let result=value;

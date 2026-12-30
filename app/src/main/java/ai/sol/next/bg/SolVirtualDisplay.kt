@@ -51,9 +51,41 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+
+/**
+ * Extra mobile wake samples cover the margins missed by the 10×10 interior
+ * grid (for example a message bubble or a send button). This only wakes a
+ * reader. It must never be used as an acknowledgement of an input.
+ */
+internal fun mobileWakeHash(
+    plane: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int, seed: Long,
+): Long {
+    if (seed == 0L || width < 8 || height < 8 || pixelStride < 4) return seed
+    val rowBytes = (width - 1L) * pixelStride + 4L
+    if (rowBytes > rowStride || (height - 1L) * rowStride + rowBytes > plane.remaining()) return seed
+    val columns = minOf(32, width)
+    val rows = minOf(48, height)
+    val base = plane.position()
+    val bigEndian = plane.order() == ByteOrder.BIG_ENDIAN
+    var hash = seed
+    // Fixed, quantized, content-only samples. A rate/visibility change, row
+    // padding, alpha or timestamps must not turn a redraw into a visual delta.
+    for (y in 0 until rows) {
+        val row = base + (height * (2 * y + 1) / (2 * rows)) * rowStride
+        for (x in 0 until columns) {
+            val col = width * (2 * x + 1) / (2 * columns)
+            val rgba = plane.getInt(row + col * pixelStride)
+            val rgb = (if (bigEndian) Integer.reverseBytes(rgba) else rgba) and 0x00f8f8f8
+            hash = (hash xor rgb.toLong()) * 1099511628211L
+        }
+    }
+    return if (hash == 0L) 1L else hash
+}
 
 /** A failed query or an old navigation must not retire the current preview. */
 internal fun navigationCleared(
@@ -425,6 +457,7 @@ class SolVirtualDisplay(
         }
     }
     private var lastPreviewPublishedMs = 0L // Handler thread only.
+    @Volatile private var lastPreviewEpoch = -1L
     private val _lastFreshFrameMs = AtomicLong(0L)
     val lastFreshFrameMs: Long get() = _lastFreshFrameMs.get()
     private val _lastNonBlackFrameMs = AtomicLong(0L)
@@ -455,10 +488,10 @@ class SolVirtualDisplay(
         val until = SystemClock.uptimeMillis() + durationMs.coerceIn(250L, 8_000L)
         if (until > previewBoostUntilMs) previewBoostUntilMs = until
         updateAdaptiveFrameInterval()
-        if (previewVisible) {
+        if (previewVisible || BuildConfig.SOL_CODEX_MOBILE) {
             handler.removeCallbacks(previewBoostCalmRunnable)
             handler.postAtTime(previewBoostCalmRunnable, previewBoostUntilMs + 40L)
-            scheduleFrameRead()
+            if (previewVisible) scheduleFrameRead()
         }
     }
 
@@ -481,6 +514,7 @@ class SolVirtualDisplay(
         quietWindowMs: Long = SkydiveFrameGrid.FASTEST_QUIET_WINDOW_MS,
         maxWaitMs: Long = SkydiveFrameGrid.FASTEST_MAX_WAIT_MS,
         windowSigProvider: (() -> String)? = null,
+        controlsChanged: (() -> Boolean)? = null,
     ): SkydiveFrameGrid.SettleResult {
         boostPreview(maxOf(1_600L, maxWaitMs + 800L))
         return SkydiveFrameGrid.awaitSettle(
@@ -493,6 +527,7 @@ class SolVirtualDisplay(
             frameSequence = frameSequence,
             snapshotProvider = ::captureLumaBaseline,
             windowSigProvider = windowSigProvider,
+            controlsChanged = controlsChanged,
             requestImmediateFrame = ::requestImmediateFrame,
             isDestroyed = { destroyed || removedBySystem.get() },
             nowMs = { SystemClock.uptimeMillis() },
@@ -587,6 +622,7 @@ class SolVirtualDisplay(
     // CPU frame once the ring is writable, without reporting new visual input.
     private val deferredBitmap = DeferredPreview(
         SystemClock::uptimeMillis, { action, time -> handler.postAtTime(action, time) },
+        remove = { handler.removeCallbacks(it) },
     ) { epoch ->
         if (canRepublishDeferred(epoch)) republishPreviewIfCached(epoch)
     }
@@ -1333,11 +1369,13 @@ class SolVirtualDisplay(
                 return@setOnImageAvailableListener
             }
             val queued = pendingQueuedFrames.incrementAndGet()
-            // ANTI-STARVATION GUARD: when throttled on a 60–120 FPS producer, if queued buffers reach
-            // >= 2 out of maxImages=4, immediately drop ONLY the OLDEST slot via acquireNextImage() so
-            // SurfaceFlinger never stalls in dequeueBuffer(), while preserving the NEWEST frame!
-            val nextDueMs = (lastProcessedAtMs + frameIntervalMs).coerceAtLeast(now)
-            if (scheduled && queued >= 2 && (nextDueMs - now) >= 6L) {
+            // Callbacks queued before an explicit drain may refer to buffers already
+            // consumed. In a hot burst acquireLatestImage at the next 16 ms slot:
+            // acquireNextImage could discard the only remaining (final) buffer.
+            val interval = frameIntervalMs
+            val nextDueMs = (lastProcessedAtMs + interval).coerceAtLeast(now)
+            if (scheduled && queued >= 2 && (nextDueMs - now) >= 6L &&
+                (!BuildConfig.SOL_CODEX_MOBILE || interval > SKYDIVE_HOT_INTERVAL_MS)) {
                 var oldest: android.media.Image? = null
                 try {
                     oldest = incoming.acquireNextImage()
@@ -1624,7 +1662,10 @@ class SolVirtualDisplay(
             when {
                 reflexMode || sharedReader.get() != null -> ACTIVE_FRAME_INTERVAL_MS
                 interactiveMode -> SKYDIVE_INTERACTIVE_INTERVAL_MS
-                previewVisible && nowMs < previewBoostUntilMs -> SKYDIVE_HOT_INTERVAL_MS
+                // A hidden screen still needs the response to an input before
+                // the normal 450 ms idle tick. Only consume arriving buffers.
+                nowMs < previewBoostUntilMs && (previewVisible ||
+                    _lastInteractionMs.get().let { it > 0 && nowMs - it in 0L..2_200L }) -> SKYDIVE_HOT_INTERVAL_MS
                 previewVisible -> SKYDIVE_WARM_INTERVAL_MS
                 isContinuousRenderSurface() -> HIDDEN_GAME_FRAME_INTERVAL_MS
                 else -> SKYDIVE_HIDDEN_INTERVAL_MS
@@ -1650,7 +1691,8 @@ class SolVirtualDisplay(
             tee.setSharedThermalLimit(sharedThermallyLimited)
             val aiInterval = when {
                 (sharedReader.get() != null || (reflexMode && reflexFrameListener != null)) && !sharedThermallyLimited -> 1L
-                tee.hasAttachedPreview && !reflexMode && sharedReader.get() == null -> 250L
+                tee.hasAttachedPreview && !reflexMode && sharedReader.get() == null &&
+                    (!BuildConfig.SOL_CODEX_MOBILE || SystemClock.uptimeMillis() >= previewBoostUntilMs) -> 250L
                 else -> frameIntervalMs
             }
             tee.setAiContinuousIntervalMs(aiInterval)
@@ -1928,6 +1970,39 @@ class SolVirtualDisplay(
         }
     }
 
+    private val pointerPixels by lazy { IntArray(SkydivePointerPatch.SIDE * SkydivePointerPatch.SIDE) }
+
+    /** Only on a pointer command. No extra copy in the frame producer or GPU readback. */
+    internal fun pointerPatch(nx: Int, ny: Int): SkydivePointerPatch? {
+        val pixels = pointerPixels
+        val side = SkydivePointerPatch.SIDE
+        synchronized(pixels) {
+            try {
+                var epoch = 0L
+                val point = synchronized(frameLock) {
+                    val image = fullFrame ?: return null
+                    if (destroyed || removedBySystem.get() || image.isRecycled || !hasFrame ||
+                        useGpuCapture || (gpuTee == null && _directGpuActive.value) ||
+                        _displayState.value != DisplayContentState.ACTIVE || !hasNonBlackFrame ||
+                        consecutiveBlackFrames > 0 || launchFence != null) return null
+                    val vp = fullFrameGeometry.resolveRenderAndInputViewport(
+                        actualBufferWidth = image.width, actualBufferHeight = image.height,
+                        alreadyRotatedByContent = rotatesWithContent,
+                    )
+                    val spot = SkydivePointerPatch.locate(
+                        nx, ny, vp.srcWidth, vp.srcHeight, if (vp.skipRotation) 0 else vp.rotation,
+                    ) ?: return null
+                    epoch = frameEpoch
+                    image.getPixels(pixels, 0, side, spot.left, spot.top, side, side)
+                    spot
+                }
+                return SkydivePointerPatch.sample(point, epoch, pixels)
+            } finally {
+                pixels.fill(0)
+            }
+        }
+    }
+
     /** Zero-GC-churn scoped full-resolution upright snapshot for AI vision / JPEG encoders. */
     fun <T> withFullFrameSnapshot(block: (Bitmap) -> T): T? {
         if (destroyed) return null
@@ -2033,7 +2108,16 @@ class SolVirtualDisplay(
                     maxWidth = previewMaxW,
                     alreadyRotatedByContent = rotatesWithContent,
                 )
-                val dstBmp = previewRing.acquireWritable(dstW, dstH, nowMs, fastSharedPreview(), sharedHz) ?: return@synchronized null
+                val dstBmp = previewRing.acquireWritable(dstW, dstH, nowMs, fastSharedPreview(), sharedHz)
+                if (dstBmp == null) {
+                    val epoch = deferredEpoch ?: frameEpoch
+                    if (canRepublishDeferred(epoch)) {
+                        val due = previewRing.nextWritableTime(nowMs)
+                        if (deferredEpoch == null) deferredBitmap.defer(epoch, due)
+                        else deferredBitmap.retry(epoch, due)
+                    }
+                    return@synchronized null
+                }
                 try {
                     renderUprightFrameInto(
                         buffer = f,
@@ -2059,10 +2143,15 @@ class SolVirtualDisplay(
                 }
             }
             if (preview != null) synchronized(previewRing) {
+                if (deferredEpoch != null && !canRepublishDeferred(deferredEpoch)) {
+                    previewRing.abortWrite(preview)
+                    return@synchronized
+                }
                 if (previewRing.markPublished(preview, nowMs)) {
                     lastPreviewPublishedMs = nowMs
                     deferredBitmap.published()
                     _liveFrames.value = preview
+                    lastPreviewEpoch = frameEpoch
                     if (deferredEpoch == null) _frameSeq.value = _frameSeq.value + 1L
                 }
             }
@@ -2082,7 +2171,7 @@ class SolVirtualDisplay(
         if (!destroyed && Looper.myLooper() != Looper.getMainLooper()) {
             // A shared thumbnail can trail the captured bitmap. Never associate its
             // signature with the full-size producer epoch.
-            val fresh = if (sharedReader.get() != null && !useGpuCapture && !reflexMode) {
+            val fresh = if ((sharedReader.get() != null || lastPreviewEpoch != curEpoch) && !useGpuCapture && !reflexMode) {
                 synchronized(frameLock) {
                     fullFrame?.takeIf { !it.isRecycled && hasFrame && !destroyed &&
                         !isSecureProtected && frameEpoch == curEpoch }?.let(::computeFastFrameSignature)
@@ -2142,10 +2231,16 @@ class SolVirtualDisplay(
     }
 
     private fun scheduleFrameReadOnHandler() {
-        if (destroyed || scheduled) return
-        scheduled = true
+        if (destroyed) return
         val now = SystemClock.uptimeMillis()
-        val nextDueMs = (lastProcessedAtMs + frameIntervalMs).coerceAtLeast(now)
+        val interval = if (BuildConfig.SOL_CODEX_MOBILE)
+            queuedReadInterval(frameIntervalMs, pendingQueuedFrames.get()) else frameIntervalMs
+        val nextDueMs = (lastProcessedAtMs + interval).coerceAtLeast(now)
+        if (scheduled) {
+            if (nextDueMs >= nextDueUptimeMs || consecutiveAcquireFailures != 0) return
+            handler.removeCallbacks(processRunnable)
+        }
+        scheduled = true
         nextDueUptimeMs = nextDueMs
         if (nextDueMs > now) {
             handler.postAtTime(processRunnable, nextDueMs)
@@ -2504,6 +2599,7 @@ class SolVirtualDisplay(
                             lastPreviewPublishedMs = nowMs
                             deferredBitmap.published()
                             _liveFrames.value = preview
+                            lastPreviewEpoch = frameEpoch
                         }
                     }
                 }
@@ -2673,8 +2769,9 @@ class SolVirtualDisplay(
             }
             return CpuCopyOutcome.DROPPED_BLACK
         }
-        // Sampled 10x10 hash + Skydive 8x8 luminance grid directly from RGBA plane (<0.05ms, 0 alloc).
-        val rawHash = SolDisplayGeometry.computeRawRgbaPixelHash(src, targetW, targetH, rowStride, pixelStride)
+        val coarse = SolDisplayGeometry.computeRawRgbaPixelHash(src, targetW, targetH, rowStride, pixelStride)
+        val rawHash = if (BuildConfig.SOL_CODEX_MOBILE)
+            mobileWakeHash(src, targetW, targetH, rowStride, pixelStride, coarse) else coarse
         val sampledGrid = SkydiveFrameGrid.sampleRgbaBuffer(src, targetW, targetH, rowStride, pixelStride, lumaGridScratch)
         val lumaHash = if (sampledGrid) SkydiveFrameGrid.hashGrid(lumaGridScratch) else 0L
         val padded = pixelStride == 4 && rowStride % 4 == 0 &&
@@ -4697,6 +4794,10 @@ class SolVirtualDisplay(
             val affordable = (budgetMb * 1024 * 1024 / 4 / w / h).toInt()
             return maxOf(base, minOf(wanted.toInt(), affordable))
         }
+
+        internal fun queuedReadInterval(intervalMs: Long, callbacks: Int): Long =
+            if (callbacks >= 2 && intervalMs <= SKYDIVE_HOT_INTERVAL_MS) minOf(intervalMs, ACTIVE_FRAME_INTERVAL_MS)
+            else intervalMs
 
         internal fun sharedPreviewDeadline(last: Long, now: Long, expanded: Boolean, fast: Boolean = false, hz: Int = 60): Long =
             when {

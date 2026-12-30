@@ -5,6 +5,8 @@ import java.io.File
 import java.io.InputStream
 import java.io.IOException
 import java.security.MessageDigest
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -14,6 +16,60 @@ internal class SolRuntimeArtifact(directory: File, private val expected: String)
     private val partial = File(directory, "$expected.part")
     val ready = File(directory, "$expected.apk")
     private val limit = 512L * 1024 * 1024
+
+    internal class Transient(message: String, val retryAfter: String? = null) : IOException(message)
+
+    /** Only the foreground, automatic split path opts in. Never retry installation,
+     * a user import, bad credentials, a bad digest or an invalid byte range. */
+    suspend fun fetchOnOpen(
+        client: OkHttpClient,
+        request: () -> Request,
+        allowed: () -> Boolean,
+        progress: (Long) -> Unit,
+        backoff: suspend (Long) -> Unit,
+    ): Boolean {
+        if (valid()) return true
+        if (partial.length() > 0 && valid(partial)) {
+            publish()
+            return true
+        }
+        var retry = 0
+        while (allowed()) {
+            try {
+                val context = currentCoroutineContext()
+                context.ensureActive()
+                val next = request()
+                // Fetching metadata can itself take time. Recheck before starting the body.
+                context.ensureActive()
+                if (!allowed()) return false
+                fetch(client, next) { mb ->
+                    context.ensureActive()
+                    progress(mb)
+                }
+                return true
+            } catch (failure: IOException) {
+                val temporary = failure is Transient || failure is java.net.SocketTimeoutException ||
+                    failure is java.net.SocketException || failure is java.net.UnknownHostException ||
+                    failure is java.io.EOFException ||
+                    (failure is java.net.ProtocolException && failure.message == "unexpected end of stream") ||
+                    // OkHttp wraps an EOF before response headers on a stale HTTP/1 connection.
+                    (failure.cause is java.io.EOFException &&
+                        failure.message.orEmpty().startsWith("unexpected end of stream on "))
+                if (!temporary) throw failure
+                if (retry >= 3 || !allowed()) return false
+                val requested = (failure as? Transient)?.retryAfter
+                val pause = if (requested == null) 0L else {
+                    // Never retry earlier than a server's backoff. Leave long or
+                    // date-valued Retry-After responses to a later foreground open.
+                    val seconds = requested.trim().toLongOrNull()?.takeIf { it in 0L..30L } ?: return false
+                    seconds * 1000L
+                }
+                backoff(maxOf(pause, 750L shl retry))
+                retry++
+            }
+        }
+        return false
+    }
 
     fun fetch(client: OkHttpClient, request: Request, progress: (Long) -> Unit) {
         val offset = partial.length()
@@ -26,9 +82,18 @@ internal class SolRuntimeArtifact(directory: File, private val expected: String)
                 partial.delete()
                 throw IOException("Invalid range")
             }
+            if (response.code in listOf(408, 429, 500, 502, 503, 504)) {
+                throw Transient("HTTP ${response.code}", response.header("Retry-After"))
+            }
             val append = response.code == 206
             if (append) {
-                if (response.header("Content-Range")?.startsWith("bytes $offset-") != true) {
+                val parts = Regex("""bytes ([0-9]+)-([0-9]+)/([0-9]+|[*])""", RegexOption.IGNORE_CASE)
+                    .matchEntire(response.header("Content-Range").orEmpty())?.groupValues
+                val end = parts?.get(2)?.toLongOrNull()
+                val size = parts?.get(3)?.let { if (it == "*") null else it.toLongOrNull() ?: -1L }
+                val length = response.body?.contentLength() ?: -1L
+                if (parts?.get(1)?.toLongOrNull() != offset || end == null || end !in offset until limit ||
+                    (size != null && size != end + 1) || (length >= 0 && length != end - offset + 1)) {
                     partial.delete()
                     throw IOException("Unexpected offset")
                 }

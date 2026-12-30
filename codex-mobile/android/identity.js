@@ -40,7 +40,7 @@
     const actionKey = root.dataset.codexAction || "运行";
     const zhHint = hints.get(actionKey) || hints.get("运行");
     const enHint = hintsEn.get(actionKey) || hintsEn.get("运行");
-    const hint = root.hasAttribute("data-codex-task")
+    const hint = root.hasAttribute("data-phone-wide") ? original : root.hasAttribute("data-codex-task")
       ? tr(zhHint, enHint)
       : original && brand(original);
     // Keep the original ProseMirror decoration and all text in the draft.
@@ -327,6 +327,6 @@
     const all=activeRail?.querySelector("[data-settings-all]");
     if(all)all.setAttribute("aria-label", tr("全部设置", "All settings"));
     for (const editor of editors) queue(editor);
-  }).observe(root, { attributes: true, attributeFilter: ["data-codex-task", "data-codex-action","lang"] });
+  }).observe(root, { attributes: true, attributeFilter: ["data-codex-task", "data-codex-action","data-phone-wide","lang"] });
   inserted(root);
 })();

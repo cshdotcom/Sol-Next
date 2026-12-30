@@ -9,16 +9,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MobilePermissionRowsTest {
-    @Test fun pairingSkipsGrantedUnavailableDeniedAndAlreadyReviewed() {
-        fun row(id: String) = MobilePermissionRow(MobilePermissionEntry(id, false), true, false, false, false)
-        val options = listOf(
-            row("overlay").copy(missing = false), row("a11y").copy(unavailable = true),
-            row("microphone").copy(denied = true), row("contacts").copy(blocked = true),
-            row("battery"), row("device_admin"),
-        )
-        assertEquals("device_admin", nextWirelessGrant(options, emptyList())?.entry?.id)
-        assertEquals("battery", nextWirelessGrant(options, listOf("device_admin"))?.entry?.id)
-        assertEquals(null, nextWirelessGrant(options, listOf("device_admin", "battery")))
+    @Test fun pairingBatchesOnlyFreshNecessaryNetworkAndNotificationGrants() {
+        val notify = "android.permission.POST_NOTIFICATIONS"
+        val network = "android.permission.ACCESS_LOCAL_NETWORK"
+        val mic = "android.permission.RECORD_AUDIO"
+        fun row(id: String, vararg names: String) =
+            MobilePermissionRow(MobilePermissionEntry(id, false, names.toList()), true, false, false, false)
+        val notifications = row("notifications", notify)
+        val local = row("local_network", network)
+        val options = listOf(row("device_admin"), row("battery"), row("a11y"), row("overlay"),
+            row("microphone", mic), row("contacts", network), row("notifications", mic),
+            notifications, local, notifications)
+        val needed = listOf(notify, network, mic)
+        assertEquals(listOf(notify, network), wirelessGrantBatch(options, needed, emptySet()))
+        assertEquals(listOf(network), wirelessGrantBatch(options, listOf(network), emptySet()))
+        assertEquals(listOf(notify), wirelessGrantBatch(options, needed, setOf(network)))
+        assertTrue(wirelessGrantBatch(options, needed, setOf(notify, network)).isEmpty())
+        assertTrue(wirelessGrantBatch(options, emptyList(), emptySet()).isEmpty())
+        val skipped = listOf(notifications.copy(missing = false), local.copy(denied = true),
+            local.copy(blocked = true), notifications.copy(unavailable = true),
+            local.copy(entry = local.entry.copy(partial = true)), local.copy(entry = local.entry.copy(granted = true)))
+        assertTrue(wirelessGrantBatch(skipped, needed, emptySet()).isEmpty())
+    }
+
+    @Test fun fullInventoryIsNotPresentedAsRequiredForVirtualScreen() {
+        assertEquals("虚拟屏已就绪", mobilePermissionSummary(ids, "zh-CN", virtualReady = true))
+        assertEquals("按需管理权限", mobilePermissionSummary(ids, "zh-CN", full = true))
     }
 
     private val ids = listOf(

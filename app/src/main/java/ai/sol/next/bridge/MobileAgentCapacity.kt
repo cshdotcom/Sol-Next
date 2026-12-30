@@ -6,9 +6,12 @@ import kotlinx.serialization.json.*
 
 /** Capacity belongs to the native thread tree. Never count old notifications as live workers. */
 internal object MobileAgentCapacity {
-    private const val LIMIT = 8
+    private const val LIMIT = 128
     private const val KEY = "max_concurrent_threads_per_session"
-    const val GUIDANCE = "For successive batches, keep the same compact worker pool. Collect prior results, " +
+    const val GUIDANCE = SolWebInstructions.PARALLEL_AGENTS_INSTRUCTION + " " +
+        "Proactively parallelize independent work when it improves time to a verified answer. " +
+        "Use only the workers needed and available. Keep dependent actions and writes to the same screen serialized. " +
+        "For successive batches, keep the same compact worker pool. Collect prior results, " +
         "then reuse verified idle workers from this task via followup_task or send_input with interrupt=false. " +
         "Never reassign running workers, change model, or close active work to free capacity. " +
         "If a spawn is refused, preserve accepted jobs, queue only unassigned work and continue it yourself if needed. "
@@ -26,14 +29,9 @@ internal object MobileAgentCapacity {
             else return emptyList()
         } catch (_: Exception) { return emptyList() }
         if (KEY in config || "max_threads" in config) return emptyList()
-        return buildList {
-            add("-c")
-            add("agents.$KEY=$LIMIT")
-            if ("multi_agent_v2" !in config) {
-                add("-c")
-                add("features.multi_agent_v2.$KEY=$LIMIT")
-            }
-        }
+        // The native agents setting counts children. V2/V3 reserve their coordinator
+        // separately when deriving their total from this key. Leave feature flags alone.
+        return listOf("-c", "agents.$KEY=$LIMIT")
     }
 
     private fun JsonObject.string(key: String) =

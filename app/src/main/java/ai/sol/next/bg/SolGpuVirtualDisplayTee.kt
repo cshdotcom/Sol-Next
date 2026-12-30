@@ -163,12 +163,14 @@ class SolGpuVirtualDisplayTee private constructor(
     private val aiCapturePending = AtomicBoolean(false)
     private val aiContinuousIntervalMs = AtomicLong(0L)
     private var lastSourceNs = Long.MIN_VALUE
+    private var sourcePtsNs = 0L
     private var videoWindow = EGL14.EGL_NO_SURFACE
     private var video: SharedVideoEncoder? = null
     private var videoAllowed: (() -> Boolean)? = null
     private var videoFailed: (() -> Unit)? = null
     private val sharedThermal = AtomicBoolean()
     private var lastVisibleNs = 0L
+    private var lastVisibleMs = 0L
 
     internal fun setSharedThermalLimit(active: Boolean) { sharedThermal.set(active) }
 
@@ -385,14 +387,31 @@ class SolGpuVirtualDisplayTee private constructor(
     private var lastAiBlitMs: Long = 0L
     private val deferredBlit = DeferredPreview(
         SystemClock::uptimeMillis, { action, time -> glHandler.postAtTime(action, time) },
+        remove = { glHandler.removeCallbacks(it) },
     ) { sequence ->
-        if (!released.get() && sequence == totalFrames.get() && acceptsProducer(sequence) &&
-            previewEglSurface == EGL14.EGL_NO_SURFACE && aiEglSurface != EGL14.EGL_NO_SURFACE &&
-            aiContinuousIntervalMs.get() in 0L..33L) {
+        if (currentTexture(sequence) && aiEglSurface != EGL14.EGL_NO_SURFACE &&
+            (aiContinuousIntervalMs.get() > 0L || previewEglSurface == EGL14.EGL_NO_SURFACE)) {
             lastAiBlitMs = SystemClock.uptimeMillis()
-            blitToAiOnThread(SystemClock.elapsedRealtimeNanos())
+            blitToAiOnThread(sourcePtsNs)
         }
     }
+    // A thermally throttled surface may never receive another frame after a
+    // small change. Present the latest actual texture once at the existing cap.
+    private val deferredVisible = DeferredPreview(
+        SystemClock::uptimeMillis, { action, time -> glHandler.postAtTime(action, time) },
+        remove = { glHandler.removeCallbacks(it) },
+    ) { sequence ->
+        if (currentTexture(sequence)) {
+            lastVisibleNs = sourcePtsNs
+            lastVisibleMs = SystemClock.uptimeMillis()
+            if (localSink != null) presentLocal()
+            if (previewEglSurface != EGL14.EGL_NO_SURFACE) blitToPreviewOnThread(sourcePtsNs)
+            if (video != null && acceptsProducer(sequence)) encodeOnThread(sourcePtsNs)
+        }
+    }
+
+    private fun currentTexture(sequence: Long): Boolean =
+        !released.get() && sourcePtsNs > 0L && sequence == totalFrames.get() && acceptsProducer(sequence)
 
     // Rolling FPS telemetry
     private var fpsWindowStartMs: Long = 0L
@@ -861,6 +880,9 @@ class SolGpuVirtualDisplayTee private constructor(
                 oesTextureId = names[0]
                 names[0] = oldName
                 lastSourceNs = Long.MIN_VALUE
+                sourcePtsNs = 0L
+                deferredBlit.published()
+                deferredVisible.published()
                 aiCapturePending.set(true)
                 runCatching { oldSurface?.release() }
                 runCatching { oldTexture?.release() }
@@ -892,6 +914,7 @@ class SolGpuVirtualDisplayTee private constructor(
         if (timestamp > 0L && timestamp == lastSourceNs) return
         lastSourceNs = timestamp
         val ptsNs = if (timestamp > 0L) timestamp else System.nanoTime()
+        sourcePtsNs = ptsNs
         lastFrameAtMs.set(nowMs)
         val frameSeq = totalFrames.incrementAndGet()
 
@@ -908,7 +931,13 @@ class SolGpuVirtualDisplayTee private constructor(
         }
 
         val present = !sharedThermal.get() || ptsNs - lastVisibleNs >= 65_000_000L || ptsNs <= lastVisibleNs
-        if (present) lastVisibleNs = ptsNs
+        if (present) {
+            deferredVisible.published()
+            lastVisibleNs = ptsNs
+            lastVisibleMs = nowMs
+        } else if (localSink != null || previewEglSurface != EGL14.EGL_NO_SURFACE || video != null) {
+            deferredVisible.defer(frameSeq, lastVisibleMs + 65L)
+        }
         if (present && localSink != null) presentLocal()
         if (present && previewEglSurface != EGL14.EGL_NO_SURFACE) {
             blitToPreviewOnThread(ptsNs)
@@ -934,9 +963,9 @@ class SolGpuVirtualDisplayTee private constructor(
             if (shouldBlitAi) {
                 lastAiBlitMs = nowMs
                 blitToAiOnThread(ptsNs)
-            } else if (previewEglSurface == EGL14.EGL_NO_SURFACE && effectiveInterval in 1L..33L) {
-                // The collapsed preview consumes the ImageReader too. A static
-                // page has no next vsync to deliver a skipped final keypress.
+            } else if (due > 0L) {
+                // Do not depend on the next vsync after a final keypress. This
+                // also applies to warm, hidden, direct and thermal readbacks.
                 deferredBlit.defer(frameSeq, lastAiBlitMs + due)
             }
         }
@@ -1063,6 +1092,7 @@ class SolGpuVirtualDisplayTee private constructor(
     }
 
     private fun destroyAiSurfaceOnThread() {
+        deferredBlit.published()
         if (aiEglSurface != EGL14.EGL_NO_SURFACE && eglDisplay != EGL14.EGL_NO_DISPLAY) {
             if (pbufferSurface != EGL14.EGL_NO_SURFACE && eglContext != EGL14.EGL_NO_CONTEXT) {
                 EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)

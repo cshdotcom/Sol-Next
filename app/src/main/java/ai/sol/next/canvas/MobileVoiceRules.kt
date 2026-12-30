@@ -3,6 +3,7 @@ package ai.sol.next.canvas
 
 import ai.sol.next.bg.SolMultiVirtualScreenPool.SlotView
 import ai.sol.next.bg.matchesTarget
+import ai.sol.next.bg.mobileGuidanceRejection
 import ai.sol.next.i18n.SolCodexLocalePacks
 import ai.sol.next.i18n.SolLanguage
 import java.text.Normalizer
@@ -222,10 +223,24 @@ internal object MobileVoiceRules {
         }
     }
 
+    private val replacement = Regex("""^(?:上一句改成|上一句改为|replace my last instruction with )""")
+    fun replacesLast(raw: String) = replacement.containsMatchIn(normalize(raw))
+
     fun parse(raw: String, lang: SolLanguage? = null): MobileUtterance {
-        val text = normalize(raw)
+        val original = normalize(raw)
+        val text = if (replacement.containsMatchIn(original)) {
+            if (original.length > 300) return MobileUtterance.REJECT
+            val corrected = normalize(original.replaceFirst(replacement, ""))
+            if (replacement.containsMatchIn(corrected)) return MobileUtterance.REJECT
+            corrected
+        } else original
         classifyTaskCommand(text, lang)?.let { return it }
         return when (text) {
+            // Short references are read-only. Never infer a tap from a bare demonstrative.
+            "这个", "看看这个", "看这个", "这个是什么", "这是啥", "这是什么", "这是啥呀",
+            "这个是啥", "这是啥意思", "看一下这个", "what is this", "what's this", "look at this" -> MobileUtterance.LOOK
+            "停一下", "先停一下", "暂停一下", "等会儿", "等等", "pause for a moment" -> MobileUtterance.PAUSE
+            "赶紧停", "快停下", "立刻停止", "stop the task" -> MobileUtterance.STOP
             "","好","好的","可以","是","是的","确认","允许","确定","好的继续","嗯","啊","哦","谢谢","ok","yes","yep","no" -> MobileUtterance.REJECT
             else -> when {
                 dockExit(text) != null || screen.containsMatchIn(text) || protected.containsMatchIn(text) ||
@@ -240,6 +255,12 @@ internal object MobileVoiceRules {
         now.backendMode == "shell_vd" && now.displayId > 0 && now.taskActive == original.taskActive &&
         !now.isSecureProtected && !now.waitingForConfirmation && !original.isSecureProtected &&
         !original.waitingForConfirmation
+
+    fun canRead(slot: SlotView) = slot.taskActive && slot.contentReady && !slot.humanTakeover &&
+        !slot.isSecureProtected && !slot.waitingForConfirmation && slot.backendMode == "shell_vd" && slot.displayId > 0
+
+    fun sameView(now: SlotView, original: SlotView) =
+        sameTurn(now, original) && now.appPkg == original.appPkg && canRead(now) && canRead(original)
 
     private val punctuation = Regex("""[\p{P}\p{Z}\s]""")
     private fun simple(s:String) = s.lowercase(Locale.ROOT).replace(punctuation,"")
@@ -268,4 +289,48 @@ internal class MobileFrameDelta {
         return false
     }
     fun sent(samples:IntArray) { last=samples.copyOf() }
+}
+
+/** Main-thread mailbox, scoped to one voice session. Never replay into a new worker. */
+internal class VoiceGuidanceQueue {
+    class Note(val slot: SlotView, val key: String, val text: String, val at: Long)
+    private val pending = ArrayDeque<Note>()
+    @Volatile var priority: MobileUtterance? = null
+        private set
+
+    fun interrupt(kind: MobileUtterance) {
+        require(kind == MobileUtterance.STOP || kind == MobileUtterance.PAUSE)
+        pending.clear()
+        if (priority != MobileUtterance.STOP) priority = kind
+    }
+
+    fun clear() {
+        priority = null
+        pending.clear()
+    }
+
+    fun offer(slot: SlotView, key: String, text: String, now: Long): Boolean {
+        if (priority != null || key.isBlank() || slot.mobileGuidanceRejection(text) != null) return false
+        val previous = pending.lastOrNull()
+        if (previous != null) {
+            if (previous.key != key || !MobileVoiceRules.sameTurn(slot, previous.slot)) return false
+            if (previous.text == text) return true
+            if (MobileVoiceRules.replacesLast(text)) pending.removeLast()
+        }
+        if (pending.size >= 8) return false
+        pending.addLast(Note(slot, key, text, now))
+        return true
+    }
+
+    fun hasNotes() = pending.isNotEmpty()
+
+    fun poll(slot: SlotView, key: String?, now: Long): Note? {
+        val note = pending.removeFirstOrNull() ?: return null
+        if (key != note.key || now - note.at !in 0L..5_000L || !MobileVoiceRules.sameTurn(slot, note.slot) ||
+            slot.mobileGuidanceRejection(note.text) != null) {
+            pending.clear()
+            return null
+        }
+        return note
+    }
 }

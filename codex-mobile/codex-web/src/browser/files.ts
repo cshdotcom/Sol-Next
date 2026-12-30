@@ -27,11 +27,13 @@ function openBrowserFilePicker({
   imagesOnly,
   acceptedFileExtensions,
   kind,
+  signal,
 }: {
   allowMultiple: boolean;
   imagesOnly?: boolean;
   acceptedFileExtensions?: string[];
   kind?: string;
+  signal?: AbortSignal;
 }): Promise<File[]> {
   return new Promise((resolve, reject) => {
     const input = document.createElement("input");
@@ -40,6 +42,7 @@ function openBrowserFilePicker({
     function cleanup(): void {
       input.removeEventListener("cancel", handleCancel);
       input.removeEventListener("change", handleChange);
+      signal?.removeEventListener("abort", handleCancel);
       input.remove();
     }
 
@@ -87,6 +90,8 @@ function openBrowserFilePicker({
     });
     input.addEventListener("cancel", handleCancel);
     input.addEventListener("change", handleChange);
+    if (signal?.aborted) return handleCancel();
+    signal?.addEventListener("abort", handleCancel, { once: true });
     document.body.append(input);
 
     try {
@@ -114,18 +119,23 @@ function checkExportSize(size: number) {
   throw new FileTransferError(message);
 }
 let activeUploads = 0;
-export async function uploadFiles(files: File[]): Promise<UploadedFile[]> {
+type PickerRequest = { id: string; signal: AbortSignal };
+function checkUploadCount(files: File[]) {
+  if (files.length > 20) throw new FileTransferError(fileLabel("一次最多添加 20 个文件，请重新选择", "Select at most 20 files at a time."));
+}
+export async function uploadFiles(files: File[], picker?: PickerRequest): Promise<UploadedFile[]> {
   if (!files.length) return [];
   if (++activeUploads === 1) document.documentElement.setAttribute("data-solnext-uploading", "");
   try {
-    if (files.length > 20) throw new FileTransferError(fileLabel("一次最多添加 20 个文件，请重新选择", "Select at most 20 files at a time."));
+    checkUploadCount(files);
     const total = files.reduce((sum, file) => sum + file.size, 0);
     if (sessionStorage.getItem("codex.mobile")) {
       if (total > mobileBatchSize) throw mobileBatchError();
     } else if (total >= mobileByteLimit)
       throw new FileTransferError(fileLabel("所选文件合计过大，请分批上传，每批小于 100 MiB", "Select files totaling less than 100 MiB per batch."));
-    return await persistFiles(files);
+    return await persistFiles(files, false, picker);
   } catch (error) {
+    if (picker?.signal.aborted) throw error;
     const message = error instanceof FileTransferError
       ? error.message : fileLabel("文件未能添加，请检查文件后重试", "Could not add the files. Check the files and try again.");
     notifyTransferError(message);
@@ -148,12 +158,15 @@ const mobileBatchError = () => new FileTransferError(fileLabel(
 // Leave browser connection slots available for messages and file previews.
 let availableUploads = 3;
 const uploadQueue: Array<() => void> = [];
-async function uploadRequest(url: URL, options: RequestInit) {
+async function uploadRequest(url: URL, options: RequestInit, signal?: AbortSignal) {
   if (availableUploads) availableUploads--;
   else await new Promise<void>(resolve => uploadQueue.push(resolve));
   const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal?.addEventListener("abort", cancel, {once:true});
   const timeout = setTimeout(() => controller.abort(), 30_000);
   try {
+    if (signal?.aborted) throw new FileTransferError("Picker closed");
     const response = await fetch(url, {...options, signal: controller.signal});
     if (response.status === 413) throw mobileBatchError();
     if (response.status === 507) throw new FileTransferError(fileLabel(
@@ -167,7 +180,11 @@ async function uploadRequest(url: URL, options: RequestInit) {
       "上传已中断，请重新选择文件", "Upload interrupted. Select the files again.",
     ));
     return response.status === 204 ? null : await response.json();
+  } catch (error) {
+    if (signal?.aborted) throw new FileTransferError("Picker closed");
+    throw error;
   } finally {
+    signal?.removeEventListener("abort", cancel);
     clearTimeout(timeout);
     const next = uploadQueue.shift();
     if (next) next();
@@ -185,12 +202,13 @@ async function retryUpload<T>(operation: (attempt: number) => Promise<T>): Promi
   }
 }
 
-async function uploadMobile(files: File[]): Promise<UploadedFile[]> {
-  const url = new URL("/__backend/uploads/" + crypto.randomUUID(), window.location.href);
+async function uploadMobile(files: File[], picker?: PickerRequest): Promise<UploadedFile[]> {
+  const url = new URL("/__backend/uploads/" + (picker?.id ?? crypto.randomUUID()), window.location.href);
+  const send = (target: URL, init: RequestInit) => uploadRequest(target, init, picker?.signal);
   const body = JSON.stringify(files.map(file => ({label: file.name || "upload", size: file.size})));
   let stopped = false;
   try {
-    const state = await retryUpload(() => uploadRequest(url, {method: "POST", body}));
+    const state = await retryUpload(() => send(url, {method: "POST", body}));
     if (state.files) return state.files;
     await Promise.all(files.map(async (file, index) => {
       let offset = state.offsets[index];
@@ -202,12 +220,12 @@ async function uploadMobile(files: File[]): Promise<UploadedFile[]> {
           if (stopped) return;
           if (attempt) {
             // A dropped reply doesn't mean a dropped write.
-            const current = (await uploadRequest(url, {method: "GET"})).offsets[index];
+            const current = (await send(url, {method: "GET"})).offsets[index];
             if (current === end) return;
             if (current !== offset) throw new Error("Unexpected upload offset");
           }
           if (stopped) return;
-          const ack = await uploadRequest(chunk, {method: "PUT", body: file.slice(offset, end)});
+          const ack = await send(chunk, {method: "PUT", body: file.slice(offset, end)});
           if (ack.offset !== end) throw new Error("Unexpected upload acknowledgement");
         });
         offset = end;
@@ -215,23 +233,37 @@ async function uploadMobile(files: File[]): Promise<UploadedFile[]> {
     }));
     const finish = new URL(url.href);
     finish.search = "?finish=1";
-    return (await retryUpload(() => uploadRequest(finish, {method: "POST"}))).files;
+    return (await retryUpload(() => send(finish, {method: "POST"}))).files;
   } catch (cause) {
     stopped = true;
-    void uploadRequest(url, {method: "DELETE"}).catch(() => {});
+    if (!picker?.signal.aborted) void uploadRequest(url, {method: "DELETE"}).catch(() => {});
     throw cause;
   }
 }
 
-async function persistFiles(files: File[], exporting = false): Promise<UploadedFile[]> {
+async function persistFiles(files: File[], exporting = false, picker?: PickerRequest): Promise<UploadedFile[]> {
   const uploaded = sessionStorage.getItem("codex.mobile")
-    ? await uploadMobile(files)
+    ? await uploadMobile(files, picker)
     : await uploadDesktop(files, exporting);
   if (!Array.isArray(uploaded) || uploaded.length !== files.length || uploaded.some(file => !file.path?.startsWith("/"))) {
     throw new Error("The server did not persist all selected files.");
   }
   files.forEach((file, index) => uploadedPaths.set(file, uploaded[index]!.path));
   return uploaded;
+}
+
+export async function pickMobileFiles(
+  id: string, multiple: boolean, extensions: string[], signal: AbortSignal,
+): Promise<boolean> {
+  if (!sessionStorage.getItem("codex.mobile") || !/^[a-f0-9-]{36}$/.test(id) || document.hidden) return false;
+  const files = await openBrowserFilePicker({allowMultiple: multiple, acceptedFileExtensions: extensions, signal});
+  if (signal.aborted || !files.length || (!multiple && files.length !== 1)) return false;
+  if (extensions.length && files.some(file => !extensions.some(ext => file.name.toLowerCase().endsWith("." + ext)))) {
+    notifyTransferError(fileLabel("请重新选择支持的文件格式", "Choose a supported file type."));
+    return false;
+  }
+  await uploadFiles(files, {id, signal});
+  return !signal.aborted;
 }
 
 async function uploadDesktop(files: File[], exporting: boolean): Promise<UploadedFile[]> {
@@ -259,6 +291,57 @@ async function uploadDesktop(files: File[], exporting: boolean): Promise<Uploade
   return (await response.json()).files;
 }
 
+type ClipboardImageBytes = ArrayBuffer | ArrayBufferView | ReadableStream<Uint8Array>;
+
+// Desktop streams pasted files in 256 KiB chunks. Treating the stream as an
+// array silently produces an empty localImage which then replaces the good
+// data URL at send time. Publish the path only after a complete bounded read.
+async function persistClipboardImage({bytes, mimeType}: {bytes: ClipboardImageBytes; mimeType: string}) {
+  const extension = new Map([
+    ["image/png", "png"], ["image/jpeg", "jpg"], ["image/webp", "webp"], ["image/gif", "gif"],
+  ]).get(mimeType);
+  const stream = bytes as ReadableStream<Uint8Array> | undefined;
+  if (!extension) {
+    try { await stream?.cancel?.(); } catch { /* already closed */ }
+    return null;
+  }
+  const parts: BlobPart[] = [];
+  let size = 0;
+  const append = (source: unknown) => {
+    // The desktop host can pass views from a different JS realm, including
+    // a slice into a larger backing store. Copy only the declared byte range.
+    let view: Uint8Array;
+    if (ArrayBuffer.isView(source)) {
+      view = new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+    } else if (Object.prototype.toString.call(source) === "[object ArrayBuffer]") {
+      view = new Uint8Array(source as ArrayBuffer);
+    } else return false;
+    size += view.byteLength;
+    if (size >= mobileByteLimit) return false;
+    if (view.byteLength) parts.push(view.slice().buffer);
+    return true;
+  };
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    if (typeof stream?.getReader === "function") {
+      reader = stream.getReader();
+      for (;;) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        if (!append(value)) { await reader.cancel(); return null; }
+      }
+    } else if (!append(bytes)) return null;
+  } catch {
+    // Do not persist a partial stream. The composer still has its data URL.
+    try { await reader?.cancel(); } catch { /* failed source */ }
+    return null;
+  } finally { reader?.releaseLock(); }
+  if (!size) return null;
+  const image = new File(parts, `clipboard-${crypto.randomUUID()}.${extension}`, {type: mimeType});
+  const [file] = await uploadFiles([image]);
+  return file!.path;
+}
+
 // Keep the native attachment service contract and UI; only replace desktop I/O.
 export function adaptNativeFileServices<T extends object>(services: T): T {
   const original = Reflect.get(services, "fileAttachments");
@@ -268,13 +351,7 @@ export function adaptNativeFileServices<T extends object>(services: T): T {
         const files = await openBrowserFilePicker({ ...options, allowMultiple: options.allowMultiple !== false });
         return uploadFiles(files);
       };
-      if (key === "persistImageFileToTemp") return async ({ bytes, mimeType }: { bytes: Uint8Array; mimeType: string }) => {
-        const extension = ({ "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" } as Record<string, string>)[mimeType];
-        if (!extension) return null;
-        const buffer = Uint8Array.from(bytes).buffer;
-        const [file] = await uploadFiles([new File([buffer], `clipboard-${crypto.randomUUID()}.${extension}`, { type: mimeType })]);
-        return file!.path;
-      };
+      if (key === "persistImageFileToTemp") return persistClipboardImage;
       return Reflect.get(target, key);
     },
   });
@@ -328,24 +405,39 @@ export function adaptNativeFileServices<T extends object>(services: T): T {
     }
     return { path: name };
   }
+  // Desktop opens both the method and the acknowledgement with "using".
+  // Local functions/plain results have no remote lifetime but must implement
+  // this contract before the renderer will even start reading the file.
+  const saveStream = Object.assign(async ({ fileName, source }: {
+    fileName: string;
+    source: { readChunk(): Promise<Uint8Array | null> & Partial<Disposable> };
+  }) => {
+    const chunks: ArrayBuffer[] = [];
+    const mobile = !!sessionStorage.getItem("codex.mobile");
+    let bytes = 0;
+    for (;;) {
+      const read = source.readChunk();
+      try {
+        const chunk = await read;
+        if (chunk === null) break;
+        if (!ArrayBuffer.isView(chunk) || !chunk.byteLength)
+          throw new Error("Invalid export chunk");
+        bytes += chunk.byteLength;
+        if (mobile) checkExportSize(bytes);
+        // The next read can reuse the backing store, including a view
+        // originating from another realm. Keep only the selected range.
+        chunks.push(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength).slice().buffer);
+      } finally {
+        read?.[Symbol.dispose]?.();
+      }
+    }
+    await downloadBytes(chunks, fileName);
+    return { path: fileName, [Symbol.dispose]() {} };
+  }, { [Symbol.dispose]() {} });
   const workspaceFiles = new Proxy(Reflect.get(services, "workspaceFiles") ?? {}, {
     get(target, key) {
       if (key === "saveCopy" || key === "downloadCopy") return saveCopy;
-      if (key === "saveStream") return async ({ fileName, source }: { fileName: string; source: { readChunk(): Promise<Uint8Array | null> } }) => {
-        const chunks: ArrayBuffer[] = [];
-        const mobile = !!sessionStorage.getItem("codex.mobile");
-        let bytes = 0;
-        for (;;) {
-          const chunk = await source.readChunk();
-          if (chunk == null) break;
-          bytes += chunk.byteLength;
-          if (mobile) checkExportSize(bytes);
-          // Sources may reuse the transfer buffer for the next read.
-          if (chunk.byteLength) chunks.push(Uint8Array.from(chunk).buffer);
-        }
-        await downloadBytes(chunks, fileName);
-        return { path: fileName };
-      };
+      if (key === "saveStream") return saveStream;
       return Reflect.get(target, key);
     },
   });
@@ -356,30 +448,57 @@ export function adaptNativeFileServices<T extends object>(services: T): T {
   } });
 }
 
+const installedTransfers = new WeakSet<Document>();
+const transferReceipt = Symbol.for("codex.mobile.file-transfer");
+
 export function installNativeFileTransfer(): void {
+  if (installedTransfers.has(document)) return;
+  installedTransfers.add(document);
   const replayed = new WeakSet<Event>();
-  for (const type of ["drop", "paste"]) document.addEventListener(type, async event => {
+  for (const type of ["drop", "paste"]) document.addEventListener(type, event => {
     if (replayed.has(event)) return;
     const transfer = event instanceof DragEvent ? event.dataTransfer : event instanceof ClipboardEvent ? event.clipboardData : null;
-    const files = Array.from(transfer?.files ?? []);
-    if (!files.length || !event.target || files.every(file => uploadedPaths.has(file))) return;
+    if (!transfer || !transfer.files.length || !event.target) return;
+    // Identity is meaningful only within this gesture. Do not cache selection
+    // decisions across threads or collapse distinct files with the same name.
     const target = event.target;
+    const route = window.location.href;
     event.preventDefault();
     event.stopImmediatePropagation();
-    try {
-      await uploadFiles(files);
-      if (target instanceof Node && !target.isConnected) return;
+    // preventDefault claims the original event before async I/O. Only acknowledge
+    // Android's handoff once the original composer handles the replay. This is
+    // not proof of model acceptance and never bypasses composer limits.
+    const accepted = async () => {
+      const raw = Array.from(transfer.files);
+      checkUploadCount(raw);
+      const files = [...new Set(raw)];
+      // The OS clipboard's data store is unavailable once this listener returns.
       const data = new DataTransfer();
       files.forEach(file => data.items.add(file));
-      for (const mime of transfer?.types ?? []) if (mime !== "Files") data.setData(mime, transfer!.getData(mime));
+      for (const mime of transfer.types) if (mime !== "Files") data.setData(mime, transfer.getData(mime));
+      if (data.files.length !== files.length) throw new Error("Incomplete transfer");
+      let saved: UploadedFile[];
+      try { saved = await uploadFiles(files); }
+      catch { return false; } // uploadFiles already notified the user.
+      if (route !== window.location.href || (target instanceof Node && !target.isConnected)) {
+        notifyTransferError(fileLabel("对话已变化，文件未加入。请返回原对话检查附件。",
+          "The chat changed. Check attachments in the original chat."));
+        return false;
+      }
+      // A browser can wrap a File when adding it to a fresh DataTransfer.
+      Array.from(data.files).forEach((file, index) => uploadedPaths.set(file, saved[index]!.path));
       const copy = type === "drop"
         ? new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data, clientX: (event as DragEvent).clientX, clientY: (event as DragEvent).clientY })
         : new ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData: data });
       replayed.add(copy);
-      target.dispatchEvent(copy);
-    } catch (error) {
-      console.error("File transfer failed", error);
-    }
+      return !target.dispatchEvent(copy);
+    };
+    const receipt = accepted().catch(error => {
+      notifyTransferError(error instanceof FileTransferError ? error.message :
+        fileLabel("未能添加附件，请检查文件后重试", "Could not add attachments. Check the files and try again."));
+      return false;
+    });
+    Reflect.set(event, transferReceipt, receipt);
   }, true);
 }
 

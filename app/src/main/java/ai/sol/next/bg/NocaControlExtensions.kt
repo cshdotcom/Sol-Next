@@ -279,9 +279,11 @@ internal object NocaStepExpectation {
         val focused: Boolean? = null,
         val timeoutMs: Long = 0L,
     ) {
+        val hasTextAssertion: Boolean
+            get() = text.isNotEmpty() || anyText.isNotEmpty() || gone.isNotEmpty()
+
         val hasSemanticAssertion: Boolean
-            get() = text.isNotEmpty() || anyText.isNotEmpty() || gone.isNotEmpty() ||
-                pkg.isNotEmpty() || focused != null
+            get() = hasTextAssertion || pkg.isNotEmpty() || focused != null
 
         val hasAnyAssertion: Boolean
             get() = changed != null || regionChanged != null || hasSemanticAssertion
@@ -354,7 +356,7 @@ internal object NocaStepExpectation {
         if (spec.changed != null && changed != spec.changed) {
             failures += "changed=$changed (expected ${spec.changed})"
         }
-        if (spec.regionChanged != null && beforeGrid != null && afterGrid != null) {
+        if (spec.regionChanged != null) {
             val r = spec.regionChanged
             val diff = SkydiveFrameGrid.regionGridDiff(beforeGrid, afterGrid, r.nx1, r.ny1, r.nx2, r.ny2)
             if (diff <= 0) {
@@ -398,6 +400,22 @@ internal object NocaStepExpectation {
         }
     }
 
+    // parse() also serves permissive single-action clients. A batch must not
+    // silently discard a misspelled or malformed guard and proceed to step two.
+    private fun validAssertions(obj: JsonObject, spec: Spec): Boolean = obj.keys.all { key ->
+        when (key) {
+            "changed" -> spec.changed != null
+            "focused" -> spec.focused != null
+            "text" -> spec.text.isNotEmpty()
+            "gone" -> spec.gone.isNotEmpty()
+            "any_text" -> spec.anyText.isNotEmpty() && spec.anyText.size == (obj[key] as? JsonArray)?.size
+            "pkg", "app" -> spec.pkg.isNotEmpty() && !("pkg" in obj && "app" in obj)
+            "region_changed" -> spec.regionChanged != null
+            "timeout_ms" -> (obj[key] as? JsonPrimitive)?.intOrNull?.let { it in 0..4_000 } == true
+            else -> false
+        }
+    }
+
     /**
      * Pre-dispatch transaction admission validator (adapted from NOCA `find_unsupported_requirements`):
      * catches malformed steps BEFORE step 1 mutates the virtual display.
@@ -409,6 +427,13 @@ internal object NocaStepExpectation {
             val op = (step["op"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.lowercase(Locale.ROOT).orEmpty()
             if (op.isEmpty() || op == "do_steps" || op !in allowedOps) {
                 return "do_steps validation failed at step ${i + 1}: unsupported op '$op'."
+            }
+            val expectation = step["expect"] as? JsonObject
+            val spec = parse(expectation)
+            if ("expect" in step && (expectation == null || spec == null ||
+                    op !in SkydiveScreenGuard.guardedOps && op !in setOf("open_app", "open_url") ||
+                    !validAssertions(expectation, spec))) {
+                return "do_steps validation failed at step ${i + 1}: invalid or unsupported expect."
             }
             when (op) {
                 "open_app" -> {
@@ -424,6 +449,23 @@ internal object NocaStepExpectation {
                     if (u == null) return "do_steps validation failed at step ${i + 1}: open_url requires 'url'."
                 }
                 "tap", "double_tap", "long_press" -> {
+                    if ("text" in step) {
+                        val label = (step["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+                        if (op != "tap" || label.length !in 1..95 ||
+                            step.keys.any { it in SkydiveVirtualCore.TEXT_TAP_CONFLICTS } ||
+                            !SkydiveActionPolicy.allowsReplay(label, false, false)) {
+                            return "do_steps validation failed at step ${i + 1}: use one safe exact tap label without coordinates or element."
+                        }
+                        if (i != steps.lastIndex && spec?.hasTextAssertion != true) {
+                            return "do_steps validation failed at step ${i + 1}: intermediate text tap requires a text, any_text or gone expectation."
+                        }
+                        val previous = steps.getOrNull(i - 1) as? JsonObject
+                        if ((previous?.get("op") as? JsonPrimitive)?.content?.trim().equals("tap", true) &&
+                            (previous?.get("text") as? JsonPrimitive)?.content?.trim().equals(label, true)) {
+                            return "do_steps validation failed at step ${i + 1}: repeated text tap. Verify the previous result first."
+                        }
+                        continue
+                    }
                     val hasElem = (step["element"] as? JsonPrimitive)?.intOrNull != null ||
                         (step["id"] as? JsonPrimitive)?.intOrNull != null
                     val hasCoords = ((step["nx"] as? JsonPrimitive)?.intOrNull != null || (step["x"] as? JsonPrimitive)?.intOrNull != null || (step["zx"] as? JsonPrimitive)?.intOrNull != null) &&

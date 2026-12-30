@@ -217,6 +217,50 @@ class MobileComputerUseShareTest {
         replacement.callMutex.unlock()
     }
 
+    @Test fun aHeldActionAllowsLiveReadAndReportButNoSecondController() = runTest {
+        val thread = "01a28704-ab00-766b-b774-0d3f6d1b9076"
+        val grant = MobileComputerUseShare.State("alice@1", thread, slot, liveReactions = true) { true }
+        val signals = mutableListOf<String>()
+        val pipe = CliScreenPush(thread, this, { signals.add(it) }, { 100L }, {})
+        grant.push = pipe
+        assertTrue(grant.callMutex.tryLock())
+        try {
+            assertTrue(pipe.arm("turn", "Report changes", false))
+            val labels = grant.readFrame({ true }) { listOf("updated") }!!
+            val change = CliScreenPush.Change(1, labels, null, 100L)
+            assertTrue(grant.publishChange(labels, change) { true })
+            assertFalse(grant.callMutex.tryLock())
+            val signal = Json.parseToJsonElement(signals.single()).jsonObject
+            assertEquals(setOf("signal", "threadId"), signal.keys)
+            assertEquals(change, pipe.claim(signal.getValue("signal").jsonPrimitive.content)?.change)
+            val request = buildJsonObject { put("input", "what changed?") }
+            assertTrue(grant.trail.attach(request).getValue("input").jsonPrimitive.content.contains("updated"))
+            assertFalse(grant.publishChange(labels, change.copy(seq = 2)) { false })
+            assertEquals(1, grant.trail.lastSequence)
+        } finally {
+            pipe.close()
+            grant.callMutex.unlock()
+        }
+    }
+
+    @Test fun aRevokedFrameCannotEscapeOrDelayTheNextSession() = runTest {
+        var connected = true
+        val grant = MobileComputerUseShare.State("alice@1", "abc-123", slot) { connected }
+        val releaseFrame = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val held = async { grant.readFrame({ true }) { releaseFrame.await(); "obsolete" } }
+        runCurrent()
+        var secondRead = false
+        val queued = async { grant.readFrame({ true }) { secondRead = true; "other" } }
+        runCurrent()
+        assertFalse(secondRead)
+        connected = false
+        assertEquals("new", session().readFrame({ true }) { "new" })
+        releaseFrame.complete(Unit)
+        assertNull(held.await())
+        assertNull(queued.await())
+        assertFalse(secondRead)
+    }
+
     @Test fun screenshotOnlyToolDoesNotAdvertiseAccessibilityHandles() {
         val computer = MobileComputerUseShare.computerFunctionSchema()
         val properties = computer.getValue("actions").jsonObject.getValue("items").jsonObject

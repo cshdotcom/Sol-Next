@@ -38,6 +38,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -274,6 +275,8 @@ class SolOtaManager(private val app: SolNextApp) {
 
     data class OtaState(
         val checking: Boolean = false,
+        val lastCheckCompletedMs: Long? = null,
+        val lastCheckFailed: Boolean = false,
         val downloading: Boolean = false,
         val progressPct: Int = 0,
         val downloadedBytes: Long = 0L,
@@ -325,6 +328,9 @@ class SolOtaManager(private val app: SolNextApp) {
     fun setMeteredAllowed(allowed: Boolean) {
         prefs.edit().putBoolean(K_METERED_ALLOWED, allowed).apply()
         _meteredAllowed.value = allowed
+        if (allowed && BuildConfig.SOL_CODEX_MOBILE && updateUiEnabled &&
+            app.settings.autoOtaUpdate.value && _state.value.meteredPlan != null
+        ) triggerNetworkAutoResume(settingsChanged = true)
     }
 
     fun waitForUnmetered(plan: MeteredOtaPlan) {
@@ -693,7 +699,18 @@ class SolOtaManager(private val app: SolNextApp) {
         val cm = app.getSystemService(ConnectivityManager::class.java) ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) {
-                triggerNetworkAutoResume()
+                if (!BuildConfig.SOL_CODEX_MOBILE) {
+                    triggerNetworkAutoResume()
+                    return
+                }
+                // Some Wi-Fi networks can reach the feed but block Android's validation probe.
+                // Allow the validated callback to win, then recheck only the same default network.
+                app.appScope.launch(Dispatchers.IO) {
+                    delay(1_500L)
+                    if (cm.activeNetwork == network && hasValidatedInternet() &&
+                        cm.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true
+                    ) triggerNetworkAutoResume()
+                }
             }
 
             override fun onCapabilitiesChanged(network: android.net.Network, caps: NetworkCapabilities) {
@@ -712,11 +729,32 @@ class SolOtaManager(private val app: SolNextApp) {
         app.settings.autoOtaUpdate.value, hasValidatedInternet(), isUnmeteredNetwork(),
     )
 
-    private fun triggerNetworkAutoResume() {
+    private fun OtaState.mobileCheckDue(now: Long, resumed: Boolean = false, reconnected: Boolean = false) =
+        !checking && !downloading && !downloadGuard.get() && MobileOtaRefresh.due(
+            now, lastCheckCompletedMs, lastCheckFailed, !downloadedApkPath.isNullOrBlank(),
+            resumed = resumed, reconnected = reconnected,
+        )
+
+    /** The activity owns only the timer. Downloads and in-flight checks survive a pause. */
+    internal suspend fun watchMobileForeground() {
+        if (!updateUiEnabled || !BuildConfig.SOL_CODEX_MOBILE) return
+        while (currentCoroutineContext().isActive) {
+            delay(MobileOtaRefresh.FOREGROUND_TICK_MS)
+            if (_state.value.mobileCheckDue(android.os.SystemClock.elapsedRealtime())) {
+                app.appScope.launch(Dispatchers.IO) {
+                    if (hasValidatedInternet() && _state.value.mobileCheckDue(android.os.SystemClock.elapsedRealtime()))
+                        runCatching { checkForUpdates(manual = false) }
+                }
+            }
+        }
+    }
+
+    private fun triggerNetworkAutoResume(settingsChanged: Boolean = false) {
         val nowMs = android.os.SystemClock.elapsedRealtime()
         val st = _state.value
         val becameFree = (st.waitingForUnmetered || st.meteredPlan != null) && isUnmeteredNetwork()
-        if (!becameFree && nowMs - lastNetworkCallbackTriggerMs < NETWORK_RESUME_DEBOUNCE_MS) return
+        if (!becameFree && !settingsChanged && lastNetworkCallbackTriggerMs > 0L &&
+            nowMs - lastNetworkCallbackTriggerMs < NETWORK_RESUME_DEBOUNCE_MS) return
         val allowAutoOnCurrentNet = !meteredPauseNeeded() &&
             (!isSourceBuild || BuildConfig.SOL_CODEX_MOBILE || isUnmeteredNetwork())
         val needsResumeDownload = app.settings.autoOtaUpdate.value && allowAutoOnCurrentNet &&
@@ -724,16 +762,21 @@ class SolOtaManager(private val app: SolNextApp) {
             st.downloadedApkPath.isNullOrBlank() &&
             !st.downloading &&
             !downloadGuard.get()
-        val needsFreshCheck = st.info?.ok != true && !st.checking
+        val needsFreshCheck = if (BuildConfig.SOL_CODEX_MOBILE)
+            st.mobileCheckDue(nowMs, reconnected = true)
+        else st.info?.ok != true && !st.checking
         if (!needsResumeDownload && !needsFreshCheck) return
         lastNetworkCallbackTriggerMs = nowMs
         app.appScope.launch(Dispatchers.IO) {
             delay(1_200L)
-            if (!hasValidatedInternet()) return@launch
-            if (needsResumeDownload) {
+            if (!hasValidatedInternet()) {
+                if (lastNetworkCallbackTriggerMs == nowMs) lastNetworkCallbackTriggerMs = 0L
+                return@launch
+            }
+            if (needsResumeDownload && (!BuildConfig.SOL_CODEX_MOBILE || !needsFreshCheck)) {
                 if (BuildConfig.SOL_CODEX_MOBILE &&
-                    (automaticMobileStreams() == 0 ||
-                        !_state.value.downloadedApkPath.isNullOrBlank())) return@launch
+                    (automaticMobileStreams() == 0 || meteredPauseNeeded() || _state.value.checking ||
+                        !_state.value.hasAvailableUpdate || !_state.value.downloadedApkPath.isNullOrBlank())) return@launch
                 val info = _state.value.info ?: return@launch
                 val err = downloadApkInternal(
                     mirrors = filterDirectApkMirrors(
@@ -749,7 +792,8 @@ class SolOtaManager(private val app: SolNextApp) {
                     handleBackgroundDownloadReady(info)
                 }
             } else {
-                if (BuildConfig.SOL_CODEX_MOBILE && _state.value.info?.ok == true) return@launch
+                if (BuildConfig.SOL_CODEX_MOBILE && !_state.value.mobileCheckDue(
+                        android.os.SystemClock.elapsedRealtime(), reconnected = true)) return@launch
                 runCatching { checkForUpdates(manual = false) }
             }
         }
@@ -836,7 +880,9 @@ class SolOtaManager(private val app: SolNextApp) {
             }
         }
         val nowMs = android.os.SystemClock.elapsedRealtime()
-        if (!_state.value.checking && (lastResumeCheckAtMs == 0L || nowMs - lastResumeCheckAtMs >= RESUME_CHECK_COOLDOWN_MS)) {
+        val due = if (BuildConfig.SOL_CODEX_MOBILE) _state.value.mobileCheckDue(nowMs, resumed = true)
+            else !_state.value.checking && (lastResumeCheckAtMs == 0L || nowMs - lastResumeCheckAtMs >= RESUME_CHECK_COOLDOWN_MS)
+        if (due) {
             lastResumeCheckAtMs = nowMs
             app.appScope.launch(Dispatchers.IO) {
                 runCatching { checkForUpdates(manual = false) }
@@ -850,6 +896,13 @@ class SolOtaManager(private val app: SolNextApp) {
         periodicStarted = true
         watchIdleInstall()
         registerNetworkAutoResumeCallback()
+        if (BuildConfig.SOL_CODEX_MOBILE) {
+            app.appScope.launch(Dispatchers.IO) {
+                app.settings.autoOtaUpdate.drop(1).collect { enabled ->
+                    if (enabled) triggerNetworkAutoResume(settingsChanged = true)
+                }
+            }
+        }
         app.appScope.launch(Dispatchers.IO) {
             hydratePersistedReadyUpdate()
             delay(1_500L)
@@ -857,8 +910,7 @@ class SolOtaManager(private val app: SolNextApp) {
                 // Always check for new releases so Home immediately pops up SolOtaUpdateSheet;
                 // `settings.autoOtaUpdate` still strictly gates silent background download/install!
                 val nowMs = android.os.SystemClock.elapsedRealtime()
-                if (!BuildConfig.SOL_CODEX_MOBILE || lastResumeCheckAtMs == 0L ||
-                    nowMs - lastResumeCheckAtMs >= RESUME_CHECK_COOLDOWN_MS) {
+                if (!BuildConfig.SOL_CODEX_MOBILE || _state.value.mobileCheckDue(nowMs)) {
                     lastResumeCheckAtMs = nowMs
                     runCatching { checkForUpdates(manual = false) }
                 }
@@ -1029,6 +1081,8 @@ class SolOtaManager(private val app: SolNextApp) {
                 }
                 it.copy(
                     checking = false,
+                    lastCheckCompletedMs = android.os.SystemClock.elapsedRealtime(),
+                    lastCheckFailed = true,
                     info = if (it.info?.ok == true) it.info else res,
                     downloadedApkPath = retainedPath,
                     statusText = status,
@@ -1044,6 +1098,8 @@ class SolOtaManager(private val app: SolNextApp) {
                     }
                 it.copy(
                     checking = false,
+                    lastCheckCompletedMs = android.os.SystemClock.elapsedRealtime(),
+                    lastCheckFailed = false,
                     info = res,
                     patchStage = null,
                     meteredPlan = it.meteredPlan?.takeIf { plan -> preservedPath == null && plan.releaseSha == res.arm64Sha256 },
@@ -2117,6 +2173,7 @@ class SolOtaManager(private val app: SolNextApp) {
         if (!nmCompat.areNotificationsEnabled()) return
         val nm = app.getSystemService(NotificationManager::class.java) ?: return
         if (!nm.areNotificationsEnabled()) return
+        if (nm.getNotificationChannel(OTA_CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return
 
         val posted = runCatching {
             if (nm.getNotificationChannel(OTA_CHANNEL_ID) == null) {
@@ -2141,10 +2198,12 @@ class SolOtaManager(private val app: SolNextApp) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             val notes = info.releaseNotes.ifBlank { info.summary }
+            val versionLabel = if (BuildConfig.SOL_CODEX_MOBILE && info.latestVersionCode > 0)
+                "v${info.latestVersion} · Build ${info.latestVersionCode}" else "v${info.latestVersion}"
             val title = if (readyToInstall) {
-                "${ai.sol.next.clientDisplayName} v${info.latestVersion} 已下载就绪"
+                "${ai.sol.next.clientDisplayName} $versionLabel 已下载就绪"
             } else {
-                "发现 ${ai.sol.next.clientDisplayName} 新版本 v${info.latestVersion}"
+                "发现 ${ai.sol.next.clientDisplayName} 新版本 $versionLabel"
             }
             val body = if (readyToInstall) {
                 "点击打开 ${ai.sol.next.clientDisplayName} 立即安装\n$notes".trim()

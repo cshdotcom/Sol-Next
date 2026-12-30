@@ -75,6 +75,32 @@ class ManagedResponsesStreamTest {
 
     private fun JsonObject.type() = getValue("type").jsonPrimitive.content
 
+    @Test fun escapedUnicodeDeltasAndCompletionStayByteCompatibleAcrossAdapters() {
+        val text = "首🚀e\u0301/\"\\中文" + (0..31).joinToString("") { it.toChar().toString() } + "尾"
+        val parts = listOf("开始", text.repeat(200), "下一行\n", text, "结束")
+        val expected = parts.joinToString("")
+        val chatWire = chat(parts.joinToString("") {
+            chunk(buildJsonObject { put("content", it) }.toString())
+        } + chunk("{}", "stop") + done)
+        val nativeOut = ByteArrayOutputStream()
+        ManagedResponsesStream.forwardNative(nativeOut, "local", chatRequest, ManagedResponsesStream.Delivery(), null) { turn ->
+            parts.forEach { turn.text(it); turn.drainBufferedText() }
+            turn.finish(42, 88, null, null)
+        }
+        val fallback = SolEmbeddedAgentRuntime.buildResponsesSse(expected, emptyList(), 42, 88)
+        for (wire in listOf(chatWire, nativeOut.toString("UTF-8"), fallback)) {
+            for (line in wire.lineSequence().filter { it.startsWith("data: ") }) {
+                val body = line.removePrefix("data: ")
+                assertEquals(Json.parseToJsonElement(body).toString(), body)
+            }
+            val stream = events(wire)
+            assertEquals(expected, stream.filter { it.type() == "response.output_text.delta" }
+                .joinToString("") { it.getValue("delta").jsonPrimitive.content })
+            assertEquals(JsonPrimitive(expected), stream.single { it.type() == "response.output_text.done" }["text"])
+            assertEquals("response.completed", stream.last().type())
+        }
+    }
+
     @Test fun chatFlushesFirstCharacterBeforeMoreDataWithoutInventingUsageOrLeakingReasoning() {
         val first = Buffer().writeUtf8((chunk("""{"reasoning_content":"private-value"}""") +
             chunk("""{"content":"首","reasoning":"private-value"}""")).replace("go-assistant", "private-alias"))
@@ -225,6 +251,29 @@ class ManagedResponsesStreamTest {
         }
     }
 
+    @Test fun desktopMessagesReflectValidatedToolsAndRetainQuestionNamespace() {
+        val ns = """{"type":"namespace","name":"message_user","tools":[{"type":"function","name":"request_user_input"}]}"""
+        val plan = """{"type":"function","name":"update_plan"}"""
+        val request = Json.parseToJsonElement("""{"tools":[$plan,$ns]}""").jsonObject
+        val question = call(0, "q1", "request_user_input", """{"questions":[]}""")
+        val start = chunk("""{"content":"Which one?"}""")
+        val wire = start + question + chunk("{}", "tool_calls") + done
+        val output = events(chat(wire, request = request)).last().getValue("response").jsonObject.getValue("output").jsonArray
+        assertEquals(JsonPrimitive("commentary"), output.first().jsonObject["phase"])
+        assertEquals(JsonPrimitive("message_user"), output.last().jsonObject["namespace"])
+        val other = ns.replace("message_user", "mcp__third_party")
+        assertFailed(chat(wire, request = Json.parseToJsonElement("""{"tools":[$plan,$ns,$other]}""").jsonObject))
+        val finalWire = start + chunk("{}", "stop") + done
+        val complete = events(chat(finalWire, request = request)).single { it.type() == "response.output_item.done" }
+        assertEquals(JsonPrimitive("final_answer"), complete.getValue("item").jsonObject["phase"])
+        assertFalse(chat(finalWire).contains("\"phase\""))
+        val buffered = SolEmbeddedAgentRuntime.translatedSse(
+            "Final", emptyList(), JsonObject(emptyMap()), request = request,
+        )
+        val message = events(buffered).single { it.type() == "response.output_item.done" }.getValue("item").jsonObject
+        assertEquals(JsonPrimitive("final_answer"), message["phase"])
+    }
+
     @Test fun restoresOnlyDeclaredAndUnambiguousAgentNames() {
         for (group in listOf("multi_agent_v1", "collaboration")) {
             val leaf = """{"type":"function","name":"spawn_agent","parameters":{"type":"object","required":["message"]}}"""
@@ -333,15 +382,20 @@ class ManagedResponsesStreamTest {
     @Test fun sameFrameReversedCallsKeepTheirOwnFragmentsAndRejectIndexGaps() {
         val first = chunk("""{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"ins","arguments":"{\"b\":"}},{"index":0,"id":"call_a","function":{"name":"inspect","arguments":"{\"a\":"}}]}""")
         val last = chunk("""{"tool_calls":[{"index":1,"function":{"name":"pect","arguments":"2"}},{"index":0,"function":{"arguments":"1}"}},{"index":1,"function":{"arguments":"}"}}]}""", "tool_calls")
-        val stream = events(forward(role + first + last + usage, chatRequest))
-        assertEquals("response.completed", stream.last().type())
-        val calls = stream.last().getValue("response").jsonObject.getValue("output").jsonArray
-        assertEquals(listOf(JsonPrimitive("call_a"), JsonPrimitive("call_b")), calls.map { it.jsonObject["call_id"] })
-        assertEquals(listOf(JsonPrimitive("""{"a":1}"""), JsonPrimitive("""{"b":2}""")), calls.map { it.jsonObject["arguments"] })
+        for (wire in listOf(forward(role + first + last + usage, chatRequest), chat(role + first + last + done))) {
+            val stream = events(wire)
+            assertEquals("response.completed", stream.last().type())
+            val calls = stream.last().getValue("response").jsonObject.getValue("output").jsonArray
+            assertEquals(listOf(JsonPrimitive("call_a"), JsonPrimitive("call_b")), calls.map { it.jsonObject["call_id"] })
+            assertEquals(listOf(JsonPrimitive("""{"a":1}"""), JsonPrimitive("""{"b":2}""")), calls.map { it.jsonObject["arguments"] })
+            assertEquals(2, stream.count { it.type() == "response.function_call_arguments.done" })
+        }
+        assertFailed(chat(role + first + last))
         for (bad in listOf(first.replace("\"index\":1", "\"index\":2"), first.replace("call_b", "call_a"))) {
             val wire = forward(role + bad + last + usage, chatRequest)
             assertFailed(wire)
             assertTrue(wire.contains("invalid_tool_batch"))
+            assertFailed(chat(role + bad + last + done))
         }
     }
 
@@ -839,5 +893,19 @@ class ManagedResponsesStreamTest {
             assertFailed(send(args))
         }
         assertFailed(forward(role + call(0, "call_a", "apply_patch", patchArgs), patchReq))
+    }
+
+    @Test fun lookaheadUnderstandsCrAndDoesNotConsumeOrWaitForMoreBytes() {
+        for (eol in listOf("\n", "\r", "\r\n")) {
+            for (suffix in listOf("", "data: hello", "data: hello" + eol, "event: ping" + eol + "data: x" + eol)) {
+                val source = Buffer().writeUtf8(suffix)
+                assertFalse(ManagedResponsesStream.hasCompleteBufferedEvent(source))
+                assertEquals(suffix, source.readUtf8())
+            }
+            val sequence = ("event: message" + eol + "data: 正文" + eol + eol).repeat(2048)
+            val buffer = Buffer().writeUtf8(sequence)
+            assertTrue(ManagedResponsesStream.hasCompleteBufferedEvent(buffer))
+            assertEquals(sequence, buffer.readUtf8())
+        }
     }
 }

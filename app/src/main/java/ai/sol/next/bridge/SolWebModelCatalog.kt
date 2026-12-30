@@ -249,6 +249,7 @@ internal object SolWebModelCatalog {
         chatCompletions: Boolean, metadata: BundledMetadata = BundledMetadata(),
         nativeThinking: Boolean = false,
         modelMetadata: SolProviderGateway.ModelMetadata? = null,
+        interactive: Boolean = false,
         readAsset: (String) -> String,
     ): Binding {
         val spec = ModelSpec(
@@ -262,7 +263,7 @@ internal object SolWebModelCatalog {
             nativeThinking = nativeThinking,
             modelMetadata = modelMetadata,
         )
-        val built = buildEntry(spec, metadata, readAsset, overridePriority = false)
+        val built = buildEntry(spec, metadata, readAsset, overridePriority = false, interactive = interactive)
         val file = writeCatalog(home, listOf(built.json))
         return Binding(file, built.defaultEffort, built.supportsReasoning)
     }
@@ -278,7 +279,7 @@ internal object SolWebModelCatalog {
         readAsset: (String) -> String,
     ): MultiBinding {
         require(specs.isNotEmpty())
-        val built = specs.map { spec -> buildEntry(spec, metadata, readAsset, overridePriority = true) }
+        val built = specs.map { spec -> buildEntry(spec, metadata, readAsset, overridePriority = true, interactive = true) }
         val file = writeCatalog(home, built.map { it.json })
         val reasoningMap = linkedMapOf<String, Boolean>()
         specs.forEachIndexed { idx, spec ->
@@ -297,6 +298,7 @@ internal object SolWebModelCatalog {
         metadata: BundledMetadata,
         readAsset: (String) -> String,
         overridePriority: Boolean,
+        interactive: Boolean,
     ): BuiltEntry {
         require(spec.slug.isNotBlank() && spec.slug.none { it.isISOControl() })
         require(spec.upstreamModel.isNotBlank() && spec.upstreamModel.none { it.isISOControl() })
@@ -432,7 +434,10 @@ internal object SolWebModelCatalog {
                 val patch = spec.chatCompletions && !spec.nativeResponses && !isUtility
                 if (patch) put("apply_patch_tool_type", "freeform")
                 val basePrompt = metadata.prompt(readAsset)
-                val prompt = if (spec.chatCompletions && !spec.nativeResponses) mobileChatGuidance(basePrompt) else basePrompt
+                // Keep the CLI's own plan guidance only when the desktop can display it.
+                val desktop = interactive && !isUtility
+                val prompt = if (!desktop && spec.chatCompletions && !spec.nativeResponses)
+                    mobileChatGuidance(basePrompt) else basePrompt
                 put("model_messages", buildJsonObject {
                     put("instructions_template", if (!patch) prompt else prompt.lineSequence().joinToString("\n") {
                         if (it.startsWith("- Use the `apply_patch` tool") && it.contains("\"command\""))
@@ -462,7 +467,11 @@ internal object SolWebModelCatalog {
                 }
                 spec.modelMetadata?.maxOutputTokens?.takeIf { it > 0 }?.let { put("max_output_tokens", it) }
                 put("truncation_policy", buildJsonObject { put("mode", "bytes"); put("limit", 10_000) })
-                put("experimental_supported_tools", JsonArray(emptyList()))
+                // The CLI registers structured async questions per model, independently of
+                // the default-mode switch for blocking questions. Leave native profiles intact.
+                put("experimental_supported_tools", buildJsonArray {
+                    if (desktop) add(JsonPrimitive("request_user_input_async"))
+                })
             }
         return BuiltEntry(
             json = entry,

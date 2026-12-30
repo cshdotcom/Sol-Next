@@ -10,6 +10,7 @@ import ai.sol.next.canvas.MobileScreenShare
 import ai.sol.next.canvas.SolCanvasActivity
 import ai.sol.next.i18n.solTr
 import ai.sol.next.interaction.SolTaskInteractionHub
+import ai.sol.next.os.MobileOtaRefresh
 import ai.sol.next.os.SolPermissionBootstrap
 import ai.sol.next.ui.theme.SolType
 import android.app.Activity
@@ -62,7 +63,7 @@ internal fun MobileUpdateEntry(app: SolNextApp, palette: OrbitPalette, compact: 
     val ota by manager.state.collectAsState()
     val scope = rememberCoroutineScope()
     var show by rememberSaveable { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
+    var failed by remember(ota.lastCheckCompletedMs) { mutableStateOf(false) }
     val latest = solTr("已是最新版本", "Up to date")
     val unavailable = solTr("检查更新失败，请检查网络后重试", "Couldn't check for updates. Check your connection and retry.")
     fun view() {
@@ -82,7 +83,7 @@ internal fun MobileUpdateEntry(app: SolNextApp, palette: OrbitPalette, compact: 
             else Toast.makeText(app, if (failed) unavailable else latest, Toast.LENGTH_SHORT).show()
         }
     }
-    val error = failed || ota.info?.ok == false
+    val error = failed || ota.lastCheckFailed || ota.info?.ok == false
     val percent = ota.progressPct.coerceIn(0, 100)
     val action = when {
         ota.downloading -> solTr("下载中 $percent%", "Downloading $percent%")
@@ -216,8 +217,8 @@ private fun MobileInstallOptions(app: SolNextApp, palette: OrbitPalette, autoDow
                 "Auto-download is off. Turn it on to enable idle installation.")
             !access.sourceAllowed -> solTr("需要允许此来源安装应用。也可以稍后设置。",
                 "Allow installs from this source. You can do this later.")
-            else -> solTr("空闲时尝试安装。系统仍可能要求确认。",
-                "Installation runs when idle. Android may still ask for confirmation.")
+            else -> solTr("熄屏且任务空闲后尝试安装。系统仍可能要求确认。",
+                "Installation is attempted when idle with the screen off. Android may still ask for confirmation.")
         }, enabled, manager::setIdleInstallEnabled)
     } else {
         Text(solTr("Android 10 和 11 需手动确认安装。", "Android 10 and 11 require manual confirmation."),
@@ -272,7 +273,11 @@ internal fun MobileUpdatePrompt(
 ) {
     val manager = app.otaManager
     if (!manager.updateUiEnabled) return
-    val activity = LocalContext.current as? Activity ?: return
+    val context = LocalContext.current
+    val activity = remember(context) {
+        generateSequence(context) { current -> (current as? ContextWrapper)?.baseContext?.takeUnless { it === current } }
+            .filterIsInstance<Activity>().firstOrNull()
+    } ?: return
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val ota by manager.state.collectAsState()
     if (!ota.shouldShowPopup || !lifecycle.isAtLeast(Lifecycle.State.RESUMED)) return
@@ -282,20 +287,16 @@ internal fun MobileUpdatePrompt(
             color = palette.ink2, style = SolType.Micro)
         return
     }
-    // The web chat has its own streaming state. Sample only when an update is about to
-    // appear, with no observer or timer attached to the renderer.
+    // The renderer can finish streaming or close its dialog without a Compose state change.
+    // Never poll outside this eligible branch, and never reuse readiness for a different release.
     if (web != null) {
-        var idle by remember(web, ota.info?.latestVersionCode) { mutableStateOf(false) }
-        DisposableEffect(web, ota.info?.latestVersionCode) {
-            var active = true
-            runCatching {
-                web.evaluateJavascript("""!Array.from(document.querySelectorAll('button[aria-label^="停止"],button[aria-label^="Stop"],[role="dialog"],dialog[open]')).some(e=>e.getClientRects().length&&!e.closest('[inert],[aria-hidden="true"],[hidden],[data-state="closed"]'))""") {
-                    if (active) idle = it == "true"
-                }
+        val idle = key(web, ota.info?.arm64Sha256) {
+            produceState(initialValue = false) {
+                MobileOtaRefresh.awaitIdle { manager.rendererIdle(web) }
+                value = true
             }
-            onDispose { active = false }
         }
-        if (!idle) return
+        if (!idle.value) return
     }
     val scope = rememberCoroutineScope()
     var launching by remember { mutableStateOf(false) }

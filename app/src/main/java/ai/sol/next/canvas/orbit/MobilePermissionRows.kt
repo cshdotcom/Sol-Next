@@ -6,6 +6,7 @@ import ai.sol.next.canvas.missingMobilePermissions
 import ai.sol.next.i18n.LocalSolLanguage
 import ai.sol.next.os.MobilePermissionEntry
 import ai.sol.next.os.MobilePermissionInventory
+import ai.sol.next.os.SolAndroid17Compat
 import ai.sol.next.os.SolPermissionBootstrap
 import ai.sol.next.os.SolPermissionGuardian.AccessibilityHealth
 import ai.sol.next.ui.theme.SolType
@@ -31,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -195,12 +197,25 @@ internal data class MobilePermissionRow(
         }
 }
 
-/** Only native, actionable grants, once per pairing. A denial never opens app settings. */
-internal fun nextWirelessGrant(rows: List<MobilePermissionRow>, visited: Collection<String>): MobilePermissionRow? =
-    rows.asSequence().filter {
-        it.missing && !it.unavailable && !it.denied && !it.blocked && it.entry.id !in visited &&
-            (it.target == MobilePermissionTarget.REQUEST || it.target == MobilePermissionTarget.SPECIAL)
-    }.minByOrNull { if (it.entry.id == "device_admin") 0 else 1 }
+// Pairing has no reason to ask for calls, contacts, storage, audio or any
+// special settings. Match BOTH the inventory row and the platform permission.
+private val wirelessRuntime = mapOf(
+    "notifications" to Manifest.permission.POST_NOTIFICATIONS,
+    "local_network" to SolAndroid17Compat.PERMISSION_ACCESS_LOCAL_NETWORK,
+)
+
+internal fun wirelessGrantBatch(
+    rows: List<MobilePermissionRow>,
+    needed: Collection<String>,
+    previouslySeen: Set<String>,
+): List<String> = rows.mapNotNull { row ->
+    val permission = wirelessRuntime[row.entry.id] ?: return@mapNotNull null
+    permission.takeIf {
+        row.missing && !row.entry.granted && !row.entry.partial && !row.denied && !row.blocked &&
+            row.target == MobilePermissionTarget.REQUEST && it in row.entry.permissions &&
+            it in needed && it !in previouslySeen
+    }
+}.distinct()
 
 /** Preserve the same missing list as the workspace, including a disconnected accessibility service. */
 internal fun mobilePermissionRows(
@@ -226,6 +241,8 @@ internal fun mobilePermissionRows(
 // Share request history with SolCanvasActivity so changing entry points cannot repeat blocked prompts.
 private const val HISTORY = "sol_perm_ux_v1"
 private const val REQUESTED = "rt_perm_req_"
+private const val REVIEWED = "wireless_reviewed_"
+private const val BATCH = "wireless_runtime_batch"
 
 private fun inspectPermissionRows(context: Context, accessibility: AccessibilityHealth, full: Boolean): List<MobilePermissionRow> {
     val entries = MobilePermissionInventory.inspect(context, full = full)
@@ -235,6 +252,17 @@ private fun inspectPermissionRows(context: Context, accessibility: Accessibility
         context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
     }
     val prefs = context.getSharedPreferences(HISTORY, Context.MODE_PRIVATE)
+    // A previously observed grant may later be revoked in Android settings.
+    // Keep this separate from the manual request history and retry behavior.
+    val granted = SolPermissionBootstrap.wirelessAdbRuntimePermissions().filter {
+        context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED &&
+            !prefs.getBoolean("$REVIEWED$it", false)
+    }
+    if (granted.isNotEmpty()) {
+        val editor = prefs.edit()
+        granted.forEach { editor.putBoolean("$REVIEWED$it", true) }
+        editor.apply()
+    }
     val requested = missing.filterTo(linkedSetOf()) {
         prefs.getBoolean("$REQUESTED$it", false) ||
             (it == Manifest.permission.RECORD_AUDIO && prefs.getBoolean("mic_requested_once", false))
@@ -245,7 +273,11 @@ private fun inspectPermissionRows(context: Context, accessibility: Accessibility
     return mobilePermissionRows(entries, accessibility, missing, requested, rationale)
 }
 
-internal fun mobilePermissionSummary(missing: List<String>, language: String): String = with(language) {
+internal fun mobilePermissionSummary(
+    missing: List<String>, language: String, virtualReady: Boolean = false, full: Boolean = false,
+): String = with(language) {
+    if (virtualReady) return@with localized("虚拟屏已就绪", "虛擬螢幕已就緒", "Virtual screen ready")
+    if (full) return@with localized("按需管理权限", "按需管理權限", "Manage permissions as needed")
     val n = missing.size
     when (n) {
         0 -> localized("权限已全部开启", "權限已全部開啟", "All permissions enabled")
@@ -258,7 +290,7 @@ internal fun mobilePermissionSummary(missing: List<String>, language: String): S
     }
 }
 
-/** Only a row tap launches an Android request. Results and lifecycle changes only refresh the list. */
+/** A fresh pairing ticket allows one foreground runtime batch. Special settings always require a tap. */
 @Composable
 internal fun MobilePermissionRows(
     palette: OrbitPalette,
@@ -274,14 +306,18 @@ internal fun MobilePermissionRows(
     val context = LocalContext.current
     val language = LocalSolLanguage.current.code
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    var visited by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    val helper by app.bgHelper.status.collectAsState()
+    val virtual by app.session.virtualScreenStatus.collectAsState()
+    val virtualReady = helper.connected && (virtual.active || virtual.helperConnected && virtual.enabled)
+    val reviewSession = rememberSaveable(automaticReview) { helper.connectedAtMs }
+    var batchStarted by rememberSaveable(automaticReview) { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(-1) }
     var pending by rememberSaveable { mutableStateOf<String?>(null) }
     var returned by rememberSaveable { mutableStateOf<String?>(null) }
     var unavailable by rememberSaveable { mutableStateOf<String?>(null) }
     var cancelled by rememberSaveable { mutableStateOf<String?>(null) }
-    var missingOpen by rememberSaveable { mutableStateOf(true) }
-    var grantedOpen by rememberSaveable { mutableStateOf(false) }
+    var missingOpen by rememberSaveable(full, virtualReady) { mutableStateOf(!full && !virtualReady) }
+    var grantedOpen by rememberSaveable(virtualReady) { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var rows by remember(full, automaticReview) { mutableStateOf<List<MobilePermissionRow>?>(null) }
 
@@ -338,6 +374,12 @@ internal fun MobilePermissionRows(
                 MobilePermissionTarget.SPECIAL ->
                     SolPermissionBootstrap.launchSpecialPermission(context, item.id) { settings.launch(it) }
                 MobilePermissionTarget.REQUEST -> {
+                    // A dismissed manual request is also a user decision. Do not
+                    // repeat it automatically if a new pairing ticket arrives.
+                    wirelessRuntime[item.id]?.takeIf { it in item.permissions }?.let { permission ->
+                        context.getSharedPreferences(HISTORY, Context.MODE_PRIVATE).edit()
+                            .putBoolean("$REVIEWED$permission", true).apply()
+                    }
                     runtime.launch(item.permissions.toTypedArray())
                     true
                 }
@@ -358,20 +400,43 @@ internal fun MobilePermissionRows(
         }
     }
 
-    // Launch from a fresh OS inventory only. Never use resultCode to infer a grant.
+    // Consume a single foreground review. A cancelled or partially granted
+    // Android dialog must never chain into another dialog or settings screen.
     LaunchedEffect(automaticReview, lifecycle, rows, revision, refresh, pending, returned) {
-        if (!automaticReview) {
-            if (visited.isNotEmpty()) visited = emptyList()
+        if (!automaticReview) return@LaunchedEffect
+        val current = rows ?: return@LaunchedEffect
+        if (revision != refresh || lifecycle != Lifecycle.State.RESUMED || pending != null || returned != null)
+            return@LaunchedEffect
+        val live = app.bgHelper.status.value
+        if (batchStarted || !live.connected || live.connectedAtMs != reviewSession ||
+            !app.wirelessAdb.state.value.paired || current.isEmpty()) {
+            onReviewFinished(current.isNotEmpty() && live.connected)
             return@LaunchedEffect
         }
-        val current = rows ?: return@LaunchedEffect
-        if (revision != refresh || lifecycle != Lifecycle.State.RESUMED || pending != null || returned != null) return@LaunchedEffect
-        val next = nextWirelessGrant(current, visited)
-        if (next == null || cancelled != null || unavailable != null) {
-            onReviewFinished(current.isNotEmpty() && current.none { it.missing })
-        } else {
-            visited = visited + next.entry.id
-            select(next)
+        batchStarted = true
+        val prefs = context.getSharedPreferences(HISTORY, Context.MODE_PRIVATE)
+        val activity = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>().firstOrNull()
+        val needed = SolPermissionBootstrap.missingWirelessAdbPermissions(context)
+        val seen = needed.filterTo(mutableSetOf()) {
+            prefs.getBoolean("$REVIEWED$it", false) || prefs.getBoolean("$REQUESTED$it", false) ||
+                activity == null || activity.isFinishing || activity.isDestroyed ||
+                ActivityCompat.shouldShowRequestPermissionRationale(activity, it)
+        }
+        val batch = wirelessGrantBatch(current, needed, seen)
+        if (batch.isEmpty()) {
+            onReviewFinished(true)
+            return@LaunchedEffect
+        }
+        // Record before launching so cancellation, rotation and process
+        // recreation cannot cause another automatic request for this group.
+        val editor = prefs.edit()
+        batch.forEach { editor.putBoolean("$REVIEWED$it", true) }
+        editor.apply()
+        pending = BATCH
+        runCatching { runtime.launch(batch.toTypedArray()) }.onFailure {
+            pending = null
+            refresh++
         }
     }
 
@@ -401,8 +466,12 @@ internal fun MobilePermissionRows(
         modifier = Modifier.fillMaxWidth().testTag("mobile-permission-summary"),
     ) {
         Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 15.dp)) {
-            Text(mobilePermissionSummary(missing.map { it.entry.id }, language), style = SolType.Title, color = palette.ink)
-            Text(language.localized("按需逐项开启，可随时跳过。聊天和编程无需额外权限。",
+            Text(mobilePermissionSummary(missing.map { it.entry.id }, language, virtualReady, full), style = SolType.Title, color = palette.ink)
+            Text(if (virtualReady || full) language.localized(
+                "其他权限按需开启。设备管理器仅用于锁屏。",
+                "其他權限依需求開啟。裝置管理員僅用於鎖定螢幕。",
+                "Enable other permissions as needed. Device admin is only for locking the screen.")
+            else language.localized("按需逐项开启，可随时跳过。聊天和编程无需额外权限。",
                 "依需求逐項開啟，可隨時略過。聊天與程式設計無需額外權限。",
                 "Enable only what you need. Chat and coding work without extra permissions."),
                 modifier = Modifier.padding(top = 5.dp), color = palette.ink2, style = SolType.Caption)
@@ -411,6 +480,7 @@ internal fun MobilePermissionRows(
                     onClick = { missingOpen = !missingOpen }, modifier = Modifier.testTag("mobile-permission-toggle"),
                 ) {
                     Text(if (missingOpen) language.localized("收起未开启项", "收起未開啟項目", "Collapse list")
+                        else if (virtualReady || full) language.localized("查看可选权限", "查看選用權限", "Optional permissions")
                         else language.localized("查看未开启项", "查看未開啟項目", "Review permissions"), color = palette.blue)
                 }
                 TextButton(onClick = {
@@ -431,7 +501,7 @@ internal fun MobilePermissionRows(
                 enabled = pending == null && returned == null, onClick = { select(effective) })
         }
     }
-    if (missingOpen || missing.size == 1 && returned != null) missing.forEach { show(it) }
+    if (missingOpen || missing.size == 1 && returned != null && returned != BATCH) missing.forEach { show(it) }
     if (granted > 0) {
         TextButton(onClick = { grantedOpen = !grantedOpen },
             modifier = Modifier.fillMaxWidth().testTag("mobile-permission-granted")) {

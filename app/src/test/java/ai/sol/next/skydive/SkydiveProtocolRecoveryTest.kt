@@ -92,6 +92,25 @@ class SkydiveProtocolRecoveryTest {
         assertEquals("stale_context", f.receipts[2].getString("code"))
     }
 
+    @Test fun pointerDriftInvalidatesTheBatchAndOldFramesUntilAReobservation() = runBlocking {
+        val f = Fixture()
+        f.connect()
+        f.dispatch = { method, params, done ->
+            if (method == "click") params.put("action_diagnostic", "pointer_target_changed")
+            done(method != "click")
+        }
+        val move = JSONObject("""{"type":"computer.move","x":{"absolute":80},"y":{"absolute":125}}""")
+        f.batch(move, JSONObject().put("type", "computer.click"), typing())
+        f.batch(typing(), stamp = 100L)
+        assertEquals(listOf("skydive_cursor", "click"), f.calls.map { it.first })
+        assertEquals(4, f.receipts.size)
+        assertTrue(f.receipts.drop(1).all { it.getString("code") == "stale_context" })
+        f.engine.onFrame(7, 101, 101, 540, 1200)
+        f.batch(move, stamp = 101L)
+        assertEquals(3, f.calls.size)
+        assertEquals("succeeded", f.receipts.last().getString("status"))
+    }
+
     @Test fun nextBatchWaitsForReadbackAndIsInvalidatedByWindowChange() = runBlocking {
         val f = Fixture()
         f.connect()

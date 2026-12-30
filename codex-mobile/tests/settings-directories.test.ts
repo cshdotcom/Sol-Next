@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { app, BrowserWindow, dialog, Notification, session, shell } from "../codex-web/src/server/electron";
 import { mobileDirectory } from "../codex-web/src/server/mobile-directories";
-import { safeDeviceFilePath, safeWorkspacePath } from "../codex-web/src/server/mobile-transport";
+import { mobileUploads, safeDeviceFilePath, safeWorkspacePath } from "../codex-web/src/server/mobile-transport";
 
 const bridge = (globalThis as any).__codexElectronIpcBridge;
 let base: string, workspace: string, shared: string;
@@ -99,6 +100,147 @@ test("settings picker accepts only replies from its requesting renderer and rech
   const closed = pick();
   first.destroy();
   expect(await closed).toEqual({ canceled: true, filePaths: [] });
+});
+
+function setupFilePicker() {
+  const first = new BrowserWindow({show: false}), second = new BrowserWindow({show: false});
+  bridge.handleRendererSend("ready", [], first.id);
+  first.focus();
+  let request: [string, boolean, string[]];
+  bridge.sendToRenderer = (target: number, {channel, args}: any) => {
+    expect(target).toBe(first.webContents.id);
+    expect(channel).toBe("solnext:pick-files");
+    request = args;
+  };
+  const root = join(workspace, ".uploads");
+  mkdirSync(root);
+  const uploads = mobileUploads(root);
+  async function publish(names: string[], id = request[0]) {
+    const send = async (query: string, method: string, body?: string) => {
+      const url = new URL("http://127.0.0.1/__backend/uploads/" + id + query);
+      const response = await uploads.handle(new Request(url, {
+        method, body, headers: {"content-length": String(body?.length ?? 0)},
+      }), url, id);
+      expect(response.status).toBe(200);
+      return response.json() as Promise<any>;
+    };
+    await send("", "POST", JSON.stringify(names.map(label => ({label, size:1}))));
+    for (let i = 0; i < names.length; i++) await send("?file=" + i + "&offset=0", "PUT", String(i));
+    const result = await send("?finish=1", "POST");
+    return result.files.map((file: any) => file.path) as string[];
+  }
+  const reply = (ok: unknown, sender = first, id = request[0]) =>
+    bridge.handleRendererSend("solnext:files-result", [id, ok], sender.id);
+  return {first, second, request: () => request, publish, reply, uploads};
+}
+
+const fileModule = join(import.meta.dir, "../codex-web/src/browser/files.ts");
+test.skipIf(!existsSync(fileModule))("browser file input and Electron share one committed upload, including cancel", async () => {
+  const {first, request, reply, uploads} = setupFilePicker();
+  const script = join(base, "files.ts");
+  copyFileSync(fileModule, script);
+  writeFileSync(join(base, "shim.ts"), "export function emitRendererEvent(){} export function isRecord(){}");
+  const {pickMobileFiles} = await import(pathToFileURL(script).href);
+  const original = Object.getOwnPropertyDescriptors(globalThis);
+  let canceled = false;
+  let clicks = 0;
+  class Input extends EventTarget {
+    style = {};
+    accept = "";
+    multiple = false;
+    files = [new File(["first"], "first.md"),new File([], "empty.md")];
+    click() {
+      clicks++;
+      expect(this.multiple).toBe(true);
+      expect(this.accept).toBe(".md");
+      this.dispatchEvent(new Event(canceled ? "cancel" : "change"));
+    }
+    remove() {}
+  }
+  const browser = {
+    window: {location:{href:"http://127.0.0.1/"},dispatchEvent(){}},
+    sessionStorage: {getItem:(key:string) => key === "codex.mobile" ? "mobile" : null},
+    document: {body:{append(){}},createElement:()=>new Input(),
+      documentElement:{lang:"en",setAttribute(){},removeAttribute(){}}},
+    requestAnimationFrame:(callback:()=>void)=>callback(),
+    fetch:async (url:URL, options:RequestInit) => {
+      const id = url.pathname.split("/").at(-1)!;
+      expect(id).toBe(request()[0]);
+      const size = typeof options.body === "string" ? options.body.length : (options.body as Blob)?.size || 0;
+      return uploads.handle(new Request(url,{...options,headers:{"content-length":String(size)}}),url,id);
+    },
+  };
+  try {
+    Object.assign(globalThis, browser);
+    for (canceled of [false, true]) {
+      const pending = dialog.showOpenDialog(first, {properties:["openFile","multiSelections"], filters:[{extensions:["md"]}]});
+      const accepted = await pickMobileFiles(...request(), new AbortController().signal);
+      reply(accepted);
+      const result = await pending;
+      expect(result.canceled).toBe(canceled);
+      expect(result.filePaths.map(file => readFileSync(file,"utf8"))).toEqual(canceled ? [] : ["first", ""]);
+    }
+    expect(clicks).toBe(2);
+  } finally {
+    for (const key of Object.keys(browser)) {
+      if (original[key]) Object.defineProperty(globalThis, key, original[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});
+
+test("desktop picker accepts only the requesting window's current committed upload and preserves duplicate labels", async () => {
+  const {first, second, request, publish, reply} = setupFilePicker();
+  const result = dialog.showOpenDialog(first, {properties:["openFile","multiSelections"], filters:[{extensions:["TXT"]}]});
+  const [id, multiple, extensions] = request();
+  expect(multiple).toBe(true);
+  expect(extensions).toEqual(["txt"]);
+  reply(false, second);
+  reply(false, first, "stale");
+  const paths = await publish(["记录.TXT", "记录.TXT"]);
+  reply(true);
+  expect(await result).toEqual({canceled:false,filePaths:paths});
+  expect(paths.map(file => readFileSync(file,"utf8"))).toEqual(["0","1"]);
+  const single = dialog.showOpenDialog({filters:[{extensions:["*"]}]});
+  expect(request()[0]).not.toBe(id);
+  expect(request()[1]).toBe(false);
+  reply(false, first, id);
+  const chosen = await publish(["README"]);
+  reply(true);
+  expect(await single).toEqual({canceled:false,filePaths:chosen});
+});
+
+test("desktop file picker rejects forged, replaced, uncommitted and out-of-policy paths; closing cancels", async () => {
+  const {first, second, publish, reply} = setupFilePicker();
+  const cancel = {canceled:true,filePaths:[]};
+  const pick = () => dialog.showOpenDialog(first, {properties:["openFile"], filters:[{extensions:["txt"]}]});
+  const target = join(workspace,"private.txt");
+  writeFileSync(target,"0");
+  for (const value of [true, false, null, [target], target, {path:target}]) {
+    const pending = pick();
+    reply(value);
+    expect(await pending).toEqual(cancel);
+  }
+  for (const labels of [["a.txt","b.txt"],["notes.pdf"],["link.txt"]]) {
+    const pending = pick();
+    const paths = await publish(labels);
+    if (labels[0] === "link.txt") {
+      rmSync(paths[0]!);
+      symlinkSync(target, paths[0]!);
+    }
+    reply(true);
+    expect(await pending).toEqual(cancel);
+  }
+  const lostFocus = pick();
+  await publish(["report.txt"]);
+  second.focus();
+  reply(true);
+  expect(await lostFocus).toEqual(cancel);
+  expect(await pick()).toEqual(cancel);
+  first.focus();
+  const closed = pick();
+  first.destroy();
+  expect(await closed).toEqual(cancel);
 });
 
 test("a desktop-only confirmation cannot silently select its primary action", async () => {

@@ -33,7 +33,8 @@ class SkydiveLiveExchangeTest {
             return true
         }
         override fun send(bytes: ByteString): Boolean = error("unexpected binary send")
-        override fun queueSize() = 0L
+        var buffered = 0L
+        override fun queueSize() = buffered
         override fun close(code: Int, reason: String?): Boolean {
             finished = true
             return true
@@ -44,6 +45,139 @@ class SkydiveLiveExchangeTest {
     private suspend fun Socket.open(backend: LiveVideoBackend = LiveVideoBackend.OPENAI_REALTIME) =
         SkydiveLiveVideoChannel(backend, "https://test.invalid", "dummy", "model", "system", this)
             .also { assertTrue(it.connect()) }
+
+    @Test fun newestFrameCarriesForwardDirtyRegionAndDropsRevokedLease() = runBlocking {
+        val queue = LiveFrameQueue<Any>()
+        val owner = Any()
+        queue.offer(owner, 1, 42, true)
+        queue.await()
+        val old = queue.peek()!!
+        for (frame in 2L..144L) queue.offer(owner, frame, 0, false)
+        assertFalse(queue.take(old))
+        val last = queue.peek()!!
+        assertTrue(last.major)
+        assertEquals(42, last.cells)
+        assertEquals(144L, last.epoch)
+        assertTrue(queue.take(last))
+        queue.offer(owner, 145, 0, false)
+        queue.clear()
+        assertFalse(queue.valid(last))
+        assertNull(queue.peek())
+        queue.offer(Any(), 1L, 2, false)
+        queue.await()
+        assertFalse(queue.peek()!!.major)
+    }
+
+    @Test fun sceneChangeInsidePacingWindowDoesNotNeedAnotherTick() = runBlocking {
+        val ws = Socket()
+        val video = ws.open()
+        assertTrue(video.maybePushFrame(2_000, 10, 10, true, false) { "YQ==" })
+        assertEquals(165L, video.remainingFrameDelay(2_015, 11, 10, true, false))
+        assertEquals(185L, video.remainingFrameDelay(2_015, 11, 10, false, true))
+        assertEquals(105L, video.remainingFrameDelay(2_015, 11, 10, true, true))
+        ws.buffered = 1L
+        assertEquals(318L, video.remainingFrameDelay(2_015, 11, 10, false, true))
+        assertEquals(165L, video.remainingFrameDelay(2_015, 11, 10, true, true))
+        ws.buffered = 0L
+        assertEquals(485L, video.remainingFrameDelay(2_015, 11, 10, false, false))
+        assertEquals(0L, video.remainingFrameDelay(2_180, 11, 10, true, false))
+        assertTrue(video.maybePushFrame(2_180, 11, 10, true, false) { "Yg==" })
+        assertFalse(video.maybePushFrame(3_000, 9, 10, true, true) { fail("old epoch"); null })
+        assertEquals(2L, video.pushedFrameCount.get())
+        video.close()
+    }
+
+    @Test fun motionlessFinalScreenSurvivesCongestionAndDoesNotReplayOldFrames() = runBlocking {
+        val ws = Socket()
+        val video = ws.open()
+        val queue = LiveFrameQueue<SkydiveLiveVideoChannel>()
+        queue.offer(video, 1, 34, true)
+        queue.await()
+        val a = queue.peek()!!
+        assertTrue(queue.take(a))
+        ws.buffered = SkydiveLiveVideoProtocol.MAX_SOCKET_QUEUE_BYTES
+        assertFalse(video.maybePushFrame(1_000, 1, 34, true, true, onBackpressure = {
+            assertTrue(queue.defer(a))
+        }) { fail("must not encode when blocked"); null })
+        queue.await()
+        val b = queue.peek()!!
+        assertTrue(queue.take(b))
+        ws.buffered = 0
+        assertFalse(video.maybePushFrame(1_020, 1, 34, true, true, onBackpressure = {
+            assertTrue(queue.defer(b))
+        }) {
+            for (i in 2L..144L) queue.offer(video, i, 2, false)
+            ws.buffered = SkydiveLiveVideoProtocol.MAX_SOCKET_QUEUE_BYTES
+            "b2xk"
+        })
+        val latest = queue.peek()!!
+        assertTrue(latest.major)
+        assertEquals(144L, latest.epoch)
+        assertTrue(queue.take(latest))
+        ws.buffered = 0
+        assertTrue(video.maybePushFrame(1_050, latest.epoch, latest.cells, latest.major, true) { "bmV3" })
+        assertEquals(1L, video.pushedFrameCount.get())
+        assertFalse(ws.sent.any { "b2xk" in it })
+        queue.clear()
+        assertFalse(queue.defer(latest))
+        assertNull(queue.peek())
+        video.close()
+    }
+
+    @Test fun priorityWakeInterruptsPacingWithoutDependingOnFurtherFrames() = runBlocking {
+        val q = LiveFrameQueue<Any>()
+        val session = Any()
+        q.offer(session, 10, 2, false)
+        q.await()
+        val wait = async(start = CoroutineStart.UNDISPATCHED) { q.awaitPriorityChange(2_000L) }
+        q.offer(session, 11, 2, false)
+        assertFalse(wait.isCompleted)
+        q.offer(session, 12, 40, true)
+        kotlinx.coroutines.withTimeout(700L) { wait.await() }
+        val old = q.peek()!!
+        assertEquals(12L, old.epoch)
+        q.offer(Any(), 1, 3, false)
+        assertFalse(q.defer(old))
+        assertFalse(q.peek()!!.major)
+    }
+
+    @Test fun fasterPacingOnlyForActiveDrainedRealtimeSockets() = runBlocking {
+        for (backend in listOf(LiveVideoBackend.OPENAI_REALTIME, LiveVideoBackend.GEMINI_LIVE)) {
+            val ws = Socket()
+            val video = ws.open(backend)
+            assertTrue(video.maybePushFrame(1_000, 1, 8, true, false) { "YQ==" })
+            val realtime = backend == LiveVideoBackend.OPENAI_REALTIME
+            assertFalse(video.maybePushFrame(1_119, 2, 30, true, true) { "YQ==" })
+            assertEquals(realtime, video.maybePushFrame(1_120, 2, 30, true, true) { "YQ==" })
+            assertFalse(video.maybePushFrame(1_220, 3, 6, false, true) { "YQ==" })
+            assertEquals(realtime, video.maybePushFrame(1_320, 3, 6, false, true) { "YQ==" })
+            ws.buffered = 5L
+            assertEquals(!realtime, video.maybePushFrame(1_460, 4, 30, true, true) { "YQ==" })
+            video.close()
+        }
+    }
+
+    @Test fun overlappingTakeoverCloseAndBackpressureDropEncodedFrames() = runBlocking {
+        val ws = Socket()
+        val video = ws.open()
+        val start = ws.sent.size
+        var allowed = true
+        assertFalse(video.maybePushFrame(1_000, 1, 5, false, true, { allowed }) {
+            allowed = false
+            "YQ=="
+        })
+        assertFalse(video.maybePushFrame(1_100, 2, 5, false, true) {
+            ws.buffered = SkydiveLiveVideoProtocol.MAX_SOCKET_QUEUE_BYTES
+            "YQ=="
+        })
+        ws.buffered = 0L
+        assertFalse(video.maybePushFrame(1_200, 3, 5, true, true) {
+            video.close()
+            "YQ=="
+        })
+        assertEquals(start, ws.sent.size)
+        assertEquals(0L, video.pushedFrameCount.get())
+    }
 
     @Test fun timeoutAndCancellationRetireSocketBeforeNextGoal() = runBlocking {
         val old = Socket()

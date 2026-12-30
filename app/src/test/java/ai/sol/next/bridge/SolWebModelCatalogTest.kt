@@ -544,6 +544,15 @@ class SolWebModelCatalogTest {
         assertEquals(fullLevels, options(models[3].jsonObject))
         assertEquals("high", models[4].jsonObject.getValue("default_reasoning_level").jsonPrimitive.content)
         assertEquals(fullLevels, options(models[4].jsonObject))
+        for (index in 1..4) {
+            val supported = models[index].jsonObject.getValue("experimental_supported_tools").jsonArray
+            assertTrue(JsonPrimitive("request_user_input_async") in supported)
+        }
+        assertTrue(models[5].jsonObject.getValue("experimental_supported_tools").jsonArray.isEmpty())
+        val worker = catalog("deepseek-flash", "medium")
+        assertTrue(worker.getValue("experimental_supported_tools").jsonArray.isEmpty())
+        val chatPrompt = models[1].jsonObject.getValue("model_messages").jsonObject.getValue("instructions_template")
+        assertTrue(chatPrompt.jsonPrimitive.content.contains("update_plan"))
         assertEquals(listOf("none"), options(models[5].jsonObject))
     }
 

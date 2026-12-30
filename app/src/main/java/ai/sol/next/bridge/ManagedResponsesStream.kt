@@ -21,6 +21,17 @@ import kotlinx.serialization.json.put
 import okio.BufferedSource
 import okio.ByteString.Companion.encodeUtf8
 
+/** The plan tool is registered by the desktop App Server only. A screen step or
+ * background worker has no UI for this metadata and keeps its original wire format. */
+internal fun desktopReplyPhase(request: JsonObject?, hasTools: Boolean): String? {
+    val tools = request?.get("tools") as? JsonArray ?: return null
+    val interactive = tools.any {
+        it is JsonObject && it["type"] == JsonPrimitive("function") && it["name"] == JsonPrimitive("update_plan")
+    }
+    if (!interactive) return null
+    return if (hasTools) "commentary" else "final_answer"
+}
+
 /**
  * Chat SSE -> Responses SSE. Transport ownership stays with the caller.
  * Text is flushed immediately. Calls become visible only after validating the entire batch
@@ -130,7 +141,7 @@ internal object ManagedResponsesStream {
         private val textSink: (String) -> Unit,
         private val startTool: (String, String, String?) -> Int,
         private val toolArgs: (Int, String) -> Unit,
-        private val drainText: () -> Unit,
+        private val drainText: (BufferedSource?) -> Unit,
         private val progressSink: () -> Unit,
         private val truncatedSink: () -> Nothing,
         private val finishSink: (Long?, Long?, Int?, Int?) -> Unit,
@@ -140,7 +151,7 @@ internal object ManagedResponsesStream {
         fun text(fragment: String) = textSink(fragment)
         fun toolStart(id: String, name: String, signature: String? = null) = startTool(id, name, signature)
         fun toolArguments(index: Int, fragment: String) = toolArgs(index, fragment)
-        fun drainBufferedText() = drainText()
+        fun drainBufferedText(source: BufferedSource? = null) = drainText(source)
         fun progressIfIdle() = progressSink()
         fun truncated(): Nothing = truncatedSink()
         fun finish(input: Long?, output: Long?, cached: Int?, reasoning: Int?) =
@@ -154,11 +165,13 @@ internal object ManagedResponsesStream {
         val buffer = source.buffer
         var start = 0L
         while (start < buffer.size) {
-            val lf = buffer.indexOf(10.toByte(), start)
-            if (lf < 0 || lf + 1 >= buffer.size) return false
-            if (buffer[lf + 1] == 10.toByte() ||
-                (buffer[lf + 1] == 13.toByte() && lf + 2 < buffer.size && buffer[lf + 2] == 10.toByte())) return true
-            start = lf + 1
+            val end = buffer.indexOfElement(lineEndings, start)
+            if (end < 0 || end + 1 >= buffer.size) return false
+            start = end + 1
+            // A CRLF pair is one line ending, not an event boundary. Never request
+            // another network byte to decide whether to flush already parsed text.
+            if (buffer[end] == 13.toByte() && buffer[start] == 10.toByte()) start++
+            if (start < buffer.size && (buffer[start] == 10.toByte() || buffer[start] == 13.toByte())) return true
         }
         return false
     }
@@ -208,24 +221,26 @@ internal object ManagedResponsesStream {
 
     private fun id(prefix: String) = prefix + UUID.randomUUID().toString().replace("-", "")
 
-    /** Escapes a JSON string without allocating a kotlinx.serialization AST. */
-    private fun escapeJsonString(value: String): String = buildString(value.length + 8) {
-        for (ch in value) {
-            when (ch) {
-                '\\' -> append("\\\\")
-                '"' -> append("\\\"")
-                '\b' -> append("\\b")
-                '\u000C' -> append("\\f")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
-                in '\u0000'..'\u001F' -> {
-                    append("\\u")
-                    append(ch.code.toString(16).padStart(4, '0'))
-                }
-                else -> append(ch)
+    /** Copy plain UTF-8 runs directly and preserve the existing JSON control escapes. */
+    private fun okio.Buffer.writeEscaped(value: String) {
+        var start = 0
+        for (i in value.indices) {
+            val c = value[i]
+            if (c > '\u001F' && c != '"' && c != '\\') continue
+            if (i > start) writeUtf8(value, start, i)
+            when (c) {
+                '"' -> writeUtf8("\\\"")
+                '\\' -> writeUtf8("\\\\")
+                '\b' -> writeUtf8("\\b")
+                '\u000C' -> writeUtf8("\\f")
+                '\n' -> writeUtf8("\\n")
+                '\r' -> writeUtf8("\\r")
+                '\t' -> writeUtf8("\\t")
+                else -> writeUtf8("\\u").writeUtf8(c.code.toString(16).padStart(4, '0'))
             }
+            start = i + 1
         }
+        if (value.length > start) writeUtf8(value, start, value.length)
     }
 
     private fun JsonObject.string(key: String): String? = when (val value = this[key]) {
@@ -366,8 +381,9 @@ internal object ManagedResponsesStream {
         }
 
         private val fields = SseJsonDeltaFastPath.Cursor(chatTextPlan)
-        private val deltaPrefix = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"" +
-            messageId + "\",\"output_index\":0,\"content_index\":0,\"delta\":\""
+        private val eventBuffer = okio.Buffer()
+        private val deltaPrefix = ("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"" +
+            messageId + "\",\"output_index\":0,\"content_index\":0,\"delta\":\"").encodeUtf8()
 
         private fun acceptChatTextFast(raw: String, from: Int): Boolean {
             if (terminal || finish != null || tokens != null || calls.isNotEmpty() || !fields.scan(raw, from)) return false
@@ -406,7 +422,12 @@ internal object ManagedResponsesStream {
 
         fun nativeCallCount() = calls.size
 
-        fun drainBufferedText() = flushPendingText(true)
+        fun drainBufferedText(source: BufferedSource?) {
+            // Reasoning, control and tool frames often have no pending display text.
+            if (pendingText.isNotEmpty() && (source == null || !hasCompleteBufferedEvent(source))) {
+                flushPendingText(true)
+            }
+        }
 
         fun nativeText(fragment: String) {
             if (fragment.isEmpty()) return
@@ -454,9 +475,23 @@ internal object ManagedResponsesStream {
                 put("type", type)
                 body()
             }
-            val frame = "event: $type\ndata: $payload\n\n".toByteArray(Charsets.UTF_8)
+            // Serialize the entire tree in one pass. Nested toString() calls copy the full reply at every level.
+            val encoded = Json.encodeToString(JsonObject.serializer(), payload)
             delivery.checkWriting()
-            out.write(frame)
+            eventBuffer.writeUtf8("event: ").writeUtf8(type).writeUtf8("\ndata: ")
+                .writeUtf8(encoded).writeUtf8("\n\n")
+            sendEvent()
+        }
+
+        // Avoid a second full string plus a contiguous byte array for every completed
+        // message and tool item. Clear on failure so no partial frame can be replayed.
+        private fun sendEvent() {
+            try {
+                delivery.checkWriting()
+                eventBuffer.writeTo(out)
+            } finally {
+                eventBuffer.clear()
+            }
         }
 
         private fun flush() {
@@ -604,7 +639,7 @@ internal object ManagedResponsesStream {
                         if (terminal) return
                         eventSize = 0L
                         event = ""
-                        if (pendingText.isNotEmpty() && !hasCompleteBufferedEvent(source)) flushPendingText(true)
+                        drainBufferedText(source)
                         progressIfIdle()
                     }
                     line.startsWith("data:") -> data.append(line)
@@ -711,7 +746,9 @@ internal object ManagedResponsesStream {
                 // Parallel calls may first appear out of order in one chunk.
                 // Stable sorting preserves continuation order for the same index.
                 // appendCall still rejects any gap, missing index or ID conflict.
-                val ordered = if (managed && value.size > 1) {
+                // On custom endpoints preserve wire order when any ownership
+                // is implicit. Only explicit indices can safely reorder a batch.
+                val ordered = if (value.size > 1 && (managed || value.all { it is JsonObject && "index" in it })) {
                     value.sortedBy { checkNotNull((it as JsonObject).count("index")) }
                 } else value
                 for (part in ordered) appendCall(part as JsonObject)
@@ -809,9 +846,9 @@ internal object ManagedResponsesStream {
             if (pendingText.isEmpty()) return
             val fragment = pendingText.toString()
             pendingText.setLength(0)
-            val frame = (deltaPrefix + escapeJsonString(fragment) + "\"}\n\n").toByteArray(Charsets.UTF_8)
-            delivery.checkWriting()
-            out.write(frame)
+            eventBuffer.write(deltaPrefix).writeEscaped(fragment)
+            eventBuffer.writeUtf8("\"}\n\n")
+            sendEvent()
             if (flush) flush()
         }
 
@@ -837,7 +874,7 @@ internal object ManagedResponsesStream {
             if (first || pendingText.length >= 1024) flushPendingText(true)
         }
 
-        private fun finishText(): JsonObject {
+        private fun finishText(hasTools: Boolean): JsonObject {
             val full = text.toString()
             emit("response.output_text.done") {
                 put("item_id", messageId)
@@ -848,6 +885,8 @@ internal object ManagedResponsesStream {
             return buildJsonObject {
                 put("type", "message")
                 put("id", messageId)
+                // Tool calls may arrive after text. Do not hold the first delta to infer a phase.
+                desktopReplyPhase(request, hasTools)?.let { put("phase", it) }
                 put("role", "assistant")
                 put("status", "completed")
                 put("content", JsonArray(listOf(buildJsonObject {
@@ -925,7 +964,7 @@ internal object ManagedResponsesStream {
                 }
                 items.add(item)
             }
-            if (text.isNotEmpty()) done(finishText())
+            if (text.isNotEmpty()) done(finishText(tools.isNotEmpty()))
             for (item in tools) {
                 val custom = item["type"] == JsonPrimitive("custom_tool_call")
                 val field = if (custom) "input" else "arguments"

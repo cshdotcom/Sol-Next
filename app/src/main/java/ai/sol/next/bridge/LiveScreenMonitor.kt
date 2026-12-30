@@ -8,7 +8,6 @@ import ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute
 import ai.sol.next.os.SolOsAccessibilityService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.sync.withLock
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.serialization.json.*
@@ -79,20 +78,19 @@ internal class LiveScreenMonitor(
         }
         if (!eligible()) return routeChanged
         var cursor = feed.lastUiUptimeMs
-        suspend fun capture(images: Boolean) = session.screenReadMutex.withLock {
+        suspend fun capture(images: Boolean) = session.readFrame(::eligible) {
             pool.readSharedUpdate(session.slot, images, current, mirror = session.mirror)
         }
         // A moving surface can publish many frames without changing any labels.
         // This fallback may skip an expensive read, but cannot authorize or supply data
         // to the model. Every dispatch still uses the fully checked capture below.
-        suspend fun sameLabels(nodes: String) = session.screenReadMutex.withLock {
-            if (!current() || !pool.sharedScreenSafe(session.slot, mirror = session.mirror)) return@withLock false
+        suspend fun sameLabels(nodes: String) = session.readFrame(::eligible) {
             val slot = session.slot
             val ui = SolOsAccessibilityService.instance?.captureGroundedUiSnapshot(
                 slot.displayId, "background_virtual_display", slot.inputWidth, slot.inputHeight,
                 pinnedPackage = slot.appPkg, publishHandles = false,
-            ) ?: return@withLock false
-            if (!ComputerUseObservation.safePage(slot, ui)) return@withLock false
+            ) ?: return@readFrame false
+            if (!ComputerUseObservation.safePage(slot, ui)) return@readFrame false
             val visible = ui.elements.mapNotNull { node ->
                 val text = node.label.ifBlank { node.hint }.ifBlank { node.value }.trim()
                 if (text.isBlank()) null else when {
@@ -102,7 +100,7 @@ internal class LiveScreenMonitor(
                 }
             }
             visible == labels(nodes).toList()
-        }
+        } == true
         var previous = capture(session.liveImages) ?: return paused
         val wake = LiveScreenWake(session.liveImages, SystemClock::uptimeMillis, { feed.frameEpoch },
             { feed.lastUiUptimeMs }, feed::awaitUpdate)
@@ -114,12 +112,8 @@ internal class LiveScreenMonitor(
             val trigger = wake.next(previous.frameEpoch, cursor)
             if (!current()) return routeChanged
             if (trigger == LiveScreenWake.Trigger.IDLE) continue
-            if (session.callMutex.isLocked) {
-                // Tool calls hold the read lock through input/verification. Join
-                // that queue instead of polling or losing the last frame.
-                session.screenReadMutex.withLock { }
-                if (!current()) return routeChanged
-            }
+            // Action dispatch stays exclusive. Observe during gestures and waits
+            // without consuming or replacing the controller's observation ID.
             if (trigger == LiveScreenWake.Trigger.CHECK_LABELS && sameLabels(previous.nodes)) continue
             if (!eligible()) return routeChanged
             val event = feed.lastUiUptimeMs
@@ -149,11 +143,10 @@ internal class LiveScreenMonitor(
                 session.trail.screen(visible)
                 continue
             }
-            if (!eligible()) return routeChanged
             val seq = ++sent
             val frameTime = update.capturedAtUptimeMs
-            session.trail.screen(visible, seq, additions, jpeg)
-            session.push?.offer(CliScreenPush.Change(seq, additions, jpeg, triggered))
+            val change = CliScreenPush.Change(seq, additions, jpeg, triggered)
+            if (!session.publishChange(visible, change, ::eligible)) return routeChanged
             trace("local seq=$seq event_ms=$triggered frame_ms=$frameTime saved_ms=" + clock() +
                 " image=" + (jpeg != null) + " bytes=" + (jpeg?.size ?: 0))
         }

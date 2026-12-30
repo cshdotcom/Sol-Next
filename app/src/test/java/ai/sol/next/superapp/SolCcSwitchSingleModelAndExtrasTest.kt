@@ -194,7 +194,7 @@ class SolCcSwitchSingleModelAndExtrasTest {
     }
 
     @Test
-    fun addingSecondModelLeavesUnassignedSpecialistsBlankAndDeletingBackToOneRestoresSharing() {
+    fun addingSecondModelSelectsCapableRoutesWithoutPinningAndDeletingItRestoresSharing() {
         val dir = tempFolder.newFolder("one_two_one_lifecycle")
         val settings = SolSettingsStore(InMemoryPrefs())
         val store = SolCcSwitchStore(dir, settings)
@@ -218,7 +218,7 @@ class SolCcSwitchSingleModelAndExtrasTest {
             assertEquals(first.id, store.explicitModuleProfile(mod)?.id)
         }
 
-        // Add a 2nd configured model -> specialist slots must remain blank (null).
+        // Adding another profile enables task selection without writing specialist assignments.
         val second = store.upsertProfile(
             id = "prof_second",
             name = "Second",
@@ -235,37 +235,52 @@ class SolCcSwitchSingleModelAndExtrasTest {
         assertNull(store.singleAutoProfile())
         assertEquals(first.id, store.explicitModuleProfile("chat")?.id)
         for (slot in specialistModules) {
-            assertNull("Specialist $slot must stay blank after adding 2nd model", store.explicitModuleProfile(slot))
+            assertEquals(slot, "", SolCcSwitchStore.activeProfileIdForSpecialist(store.state.value, slot))
         }
-        // Verify SOL_CODEX_MOBILE=true semantics for unassigned image/video/voice returning null.
+        assertEquals(first.chatModel, store.explicitModuleProfile("vision")?.visionModel)
+        assertFalse(store.explicitModuleProfile("agent")?.agentModel.isNullOrBlank())
         for (slot in listOf("image", "video", "voice")) {
+            assertNull(slot, store.explicitModuleProfile(slot))
             assertNull(
-                "Mobile active $slot must be null when unassigned with >=2 models",
+                "No configured model supports $slot",
                 SolCcSwitchStore.resolveActiveModuleInState(store.state.value, slot, mobileEdition = true),
             )
         }
 
-        // Manually assign vision to second and voice to first; image/video/agent stay blank.
+        // Pin vision to the other provider, then clear it to resume automatic selection.
         store.assignModuleSlot("vision", second.id, "vision-pro")
         store.assignModuleSlot("voice", first.id, "gpt-realtime")
+        assertEquals(second.id, store.state.value.activeVisionProfileId)
         assertEquals(second.id, store.explicitModuleProfile("vision")?.id)
         assertEquals("vision-pro", store.explicitModuleProfile("vision")?.visionModel)
+        assertTrue(store.clearModuleSlot("vision", expectedPrevId = second.id))
+        assertEquals("", store.state.value.activeVisionProfileId)
+        assertEquals(first.id, store.explicitModuleProfile("vision")?.id)
+        assertEquals(first.chatModel, store.explicitModuleProfile("vision")?.visionModel)
         assertEquals(first.id, store.explicitModuleProfile("voice")?.id)
         assertEquals("gpt-realtime", store.explicitModuleProfile("voice")?.voiceModel)
         assertNull(store.explicitModuleProfile("image"))
         assertNull(store.explicitModuleProfile("video"))
 
-        // Clear voice override while 2 models exist -> goes back to blank (null).
+        // Clearing the only speech model leaves voice unavailable.
         assertTrue(store.clearModuleSlot("voice"))
         assertEquals("", store.state.value.activeVoiceProfileId)
         assertNull(store.explicitModuleProfile("voice"))
 
-        // Delete second -> count returns to 1; deleted specialist slot clears to "" and sharing resumes!
-        assertTrue(store.deleteProfile(second.id))
-        assertEquals("", store.state.value.activeVisionProfileId)
-        assertEquals(first.id, store.singleAutoProfile()?.id)
+        val restored = SolCcSwitchStore(dir, settings)
+        assertEquals(first.chatModel, restored.explicitModuleProfile("vision")?.visionModel)
+        for (slot in specialistModules) {
+            assertEquals(slot, "", SolCcSwitchStore.activeProfileIdForSpecialist(restored.state.value, slot))
+        }
+
+        // Deleting a pinned provider clears its assignment and restores single-model sharing.
+        assertNotNull(restored.assignModuleSlot("vision", second.id))
+        assertEquals(second.id, restored.explicitModuleProfile("vision")?.id)
+        assertTrue(restored.deleteProfile(second.id))
+        assertEquals("", restored.state.value.activeVisionProfileId)
+        assertEquals(first.id, restored.singleAutoProfile()?.id)
         for (mod in allSixModules) {
-            val resolved = store.explicitModuleProfile(mod)
+            val resolved = restored.explicitModuleProfile(mod)
             assertNotNull("Expected restored single-model sharing for $mod", resolved)
             assertEquals(first.id, resolved!!.id)
             assertEquals("gpt-5.4", modelForModule(resolved, mod))
@@ -304,9 +319,10 @@ class SolCcSwitchSingleModelAndExtrasTest {
         assertEquals("", afterDeleteP2.activeVoiceProfileId)
         assertEquals("p3", afterDeleteP2.activeImageProfileId)
         assertEquals("", afterDeleteP2.activeVideoProfileId)
-        // With 2 remaining profiles (p1, p3), cleared specialists stay null; image stays p3.
+        // Agent can use text after deletion. Unsupported media stay unavailable, and image stays pinned.
         assertNull(SolCcSwitchStore.resolveExplicitOrSingleAutoModule(afterDeleteP2, "vision"))
-        assertNull(SolCcSwitchStore.resolveExplicitOrSingleAutoModule(afterDeleteP2, "agent"))
+        val agent = SolCcSwitchStore.resolveExplicitOrSingleAutoModule(afterDeleteP2, "agent")
+        assertTrue(agent?.agentModel in listOf("m1", "m3"))
         assertNull(SolCcSwitchStore.resolveExplicitOrSingleAutoModule(afterDeleteP2, "voice"))
         assertNull(SolCcSwitchStore.resolveExplicitOrSingleAutoModule(afterDeleteP2, "video"))
         assertEquals("p3", SolCcSwitchStore.resolveExplicitOrSingleAutoModule(afterDeleteP2, "image")?.id)
@@ -364,7 +380,8 @@ class SolCcSwitchSingleModelAndExtrasTest {
         assertNull(cloned.lastTtftMs)
         assertFalse(cloned.builtInRelay)
         assertEquals("ok", cloned.status)
-        assertNull(store.explicitModuleProfile("vision"))
+        assertEquals("", store.state.value.activeVisionProfileId)
+        assertEquals("gpt-4o", store.explicitModuleProfile("vision")?.visionModel)
         assertNull(store.cloneProfile(SolTrialGatewayClient.TRIAL_PROFILE_ID))
 
         val namedClone = store.cloneProfile(alpha.id, newName = "Backup Beta")

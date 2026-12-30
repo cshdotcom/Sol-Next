@@ -284,6 +284,7 @@ class SolUniversalSkydiveService : Service() {
     private var voiceJob: Job? = null
     private var takeoverWatchJob: Job? = null
     private var frameMonitorJob: Job? = null
+    @Volatile private var liveFrameQueue: LiveFrameQueue<SkydiveLiveVideoChannel>? = null
     private val liveFrameRing = SkydiveLiveFrameRing()
     @Volatile private var liveVideoChannel: SkydiveLiveVideoChannel? = null
     @Volatile private var lastSettledPrewarmMs = 0L
@@ -717,6 +718,9 @@ class SolUniversalSkydiveService : Service() {
                 if (taken != prev) {
                     prev = taken
                     slotHumanTakenOver = taken
+                    liveFrameQueue?.clear()
+                    rollingObservation = null
+                    liveFrameRing.reset()
                     if (taken) {
                         generation++
                         interruptTts()
@@ -730,6 +734,8 @@ class SolUniversalSkydiveService : Service() {
                             it.copy(busy = false, statusText = "你已接管虚拟屏 · 操作完点「交回」或开口继续")
                         }
                     } else {
+                        // A human may have changed the page and left it motionless.
+                        liveVideoChannel?.let { queueCurrentFrame(it) }
                         ai.sol.next.bg.SkydiveVirtualHud.emitStatus(vd.displayId, "AI 已恢复控制")
                         _state.update {
                             it.copy(statusText = "已交回控制权 · 请直接开口继续")
@@ -740,57 +746,89 @@ class SolUniversalSkydiveService : Service() {
         }
     }
 
-    /**
-     * Event-driven live frame monitor (`0%` idle CPU when static, `<0.05ms` per incoming frame):
-     * - Maintains [liveFrameRing] temporal delta + dirty-region timeline for ALL models (including DeepSeek).
-     * - Feeds Track-1 native live video frames (Gemini Live / Realtime) at up to 2 FPS while screen changes.
-     * - Pre-warms a single settled snapshot so voice commands start with 0ms capture delay.
-     */
+    // Keep observation, transport and optional spatial prewarming independent.
+    // A slow encoder cannot block screen deltas or cause a queue of old images.
     private fun startLiveFrameMonitor(vd: ai.sol.next.bg.SolVirtualDisplay) {
         frameMonitorJob?.cancel()
+        liveFrameQueue?.clear()
+        val queue = LiveFrameQueue<SkydiveLiveVideoChannel>()
+        liveFrameQueue = queue
         liveFrameRing.reset()
+        fun available() = !closed && liveFrameQueue === queue && boundVd === vd &&
+            vd.aliveCached && !vd.isSecureProtected && !slotHumanTakenOver
         frameMonitorJob = scope.launch(Dispatchers.IO) {
-            vd.frameSequence.collect {
-                if (closed || boundVd !== vd || !vd.aliveCached || vd.isSecureProtected) return@collect
-                val nowMs = SystemClock.uptimeMillis()
-                val (_, grid) = vd.captureLumaBaseline()
-                val pkg = vd.cachedTopPackage()
-                val winSig = quickVirtualWindowSig(vd.displayId)
-                val transition = liveFrameRing.onFrame(
-                    frameEpoch = vd.frameEpoch,
-                    uptimeMs = nowMs,
-                    grid = grid,
-                    packageName = pkg,
-                    windowSig = winSig,
-                )
-                val channel = liveVideoChannel
-                if (channel != null && channel.isReady && !slotHumanTakenOver) {
-                    channel.maybePushFrame(
-                        nowMs = nowMs,
-                        frameEpoch = vd.frameEpoch,
-                        diffCells = transition.diffCells,
-                        majorChange = transition.majorChange,
-                        turnActive = _state.value.busy || speechInFlight,
-                    ) {
-                        val bmp = vd.latestPreviewBitmapCopy() ?: return@maybePushFrame null
-                        try {
-                            encodeBudgetedJpegBase64(bmp)
-                        } finally {
-                            if (!bmp.isRecycled) bmp.recycle()
+            var warming: Job? = null
+            launch {
+                while (isActive) {
+                    queue.await()
+                    var drainWaitMs = 24L
+                    while (isActive) {
+                        val next = queue.peek() ?: break
+                        val channel = next.owner
+                        if (!available() || liveVideoChannel !== channel || !channel.isReady) {
+                            queue.take(next)
+                            continue
                         }
+                        val active = _state.value.busy || speechInFlight
+                        val now = SystemClock.uptimeMillis()
+                        val wait = channel.remainingFrameDelay(now, next.epoch, next.cells, next.major, active)
+                        if (wait > 0L) {
+                            // A new page can advance the deadline while a smaller change waits.
+                            queue.awaitPriorityChange(if (active || next.major) wait else minOf(wait, 60L))
+                            continue
+                        }
+                        if (!queue.take(next)) continue
+                        val job = currentCoroutineContext()[Job]
+                        var deferred = false
+                        channel.maybePushFrame(
+                            nowMs = now, frameEpoch = next.epoch, diffCells = next.cells,
+                            majorChange = next.major, turnActive = active,
+                            eligible = { job?.isActive == true && queue.valid(next) && available() &&
+                                liveVideoChannel === channel && vision?.current() == true },
+                            onBackpressure = { deferred = queue.defer(next) },
+                        ) {
+                            val bmp = vd.latestPreviewBitmapCopy() ?: return@maybePushFrame null
+                            try { encodeBudgetedJpegBase64(bmp) }
+                            finally { if (!bmp.isRecycled) bmp.recycle() }
+                        }
+                        if (deferred) {
+                            // OkHttp has no drain callback. Back off without blocking input or reading more pixels.
+                            delay(drainWaitMs)
+                            drainWaitMs = minOf(250L, drainWaitMs * 2)
+                        } else drainWaitMs = 24L
                     }
                 }
-                // Settled scene pre-warm: keep latest spatial map hot in RAM (320ms for <5ms tree-only models, 650ms for vision).
+            }
+            vd.frameSequence.collect {
+                if (!available()) {
+                    queue.clear()
+                    return@collect
+                }
+                val nowMs = SystemClock.uptimeMillis()
+                val epoch = vd.frameEpoch
+                val (_, grid) = vd.captureLumaBaseline()
+                val transition = liveFrameRing.onFrame(
+                    frameEpoch = epoch, uptimeMs = nowMs, grid = grid,
+                    packageName = vd.cachedTopPackage(), windowSig = quickVirtualWindowSig(vd.displayId),
+                )
+                val channel = liveVideoChannel
+                if (channel != null && channel.isReady && available()) {
+                    if (transition.diffCells >= 2 || transition.majorChange || queue.pending() ||
+                        channel.needsHeartbeat(nowMs, _state.value.busy || speechInFlight)) {
+                        queue.offer(channel, epoch, transition.diffCells, transition.majorChange)
+                    }
+                }
                 val prewarmCooldownMs = if (modelSupportsImage) 650L else 320L
-                if ((transition.justSettled || transition.majorChange) &&
-                    !slotHumanTakenOver && !_state.value.busy && !muted &&
-                    (nowMs - lastSettledPrewarmMs) >= prewarmCooldownMs
+                if ((transition.justSettled || transition.majorChange) && warming?.isActive != true &&
+                    available() && !_state.value.busy && !muted && nowMs - lastSettledPrewarmMs >= prewarmCooldownMs
                 ) {
                     lastSettledPrewarmMs = nowMs
-                    val wantImg = modelSupportsImage
-                    val snap = runCatching { observeScreen(lastObservedSigs, treeOnly = !wantImg) }.getOrNull()
-                    if (snap != null && !closed && boundVd === vd && snap.frame == vd.frameEpoch) {
-                        rollingObservation = snap
+                    val version = generation
+                    warming = launch prewarm@{
+                        if (!available() || generation != version || _state.value.busy || muted) return@prewarm
+                        val snap = runCatching { observeScreen(lastObservedSigs, treeOnly = !modelSupportsImage) }.getOrNull()
+                        if (snap != null && isActive && available() && generation == version && !muted &&
+                            !_state.value.busy && snap.frame == vd.frameEpoch) rollingObservation = snap
                     }
                 }
             }
@@ -798,6 +836,7 @@ class SolUniversalSkydiveService : Service() {
     }
 
     private fun closeLiveVideoChannel() {
+        liveFrameQueue?.clear()
         runCatching { liveVideoChannel?.close() }
         liveVideoChannel = null
         _state.update { it.copy(liveFrameStreamActive = false) }
@@ -829,32 +868,17 @@ class SolUniversalSkydiveService : Service() {
                 return@launch
             }
             _state.update { it.copy(liveFrameStreamActive = true) }
-            withContext(Dispatchers.IO) {
-                pushInitialFrame(channel)
-            }
+            queueCurrentFrame(channel)
         }
     }
 
-    private fun pushInitialFrame(channel: SkydiveLiveVideoChannel) {
-        if (liveVideoChannel !== channel || closed || slotHumanTakenOver) return
-        Log.i("SolUniversalSkydive", "Track-1 ${channel.backend.name} live video frame stream connected")
-        // Push initial screen frame immediately so the live model sees the virtual display before user speaks!
-        boundVd?.takeIf { it.aliveCached && !it.isSecureProtected }?.let { vd ->
-            channel.maybePushFrame(
-                nowMs = SystemClock.uptimeMillis(),
-                frameEpoch = vd.frameEpoch,
-                diffCells = 64,
-                majorChange = true,
-                turnActive = true,
-            ) {
-                val bmp = vd.latestPreviewBitmapCopy() ?: return@maybePushFrame null
-                try {
-                    encodeBudgetedJpegBase64(bmp)
-                } finally {
-                    if (!bmp.isRecycled) bmp.recycle()
-                }
-            }
-        }
+    // Bootstrap, resume and live changes share the same single sender.
+    private fun queueCurrentFrame(channel: SkydiveLiveVideoChannel) {
+        val queue = liveFrameQueue ?: return
+        val vd = boundVd ?: return
+        if (closed || slotHumanTakenOver || !vd.aliveCached || vd.isSecureProtected ||
+            liveVideoChannel !== channel || !channel.isReady || vision?.current() != true) return
+        queue.offer(channel, vd.frameEpoch, 64, true)
     }
 
     private fun enqueueHandoff(goal: String, text: String, snap: SolSpatialScreenMap.Snapshot?): Boolean {
@@ -2087,7 +2111,7 @@ class SolUniversalSkydiveService : Service() {
                         }
                         if (!target.focused) {
                             val focus = app.skydiveCore.performVerifiedTap(vd, act.x, act.y,
-                                label = "聚焦输入框", canAct = ::sameEditorScreen)
+                                label = "聚焦输入框", boundTarget = target, focusOnly = true, canAct = ::sameEditorScreen)
                             val focused = app.skydiveCore.readScreenTree(vd, recordState = false).items.singleOrNull {
                                 it.focused && SkydiveActionPolicy.matchesTargetEditor(it, target, act.x, act.y)
                             }
@@ -3209,6 +3233,8 @@ class SolUniversalSkydiveService : Service() {
         takeoverWatchJob?.cancel()
         frameMonitorJob?.cancel()
         frameMonitorJob = null
+        liveFrameQueue?.clear()
+        liveFrameQueue = null
         liveFrameRing.reset()
         closeLiveVideoChannel()
         runCatching { SolSenseVoiceModelManager.cancelDownload() }

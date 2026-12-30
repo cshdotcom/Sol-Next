@@ -56,10 +56,25 @@ object SolProviderGateway {
      */
     fun isAllowedDeepSeekModel(modelId: String, baseUrl: String = ""): Boolean {
         if (!isDeepSeekFamilyTarget(modelId, baseUrl)) return true
-        val bare = modelId.trim().lowercase(Locale.ROOT)
-            .substringAfterLast('/')
-            .removeSuffix(":free")
-        return DEEPSEEK_V41_FLASH_ID.matches(bare)
+        return deepSeekFlashLeaf(modelId.trim().lowercase(Locale.ROOT)) != null
+    }
+
+    // Magpie exposes SenseNova's branded leaf under raccoon/. Strip its prefix
+    // for the family check only. The complete ID still selects the upstream route.
+    internal fun deepSeekFlashLeaf(lowerId: String): String? {
+        val id = lowerId.removeSuffix(":free")
+        val leaf = id.substringAfterLast('/')
+        if (DEEPSEEK_V41_FLASH_ID.matches(leaf)) return leaf
+        if (!id.startsWith("raccoon/sn-deepseek-v4")) return null
+        return id.removePrefix("raccoon/sn-").takeIf(DEEPSEEK_V41_FLASH_ID::matches)
+    }
+
+    /** Some relays echo only the selected model's leaf. Never infer a namespace
+     * for a different provider, different release, or arbitrary reported ID. */
+    internal fun allowedModelReport(requested: String, reported: String): Boolean {
+        val id = if (reported.startsWith("sn-", ignoreCase = true) && '/' !in reported &&
+            requested.equals("raccoon/$reported", ignoreCase = true)) requested else reported
+        return isAllowedDeepSeekModel(id) && (!isDeepSeekFamilyTarget(requested) || isDeepSeekFamilyTarget(id))
     }
 
     /**
@@ -168,6 +183,7 @@ object SolProviderGateway {
         val reasoningEfforts: List<String> = emptyList(),
         val outputModalities: List<String> = emptyList(),
         val supportsGenerateContent: Boolean? = null,
+        val supportsTools: Boolean? = null,
     ) {
         val supportedLevels: List<String>
             get() = if (supportsReasoning == false) emptyList() else reasoningEfforts.mapNotNull(::validEffort).distinct()
@@ -1269,7 +1285,7 @@ object SolProviderGateway {
                     val m = it.lowercase(Locale.ROOT)
                     when {
                         m.contains("claude-sonnet-4") || m.contains("claude-opus-4") -> 5
-                        m.contains("gpt-5") || m == DEEPSEEK_V41_FLASH_MODEL || m.contains("deepseek-v4.1-flash") -> 4
+                        m.contains("gpt-5") || (m.contains("deepseek-") && deepSeekFlashLeaf(m) != null) -> 4
                         m.contains("gemini-2.5") || m.contains("gpt-4o") -> 3
                         m.contains("deepseek") || m.contains("claude") || m.contains("qwen") -> 2
                         else -> 1
@@ -1306,9 +1322,15 @@ object SolProviderGateway {
                     item["modality"],
                     item["modalities"],
                 ).firstNotNullOfOrNull { (it as? JsonPrimitive)?.contentOrNull }
-                val inferredModalities = modalityHint?.substringBefore("->")?.split('+', '/', ' ')
+                fun modalities(hint: String?) = hint?.split('+', '/', ' ')
                     ?.map(String::trim)?.map { it.lowercase(Locale.ROOT) }
-                    ?.filter { it in setOf("text", "image", "audio", "video", "file") }.orEmpty()
+                    ?.filter { it in setOf("text", "image", "audio", "video", "file") }?.distinct().orEmpty()
+                val inferredModalities = modalities(modalityHint?.substringBefore("->"))
+                // A model that can read images does not necessarily generate them.
+                val output = listOf(item["output_modalities"], item["outputModalities"],
+                    (item["architecture"] as? JsonObject)?.get("output_modalities"))
+                    .firstNotNullOfOrNull { strings(it).takeIf(List<String>::isNotEmpty) }
+                    ?: modalities(modalityHint?.substringAfter("->", ""))
                 val vision = listOf(
                     item["supports_vision"],
                     item["vision"],
@@ -1326,6 +1348,10 @@ object SolProviderGateway {
                     }
                 }
                 val params = strings(item["supported_parameters"]) + strings(item["supported_params"])
+                val tools = listOf(item["supports_tools"], item["supports_function_calling"],
+                    (item["capabilities"] as? JsonObject)?.get("tools"))
+                    .firstNotNullOfOrNull { (it as? JsonPrimitive)?.booleanOrNull }
+                    ?: true.takeIf { "tools" in params || "tool_choice" in params }
                 val levelsRaw = (item["supported_reasoning_levels"] as? JsonArray)
                     ?: (item["reasoning_efforts"] as? JsonArray)
                 val levels = levelsRaw?.mapNotNull { entry ->
@@ -1347,9 +1373,9 @@ object SolProviderGateway {
                     (it as? JsonPrimitive)?.contentOrNull.equals("generateContent", ignoreCase = true)
                 } else null
                 if (context == null && maxOutput == null && input.isEmpty() && reasoning == null && levels.isEmpty() &&
-                    generateContent == null) null
+                    generateContent == null && output.isEmpty() && tools == null) null
                 else ModelMetadata(id, context, maxOutput, input, reasoning, if (reasoning == false) emptyList() else levels,
-                    supportsGenerateContent = generateContent)
+                    outputModalities = output, supportsGenerateContent = generateContent, supportsTools = tools)
             }.distinctBy(ModelMetadata::id)
         }.getOrDefault(emptyList())
     }

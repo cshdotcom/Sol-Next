@@ -4,15 +4,27 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import {createHash} from "node:crypto";
+import {currentDesktop, desktopForPackage} from "./desktop-builds.mjs";
 import {checkWebIndex} from "./web-pack.mjs";
 
 // Both previous choices use the same local composer. Do not dispatch a mode
 // change on upgrade: it navigates, can replace drafts and writes the user's
 // conversation detail preference. Keep normal project selection and formatting.
 const homePrompt = [
-  'id:"home.hero.noProjectWhatShouldWeBuild",defaultMessage:"What should we build?"',
   'id:/*mobile-home*/"home.hero.workModeWhatShouldWeWorkOn",defaultMessage:"What should we work on?"',
+  'id:"home.hero.noProjectWhatShouldWeBuild",defaultMessage:"What should we build?"',
 ];
+// The layout can change without a reload. Subscribe only the mounted home
+// views, including the invisible title used to reserve vertical space.
+export function homeLayoutHook(react) {
+  const snapshot = () => globalThis.document?.documentElement?.hasAttribute("data-phone-wide") ?? false;
+  const subscribe = notify => {
+    const observer = new MutationObserver(notify);
+    observer.observe(globalThis.document.documentElement, {attributes: true, attributeFilter: ["data-phone-wide"]});
+    return () => observer.disconnect();
+  };
+  return () => react.useSyncExternalStore(subscribe, snapshot, snapshot);
+}
 const homeCopy = "自然语言对话，Codex 自主判断调用 CLI 或虚拟屏执行任务";
 const zhLocaleAsset = "/assets/locales/zh-CN.keys.9a4479b386f00385.1d8f3847cbd1412d.json.codex-gzip";
 const zhHomeIndex = 23423;
@@ -51,7 +63,8 @@ export function mobileChatHomeHeadline(jsx, headline, hidden, leading, cls, jsxs
       try { intl = globalThis.__codexUseIntl?.(); } catch {}
       const loc = intl?.locale || globalThis.document?.documentElement?.lang || "";
       const isZhCn = /^zh(?:[-_]|$)/i.test(loc) && !/^zh[-_](?:Hant|TW|HK|MO)(?:[-_]|$)/i.test(loc);
-      if (isZhCn) {
+      const wide = globalThis.__codexUseHomeWide?.() ?? false;
+      if (!wide && isZhCn) {
         const split = guideCopy.indexOf("，") + 1;
         const hProps = p.hidden
           ? {"aria-hidden": true, inert: true, "data-solnext-home-guide": "", className: "invisible"}
@@ -73,7 +86,7 @@ export function mobileChatHomeHeadline(jsx, headline, hidden, leading, cls, jsxs
         });
       }
       let child = p.headline;
-      if (p.isZhString) {
+      if (!wide && p.isZhString) {
         let formatted = "";
         try {
           if (typeof intl?.formatMessage === "function") {
@@ -86,7 +99,7 @@ export function mobileChatHomeHeadline(jsx, headline, hidden, leading, cls, jsxs
         child = typeof formatted === "string" && formatted && formatted !== guideCopy && formatted !== "我们要做什么？"
           ? formatted
           : fallbackDefault;
-      } else if (!intl) {
+      } else if (!wide && !intl) {
         const dm = p.headline?.props?.defaultMessage;
         child = typeof dm === "string" && dm && dm !== guideCopy && dm !== "我们要做什么？"
           ? dm
@@ -131,7 +144,7 @@ export function mobileChatHomeHeadline(jsx, headline, hidden, leading, cls, jsxs
 const desktopHero = "variants:tY,children:[d,p]},P)";
 // Pass u (the rendered title), not t (which can refer to a different project
 // while switching). Replace only an older injected function on APK rebuilds.
-const phoneHero = `variants:tY,children:(${mobileHomeChildren.toString()})(l.jsx,d,p,u,k.locale)},P)`;
+const phoneHero = `variants:tY,children:__wide?[d,p]:(${mobileHomeChildren.toString()})(l.jsx,d,p,u,k.locale)},P)`;
 const desktopChatSpacer = 'n=(0,o.jsx)("h1",{"aria-hidden":!0,inert:!0,className:"heading-xl invisible font-normal whitespace-pre-wrap browser:min-h-10.5",children:m})';
 const phoneChatSpacer = `n=(${mobileChatHomeHeadline.toString()})(o.jsx,m,!0)`;
 const desktopChatVisible = 'children:(0,o.jsx)("div",{className:"heading-xl font-normal whitespace-pre-wrap text-default browser:min-h-10.5",children:(0,o.jsxs)("div",{className:a.A("relative inline-block max-w-full",null!=h&&"browser:inline-flex browser:min-h-10.5 browser:items-baseline"),children:[h,(0,o.jsx)("h1",{className:"inline",children:m})]})})';
@@ -139,7 +152,7 @@ const phoneChatVisible = `children:(${mobileChatHomeHeadline.toString()})(o.jsx,
 export function upgradeHomeHero(source) {
   if (source.includes(desktopHero) || source.includes(phoneHero)) return source;
   const start = source.indexOf("variants:tY,children:(function mobileHomeChildren(");
-  const tail = ")(l.jsx,d,p,t,k.locale)},P)";
+  const tail = source.includes(")(l.jsx,d,p,u,k.locale)},P)") ? ")(l.jsx,d,p,u,k.locale)},P)" : ")(l.jsx,d,p,t,k.locale)},P)";
   const end = source.indexOf(tail, start);
   if (start < 0 || end < start || end - start > 1200 ||
       !source.slice(start,end).includes('"data-solnext-home-guide"')) throw Error("Incompatible mobile home hero");
@@ -189,8 +202,6 @@ export function upgradeIntlStore(source) {
 // Keep the user's animation preference in both stages of the pinned renderer.
 // Desktop 26.1218 already performs native settled-paragraph compaction in this
 // chunk (`compacted:!0`), so only gate the streaming queue and fade stage.
-const chatAsset = "509236.8d4d50043d.js";
-const chatDigest = "e0faedbcb46973350f51a666a1c934a42803a797d90087b0ddc8854868c04466";
 const chatOriginal = "p=t.isStreaming&&(t.animate??!0)&&!d,h=null==n";
 const chatMobile = chatOriginal.replace(",h=null==n",
   '&&(t.textStyle?.kind!=="assistant-message"||globalThis.__mobileReplyAnimation===true),h=null==n');
@@ -225,12 +236,40 @@ export const compactTextSource = String.raw`function compactSettledText(entry, t
   return {...entry, parts:[{...part, segments}], segmentKeys};
 }`;
 
-export function patchReplyAnimation(source) {
+// Use the desktop's Codex-only presentation on Android. Never dispatch a
+// navigation command, change the user's global detail setting, or rewrite
+// conversation records. Keep the native unsupported-account fallback and
+// capability checks on every tool. A saved sidebar hint from an old /c/ page
+// must not override the current presentation or change the thread's route.
+const codexPresentation = [
+  ['return f.E(i.status,"allowed","loading","error")?"preference":"everyday"',
+   'return f.E(i.status,"allowed","loading","error")?/*mobile-codex-only*/"coding":"everyday"'],
+  ['return null==e?null:t(a.F(e.conversationId)?d:p,e.key)?"work":null',
+   'return /*mobile-no-sidebar-mode*/null'],
+  ['return{switchToMode1:!t&&n,switchToMode2:!t&&"coding"!==e(s.P)&&"allowed"===e(a.l).status,switchToChatGpt:t&&n,switchToMode3:"error"!==e(a.V).status}',
+   'return{switchToMode1:!1,switchToMode2:!1,switchToChatGpt:!1,switchToMode3:!1}'],
+];
+
+// Preserve the registry IDs for old keymaps. Disable just the four mode
+// commands in both registry copies (search, key editor and accelerators).
+function modeShortcuts(quote) {
+  const names = ["Chat", "Work", "Codex"].map(name =>
+    "descriptionIntlId:" + quote + "codex.commandDescription.switchTo" + name + quote);
+  names.push(quote + "switchToChatGpt" + quote + ")");
+  return names.map(name => [
+    name + ",availableIn:[" + quote + "electron" + quote + "]",
+    name + ",availableIn:[],shortcutConfigurable:!1",
+  ]);
+}
+
+export function patchReplyAnimation(source, desktop = currentDesktop) {
+  const {chat: chatAsset, chatDigest} = desktop;
   // Applying the patch twice must be safe. A new build or a second match
   // must never be interpreted as the pinned conversation renderer.
   if (source.includes(fadeMobile) && !source.includes(chatMobile))
     throw Error("Unexpected chat renderer " + chatAsset);
-  const original = source
+  const presentation = desktop === currentDesktop ? codexPresentation : [];
+  const original = presentation.reduce((s, [before, after]) => s.replace(after, () => before), source)
     .replace(chatMobile, chatOriginal)
     .replace(fadeMobile, fadeOriginal)
     .replace(pasteHtmlMobile, pasteHtmlOriginal);
@@ -238,7 +277,10 @@ export function patchReplyAnimation(source) {
       original.split(pasteHtmlOriginal).length !== 2 ||
       createHash("sha256").update(original).digest("hex") !== chatDigest)
     throw Error("Unexpected chat renderer " + chatAsset);
-  return original
+  return presentation.reduce((s, [before, after]) => {
+    if (s.split(before).length !== 2) throw Error("Incompatible Codex presentation " + chatAsset);
+    return s.replace(before, () => after);
+  }, original)
     .replace(chatOriginal, chatMobile)
     .replace(fadeOriginal, fadeMobile)
     .replace(pasteHtmlOriginal, pasteHtmlMobile);
@@ -247,18 +289,11 @@ export function patchReplyAnimation(source) {
 // Skip the one mount-only batch in AppPrefetchImpl. Keep the same hook
 // position, staged capability/data checks and each component's own lazy
 // import. No idle timer should bring the entire batch back during a turn.
-const demandAssets = new Map([
-  ["747703.5d437cb70f.js", {
-    digest: "a3869a3227a07e70786c46ac22486ea2b1c60f1a233f2abda3b9e7a1ccbf5fbb",
-    before: "(0,c.useEffect)(eu,z)",
-    after: "(0,c.useEffect)(()=>{},z)",
-  }],
-]);
-
-export function patchOnDemand(file, source) {
-  const rule = demandAssets.get(file);
-  if (!rule) throw Error("Unknown on-demand renderer " + file);
-  const {digest, before, after} = rule;
+export function patchOnDemand(file, source, desktop = currentDesktop) {
+  if (file !== desktop.prefetch) throw Error("Unknown on-demand renderer " + file);
+  const before = "(0,c.useEffect)(eu,z)";
+  const after = "(0,c.useEffect)(()=>{},z)";
+  const digest = desktop.prefetchDigest;
   const original = source.replace(after, () => before);
   if (original.split(before).length !== 2 ||
       createHash("sha256").update(original).digest("hex") !== digest)
@@ -266,34 +301,76 @@ export function patchOnDemand(file, source) {
   return original.replace(before, () => after);
 }
 
-const patches = new Map([
-  ...Array.from(demandAssets.keys(), file => [file, []]),
-  [chatAsset, []],
-  ["946952.b43b24a148.js", [
-    // A plain heading in the original title slot. The existing New Chat action
-    // directly below remains the sole entry, without an inert dropdown button.
+// Keep the native wordmark and the adjacent search action. On restricted
+// accounts the disabled wordmark must not offer a mode that cannot be used.
+// Rebuilding the original 1114 still uses its unified rail.
+const legacySidebar = [
     ['(0,r.jsx)(lM,{codexAvailable:P,disabled:R,mode:A,showWorkBranding:j,onDismissCoachmark:a,onNewChat:s,onModeSelect:o})',
      '(0,r.jsx)("span",{"data-solnext-title":"",role:"heading","aria-level":1,children:"codex go"})'],
-    // Offer both families of destinations. Leave each feature's account,
-    // capability, local host, plug-in and availability checks in place.
     ['R="chatgpt"===t,k=ic.Z(!!R&&!!_.isCapable&&ah.N)',
      'R=!0,k=ic.Z(!!R&&!!_.isCapable&&ah.N)'],
     ['L="codex"===t,M=ic.Z(!!_.isCapable&&re.g())',
      'L=!0,M=ic.Z(!!_.isCapable&&re.g())'],
-  ]],
+];
+// WebView 124 accepts the desktop's @supports test, then crashes when a
+// second relative color resolves the first on a skill / file mention.
+// Remove ONLY the optional luminance enhancement, before CSS reaches the
+// renderer. Keep desktop's preceding theme-aware text and icon styles.
+const mentionStyles = "900f986371e1.css";
+const mentionOriginal = "b13e4ea82f384d55f74f5b58853d0467c4ab543df156cb27eb14baed99ce46d9";
+const mentionMobile = "7c9fa380105beaac7491c909ec44bb811a1694afd605146f33c0f10ea960b00a";
+
+export function patchMentionStyles(css) {
+  const digest = value => createHash("sha256").update(value).digest("hex");
+  const hash = digest(css);
+  if (hash === mentionMobile) return css;
+  if (hash !== mentionOriginal) throw Error("Unexpected mention stylesheet");
+  const start = css.indexOf("@supports (color:color(from red srgb-linear calc(r * 0.5) g b)){[data-user-message-bubble]");
+  const end = css.indexOf("@container style(--user-message-background-luminance:0)", start);
+  const result = css.slice(0, start) + css.slice(end);
+  if (start < 0 || end <= start || digest(result) !== mentionMobile)
+    throw Error("Invalid mobile mention stylesheet");
+  return result;
+}
+
+const rendererPatches = desktop => new Map([
+  [mentionStyles, []],
+  [desktop.prefetch, []],
+  [desktop.chat, []],
+  [desktop.sidebar, desktop === currentDesktop ? [
+    [legacySidebar[0][0], legacySidebar[0][0].replace('disabled:R,mode:A', 'disabled:!0,mode:"codex"')],
+    ...legacySidebar.slice(1).map(([native, legacy]) => [legacy, native]),
+  ] : legacySidebar],
+  [desktop.events, desktop === currentDesktop ? modeShortcuts('"') : []],
+  // A restored shared composer can carry its own Work hint and shortcuts.
+  // Retain the pending input, handoff ID, model picker and conversation.
+  ...(desktop === currentDesktop ? [["277344.a671c31f00.js", [
+    ['ts=!0===e$.preferWorkMode&&!ti&&tr,td=eZ.r()===eZ.O||e2?.mode==="work"||ts',
+     'ts=/*mobile-no-work-hint*/!1,td=eZ.r()===eZ.O'],
+    ["(tt,{composerController:t,canSwitchMode:e2?.showSwitcher!==!1&&tN,showPendingModeToggle:e2?.showSwitcher!==!1&&tG",
+     "(tt,{composerController:t,canSwitchMode:!1,showPendingModeToggle:!1"],
+  ]]] : []),
   ["451501.83ee92752d.js", [
     [intlYBefore, intlYAfter],
+    [intlYAfter, intlYAfter + `globalThis.__codexUseHomeWide=(${homeLayoutHook.toString()})(o);`],
     [intlTBefore, intlTAfter],
   ]],
   ["463526.433b183cf9.js", [homePrompt]],
   ["624235.ccefc0e164.js", [homePrompt]],
-  ["628488.d0167acc00.js", [
+  [desktop.home, [
     homePrompt,
+    // S is a boolean on desktop and a distinct null sentinel on phones.
+    // Include layout in the compiler's two memo keys without changing the
+    // React key P, so toggling layout preserves the live project selector.
+    ["let S=n,C=i.L(r.L(t_.R));", "let __wide=globalThis.__codexUseHomeWide(),S=__wide?!!n:null,C=i.L(r.L(t_.R));"],
+    ["c=null==t?k.formatMessage(tG.g.codex):S?", "c=null==t?k.formatMessage(__wide?tG.g.codex:tG.g.work):S?"],
+    ["f[24]!==P||f[25]!==d||f[26]!==p", "f[24]!==P+__wide||f[25]!==d||f[26]!==p"],
+    ["f[24]=P,f[25]=d,f[26]=p,f[27]=h", "f[24]=P+__wide,f[25]=d,f[26]=p,f[27]=h"],
     [desktopHero, phoneHero],
     [desktopChatSpacer, phoneChatSpacer],
     [desktopChatVisible, phoneChatVisible],
-    ['id:"home.hero.whatShouldWeBuildInSelectedProject",defaultMessage:"What should we build in <projectSelect>{projectName}?</projectSelect>"',
-     'id:/*mobile-project*/"home.hero.whatShouldWeWorkOnInProject",defaultMessage:"What should we work on in <projectSelect>{projectName}?</projectSelect>"'],
+    ['id:/*mobile-project*/"home.hero.whatShouldWeWorkOnInProject",defaultMessage:"What should we work on in <projectSelect>{projectName}?</projectSelect>"',
+     'id:"home.hero.whatShouldWeBuildInSelectedProject",defaultMessage:"What should we build in <projectSelect>{projectName}?</projectSelect>"'],
   ]],
   // Restore official Dot/Pet notification settings so official AI Companion works end-to-end
   // even when rebuilding from an earlier APK whose web.pack had them stripped.
@@ -313,6 +390,7 @@ const patches = new Map([
   // Localize the UI template *before* interpolating names, messages, file paths,
   // MCP data or other user values. Never rewrite IDs or rendered user text.
   ["270627.66703f211d.js", [
+    ...(desktop === currentDesktop ? modeShortcuts("`") : []),
     ["let h=String(p),g=n&&Object.prototype.hasOwnProperty.call(n,h)&&n[h];if(typeof g==`string`",
       "let h=String(p),g=n&&Object.prototype.hasOwnProperty.call(n,h)&&n[h];if(globalThis.__mobileLabel){g=globalThis.__mobileLabel(g,h);m=globalThis.__mobileLabel(m,h)}if(typeof g==`string`"],
   ]],
@@ -323,6 +401,8 @@ const patches = new Map([
 ]);
 
 export function patchRenderer(runtime) {
+  const desktop = desktopForPackage(JSON.parse(fs.readFileSync(path.join(runtime, "scratch/asar/package.json"), "utf8")));
+  const patches = rendererPatches(desktop);
   const pack=path.join(runtime,"web.pack"),index=path.join(runtime,"web.index.json");
   const ix=JSON.parse(fs.readFileSync(index,"utf8"));
   const data=fs.readFileSync(pack);
@@ -334,16 +414,17 @@ export function patchRenderer(runtime) {
     const block=data.subarray(start,start+length);
     let source=(codec===2?zlib.brotliDecompressSync(block):codec===1?zlib.gunzipSync(block):block).toString();
     const original = source;
-    if (demandAssets.has(file)) source = patchOnDemand(file, source);
-    if (file === chatAsset) source = patchReplyAnimation(source);
+    if (file === mentionStyles) source = patchMentionStyles(source);
+    if (file === desktop.prefetch) source = patchOnDemand(file, source, desktop);
+    if (file === desktop.chat) source = patchReplyAnimation(source, desktop);
     if (file === "451501.83ee92752d.js") {
       source = upgradeIntlStore(source);
     }
-    if (file === "628488.d0167acc00.js") {
+    if (file === desktop.home) {
       source = upgradeHomeHero(source);
       source = upgradeChatHomeHeadline(source);
     }
-    if (file === "946952.b43b24a148.js") source = source.replace(
+    if (file === desktop.sidebar) source = source.replace(
       '"data-solnext-title":"",role:"heading","aria-level":1,children:"solnext"',
       '"data-solnext-title":"",role:"heading","aria-level":1,children:"codex go"');
     for(const [from,to] of rules){
@@ -358,7 +439,7 @@ export function patchRenderer(runtime) {
       codec: 2,
     });
   }
-  // Patch the standalone simplified Chinese locale catalog (.json.codex-gzip).
+  // Undo the old global replacement. Only the narrow hero supplies the guide.
   const zhRange = ix[zhLocaleAsset];
   if (!zhRange || !Number.isInteger(zhRange[0])) throw Error("Missing phone locale input " + zhLocaleAsset);
   const [zhStart, zhLen, zhCodec] = zhRange;
@@ -368,8 +449,18 @@ export function patchRenderer(runtime) {
   if (!Array.isArray(zhArr) || (zhArr[zhHomeIndex] !== "我们要做什么？" && zhArr[zhHomeIndex] !== homeCopy)) {
     throw Error("Incompatible simplified Chinese locale catalog");
   }
-  if (zhArr[zhHomeIndex] !== homeCopy) {
-    zhArr[zhHomeIndex] = homeCopy;
+  // The 49173 settings bundle also reads the indexed locale directly, without
+  // calling the normal FormatJS hook. Pin this single shared status message.
+  const browserIndex = 36863;
+  const unavailable = "已被你的组织停用，或在你所在地区不可用";
+  const localBrowser = "桌面浏览器自动化未启用。可使用上方的内置浏览器。";
+  const updateBrowser = desktop === currentDesktop && zhArr[browserIndex] === unavailable;
+  if (desktop === currentDesktop && !updateBrowser && zhArr[browserIndex] !== localBrowser) {
+    throw Error("Incompatible browser automation locale entry");
+  }
+  if (zhArr[zhHomeIndex] === homeCopy || updateBrowser) {
+    if (updateBrowser) zhArr[browserIndex] = localBrowser;
+    zhArr[zhHomeIndex] = "我们要做什么？";
     changed.set(zhStart, {
       bytes: zlib.gzipSync(Buffer.from(JSON.stringify(zhArr)), {level: 9}),
       codec: 0,

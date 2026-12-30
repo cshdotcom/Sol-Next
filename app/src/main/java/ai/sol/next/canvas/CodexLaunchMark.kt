@@ -7,6 +7,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,9 +51,11 @@ internal fun CodexLaunchMark(visible: Boolean) {
             }
         }
     }
-    Image(painterResource(ai.sol.next.R.drawable.codex_cloud), contentDescription = null,
+    Image(painterResource(ai.sol.next.R.drawable.codex_go), contentDescription = null,
         modifier = Modifier.size(56.dp).graphicsLayer {
             compositingStrategy = CompositingStrategy.Offscreen
+            shape = RoundedCornerShape(27)
+            clip = true
             alpha = fade.value
         }.drawWithCache {
             val light = Brush.linearGradient(

@@ -7,6 +7,7 @@ import {
 import React, { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { CloseIcon, FolderIcon, UpIcon } from "./icons";
+import type { ProjectCreation, ProjectResult } from "../server/mobile-worktrees";
 
 export type WorkspaceDirectoryEntry = {
   name: string;
@@ -33,6 +34,7 @@ function errorMessage(error: unknown): string {
 
 function WorkspaceRootDialog({
   listDirectory,
+  createProject,
   mode = "add",
   initialDirectory = null,
   revealedPath = null,
@@ -45,6 +47,22 @@ function WorkspaceRootDialog({
   const [userSelectedPath, setUserSelectedPath] = useState<string | null>(revealedPath);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const selectedRef = useRef<HTMLButtonElement | null>(null);
+  const [creation, setCreation] = useState<ProjectCreation["kind"] | null>(null);
+  const [name, setName] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState("");
+  const submitting = useRef(false);
+  function edit(kind: "folder" | "worktree" | null): void {
+    if (submitting.current) return;
+    setCreation(kind);
+    setName("");
+    setCreateError("");
+  }
+  function back(): void {
+    if (submitting.current) return;
+    if (creation) edit(null);
+    else onClose(null);
+  }
 
   const directoryQuery = useQuery({
     placeholderData: keepPreviousData,
@@ -67,7 +85,7 @@ function WorkspaceRootDialog({
       selectedRef.current?.scrollIntoView({ block: "center" });
   }, [browsing, revealedPath, userSelectedPath, entries]);
   const parentPath = directoryQuery.data?.parentPath ?? null;
-  const isBusy = directoryQuery.isFetching;
+  const isBusy = directoryQuery.isFetching || creating;
   const isLoading = directoryQuery.isPending && !directoryQuery.data;
   const queryError = directoryQuery.isError
     ? errorMessage(directoryQuery.error)
@@ -99,20 +117,21 @@ function WorkspaceRootDialog({
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        onClose(null);
+        back();
       }
     }
 
     // Handle Escape before the underlying modal's document capture listener.
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [onClose]);
+  }, [onClose, creation]);
 
   const mobile = !!sessionStorage.getItem("codex.mobile");
   const tr = (cn: string, en: string) => {
     if (!mobile) return en;
     const fn = (window as unknown as { __codexMobileI18n?: { t?: (k: string, l?: string) => string } }).__codexMobileI18n?.t;
-    if (typeof fn === "function") return fn(cn, document.documentElement.lang);
+    const localized = fn?.(cn, document.documentElement.lang);
+    if (localized && localized !== cn) return localized;
     return /^zh(?:[-_]|$)/i.test(document.documentElement.lang || "zh") ? cn : en;
   };
   const roots = directoryQuery.data?.roots;
@@ -120,10 +139,49 @@ function WorkspaceRootDialog({
     ? directoryQuery.data?.directoryPath
     : userSelectedPath ?? directoryQuery.data?.directoryPath;
 
+  const workspace = roots?.workspace;
+  const inside = workspace && selectedPath && (selectedPath === workspace ||
+    (selectedPath.startsWith(workspace + "/") &&
+      selectedPath.slice(workspace.length + 1).split("/").every(part => !part.startsWith("."))));
+  const allowCreate = mobile && !browsing && createProject && inside && !queryError;
+  const primaryRepo = selectedPath !== workspace && entries.some(entry =>
+    entry.name === ".git" && entry.type === "directory");
+
+  async function create(kind: ProjectCreation["kind"], directory: string) {
+    if (!createProject || !allowCreate || submitting.current || !name.trim()) return;
+    submitting.current = true;
+    setCreating(true);
+    setCreateError("");
+    try {
+      const result = await createProject({ kind, directory, name: name.trim() });
+      if ("path" in result) return onClose(result.path);
+      setCreateError({
+        name: tr("请输入有效的文件夹名称", "Enter a valid folder name."),
+        workspace: tr("请返回当前账号的手机工作区", "Return to this account’s workspace."),
+        exists: tr("此名称已被使用，请换一个", "This name is taken. Choose another."),
+        storage: tr("无法新建文件夹，请检查空间和权限", "Check available space and permissions."),
+        repository: tr("请选择已有提交的 Git 主目录", "Select a primary Git checkout with at least one commit."),
+        filters: tr("此项目有自定义 Git 过滤器，请在项目终端检查后创建工作树。",
+          "This project uses custom Git filters. Review them in the project terminal before adding a worktree."),
+        git: tr("Git 未完成操作，请先检查目录", "Git did not finish. Check the folder before trying again."),
+        connection: tr("连接已变化，请重新打开目录", "Connection changed. Reopen the folder."),
+      }[result.error]);
+    } catch {
+      setCreateError(tr("连接中断，请先核对目录", "Disconnected. Check the folder before trying again."));
+    } finally {
+      submitting.current = false;
+      setCreating(false);
+    }
+  }
+
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     if (browsing) return;
     if (selectedPath && !isBusy && !queryError) {
+      if (creation) {
+        if (event.nativeEvent.isTrusted) void create(creation, selectedPath);
+        return;
+      }
       onClose(selectedPath);
     }
   }
@@ -142,7 +200,7 @@ function WorkspaceRootDialog({
           "inset-0",
         ].join(" ")}
         data-state="open"
-        onClick={() => onClose(null)}
+        onClick={back}
         style={{ pointerEvents: "auto", zIndex: 0 }}
       />
       <div
@@ -222,7 +280,9 @@ function WorkspaceRootDialog({
                     ].join(" ")}
                     id={TITLE_ID}
                   >
-                    {browsing ? tr("浏览文件", "Browse files") :
+                    {creation === "worktree" ? tr("新建工作树", "New worktree") :
+                      creation ? tr("新建文件夹", "New folder") :
+                      browsing ? tr("浏览文件", "Browse files") :
                       mode === "pick" ? tr("选择文件夹", "Select folder") :
                       mobile ? tr("添加项目", "Add project") : "Add remote project"}
                   </div>
@@ -234,16 +294,33 @@ function WorkspaceRootDialog({
               </div>
             </div>
 
-            <div
-              className={[
-                "flex",
-                "w-full",
-                "flex-col",
-                "pt-3",
-                "first:pt-0",
-                "gap-2",
-              ].join(" ")}
-            >
+            {creation ? (
+              <div className="flex flex-col gap-3 pt-3">
+                <div className="text-sm text-token-description-foreground" title={selectedPathValue}
+                  style={{ overflowWrap: "anywhere" }}>
+                  {workspace && inside ? tr("手机工作区", "Workspace") + selectedPathValue.slice(workspace.length) : selectedPathValue}
+                </div>
+                <label className="flex flex-col gap-1">
+                  {tr("文件夹名称", "Folder name")}
+                  <input type="text" autoFocus required value={name} disabled={creating} maxLength={180}
+                    autoComplete="off" autoCapitalize="off" spellCheck={false}
+                    className="w-full px-3 py-2 rounded-lg border border-token-input-border bg-token-input-background"
+                    onChange={event => { setName(event.target.value); setCreateError(""); }} />
+                </label>
+                {creation === "worktree" ?
+                  <div className="text-sm text-token-description-foreground">
+                    {tr("使用当前提交在同级目录建立独立工作树。未提交的修改留在原项目。工作树起初不关联分支。",
+                      "Create a sibling worktree at the current commit with detached HEAD. Uncommitted changes stay in the original project.")}
+                  </div> :
+                  <label className="flex items-center gap-2" style={{ minHeight: 40 }}>
+                    <input type="checkbox" checked={creation === "git"} disabled={creating}
+                      style={{ appearance: "auto", width: 18, height: 18, accentColor: "var(--phone-blue)" }}
+                      onChange={event => setCreation(event.target.checked ? "git" : "folder")} />
+                    {tr("初始化 Git 仓库", "Initialize a Git repository")}
+                  </label>}
+                {createError && <div role="alert" className="text-sm text-token-text-error">{createError}</div>}
+              </div>
+            ) : <div className="flex w-full flex-col pt-3 first:pt-0 gap-2">
               {mobile && <>
                 <div className="flex flex-wrap items-center gap-2">
                   <button type="button" className="px-3 py-2 rounded-lg bg-token-input-background"
@@ -261,6 +338,13 @@ function WorkspaceRootDialog({
                     {tr("共享存储暂不可用，请在系统设置中检查文件访问权限。",
                       "Shared storage is unavailable. Check file access in system settings.")}
                   </div>}
+                {allowCreate && <div className="flex flex-wrap gap-2">
+                  <button type="button" className="px-3 py-2 rounded-lg border border-token-border"
+                    disabled={isBusy} onClick={() => edit("folder")}>{tr("新建文件夹", "New folder")}</button>
+                  {primaryRepo &&
+                    <button type="button" className="px-3 py-2 rounded-lg border border-token-border"
+                      disabled={isBusy} onClick={() => edit("worktree")}>{tr("新建工作树", "New worktree")}</button>}
+                </div>}
               </>}
               <div className={["flex", "flex-col", "gap-0.5"].join(" ")}>
                 <span
@@ -476,7 +560,7 @@ function WorkspaceRootDialog({
                   </div>
                 </div>
               </div>
-            </div>
+            </div>}
 
             <div
               className={[
@@ -520,10 +604,11 @@ function WorkspaceRootDialog({
                     "text-base",
                     "leading-[18px]",
                   ].join(" ")}
-                  onClick={() => onClose(null)}
+                  onClick={back}
+                  disabled={creating}
                   type="button"
                 >
-                  {tr("取消", "Cancel")}
+                  {creation ? tr("返回", "Back") : tr("取消", "Cancel")}
                 </button>
                 <button
                   className={[
@@ -549,13 +634,16 @@ function WorkspaceRootDialog({
                     "text-base",
                     "leading-[18px]",
                   ].join(" ")}
-                  disabled={!(browsing ? selectedFile : selectedPath) || isBusy || !!queryError}
+                  disabled={!(browsing ? selectedFile : selectedPath) || isBusy || !!queryError ||
+                    (!!creation && (!name.trim() || !allowCreate))}
                   type={browsing ? "button" : "submit"}
                   onClick={browsing ? event => {
                     if (event.isTrusted && selectedFile && !isBusy && !queryError) onClose(selectedFile.path);
                   } : undefined}
                 >
-                  {browsing ? tr("导出文件", "Export file") :
+                  {creating ? tr("正在创建…", "Creating…") : creation ?
+                    (mode === "pick" ? tr("创建并选择", "Create and select") : tr("创建并添加", "Create and add")) :
+                    browsing ? tr("导出文件", "Export file") :
                     mode === "pick" ? tr("选择此目录", "Select folder") :
                     tr("添加项目", "Add project")}
                 </button>
@@ -581,7 +669,8 @@ function WorkspaceRootDialog({
             "focus:ring-token-focus-border",
             "focus:outline-none",
           ].join(" ")}
-          onClick={() => onClose(null)}
+          onClick={back}
+          disabled={creating}
           type="button"
         >
           <CloseIcon />
@@ -622,6 +711,7 @@ function ensureHost(): HTMLElement {
 }
 
 type WorkspaceRootDialogOptions = {
+  createProject?: (command: ProjectCreation) => Promise<ProjectResult>;
   mode?: "add" | "pick" | "browse";
   initialDirectory?: string | null;
   revealedPath?: string | null;
@@ -632,6 +722,7 @@ type WorkspaceRootDialogOptions = {
 
 export async function openSelectWorkspaceRootDialog({
   listDirectory,
+  createProject,
   mode,
   initialDirectory,
   revealedPath,
@@ -669,6 +760,7 @@ export async function openSelectWorkspaceRootDialog({
     <QueryClientProvider client={queryClient}>
       <WorkspaceRootDialog
         listDirectory={listDirectory}
+        createProject={createProject}
         mode={mode}
         initialDirectory={initialDirectory}
         revealedPath={revealedPath}

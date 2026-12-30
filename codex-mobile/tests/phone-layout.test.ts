@@ -8,7 +8,7 @@ const composerSelector="[data-codex-composer-root]";
 
 // Exercise the shipped script through its private port. Frames and measured
 // rectangles are explicit so the tests also catch redundant layout traffic.
-function fixture(clock?:{setTimeout:Function,clearTimeout:Function,now:()=>number}){
+function fixture(clock?:{setTimeout:Function,clearTimeout:Function,now:()=>number},environment:Record<string, unknown>={}){
   const events=()=>{
     const listeners=new Map<string,Function[]>();
     return {
@@ -18,7 +18,7 @@ function fixture(clock?:{setTimeout:Function,clearTimeout:Function,now:()=>numbe
   };
   const element=():any=>({
     ...events(),isConnected:true,nodeType:1,dataset:{},textContent:"",innerText:"",innerHTML:"",
-    children:[],append(...nodes:any[]){this.children.push(...nodes)},
+    children:[],append(...nodes:any[]){for(const node of nodes){if(node?.nodeType===1)node.parentElement=this;this.children.push(node)}},
     prepend(node:any){node.parentElement=this;this.children.unshift(node)},
     remove(){
       this.isConnected=false;
@@ -52,9 +52,11 @@ function fixture(clock?:{setTimeout:Function,clearTimeout:Function,now:()=>numbe
   let selector="";
   layer.matches=(s:string)=>!!selector&&s.split(",").includes(selector);
   const host=element(),search=element(),selected=element(),heading=element(),title=element();
+  const settingsBack={click(){mounted=false}};
   const rows:any[]=[];
   let mounted=false,settingsChange:Function|undefined, sidebar:any;
   host.querySelector=(s:string)=>s==='[data-settings-panel-slug][aria-current="page"]'?selected:
+    s.startsWith("[data-sidebar-primary-navigation]")?settingsBack:
     s==='[class~="group/settings"] header h1'?title:null;
   search.closest=(s:string)=>s==="[data-app-shell-workspace]"?host:null;
   title.closest=(s:string)=>s==="header"?heading:null;
@@ -85,7 +87,7 @@ function fixture(clock?:{setTimeout:Function,clearTimeout:Function,now:()=>numbe
   const encodedLayouts:string[]=[],wire:string[]=[];
   const observed=new Set<any>();
   let resize:Function,mutation:Function,attributes:string[],forward:Function,changed:Function;
-  const window:any={...events(),visualViewport:viewport,solnextBrowser:{connect(fn:Function){forward=fn}}};
+  const window:any={...events(),visualViewport:viewport,solnextBrowser:{connect(fn:Function){forward=fn}},...environment};
   window.top=window;
   runInNewContext(source,{
     window,document,location,innerWidth:400,innerHeight:800,AbortController,Node:{DOCUMENT_POSITION_FOLLOWING:4},
@@ -96,7 +98,7 @@ function fixture(clock?:{setTimeout:Function,clearTimeout:Function,now:()=>numbe
     }},
     getComputedStyle:()=>({visibility:"visible"}),clearTimeout,setTimeout,crypto,
     MessageEvent:class{constructor(type:string,options:object){Object.assign(this,{type},options)}},
-    setInterval,clearInterval,
+    setInterval,clearInterval,performance,
     ...(clock?{setTimeout:clock.setTimeout,clearTimeout:clock.clearTimeout,performance:{now:clock.now}}:{}),
     getSelection:()=>({removeAllRanges(){},addRange(){}}),
     requestAnimationFrame:(fn:Function)=>frames.push(fn),
@@ -363,6 +365,25 @@ test("profile adaptation rejects fabricated gestures, unrelated commands, plugin
   expect([...f.messages,...sent].some(m=>m.type==="open")).toBe(false);
 });
 
+test("manual browser uses a real tab after leaving settings, independent of desktop policy",()=>{
+  const f=fixture();
+  let opened=0;
+  f.window.solnextBrowser.open=()=>{opened++;return true};
+  const tap=(el:any,isTrusted=true)=>el.emit("click",{isTrusted,preventDefault(){},stopPropagation(){}});
+  const [control]=f.settings("computer-use");
+  expect(control.children.map((b:any)=>b.children[0].textContent)).toEqual(["手机权限","内置浏览器"]);
+  const [browser]=f.settings("browser-use");
+  tap(control.children[1]);
+  tap(browser.children[0],false);
+  f.flush();
+  expect(opened).toBe(0);
+  tap(browser.children[0]);
+  expect(opened).toBe(0);
+  f.flush();
+  expect(opened).toBe(1);
+  expect(f.messages.some(m=>m.type==="open" || m.type==="browser")).toBe(false);
+});
+
 test("mobile settings open real destinations, stay unique and discard stale actions on navigation",()=>{
   const f=fixture();
   const open=()=>f.messages.filter(m=>m.type==="open").map(m=>m.page);
@@ -428,10 +449,14 @@ test("the shared sidebar keeps one set of phone actions through remounts without
   f.flush();
   expect(scroller.children).toHaveLength(1);
   expect(first.children.map((el:any)=>el.dataset.phoneDestination)).toEqual([
-    "desktop","commands","globe","system","floating","browser","calls","mydot","computer",
-    "models","permissions","community","reconnect"
+    "desktop","mobileTerminal","globe","system","floating","browser","calls","mydot","computer",
+    "models","permissions","diagnostics","community","reconnect"
   ]);
   const action=(group:any,id:string)=>group.children.find((x:any)=>x.dataset.phoneDestination===id);
+  for(const entry of first.children){
+    expect(entry.getAttribute("aria-expanded")).toBeNull();
+    expect(entry.getAttribute("aria-label")).toBe(entry.children[0].textContent);
+  }
   expect(action(first,"calls").children[0].textContent).toBe("AI 接打电话");
   tap(action(first,"calls"),false);
   const second=f.replaceSidebar().children[0];
@@ -445,6 +470,146 @@ test("the shared sidebar keeps one set of phone actions through remounts without
   expect(f.editor.innerText).toBe("创建、学习和探索");
 });
 
+test("sidebar actions open directly on a fresh drawer and after layout changes",()=>{
+  const f=fixture();
+  for(const layout of ["phone","desktop","phone"]){
+    f.receive({type:"desktop-action",name:layout});
+    const group=f.replaceSidebar().children[0];
+    const direct=group.children.filter((row:any)=>row.dataset.phoneDestination);
+    expect(direct.some((row:any)=>row.dataset.phoneDestination==="tools")).toBe(false);
+    for(const page of ["mobileTerminal","globe","system","floating","calls","mydot","computer","models","permissions","diagnostics","community"]){
+      const row=direct.find((button:any)=>button.dataset.phoneDestination===page);
+      const before=f.messages.length;
+      row.emit("click",{isTrusted:true,preventDefault(){},stopPropagation(){}});
+      f.flush();
+      expect(f.messages.slice(before).filter(m=>m.type==="open")).toEqual([{type:"open",page}]);
+    }
+  }
+  const css=readFileSync(new URL("../android/phone.css",import.meta.url),"utf8");
+  expect(css).not.toContain('[data-phone-destination="tools"]');
+});
+
+test("the phone terminal closes the narrow drawer without adding a desktop command launcher",()=>{
+  const sent:any[]=[];
+  const f=fixture(undefined,{dispatchEvent:(e:any)=>sent.push(e)});
+  const scroller=f.replaceSidebar();
+  const tap=(name:string,isTrusted=true)=>scroller.children[0].children.find((x:any)=>x.dataset.phoneDestination===name)
+    .emit("click",{isTrusted,preventDefault(){},stopPropagation(){}});
+  f.attrs.add("data-codex-drawer-open");
+  f.document.documentElement.hasAttribute=(name:string)=>f.attrs.has(name);
+  f.window.__codexMobile={closeIfOpen:()=>f.attrs.delete("data-codex-drawer-open")};
+  expect(scroller.children[0].children.some((x:any)=>x.dataset.phoneDestination==="commands")).toBe(false);
+  tap("mobileTerminal",false);
+  expect(f.attrs.has("data-codex-drawer-open")).toBe(true);
+  tap("mobileTerminal");
+  expect(f.attrs.has("data-codex-drawer-open")).toBe(false);
+  f.flush();
+  expect(sent).toHaveLength(0);
+  expect(f.messages.filter(m=>m.type==="open")).toEqual([{type:"open",page:"mobileTerminal"}]);
+});
+
+test("file export is consumed only once during a trusted desktop drag",async()=>{
+  const f=fixture();
+  const drag=(isTrusted:boolean)=>{
+    const gesture={isTrusted,eventPhase:1};
+    f.window.emit("dragstart",gesture);
+    return gesture;
+  };
+  const request=(detail:unknown)=>{
+    let consumed=false;
+    f.window.emit("solnext-local-file-drag",{cancelable:true,detail,preventDefault(){consumed=true}});
+    return consumed;
+  };
+  drag(true);
+  expect(request("test.txt")).toBe(false);
+  f.receive({type:"desktop-action",name:"desktop"});
+  expect(request("test.txt")).toBe(false);
+  drag(false);
+  expect(request("test.txt")).toBe(false);
+  const stale=drag(true);
+  stale.eventPhase=0;
+  expect(request("test.txt")).toBe(false);
+  drag(true);
+  await Promise.resolve();
+  for(const input of [false, "", "a\0b", "../a", "a/../b", "a\\b","u".repeat(4097)])expect(request(input)).toBe(false);
+  expect(request("/data/work/阅读记录/README.md")).toBe(true);
+  expect(request("file2")).toBe(false);
+  drag(true);
+  f.window.emit("dragend");
+  expect(request("test.txt")).toBe(false);
+  expect(f.messages.filter(m=>m.type==="desktop-drag-file")).toEqual([
+    {type:"desktop-drag-file",path:"/data/work/阅读记录/README.md"},
+  ]);
+});
+
+test("desktop actions use only the renderer's exact command IDs and preload events",()=>{
+  const sent:any[]=[];
+  const f=fixture(undefined,{dispatchEvent:(e:any)=>sent.push(e.data)});
+  const act=(name:string)=>f.receive({type:"desktop-action",name});
+  f.editor.innerText="草稿";
+  act("new"); // desktop controls are not active on a phone
+  act("desktop");
+  act("arbitrary");
+  act("logOut");
+  act("constructor");
+  f.document.hidden=true;
+  act("new");f.document.hidden=false;
+  expect(sent).toHaveLength(0);
+  const ids={new:"newTask",projectless:"newProjectlessTask",split:"stepWorkspaceLayout",panel:"toggleSidePanel",
+    sideChat:"openSideChat",mainChat:"focusMainChat",switchChat:"toggleChatFocus",tabs:"showWorkspaceTabView",
+    prevTab:"previousTab",nextTab:"nextTab",prevThread:"previousThread",nextThread:"nextThread",reopen:"reopenClosedTab",
+    copyChat:"copyConversationMarkdown",copyCode:"copyLastCodeBlock",rename:"renameThread",pin:"toggleThreadPin",
+    model:"composer.openModelPicker",project:"composer.openProjectPicker",browser:"newTab",terminal:"toggleTerminal",
+    tree:"toggleFileTreePanel",review:"openReviewTab",folder:"openFolder"};
+  for(const [key,id] of Object.entries(ids)){
+    act(key);
+    expect(sent.splice(0)).toEqual([{type:"run-command",id}]);
+  }
+  act("copyPath");act("copyLink");act("commands");
+  expect(sent).toEqual([{type:"copy-working-directory"},{type:"copy-deeplink"},{type:"command-menu",source:"sidebar"}]);
+  expect(f.editor.innerText).toBe("草稿");
+});
+
+test("explicit layout persists across documents and restores native width on unfolding and exit",()=>{
+  const values=new Map<string,string>();
+  const localStorage={getItem:(k:string)=>values.get(k),setItem:(k:string,v:string)=>values.set(k,v),
+    removeItem:(k:string)=>values.delete(k)};
+  const screen={width:400,height:880};
+  const viewport=(f:ReturnType<typeof fixture>)=>f.document.querySelector('meta[name="viewport"]').content;
+  const start=()=>fixture(undefined,{localStorage,screen});
+  const f=start();
+  const original=viewport(f);
+  expect(values.size).toBe(0);
+  f.receive({type:"desktop-action",name:"desktop"});
+  const loaded=start();
+  expect(loaded.messages.find(m=>m.type==="ready")?.wide).toBe(true);
+  expect(viewport(loaded)).toContain("width=device-width");
+  expect(viewport(loaded)).toContain("initial-scale=1");
+  expect(loaded.attrs.has("data-phone-compact")).toBe(true);
+  screen.width=880;screen.height=400;
+  loaded.window.visualViewport.width=410;loaded.window.visualViewport.scale=2;
+  loaded.window.emit("resize");loaded.flush();
+  expect(viewport(loaded)).toContain("width=1180");
+  expect(viewport(loaded)).toContain("initial-scale="+(820/1180).toFixed(5));
+  loaded.window.visualViewport.scale=1.45;
+  loaded.window.emit("resize");loaded.flush();
+  expect(viewport(loaded)).toContain("initial-scale="+(820/1180).toFixed(5));
+  screen.height=810;
+  loaded.window.emit("resize");loaded.flush();
+  expect(viewport(loaded)).toBe(original);
+  expect(loaded.attrs.has("data-phone-wide")).toBe(true);
+  expect(viewport(start())).toBe(original);
+  screen.width=360;
+  loaded.window.emit("resize");loaded.flush();
+  expect(viewport(loaded)).toContain("width=device-width");
+  const nonPhone=fixture(undefined,{localStorage,screen,navigator:{userAgentData:{mobile:false}}});
+  expect(viewport(nonPhone)).toBe(original);
+  loaded.receive({type:"desktop-action",name:"phone"});
+  expect(viewport(loaded)).toBe(original);
+  expect(start().messages.find(m=>m.type==="ready")?.wide).toBe(false);
+  expect(values.size).toBe(0);
+});
+
 test("desktop layout uses the same draft and restores the original viewport on exit",()=>{
   const f=fixture();
   const scroller=f.replaceSidebar();
@@ -455,7 +620,7 @@ test("desktop layout uses the same draft and restores the original viewport on e
   click(false);
   expect(meta.content).toBe("width=device-width, initial-scale=1.0");
   click(); f.flush();
-  expect(meta.content).toContain("width=1180");
+  expect(meta.content).toContain("width=device-width");
   expect(scroller.children).toHaveLength(1);
   expect(f.attrs.has("data-phone-wide")).toBe(true);
   f.receive({type:"desktop-action",name:"phone"});
@@ -568,6 +733,43 @@ test("changing the model allows draft cleanup without submitting to the old acco
   expect(blocked).toBe(3);
 });
 
+test("a temporary thread cannot replace the home draft when switching models",()=>{
+  const f=fixture();
+  f.composer.querySelectorAll=()=>[];
+  f.editor.innerText="另一个会话";
+  f.location.pathname="/thread/client-new-thread%3A00000000-0000-0000-0000-000000000000";
+  f.window.emit("popstate");f.flush();
+  f.receive({type:"reconnect",settings:true});
+  expect(f.messages.at(-1)?.type).toBe("reconnect-blocked");
+  expect(f.messages.some(m=>m.type==="reconnect")).toBe(false);
+  f.location.pathname="/thread/actual";
+  f.window.emit("popstate");f.flush();
+  f.receive({type:"reconnect",settings:true});
+  expect(f.messages.at(-1)).toMatchObject({type:"reconnect",path:"/thread/actual",draft:"另一个会话"});
+});
+
+test("stop remains a renderer action across a model change, even with an attachment or a stale send marker",()=>{
+  const f=fixture();
+  const stop=f.document.createElement();
+  stop.dataset.testid="stop-button";
+  stop.type="submit";
+  stop.hasAttribute=(name:string)=>name==="type";
+  stop.querySelector=()=>({});
+  stop.closest=(selector:string)=>selector==="button"||selector==="[data-codex-phone-primary]"?stop:null;
+  f.editor.querySelector=()=>({});
+  f.composer.contains=(target:any)=>target===stop || target===f.editor || target===f.composer;
+  f.composer.querySelectorAll=()=>[stop];
+  let blocked=0;
+  const event={target:stop,isTrusted:true,preventDefault(){blocked++},stopImmediatePropagation(){}};
+  for(const task of [false,true]){
+    f.state({task,reconnectRequired:true});
+    f.window.emit("click",event);
+    f.window.emit("submit",{...event,target:f.composer,submitter:stop});
+  }
+  expect(blocked).toBe(0);
+  expect(f.messages.some(m=>m.type==="send"||m.type==="reconnect-required")).toBe(false);
+});
+
 test("reconnecting clears offers and refuses late frames from the previous port",()=>{
   const f=fixture();
   f.home();
@@ -586,6 +788,59 @@ test("reconnecting clears offers and refuses late frames from the previous port"
   old.children[0].emit("click",{isTrusted:true,preventDefault(){},stopPropagation(){}});
   old.children[1].emit("click",{isTrusted:true,preventDefault(){},stopPropagation(){}});
   expect(posted.filter(message=>["open","dismiss-model-offer"].includes(message.type))).toHaveLength(0);
+});
+
+test("desktop home mounts 1114 details on the first feed even when the count arrives before the renderer",()=>{
+  const f=fixture(undefined,{localStorage:{getItem:(k:string)=>k==="codex.mobile.desktopLayout"?"1":null}});
+  f.editor.innerText="原有草稿";
+  f.receive({type:"community-counts",downloads:6400,updatedAt:1});
+  f.state({modelOffer:"plans"});
+  const feed=f.homeFeedComposer();
+  feed.getClientRects=()=>[]; // display: contents
+  const rows=()=>feed.children.filter((n:any)=>n.dataset.phoneHomeDetails==="");
+  expect(rows()).toHaveLength(1);
+  const details=rows()[0];
+  const bar=details.children.find((n:any)=>n.dataset.phoneHomeCommunity==="");
+  const note=details.children.find((n:any)=>n.dataset.phoneWirelessNote==="");
+  const offer=details.children.find((n:any)=>n.dataset.phoneModelOffer==="home");
+  expect(note.textContent).toContain("无线调试");
+  expect(bar.children[0].children[1].textContent).toBe("6,400");
+  const tap=(el:any)=>el.emit("click",{isTrusted:true,preventDefault(){},stopPropagation(){}});
+  tap(bar.children[1]);tap(bar.children[2]);tap(offer.children[0]);
+  expect(f.messages.filter(m=>m.type==="open").map(m=>m.page)).toEqual(["community","star","models"]);
+  f.receive({type:"community-counts",downloads:6500,updatedAt:2});
+  f.window.emit("pageshow");f.flush();
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0]).toBe(details);
+  expect(bar.children[0].children[1].textContent).toBe("6,500");
+  expect(f.editor.innerText).toBe("原有草稿");
+  expect(f.document.activeElement).toBe(f.editor);
+  expect(f.heroRows()).toHaveLength(0);
+  f.location.pathname="/thread/abc";
+  f.window.emit("popstate");f.flush();
+  expect(rows()).toHaveLength(0);
+  tap(bar.children[1]);
+  expect(f.messages.filter(m=>m.type==="open")).toHaveLength(3);
+});
+
+test("desktop home migrates the details block when the feed loads late, without duplicate counts",()=>{
+  const f=fixture();
+  const layout=f.document.body, closest=f.composer.closest;
+  f.composer.closest=(s:string)=>s==='[class~="group/home-composer-layout"]'?layout:closest(s);
+  f.receive({type:"desktop-action",name:"desktop"});
+  f.receive({type:"community-counts",downloads:1114,updatedAt:1});
+  const rows=(el:any)=>el.children.filter((n:any)=>n.dataset.phoneHomeDetails==="");
+  expect(rows(layout)).toHaveLength(1);
+  const feed=f.homeFeedComposer();
+  expect(rows(layout)).toHaveLength(0);
+  expect(rows(feed)).toHaveLength(1);
+  f.state({preview:true});
+  expect(rows(feed)).toHaveLength(0);
+  f.state({});
+  expect(rows(feed)).toHaveLength(1);
+  f.receive({type:"desktop-action",name:"phone"});
+  expect(rows(feed)).toHaveLength(0);
+  expect(feed.children.filter((n:any)=>n.dataset.phoneHomeCommunity==="")).toHaveLength(1);
 });
 
 test("home uses only native downloads and updates the number without disturbing the draft or buttons",()=>{
@@ -865,6 +1120,65 @@ function userReceipt(f:ReturnType<typeof fixture>,threadId:string,text:string,ho
     params:{threadId,turnId,item:{type:"userMessage",id:itemId,content:[{type:"text",text}]}},
   }});
 }
+
+test("only a trusted gesture on the interrupted last turn can fill an empty draft, never replay a request",()=>{
+  for(const scenario of ["live","stream","gateway","timeout","older","resolved","quoted","other","untrusted","navigated","attachment","draft","busy","stale"]){
+    const f=fixture();
+    const path="/thread/qa";
+    f.location.pathname=path;
+    const parent:any=f.document.createElement(),item:any=f.document.createElement();
+    item.parentElement=parent;
+    item.textContent=scenario==="gateway"?"unexpected status 502 Bad Gateway: private details":
+      scenario==="timeout"?"request timed out":scenario==="other"?"Here is a request timed out example":
+      "stream disconnected before completion: private details";
+    const live=scenario==="live"||scenario==="gateway";
+    const key=live?"activity-agent-activity-standalone:":scenario==="quoted"?"message-":"system-error";
+    const row={
+      matches:(s:string)=>s==='[data-transcript-key^="'+key+'"]',
+      querySelector:(s:string)=>s.endsWith("aside.relative.isolate .text-pretty > span.wrap-anywhere") &&
+        s.includes("[data-local-conversation-item-target-ids]")===live?item:null,
+    };
+    const normal={querySelectorAll:()=>[] as any[]};
+    const turn={querySelectorAll:(s:string)=>s!=="[data-transcript-key]"?[]:
+      scenario==="resolved"?[row,{matches:()=>false}]:[row]};
+    const turns=scenario==="older"?[turn,normal]:[turn];
+    const main={querySelector:()=>f.header,querySelectorAll:(s:string)=>s==="[data-turn-key]"?turns:[]};
+    f.composer.closest=(s:string)=>s==="main"?main:null;
+    f.composer.querySelectorAll=(s:string)=>scenario==="busy"&&s.includes("stop-button")?[Object.assign(f.document.createElement(),{dataset:{testid:"stop-button"}})]:[];
+    const drafts:string[]=[];
+    f.window.codexAppendDraft=(text:string,el:any)=>{
+      expect(el).toBe(f.editor);
+      el.innerText=text;drafts.push(text);return true;
+    };
+    f.window.emit("pageshow");f.flush();
+    if(["older","other","quoted","resolved"].includes(scenario)){
+      expect(parent.children).toHaveLength(0);continue;
+    }
+    expect(parent.children).toHaveLength(2);
+    const notices=f.messages.filter((m:any)=>m.type==="chat-diagnostic");
+    expect(notices).toHaveLength(1);
+    expect(JSON.stringify(notices)).not.toContain("private details");
+    if(scenario==="gateway")expect(notices[0]).toEqual({type:"chat-diagnostic",code:"chat_http",status:502});
+    const action=parent.children[0];
+    const diagnostic=parent.children[1];
+    diagnostic.onclick({isTrusted:false});
+    expect(f.messages.filter((m:any)=>m.page==="diagnostics")).toHaveLength(0);
+    if(scenario==="gateway"){
+      diagnostic.onclick({isTrusted:true});
+      expect(f.messages.filter((m:any)=>m.page==="diagnostics")).toEqual([{type:"open",page:"diagnostics"}]);
+    }
+    if(scenario==="navigated")f.location.pathname="/thread/b";
+    if(scenario==="attachment")f.editor.querySelector=(s:string)=>s.includes("img")?{}:null;
+    if(scenario==="draft")f.editor.innerText="existing";
+    if(scenario==="stale")turns.push(normal);
+    const initial=f.messages.length;
+    for(let i=0;i<2;i++)action.onclick({isTrusted:scenario!=="untrusted"});
+    expect(drafts).toHaveLength(["live","stream","gateway","timeout"].includes(scenario)?1:0);
+    expect(drafts.join("")).not.toContain("private details");
+    if(scenario==="draft")expect(f.editor.innerText).toBe("existing");
+    expect(f.messages.slice(initial).filter(m=>m.type!=="checkpoint")).toEqual([]);
+  }
+});
 
 test("regular chat only clears unchanged text after its own local user message is accepted",()=>{
   for(const kind of ["enter","click","edit","undo","composition","attachment","navigate","other","different","remote"]){
@@ -1359,6 +1673,19 @@ test("voice rejects an empty transcript, changed thread, interrupted reply or a 
   }
 });
 
+test("capture route refresh reads only a visible final thread and ignores any supplied path",()=>{
+  const f=fixture();
+  const query=()=>f.receive({type:"refresh-chat-path",path:"/thread/untrusted"});
+  const routes=()=>f.messages.filter(m=>m.type==="chat-path");
+  f.location.pathname="/thread/client-new-thread%3A00000000-0000-0000-0000-000000000000";
+  query();
+  f.location.pathname="/thread/real";
+  f.document.hidden=true;query();
+  expect(routes()).toHaveLength(0);
+  f.document.hidden=false;query();
+  expect(routes()).toEqual([{type:"chat-path",path:"/thread/real"}]);
+});
+
 test("voice tap protects drafts, opens the current chat once, and can always end capture",()=>{
   const f=fixture();
   f.composer.querySelectorAll=()=>[];
@@ -1781,5 +2108,429 @@ test("mobile composer footer fits leading and trailing controls in both chat and
     f.state({task:true});
     expect(toggleBtn.getAttribute("aria-label")).toBe(i18n.t("虚拟屏任务",locale));
     expect(toggleBtn.title).toBe(i18n.t("虚拟屏任务",locale));
+  }
+});
+
+test("dialog autofocus does not strand a desktop phone at 500% zoom or block pinch",()=>{
+  const f=fixture(undefined,{screen:{width:915,height:412}});
+  f.receive({type:"desktop-action",name:"desktop"});
+  const meta=f.document.querySelector('meta[name="viewport"]'),original=meta.content;
+  const target={closest:(q:string)=>q.includes("contenteditable")||q.includes('role="dialog"')?target:null};
+  Object.assign(f.window.visualViewport,{width:1180,scale:.73});
+  f.document.emit("focusin",{target});
+  expect(meta.content).toContain("maximum-scale=0.73000");
+  f.document.emit("touchstart",{touches:[{},{}]});
+  expect(meta.content).toBe(original);
+  f.document.emit("pointerdown",{isTrusted:true,isPrimary:true,target});
+  expect(meta.content).toContain("maximum-scale=0.73000");
+  f.document.emit("touchstart",{touches:[{},{}]});
+  f.document.emit("pointerdown",{isTrusted:true,isPrimary:false,target});
+  expect(meta.content).toBe(original);
+  Object.assign(f.window.visualViewport,{width:172.28,scale:5});
+  f.document.emit("focusin",{target});
+  expect(meta.content).toContain("maximum-scale=0.73000");
+  f.receive({type:"desktop-action",name:"phone"});
+  expect(meta.content).toBe("width=device-width, initial-scale=1.0");
+});
+
+test("split composer protects the share gesture even when the editor already has focus",()=>{
+  const f=fixture(undefined,{screen:{width:915,height:412}});
+  f.receive({type:"desktop-action",name:"desktop"});
+  const meta=f.document.querySelector('meta[name="viewport"]'),original=meta.content;
+  f.editor.closest=(q:string)=>q.includes("data-codex-composer-root")?f.composer:q.includes("contenteditable")?f.editor:null;
+  Object.assign(f.window.visualViewport,{width:1180,scale:.73156});
+  f.document.emit("focusin",{target:f.editor});
+  expect(f.messages.some(m=>m.type==="composer-focus")).toBe(false);
+  f.document.emit("pointerdown",{isTrusted:true,isPrimary:true,target:f.editor});
+  expect(f.messages.some(m=>m.type==="composer-focus")).toBe(true);
+  expect(meta.content).toContain("maximum-scale=0.73156");
+  f.document.emit("touchstart",{touches:[{},{}]});
+  expect(meta.content).toBe(original);
+  let during="";
+  f.window.codexAppendDraft=()=>{during=meta.content;return true};
+  f.receive({type:"quote",id:"from_share",text:"检查阅读记录"});
+  f.flush();
+  expect(during).toContain("maximum-scale=0.73156");
+  f.document.emit("touchstart",{touches:[{},{}]});
+  expect(meta.content).toBe(original);
+  f.receive({type:"desktop-action",name:"phone"});
+  expect(meta.content).toBe("width=device-width, initial-scale=1.0");
+});
+
+test("Android split screen follows the WebView width independently of panel size and pinch",()=>{
+  const f=fixture(undefined,{screen:{width:915,height:412},outerWidth:863});
+  f.receive({type:"desktop-action",name:"desktop"});
+  const meta=f.document.querySelector('meta[name="viewport"]');
+  f.window.outerWidth=427;
+  Object.assign(f.viewport,{width:583.75,scale:.73156});
+  f.viewport.emit("resize");
+  expect(meta.content).toContain("initial-scale=1");
+  expect(meta.content).toContain("width=device-width");
+  expect(f.attrs.has("data-phone-compact")).toBe(true);
+  const fit=meta.content;
+  Object.assign(f.viewport,{width:213.5,scale:2});
+  f.viewport.emit("resize");
+  expect(meta.content).toBe(fit);
+  f.window.outerWidth=863;
+  Object.assign(f.viewport,{width:431.5,scale:2});
+  f.window.emit("resize");
+  expect(meta.content).toContain("initial-scale="+(863/1180).toFixed(5));
+});
+
+test("late IME zoom after a file picker can recover while manual pinch stays put",()=>{
+  const f=fixture(undefined,{screen:{width:915,height:412}});
+  f.receive({type:"desktop-action",name:"desktop"});
+  const meta=f.document.querySelector('meta[name="viewport"]'), original=meta.content;
+  f.editor.closest=(q:string)=>q.includes("data-codex-composer-root")?f.composer:null;
+  Object.assign(f.viewport,{width:172.28,scale:5});
+  f.viewport.emit("resize",{});
+  expect(meta.content).toContain("maximum-scale=0.73000");
+  f.document.emit("touchstart",{touches:[{},{}]});
+  f.viewport.emit("resize",{});
+  expect(meta.content).toBe(original);
+  f.document.emit("touchend",{touches:[]});
+  f.viewport.emit("resize",{});
+  expect(meta.content).toBe(original);
+  Object.assign(f.viewport,{width:430.7,scale:2});
+  f.receive({type:"desktop-action",name:"fit"});
+  expect(meta.content).toContain("maximum-scale=0.73000");
+  f.receive({type:"desktop-action",name:"phone"});
+  expect(meta.content).toBe("width=device-width, initial-scale=1.0");
+});
+
+test("an Android image batch goes to the current composer once without replacing a draft or submitting",async()=>{
+  const pasted:File[][]=[];
+  const f=fixture(undefined,{
+    atob,File,
+    DataTransfer:class{
+      files:File[]=[];
+      items={add:(file:File)=>this.files.push(file)};
+    },
+    ClipboardEvent:class{constructor(type:string,payload:any){Object.assign(this,{type},payload)}},
+    getSelection:()=>({collapse:(target:any,offset:number)=>{
+      expect(target).toBe(f.editor);
+      expect(offset).toBe(1);
+    }}),
+  });
+  f.editor.innerText="existing";
+  f.editor.childNodes=[{}];
+  f.editor.dispatchEvent=(ev:any)=>{
+    expect(ev.type).toBe("paste");
+    pasted.push(ev.clipboardData.files);
+    return false;
+  };
+  f.window.codexAppendDraft=(text:string)=>{f.editor.innerText+="\n"+text;return true};
+  f.receive({type:"draft-state",path:"/",present:false});
+  const id="share_1", path="/";
+  const packet={type:"quote-image",id,path};
+  f.receive({...packet,sequence:0,data:btoa("pa")});
+  f.receive({...packet,sequence:1,data:btoa("ge")});
+  f.receive({...packet,sequence:2,data:btoa("two")});
+  const payload={type:"quote",id,path,text:"all paths",caption:"note\n$SOL_WORKSPACE/shared/3-log.txt",
+    images:[{name:"1-图.png",mime:"image/png",parts:2},{name:"2-photo.jpg",mime:"image/jpeg",parts:1}]};
+  f.receive(payload);
+  f.receive(payload);
+  expect(pasted.length).toBe(1);
+  expect(pasted[0].map(file=>[file.name,file.type])).toEqual([["1-图.png","image/png"],["2-photo.jpg","image/jpeg"]]);
+  expect(await Promise.all(pasted[0].map(file=>file.text()))).toEqual(["page","two"]);
+  expect(f.editor.innerText).toBe("existing\nnote\n$SOL_WORKSPACE/shared/3-log.txt");
+  expect(f.messages.filter(v=>v.type==="quote-ack")).toHaveLength(2);
+  expect(f.messages.some(v=>v.type==="submit")).toBe(false);
+  expect(f.deleted).toEqual([]);
+});
+
+test("an Android image waits for its editor receipt and preserves file references on failure",async()=>{
+  for(const result of ["sync-failure","failure","success","different-thread","different-channel"]){
+    let finish!:(ok:boolean)=>void;
+    const receipt=new Promise<boolean>(resolve=>finish=resolve);
+    let pastes=0,writable=false;
+    const writes:string[]=[];
+    const f=fixture(undefined,{
+      atob,File,
+      DataTransfer:class{files:File[]=[];items={add:(file:File)=>this.files.push(file)}},
+      ClipboardEvent:class{constructor(type:string,payload:any){Object.assign(this,{type},payload)}},
+      getSelection:()=>({collapse(){}}),
+    });
+    f.editor.childNodes=[];
+    f.editor.dispatchEvent=(event:any)=>{
+      pastes++;
+      if(result==="sync-failure")return true;
+      event[Symbol.for("codex.mobile.file-transfer")]=receipt;
+      return false;
+    };
+    f.window.codexAppendDraft=(text:string)=>{writes.push(text);return writable};
+    const ack=()=>f.messages.filter(v=>v.type==="quote-ack");
+    const path="/",id="sample";
+    f.receive({type:"draft-state",path,present:false});
+    f.receive({type:"quote-image",id,path,sequence:0,data:btoa("image")});
+    const payload={type:"quote",id,path,text:"original file reference",caption:"image caption",
+      images:[{name:"1-a.png",mime:"image/png",parts:1}]};
+    f.receive(payload);
+    expect(ack()).toHaveLength(0);
+    if(result!=="sync-failure"){
+      f.receive(payload);
+      f.state({});
+      expect(writes).toEqual([]);
+      if(result==="different-thread"){
+        f.location.pathname="/thread/other";
+        f.window.emit("popstate");f.flush();
+        f.receive({type:"draft-state",path:f.location.pathname,present:false});
+      }else if(result==="different-channel"){
+        f.window.emit("message",{data:"codex.mobile/1",source:null,ports:[{
+          postMessage(s:string){f.messages.push(JSON.parse(s))},close(){},
+        }]});
+        f.flush();
+      }
+      finish(result!=="failure");
+      await Promise.resolve();
+      f.flush();
+    }
+    expect(pastes).toBe(1);
+    expect(ack()).toHaveLength(0);
+    if(result.startsWith("different-")){
+      expect(writes).toEqual([]);
+      continue;
+    }
+    const expected=result==="success"?"image caption":"original file reference";
+    expect(writes).toEqual([expected]);
+    writable=true;
+    f.state({});
+    expect(writes).toEqual([expected,expected]);
+    expect(ack()).toEqual([{type:"quote-ack",id,path}]);
+    expect(pastes).toBe(1);
+  }
+});
+
+test("invalid or incomplete image transfers preserve the workspace references and never paste",()=>{
+  for(const reason of ["wrongPath","missing","gap","tooLarge","badName","badType","tooMany","badBase64"]){
+    let attempts=0;
+    const f=fixture(undefined,{atob,File,DataTransfer:class{constructor(){attempts++}}});
+    const added:string[]=[];
+    f.window.codexAppendDraft=(text:string)=>{added.push(text);return true};
+    f.receive({type:"draft-state",path:"/",present:false});
+    let packet={type:"quote-image",path:"/",id:"x",sequence:0,data:btoa("png")};
+    if(reason==="wrongPath")packet.path="/thread/not-here";
+    if(reason==="tooLarge")packet.data="A".repeat(262148);
+    if(reason==="badBase64")packet.data="????";
+    if(reason!=="missing")f.receive(packet);
+    if(reason==="gap")f.receive({...packet,sequence:2});
+    const image={name:reason==="badName"?"../img.png":"1-img.png",mime:reason==="badType"?"text/html":"image/png",parts:1};
+    f.receive({type:"quote",id:"x",path:"/",text:"saved original",caption:"",
+      images:Array(reason==="tooMany"?9:1).fill(image)});
+    expect(attempts).toBe(0);
+    expect(added).toEqual(["saved original"]);
+    expect(f.messages.some(v=>v.type==="quote-ack")).toBe(true);
+  }
+});
+
+test("an Android import ends the skill query without editing ordinary dollar mentions",()=>{
+  const f=fixture();
+  const added:string[]=[];
+  f.window.codexAppendDraft=(text:string)=>{added.push(text);return true};
+  f.receive({type:"draft-state",path:"/",present:false});
+  const value="notes\n$SOL_WORKSPACE/shared-745d604b-64c/1-weekly notes.txt";
+  f.receive({type:"quote",id:"shared",path:"/",text:value});
+  f.receive({type:"quote",id:"skill",path:"/",text:"$android-cli"});
+  expect(added).toEqual([value+" ","$android-cli"]);
+  expect(f.messages.filter(v=>v.type==="quote-ack")).toHaveLength(2);
+});
+
+test("the phone reserves only the actual trailing slot when the main bar also references its anchor",()=>{
+  const f=fixture();
+  const normal=f.document.querySelector;
+  const root=f.document.documentElement;
+  const styles=new Map<string,string>();
+  root.style={setProperty:(k:string,v:string)=>styles.set(k,v),removeProperty:(k:string)=>styles.delete(k)};
+  const main=f.document.createElement();
+  let slot:any;
+  f.document.querySelector=(selector:string)=>selector.includes("titlebar-end-controls")?main:
+    selector.includes('[data-app-shell-header-slot="end"]')?slot:normal(selector);
+  for(const width of [360,399,400,412]){
+    main.offsetWidth=width;
+    slot=f.document.createElement();
+    slot.offsetWidth=54;
+    f.replaceSidebar();
+    expect(styles.get("--phone-header-end")).toBe("54px");
+  }
+  slot=f.document.createElement();
+  slot.offsetWidth=104;
+  f.replaceSidebar();
+  expect(styles.get("--phone-header-end")).toBe("104px");
+  slot=null;
+  f.replaceSidebar();
+  expect(styles.has("--phone-header-end")).toBe(false);
+});
+
+test("desktop keeps the renderer title controls intact and the phone layout switch accessible",()=>{
+  const f=fixture();
+  const normal=f.document.querySelector;
+  const host=f.document.createElement();
+  const native=f.document.createElement();
+  host.append(native);
+  f.document.querySelector=(selector:string)=>selector.includes('[data-app-shell-header-slot="end"]')?host:normal(selector);
+  const scroller=f.replaceSidebar();
+  f.receive({type:"desktop-action",name:"desktop"});
+  f.resize();f.resize();
+  expect(host.children).toHaveLength(1);
+  expect(host.children[0]).toBe(native);
+  expect(f.attrs.has("data-phone-title-menu")).toBe(false);
+  for(const group of [scroller.children[0],f.replaceSidebar().children[0]]){
+    const ids=group.children.map((item:any)=>item.dataset.phoneDestination);
+    expect(ids).not.toContain("desktop-menu");
+    expect(ids).not.toContain("commands");
+    expect(ids).toEqual([
+      "phone","mobileTerminal","desktopVoice","dragFile","globe","system","floating","browser","calls",
+      "mydot","computer","models","permissions","diagnostics","community","reconnect",
+    ]);
+    expect(group.children.every((item:any)=>item.getAttribute("aria-expanded")===null)).toBe(true);
+    expect(group.children.some((item:any)=>item.getAttribute("aria-haspopup")==="menu")).toBe(false);
+  }
+  const phone=f.replaceSidebar().children[0].children.find((item:any)=>item.dataset.phoneDestination==="phone");
+  phone.emit("click",{isTrusted:true,preventDefault(){},stopPropagation(){}});
+  f.flush();
+  expect(f.attrs.has("data-phone-wide")).toBe(false);
+  expect(host.children).toHaveLength(1);
+  expect(host.children[0]).toBe(native);
+  expect(f.messages.some(m=>m.type==="desktop-menu")).toBe(false);
+  const css=readFileSync(new URL("../android/phone.css",import.meta.url),"utf8");
+  expect(css).not.toContain("data-phone-title-menu");
+  expect(css).not.toContain("desktop-menu");
+  expect(source).not.toContain("desktop-menu");
+});
+
+test("desktop phone tools require a visible trusted click and retain the current route until delivery",()=>{
+  const f=fixture();
+  f.location.pathname="/thread/one";
+  f.window.emit("popstate");f.flush();
+  f.receive({type:"desktop-action",name:"desktop"});
+  const group=f.replaceSidebar().children[0];
+  const tap=(name:string,isTrusted=true)=>group.children.find((b:any)=>b.dataset.phoneDestination===name)
+    .emit("click",{isTrusted,preventDefault(){},stopPropagation(){}});
+  const sent=()=>f.messages.filter(m=>m.type==="open");
+  tap("dragFile",false);tap("desktopVoice",false);
+  f.document.hidden=true;tap("dragFile");f.document.hidden=false;
+  tap("desktopVoice");f.location.pathname="/thread/two";f.flush();
+  expect(sent()).toHaveLength(0);
+  f.window.emit("popstate");f.flush();
+  tap("desktopVoice");f.flush();tap("dragFile");f.flush();
+  expect(sent()).toEqual([
+    {type:"open",page:"desktopVoice",path:"/thread/two"},
+    {type:"open",page:"dragFile",path:"/thread/two"},
+  ]);
+  tap("dragFile");
+  f.receive({type:"desktop-action",name:"phone"});
+  tap("desktopVoice");f.flush();
+  expect(sent()).toHaveLength(2);
+});
+
+test("phone tools explain blocked screen modes and wait for a closing drawer without reopening it",()=>{
+  let time=0,closes=0;
+  const timers:Function[]=[];
+  const f=fixture({now:()=>time,clearTimeout(){},setTimeout(fn:Function,ms:number){if(ms<300)timers.push(fn);return 1}});
+  f.receive({type:"desktop-action",name:"desktop"});
+  const group=f.replaceSidebar().children[0];
+  const tap=(name:string)=>group.children.find((b:any)=>b.dataset.phoneDestination===name)
+    .emit("click",{isTrusted:true,preventDefault(){},stopPropagation(){}});
+  const notices=()=>f.created.filter((n:any)=>n.id==="codex-phone-notice");
+  f.state({preview:true});tap("desktopVoice");f.flush();
+  f.state({task:true});tap("dragFile");f.flush();
+  f.state({});f.browser("layout","one",true);tap("dragFile");f.flush();
+  expect(notices()).toHaveLength(3);
+  f.browser("close","one");
+  f.document.documentElement.hasAttribute=(name:string)=>f.attrs.has(name);
+  f.attrs.add("data-codex-drawer-open");
+  f.window.__codexMobile={closeIfOpen:()=>{closes++;return true}};
+  tap("dragFile");f.flush();
+  expect(f.messages.some(m=>m.type==="open")).toBe(false);
+  time+=80;f.attrs.delete("data-codex-drawer-open");
+  for(const fn of timers.splice(0))fn();
+  expect(f.messages.filter(m=>m.type==="open")).toEqual([{type:"open",page:"dragFile",path:"/"}]);
+  expect(closes).toBe(1);
+});
+
+test("portrait desktop stays readable through the keyboard, rotation and manual zoom",()=>{
+  for (const width of [320,360,412,480,600,768]){
+    const screen={width,height:915};
+    const f=fixture(undefined,{screen,outerWidth:width});
+    const meta=f.document.querySelector('meta[name="viewport"]');
+    const mobile=meta.content;
+    f.receive({type:"desktop-action",name:"desktop"});
+    expect(f.attrs.has("data-phone-compact")).toBe(true);
+    const fitted=meta.content;
+    expect(fitted).toContain("initial-scale=1");
+    Object.assign(f.viewport,{width:width/2,scale:2,height:190});
+    f.viewport.emit("resize");
+    expect(meta.content).toBe(fitted);
+    screen.width=f.window.outerWidth=915;screen.height=412;
+    f.window.emit("resize");
+    expect(meta.content).toContain("width=1180");
+    expect(f.attrs.has("data-phone-compact")).toBe(false);
+    screen.width=f.window.outerWidth=width;screen.height=915;
+    f.window.emit("resize");
+    expect(meta.content).toBe(fitted);
+    f.receive({type:"desktop-action",name:"phone"});
+    expect(meta.content).toBe(mobile);
+  }
+});
+
+function voiceCorrections(){
+  const a=voiceTurn(),calls:any[]=[];
+  a.f.window.dispatchEvent=(e:any)=>{
+    calls.push({command:e.data.id,text:a.f.editor.innerText,focused:a.f.document.activeElement===a.f.editor});
+    a.f.editor.innerText="";
+  };
+  a.stop.click=()=>{calls.push({command:"stop"})};
+  function steer(n:number,halt=false,text="改成红蓝色"){
+    const request="54ca1139-1289-1234-a9df-00000000000"+n;
+    a.f.receive({type:"chat-voice-steer",id:"speak",path:"/thread/alpha",text,request,halt});
+    return request;
+  }
+  function ack(id:string,turnId="one",hostId="local",text="改成红蓝色"){
+    a.f.window.emit("message",{origin:"https://local.test",source:a.f.window,
+      data:{type:"mcp-notification",hostId,method:"item/completed",params:{threadId:"alpha",turnId,
+        item:{type:"userMessage",id,content:[{type:"text",text}]}}}});
+    a.f.flush();
+  }
+  a.send("speak");
+  a.stop.isConnected=true;
+  return {a,calls,steer,ack};
+}
+test("continuous voice waits for the exact visible turn, orders corrections and never clicks twice",()=>{
+  const {a,calls,steer,ack}=voiceCorrections();
+  const first=steer(1);steer(1);const second=steer(2,false,"现在改成四个");
+  expect(calls).toHaveLength(0);
+  a.event("turn/started","one","inProgress");a.render("one","已处理");a.advance(360);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toEqual({command:"composer.steer",text:"改成红蓝色",focused:true});
+  ack(first,"one","remote");ack("mismatch","another");expect(calls).toHaveLength(1);
+  ack(first);expect(calls).toHaveLength(2);
+  ack(first,"one","local","现在改成四个");
+  ack(second,"one","local","现在改成四个");
+  expect(calls[1].text).toBe("现在改成四个");
+  a.stop.isConnected=false;
+  a.event("turn/completed","one");a.advance(1600);
+  expect(a.results()[0].text).toBe("已处理");expect(a.clicks()).toBe(1);
+});
+test("stop voice directive preempts pending corrections without cancelling a different thread",()=>{
+  const {a,calls,steer,ack}=voiceCorrections();
+  a.event("turn/started","one","inProgress");a.render("one","处理中");a.advance(310);
+  const first=steer(1);steer(2);steer(3,true,"停");ack(first);
+  expect(calls).toHaveLength(2);
+  expect(calls[1]).toEqual({command:"stop"});
+  a.event("turn/completed","one","interrupted");a.advance(420);
+  expect(a.f.messages.filter(m=>m.type==="chat-voice-steered" && m.halt && m.accepted)).toHaveLength(1);
+  expect(a.results()).toHaveLength(0);
+});
+test("busy voice never steers a different turn, steals a draft or replays on unknown delivery",()=>{
+  for(const mode of ["wrong","draft","timeout","end","hidden"]){
+    const {a,calls,steer}=voiceCorrections();
+    a.event("turn/started","one","inProgress");a.render(mode==="wrong"?"other":"one","处理中");a.advance(350);
+    if(mode==="draft")a.f.editor.innerText="我的草稿";
+    if(mode==="end")a.f.state({chatVoice:false});
+    if(mode==="hidden")a.f.document.hidden=true;
+    steer(1);a.advance(9000);steer(1);
+    expect(calls).toHaveLength(mode==="timeout"?1:0);
+    expect(a.clicks()).toBe(1);
+    if(mode==="draft")expect(a.f.editor.innerText).toBe("我的草稿");
   }
 });

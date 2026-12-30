@@ -4,6 +4,7 @@ package ai.sol.next.bridge
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import org.junit.Assert.*
@@ -17,35 +18,72 @@ class SolWebInstructionsTest {
 
     private val instruction = SolWebInstructions.PARALLEL_AGENTS_INSTRUCTION
 
-    @Test fun existingMobileRuleMigratesOnceWithExactRequestedSpacingAndWithoutRewritingHistory() {
-        assertEquals("始终主动寻找方法，在有益的情况下最多并行启动 128 个子代理，以更快地完成任务，无需等待明确请求，也不牺牲质量。", instruction)
+    private val v2 = "始终主动寻找方法，在有益的情况下最多并行启动 128 个子代理，以更快地完成任务，无需等待明确请求，也不牺牲质量。"
+    private val v1 = v2.replace(" 128 ", "128")
+
+    private fun markInstalled(file: File, version: Int) {
+        val hash = MessageDigest.getInstance("SHA-256").digest(bytes(file.name))
+            .take(8).joinToString("") { "%02x".format(it) }
+        File(file.parentFile, ".solnext-global-instructions-v$version-$hash").writeText("installed\n")
+    }
+
+    @Test fun upgrades1116RuleInPlaceOnceInActiveOverrideWithMixedLineEndings() {
+        assertEquals("发散思维，不要偷懒，始终主动寻找方法，在有益的情况下最多并行启动 128 个子代理，以更快地完成任务，无需等待明确请求，也不牺牲质量。", instruction)
         val account = temp.newFolder("upgrade").canonicalFile
         val home = File(account, "other/codex").apply { mkdirs() }
         val env = mapOf("CODEX_HOME" to home.path)
-        val file = File(home, "AGENTS.override.md").apply { writeText("base") }
+        val file = File(home, "AGENTS.override.md")
+        val regular = File(home, "AGENTS.md").apply { writeText("regular") }
+        val before = "\uFEFF私有规则 🦋\n\r\n"
+        val after = "\r\nanother rule\nno trailing newline"
+        file.writeText(before + v2 + after)
+        markInstalled(file, 2)
+
         assertTrue(SolWebInstructions.install(env, account))
-        val installed = home.listFiles()!!.single { it.name.startsWith(".solnext-global-instructions-v2-") }
-        check(installed.renameTo(File(home, installed.name.replace("-v2-", "-v1-"))))
-        val previous = "preserve\r\n" + instruction.replace(" 128 ", "128") + "\r\n"
-        file.writeText(previous)
-        assertTrue(SolWebInstructions.install(env, account))
-        assertEquals(previous + "\r\n" + instruction + "\r\n", file.readText())
+        assertArrayEquals(bytes(before + instruction + after), file.readBytes())
+        assertEquals("regular", regular.readText())
         assertFalse(SolWebInstructions.install(env, account))
-        assertEquals(1, count(file.readText(), instruction))
-        file.writeText(previous)
+        file.writeText(v2)
         assertFalse(SolWebInstructions.install(env, account))
+        assertEquals(v2, file.readText())
     }
 
-    @Test fun upgradePreservesAnEarlierExplicitRemoval() {
-        val account = temp.newFolder("removed-v1").canonicalFile
-        val home = File(account, ".codex")
-        val env = mapOf("HOME" to account.path)
-        assertTrue(SolWebInstructions.install(env, account))
-        val marker = home.listFiles()!!.single { it.name.startsWith(".solnext-global-instructions-v2-") }
-        check(marker.renameTo(File(home, marker.name.replace("-v2-", "-v1-"))))
-        val regular = File(home, "AGENTS.md").apply { writeText("my own rules") }
-        repeat(2) { assertFalse(SolWebInstructions.install(env, account)) }
-        assertEquals("my own rules", regular.readText())
+    @Test fun upgradeDirectlyFromV1ReplacesOnlyTheUnmodifiedRule() {
+        val account = temp.newFolder("upgrade-v1").canonicalFile
+        val home = File(account, ".codex").apply { mkdirs() }
+        val file = File(home, "AGENTS.md").apply { writeText("base\n$v1") }
+        markInstalled(file, 1)
+        assertTrue(SolWebInstructions.install(emptyMap(), account))
+        assertEquals("base\n$instruction", file.readText())
+        assertFalse(SolWebInstructions.install(emptyMap(), account))
+    }
+
+    @Test fun upgradePreservesEditsAndRemovalsIncludingAnOlderRuleLeftBy1116() {
+        val cases = listOf(
+            1 to "my own rules", 2 to "", 2 to "only if asked: $v2", 2 to "$v2 我另有要求。",
+            2 to v2.replace("128", "4"), 2 to "$v2\n$v2", 2 to v1, 2 to instruction,
+        )
+        cases.forEachIndexed { index, (version, original) ->
+            val account = temp.newFolder("removed-$index").canonicalFile
+            val home = File(account, ".codex").apply { mkdirs() }
+            val file = File(home, "AGENTS.md").apply { writeText(original) }
+            markInstalled(file, version)
+            if (original == v1) markInstalled(file, 1)
+            repeat(2) { assertFalse(SolWebInstructions.install(emptyMap(), account)) }
+            assertEquals(original, file.readText())
+            file.writeText(v2)
+            assertFalse(SolWebInstructions.install(emptyMap(), account))
+            assertEquals(v2, file.readText())
+        }
+    }
+
+    @Test fun upgradeNeverRecreatesADeleted1116File() {
+        val account = temp.newFolder("deleted").canonicalFile
+        val home = File(account, ".codex").apply { mkdirs() }
+        val file = File(home, "AGENTS.md")
+        markInstalled(file, 2)
+        repeat(2) { assertFalse(SolWebInstructions.install(emptyMap(), account)) }
+        assertFalse(file.exists())
     }
 
     private fun bytes(text: String) = text.toByteArray(StandardCharsets.UTF_8)
@@ -80,7 +118,7 @@ class SolWebInstructionsTest {
         assertEquals(1, count(regular.readText(), instruction))
         assertArrayEquals(byteArrayOf(), override.readBytes())
         assertTrue(File(codex, ".solnext-global-instructions.lock").isFile)
-        assertEquals(1, codex.listFiles().orEmpty().count { it.name.startsWith(".solnext-global-instructions-v2-") })
+        assertEquals(1, codex.listFiles().orEmpty().count { it.name.startsWith(".solnext-global-instructions-v3-") })
         assertFalse(SolWebInstructions.install(env, account))
         assertEquals(1, count(regular.readText(), instruction))
     }

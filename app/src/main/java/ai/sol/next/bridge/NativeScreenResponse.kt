@@ -20,6 +20,11 @@ internal class NativeScreenResponse private constructor(private val aliases: Map
         private const val ANDROID_GROUP = NativeComputerUseProtocol.ANDROID_GROUP
         private const val MAX_EVENT = 256L * 1024
         private val functionCall = "function_call".encodeUtf8()
+        private val escaped = "\\u".encodeUtf8()
+        private val repairEvents = listOf("response.output_item.added", "response.output_item.done", "response.completed")
+            .map { "\"$it\"".encodeUtf8() }
+        private val endings = "\r\n".encodeUtf8()
+        private val separators = charArrayOf('\r', '\n')
         private val screenTools = mapOf(
             GROUP to setOf("sol_vscreen_exec", "sol_task_bridge", MobileScreenSteps.TOOL,
                 MobileFrameApproval.TOOL, MobileComputerUseShare.TOOL, "computer"),
@@ -95,6 +100,9 @@ internal class NativeScreenResponse private constructor(private val aliases: Map
     private fun replacement(frame: Buffer): ByteArray? {
         // Leave text, reasoning, argument deltas and keepalives on the byte path.
         if (frame.indexOf(functionCall) < 0) return null
+        // "response.function_call_arguments.delta" also contains function_call.
+        // An escaped event type still requires the original JSON checks.
+        if (repairEvents.none { frame.indexOf(it) >= 0 } && frame.indexOf(escaped) < 0) return null
         return try {
             val raw = frame.snapshot().toByteArray().decodeToString(throwOnInvalidSequence = true)
             val body = raw.removePrefix("\uFEFF")
@@ -107,38 +115,56 @@ internal class NativeScreenResponse private constructor(private val aliases: Map
             var wroteData = false
             buildString {
                 if (body !== raw) append('\uFEFF')
-                for (line in body.splitToSequence('\n')) {
-                    if (!line.startsWith("data:")) append(line).append('\n')
+                var start = 0
+                while (start < body.length) {
+                    val end = body.indexOfAny(separators, start).let { if (it < 0) body.length else it }
+                    var next = end
+                    if (body.getOrNull(next) == '\r') next++
+                    if (body.getOrNull(next) == '\n') next++
+                    if (!body.startsWith("data:", start)) append(body, start, next)
                     else if (!wroteData) {
-                        append("data: ").append(mapped)
-                        if (line.endsWith('\r')) append('\r')
-                        append('\n')
+                        append("data: ").append(mapped).append(body, end, next)
                         wroteData = true
                     }
+                    start = next
                 }
-                setLength(length - 1)
             }.toByteArray()
         } catch (_: Exception) {
             null // Malformed events retain the provider's bytes and native CLI semantics.
         }
     }
 
-    /** Flush each complete SSE frame immediately. Oversized frames bypass JSON parsing until
-     * the next blank line. The limit applies to one frame, never to a turn or its duration. */
+    /** Flush the first event immediately, then drain each read before waiting for more.
+     * Oversized frames bypass JSON parsing until the next blank line. */
     fun forward(source: BufferedSource, out: OutputStream) {
         val chunk = Buffer()
         val frame = Buffer()
         var bypass = false
         var lineBytes = 0L
-        var startsWithCr = false
+        var afterCr = false
+        var first = true
         while (source.read(chunk, 8192L) > 0) {
+            var dirty = false
+            // A CR terminates a line without waiting for the next read. A split
+            // optional LF belongs to that line even when it has already been sent.
+            if (afterCr && chunk[0] == 10.toByte()) {
+                if (frame.size == 0L) {
+                    chunk.writeTo(out, 1L)
+                    dirty = true
+                } else frame.write(chunk, 1L)
+            }
+            afterCr = false
             while (chunk.size > 0) {
-                val lf = chunk.indexOf(10.toByte())
-                val count = if (lf < 0) chunk.size else lf + 1
-                if (lineBytes == 0L) startsWithCr = chunk[0] == 13.toByte()
-                lineBytes += count
-                val end = lf >= 0 && (lineBytes == 1L || lineBytes == 2L && startsWithCr)
-                if (lf >= 0) lineBytes = 0L
+                val separator = chunk.indexOfElement(endings)
+                var count = if (separator < 0) chunk.size else separator + 1
+                val end = separator == 0L && lineBytes == 0L
+                if (separator < 0) lineBytes += count else {
+                    lineBytes = 0L
+                    if (chunk[separator] == 13.toByte()) {
+                        if (count == chunk.size) afterCr = true
+                        else if (chunk[count] == 10.toByte()) count++
+                    }
+                }
                 frame.write(chunk, count)
                 if (frame.size > MAX_EVENT) bypass = true
                 if (!end && !bypass) continue
@@ -148,8 +174,12 @@ internal class NativeScreenResponse private constructor(private val aliases: Map
                     frame.clear()
                 }
                 if (end) bypass = false
-                out.flush()
+                if (first) {
+                    out.flush()
+                    first = false
+                } else dirty = true
             }
+            if (dirty) out.flush()
         }
         if (frame.size > 0) {
             frame.writeTo(out)

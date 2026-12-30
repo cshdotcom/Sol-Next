@@ -2622,8 +2622,7 @@ class SolMeshClient(
         fun validateModel(model: String?) {
             val reported = model?.trim().orEmpty()
             if (reported.isEmpty() || reported == validatedModel) return
-            if (!SolProviderGateway.isAllowedDeepSeekModel(reported) ||
-                (SolProviderGateway.isDeepSeekFamilyTarget(modelId) && !SolProviderGateway.isDeepSeekFamilyTarget(reported))) {
+            if (!SolProviderGateway.allowedModelReport(modelId, reported)) {
                 throw ModelPolicyException()
             }
             validatedModel = reported

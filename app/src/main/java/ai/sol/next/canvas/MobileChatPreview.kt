@@ -67,6 +67,13 @@ internal data class MobileScreen(val displayId: Int, val slotId: String?, val bu
     val key get() = "${slotId.orEmpty()}@$displayId"
 }
 
+// Pairing can provision an idle display before there is a conversation.
+// It must not replace the new-chat home or suppress the community feed.
+internal fun showChatPreview(
+    screens: List<MobileScreen>, path: String, tasks: Boolean, live: Boolean,
+): Boolean = !tasks && screens.isNotEmpty() &&
+    (live || screens.any { it.busy } || (path.isNotBlank() && path != "/"))
+
 internal fun mobileScreenChoices(mainId: Int?, mainBusy: Boolean, pool: PoolSnapshot): List<MobileScreen> {
     val screens = mutableListOf<MobileScreen>()
     if (mainId != null && mainId > 0) screens.add(MobileScreen(mainId, null, mainBusy))

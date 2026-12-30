@@ -5,6 +5,28 @@ import java.util.concurrent.CancellationException
 
 internal enum class RendererFault { PROVIDER, PROCESS, OPERATION }
 
+/** Limit recovery per host. A broken conversation must not lock the app
+ * in a renderer restart loop. No host or model requests are replayed. */
+internal class MobileRendererRecovery {
+    enum class Next { RESUME, HOME, PAUSE }
+    private var firstAt: Long? = null
+    private var count = 0
+
+    fun next(reason: RendererFault, elapsedMs: Long, foreground: Boolean): Next {
+        if (reason != RendererFault.PROCESS || !foreground) return Next.PAUSE
+        val start = firstAt
+        if (start == null || elapsedMs - start >= 90_000) {
+            firstAt = elapsedMs
+            count = 0
+        }
+        return when (++count) {
+            1 -> Next.RESUME
+            2 -> Next.HOME
+            else -> Next.PAUSE
+        }
+    }
+}
+
 /** Catch recoverable provider faults only. Never swallow cancellation or VM failures. */
 internal inline fun webCall(block: () -> Unit): Boolean {
     return try {

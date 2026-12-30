@@ -94,6 +94,20 @@ internal class CliScreenPush(
 
     @Synchronized fun offer(change: Change) {
         if (origin == null || closed) return
+        // The app-server may still be running a tool when our wake-up arrives.
+        // Refresh its unclaimed payload in place. Never mutate a claimed decision
+        // or wake a second turn for samples the consumer has not requested yet.
+        val waiting = inFlight
+        if (waiting != null && !claimed && change.seq > waiting.change.seq &&
+            change.at >= waiting.change.at && (change.jpeg == null || waiting.change.labels.isEmpty())) {
+            inFlight = waiting.copy(change = change)
+            pending = null
+            settle?.cancel()
+            settle = null
+            return
+        }
+        if (waiting != null && change.seq <= waiting.change.seq) return
+        if (pending?.let { it.seq >= change.seq } == true) return
         // A verified label takes priority over nearby encoder noise.
         if (change.jpeg != null && pending?.labels?.isNotEmpty() == true) return
         val replacingImage = pending?.jpeg != null

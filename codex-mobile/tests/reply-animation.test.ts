@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import { desktopForPackage } from "../desktop-builds.mjs";
 import { compactTextSource, patchReplyAnimation } from "../renderer-patches.mjs";
 const compactSettledText = Function("return (" + compactTextSource + ")")();
 
@@ -16,16 +17,18 @@ test("an unrelated renderer with a similar or ambiguous adaptive queue fails clo
 // The private renderer must never be committed as a text fixture.
 const runtime = process.env.CODEX_WEB_TEST_RUNTIME;
 test.skipIf(!runtime)("pinned chat applies both streaming stages, migrates the old patch and supports repacks", () => {
+  const desktop = desktopForPackage(JSON.parse(readFileSync(join(runtime!, "scratch/asar/package.json"), "utf8")));
+  const patch = (source: string) => patchReplyAnimation(source, desktop);
   const index = JSON.parse(readFileSync(join(runtime!, "web.index.json"), "utf8"));
-  const [start, size, codec] = index["/assets/async/509236.8d4d50043d.js"];
+  const [start, size, codec] = index["/assets/async/" + desktop.chat];
   const fd = openSync(join(runtime!, "web.pack"), "r");
   const bytes = Buffer.alloc(size);
   try { expect(readSync(fd, bytes, 0, size, start)).toBe(size) } finally { closeSync(fd) }
   const original = (codec === 2 ? brotliDecompressSync(bytes) : codec === 1 ? gunzipSync(bytes) : bytes).toString();
-  const patched = patchReplyAnimation(original);
-  expect(patchReplyAnimation(patched)).toBe(patched);
-  expect(() => patchReplyAnimation(patched + " ")).toThrow();
-  expect(() => patchReplyAnimation(original + stock)).toThrow();
+  const patched = patch(original);
+  expect(patch(patched)).toBe(patched);
+  expect(() => patch(patched + " ")).toThrow();
+  expect(() => patch(original + stock)).toThrow();
   const expression = patched.match(/p=(t\.isStreaming[^,]+),h=null==n/)![1];
   const queue = Function("t", "d", "globalThis", "return " + expression);
   const fade = patched.match(/receivedCodeCloser:"`"===t\.children\[e\.length\]&&\/\[ \\t\\r\\n\]\/\.test\(t\.children\.charAt\(e\.length\+1\)\),animate:([^,]+),fadeSegmentDelayMs/)![1];
@@ -34,9 +37,9 @@ test.skipIf(!runtime)("pinned chat applies both streaming stages, migrates the o
   expect(queueOnly).not.toBe(patched);
   const unmodified = queueOnly.replace("p=" + expression + ",h=null==n", stock);
   expect(unmodified).not.toBe(queueOnly);
-  expect(patchReplyAnimation(unmodified)).toBe(patched);
-  expect(patchReplyAnimation(queueOnly)).toBe(patched);
-  expect(() => patchReplyAnimation(unmodified.replace(",animate:!d&&t.animate,fadeSegmentDelayMs",
+  expect(patch(unmodified)).toBe(patched);
+  expect(patch(queueOnly)).toBe(patched);
+  expect(() => patch(unmodified.replace(",animate:!d&&t.animate,fadeSegmentDelayMs",
     ",animate:" + fade + ",fadeSegmentDelayMs"))).toThrow();
   for (const kind of [undefined, "assistant-message", "user-message", "other"]) {
     for (const isStreaming of [false, true]) for (const animate of [undefined, false, true]) {

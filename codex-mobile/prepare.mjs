@@ -4,6 +4,9 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import {stageMarketplace} from "./marketplace.mjs";
 import {stageSkills} from "./skills.mjs";
+import {desktopForArchives, desktopForPackage} from "./desktop-builds.mjs";
+import {patchMobileSchedule} from "./schedule-patches.mjs";
+import {patchGitWatch} from "./git-watch-patches.mjs";
 import {patchRenderer} from "./renderer-patches.mjs";
 import {mobileBootstraps, patchMobileBootstrap} from "./startup-patches.mjs";
 import {upgradeWebPack,writeWebPack} from "./web-pack.mjs";
@@ -99,23 +102,22 @@ const mkdir = p => fs.mkdirSync(p,{recursive:true});
 const save = (name, value) => { mkdir(path.dirname(name)); fs.writeFileSync(name,value) };
 const copy = (from,to) => fs.cpSync(from,to,{recursive:true,force:true});
 const digest = b => createHash("sha256").update(b).digest("hex");
-const expected = "570cb30a72896ff474fc12611ad51dbea549ceeed23e26ccd1a69ce8877bd067";
-const expectedWebview = "f04021257ee168f138eaf327a37da2ec86663c97db4a6248baafbbc2e2fd2134";
-if (!fromApk && (!fs.statSync(input).isFile() || digest(fs.readFileSync(input))!==expected))
-  throw new Error("Expected the user's unmodified desktop app.asar 26.1218.42203");
-if (!fromApk && (!fs.statSync(webviewInput).isFile() || digest(fs.readFileSync(webviewInput))!==expectedWebview))
-  throw new Error("Expected the user's unmodified desktop webview.asar 26.1218.42203");
+const archives = fromApk ? null : desktopForArchives(
+  digest(fs.readFileSync(input)), digest(fs.readFileSync(webviewInput)),
+);
 const read = key => fromApk ? fs.readFileSync(path.join(app,key)) : asar.extractFile(input,key);
 const readWeb = key => fromApk ? fs.readFileSync(path.join(app,key)) : asar.extractFile(webviewInput,key);
 const meta = JSON.parse(read("package.json"));
-if(meta.version !== "26.1218.42203") throw Error("Unexpected desktop version");
+const desktop = desktopForPackage(meta);
+if (archives && archives !== desktop) throw Error("Desktop package does not match archives");
+console.log("Preparing Codex desktop", desktop.version, desktop.build);
 function patch(key, content) {
   let s = content.toString("utf8").replaceAll('encodingLevel="structuredClonable"','encodingLevel="jsonCompatible"');
   function swap(a,b) {
     if(s.split(a).length !== 2) throw Error("Unexpected desktop build: "+key+" "+a.slice(0,30));
     s=s.replace(a,()=>b);
   }
-  if(key.endsWith("early-bootstrap-601-fa8b2e9b87ed57f8.js")) {
+  if(key === ".vite/build/" + desktop.bootstrap) {
     swap(
       'setWindowContext:e=>{for(let t of(I=e,tA.BrowserWindow.getAllWindows()))',
       'setWindowContext:e=>{globalThis.__codexElectronIpcBridge?.setRendererWindowFactory(()=>x.createPrimaryWindow({show:!1}));for(let t of(I=e,tA.BrowserWindow.getAllWindows()))',
@@ -140,7 +142,7 @@ function patch(key, content) {
       'a.setAppServices(window.__OPENBLUE_NATIVE_COMPAT__(r.M(await t.services,"public")))',
     );
   }
-  if(key.endsWith("182679.594c9523ce.js")) {
+  if(key === "webview/assets/async/" + desktop.events) {
     swap(
       'urlConfig:this._initializeUrlConfig,data:d,retries:2,isStatsigEncodable:!0,priority:a',
       'urlConfig:this._initializeUrlConfig,data:d,retries:0,isStatsigEncodable:!0,priority:a',
@@ -150,7 +152,7 @@ function patch(key, content) {
       'enqueue(e){if("disabled"===this._loggingEnabled||!this._shouldLogEvent(e))return;',
     );
   }
-  if(key.endsWith("509236.8d4d50043d.js")) {
+  if(key === "webview/assets/async/" + desktop.chat) {
     swap(
       'let t={...rh,enableLiveValuesAutoRefresh:!0,...!0===e&&!es.l()?{}:{disableStorage:!0,loggingEnabled:"disabled"}}',
       'let t={...rh,overrideAdapter:window.__ELECTRON_SHIM__.overrideAdapter,enableLiveValuesAutoRefresh:!0,loggingEnabled:"disabled"}',
@@ -210,6 +212,8 @@ for (const name of fs.readdirSync(path.join(runtime, "marketplace/plugins"))) {
     }
   }
 }
+// A reused staging directory must not include the previous release's chunks.
+if (!fromApk) fs.rmSync(path.join(app, ".vite/build"), {recursive:true, force:true});
 for(const key of files) {
   if(!/^(?:package\.json$|\.vite\/build\/|node_modules\/tslib\/|native-menu-locales\/)/.test(key)) continue;
   const data=read(key);
@@ -223,15 +227,22 @@ for (const file of mobileBootstraps) {
   const result = patchMobileBootstrap(file, source);
   if (result !== source) save(target, result);
 }
+patchMobileSchedule(runtime, desktop);
+if (desktop.build === "49173") {
+  const target = path.join(app, ".vite/build", "worker.js");
+  const source = fs.readFileSync(target, "utf8");
+  const updated = patchGitWatch("worker.js", source);
+  if (updated !== source) save(target, updated);
+}
 // The whole webview is indexed. Only bridge files are rebuilt when iterating.
 const pack = path.join(runtime,"web.pack"), index = path.join(runtime,"web.index.json");
 const stamp=path.join(dest,"web-input.sha256");
-const buildKey=expected+"-"+expectedWebview+"-"+digest(fs.readFileSync(fileURLToPath(import.meta.url)))+
+const buildKey=desktop.appSha256+"-"+desktop.webSha256+"-"+digest(fs.readFileSync(fileURLToPath(import.meta.url)))+
   "-"+digest(fs.readFileSync(path.join(dir,"web-pack.mjs")));
 const patchedWebAssets = new Set([
   "953835.37b8cf3858.js",
-  "182679.594c9523ce.js",
-  "509236.8d4d50043d.js",
+  desktop.events,
+  desktop.chat,
 ]);
 if(fromApk) {
   // The renderer in a trusted APK is already patched. Upgrade its storage
@@ -286,7 +297,11 @@ save(path.join(runtime,"node_modules/better-sqlite3/index.js"),"module.exports =
 if (!process.argv.includes("--dev")) {
   const out=path.join(assets,"desktop.zip");
   if (fs.existsSync(out))fs.unlinkSync(out);
-  execFileSync("zip",["-9qr",out,"web.pack","web.index.json","skills","skills.sha256","marketplace","boot.cjs","access.cjs","sqlite.cjs","pty.cjs","scratch","src","node_modules","-x","src/server/*.map","src/server/*.d.ts","*/.DS_Store"],{cwd:runtime});
+  // Info-ZIP prepends ZIP and ZIPOPT to argv, even ahead of the destination.
+  const env = {...process.env};
+  delete env.ZIP;
+  delete env.ZIPOPT;
+  execFileSync("zip",["-9qr",out,"web.pack","web.index.json","skills","skills.sha256","marketplace","boot.cjs","access.cjs","sqlite.cjs","pty.cjs","scratch","src","node_modules","-x","src/server/*.map","src/server/*.d.ts","*/.DS_Store"],{cwd:runtime, env});
   const checksum=createHash("sha256");
   for await (const bytes of fs.createReadStream(out)) checksum.update(bytes);
   const hash=checksum.digest("hex");

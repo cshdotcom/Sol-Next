@@ -1,3 +1,39 @@
+## v0.3.9 (Build 1119) — 2026-12-29
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1119)
+
+- 【新增】支持系统主题图标的手机也能显示圣诞帽造型。
+- 【优化】统一桌面、启动画面、登录页和聊天首页的圣诞特别版图标。
+- 【修复】修复深色模式可能显示旧图标，以及部分窄屏手机上更新信息挤成竖排的问题。
+
+- [Added] The Christmas hat is now visible with themed app icons on supported phones.
+- [Improved] The Christmas icon now matches across the launcher, startup screen, sign-in page and chat home.
+- [Fixed] Fixed the old icon appearing in dark mode and update details wrapping one letter at a time on some narrow screens.
+
+## v0.3.9 (Build 1118) — 2026-12-29
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1118)
+
+- 【新增】可以拍照添加到聊天草稿，按指令浏览网页，保存虚拟屏全屏截图、选区截图或 3 秒无声短片。出错时可预览并分享诊断日志。新增圣诞特别版应用图标。
+- 【优化】手机工具现已在侧边栏逐项展示，点开即可使用。可独立处理的任务会自动并行推进。虚拟屏操作时持续观察变化，说话时可继续补充任务，也能打断朗读。部分临时错误可自动重试，返回应用时自动检查更新。未指定用途时，自动匹配已配置的合适模型，手动选择优先。
+- 【修复】修复部分手机标题显示不全和按钮重叠、页面切换后可能误点、消息重复发送、部分回复中断，以及小浣熊等模型未出现在列表中的问题。
+
+- [Added] Take a photo for a chat draft, ask Codex to browse the web, and save a virtual screen, a selected area or a three-second silent clip. Preview and share local diagnostic logs. A special Christmas edition app icon.
+- [Improved] Phone tools are now directly available in the sidebar. Independent tasks can run in parallel. The virtual screen keeps tracking changes during actions. Interrupt spoken replies and add instructions while Codex works. Automatic recovery from some temporary errors, and update checks when returning to the app. If no use case is specified, the app picks a suitable model from those configured. Your manual choice takes priority.
+- [Fixed] Fixed clipped chat titles and overlapping buttons on some phones, incorrect taps after page changes, duplicate messages, interrupted replies, and missing models such as Raccoon.
+
+## v0.3.9 (Build 1116) — 2026-12-29
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1116)
+
+- 【新增】桌面布局支持从侧栏搜索对话、操作和项目文件，手机工具可使用手机麦克风和跨应用文件拖拽。
+- 【优化】统一使用 Codex，保留手机布局和桌面布局，精简顶部操作区，改善竖屏输入、虚拟屏画面更新、操作反馈和接管后的恢复体验。
+- 【修复】修复部分文件和技能引用导致的闪退、停止按钮失效、附件重复、草稿错位，以及部分模型回复中断的问题。
+
+- [Added] In desktop layout, search chats, actions and project files from the sidebar. Phone tools support microphone access and dragging files to other apps.
+- [Improved] Both phone and desktop layouts now open directly in Codex. A simpler title bar, smoother portrait typing, faster virtual screen updates and clearer feedback when returning control.
+- [Fixed] Resolved crashes with some file and skill references, unresponsive Stop buttons, duplicate attachments, misplaced drafts and interrupted replies from some models.
+
 ## v0.3.9 (Build 1114) — 2026-12-29
 
 [Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1114)

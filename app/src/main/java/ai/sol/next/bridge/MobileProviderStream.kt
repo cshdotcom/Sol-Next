@@ -95,7 +95,7 @@ internal object MobileProviderStream {
             } else check(event == null || event == "ping")
             if (eof) check(done)
             if (!done) {
-                if (!ManagedResponsesStream.hasCompleteBufferedEvent(source)) writer.drainBufferedText()
+                writer.drainBufferedText(source)
                 // Only real provider frames can refresh the local stream. Do not echo thoughts.
                 writer.progressIfIdle()
             }

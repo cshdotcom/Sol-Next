@@ -2,7 +2,7 @@
 package ai.sol.next.bridge
 
 /** Apply only to the bundled CLI template, never to user or project instructions.
- * The embedded CLI does not register the optional planning tool. */
+ * The noninteractive worker does not register the optional planning tool. */
 internal fun mobileChatGuidance(template: String): String {
     val start = template.indexOf("## Planning\n\nYou have access to an `update_plan` tool")
     if (start < 0) return template

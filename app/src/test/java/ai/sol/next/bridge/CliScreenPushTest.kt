@@ -79,17 +79,41 @@ class CliScreenPushTest {
         sub.feedback("DONE", "old")
         assertNull(sub.claim("other"))
         val ticket = sub.claim(nonce())!!
-        assertEquals(1, ticket.change.seq)
+        assertEquals(8, ticket.change.seq)
+        sub.offer(event(9))
+        sub.offer(event(10))
+        sub.offer(event(9))
+        assertEquals(8, ticket.change.seq)
         assertNull(sub.claim(nonce()))
         assertTrue(sub.valid(ticket))
         sub.feedback("DONE", nonce())
         assertFalse(sub.valid(ticket))
-        assertEquals(8, sub.claim(nonce(1))!!.change.seq)
+        assertEquals(10, sub.claim(nonce(1))!!.change.seq)
         sub.onOrdinaryTurn("new")
         assertEquals(JsonPrimitive(nonce(1)), lines.last()["cancel"])
         sub.offer(event(9))
         assertEquals(3, lines.size)
         sub.close()
+    }
+
+    @Test fun activeToolDoesNotQueueStaleFramesOrIssueExtraTurns() = runTest {
+        val sub = create(this)
+        try {
+            assertTrue(sub.arm("turn", "Observe", false))
+            sub.offer(image(1))
+            delay(100)
+            now += 11000
+            repeat(300) { sub.offer(image(it + 2)) }
+            sub.offer(event(302))
+            sub.offer(image(303))
+            assertEquals(1, lines.size)
+            val observed = sub.claim(nonce())!!
+            assertEquals(302, observed.change.seq)
+            assertTrue(observed.change.labels.isNotEmpty())
+            assertTrue(sub.valid(observed))
+            sub.close()
+            assertFalse(sub.valid(observed))
+        } finally { sub.close() }
     }
 
     @Test fun failsClosedOnRevocationErrorsAndOldFrames() = runBlocking {

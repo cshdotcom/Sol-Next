@@ -9,11 +9,48 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
 class MobilePreviewFramesTest {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun aReusedFinalBufferStillRepaintsAfterMainWasBusy() = runTest {
+        class Buffer(var pixels: Int)
+        val first = Buffer(0)
+        val second = Buffer(-1)
+        val source = MutableStateFlow(first)
+        val presented = mutableListOf<Int>()
+        val mounted = launch { source.collectPreviewUpdates { presented.add(it.pixels) } }
+        runCurrent()
+        assertEquals(listOf(0), presented)
+        // Do not let the UI resume until the ring wraps and the app becomes static.
+        repeat(100) {
+            source.value = second
+            first.pixels++
+            source.value = first
+        }
+        assertEquals(listOf(0), presented)
+        runCurrent()
+        assertEquals(100, presented.last())
+        // At most one wake in progress and one queued, both read the latest frame.
+        assertTrue(presented.size <= 3 && presented.drop(1).all { it == 100 })
+        val paints = presented.size
+        advanceTimeBy(15_000L)
+        assertEquals(paints, presented.size)
+        mounted.cancelAndJoin()
+        assertEquals(0, source.subscriptionCount.value)
+    }
+
+    @Test fun leavingDirectRenderingRestoresTheMissingBitmapRetry() {
+        val active = DisplayContentState.ACTIVE
+        assertFalse(missingChatPreview(active, hasBitmap = false, directActive = true))
+        assertTrue(missingChatPreview(active, hasBitmap = false, directActive = false))
+        assertFalse(missingChatPreview(active, hasBitmap = true, directActive = false))
+        assertFalse(missingChatPreview(DisplayContentState.SECURE_CONTENT, hasBitmap = false, directActive = false))
+    }
+
     @Test fun captureFollowsTheSameDisplayAcrossLaunchButRejectsAReusedDisplayId() {
         val frames = MutableStateFlow<android.graphics.Bitmap?>(null)
         val owner = PipPreview("slot", 11, frames)

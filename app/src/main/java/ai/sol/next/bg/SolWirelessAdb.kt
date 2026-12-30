@@ -258,6 +258,33 @@ class SolWirelessAdb(
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<WirelessUiState> = _state.asStateFlow()
     internal val adminReview = WirelessAdminReview()
+    private val freshActivityPair = AtomicLong(0)
+    internal val activityProfile = WirelessActivityProfile(
+        WirelessActivityProfile.Mode.entries.firstOrNull { it.name == prefs.getString("activity_profile_v1", null) }
+            ?: WirelessActivityProfile.Mode.AUTO,
+    ) { prefs.edit().putString("activity_profile_v1", it.name).commit() }
+
+    internal fun protectActivities(enabled: Boolean) {
+        scope.launch { checkActivityProfile(enable = enabled) }
+    }
+
+    private fun checkActivityProfile(enable: Boolean? = null) {
+        if (!ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) return
+        val shell = hub.currentShell()
+        val status = hub.status.value
+        fun authorized() = shell != null && hub.currentShell() === shell &&
+            hub.status.value == status && status.connected && status.helperUid == 2000 &&
+            hub.connected.value && _state.value.paired && keyFile.isFile && userUnlocked(app)
+        if (!authorized()) {
+            if (enable != null) activityProfile.reconcile(enable)
+            return
+        }
+        val stamp = freshActivityPair.getAndSet(0)
+        val fresh = stamp > 0 && SystemClock.elapsedRealtime() - stamp in 0L..300_000L
+        activityProfile.reconcile(enable, fresh) { cmd ->
+            if (authorized()) hub.runShellCommand(cmd) else null
+        }
+    }
 
     fun isDeveloperOptionsEnabled(): Boolean = runCatching {
         Settings.Global.getInt(app.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1
@@ -352,6 +379,14 @@ class SolWirelessAdb(
 
     private fun ensureObservers() {
         if (observerStarted.compareAndSet(false, true)) {
+            // Status is published after the helper identity and binder are verified.
+            scope.launch {
+                hub.status.collect { status ->
+                    if (status.connected && status.helperUid == 2000 && _state.value.paired) {
+                        runCatching { checkActivityProfile() }
+                    }
+                }
+            }
             scope.launch {
                 hub.connected.collect { online ->
                     // The helper can arrive after the launch timeout (or independently via USB).
@@ -1344,6 +1379,7 @@ class SolWirelessAdb(
             val ticket = synchronized(this@SolWirelessAdb) {
                 if (!current()) return@withContext false
                 prefs.edit().putBoolean(KEY_PAIRED, true).remove(KEY_LAST_PORT).apply()
+                freshActivityPair.set(SystemClock.elapsedRealtime())
                 adminReview.paired(SystemClock.elapsedRealtime())
                 endWatch(connecting = true)
                 val hint = pairingText(Message.CONNECTING)
@@ -1860,6 +1896,7 @@ class SolWirelessAdb(
 
     @Synchronized
     fun forgetPairing() {
+        freshActivityPair.set(0)
         stopAutoPairingWatch()
         pendingTransportRecovery = false
         awaitServiceTicket = null

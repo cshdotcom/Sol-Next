@@ -14,7 +14,9 @@
   content: "";
   position: absolute;
   inset: 0;
-  background: url("/assets/codex-app-ga-logo.dfddfb85d7.png") center / contain no-repeat;
+  background: url("/codex-go.png") center / cover no-repeat;
+  border-radius: 27%;
+  box-shadow: 0 1px 3px rgb(31 64 112 / 12%);
   pointer-events: none;
 }
 /* The work-mode & chat-home headings share the same balanced mobile guide typography. */
@@ -62,9 +64,9 @@
   pointer-events: none;
   user-select: none;
 }
-:has(> [data-solnext-home-guide]):has(> [data-phone-home-wireless-note]),
-:has(> [data-solnext-home-hero]):has(> [data-phone-home-wireless-note]),
-:has([data-solnext-home-guide], [data-solnext-home-hero]):has(> [data-phone-home-wireless-note]) {
+html:not([data-phone-wide]) :has(> [data-solnext-home-guide]):has(> [data-phone-home-wireless-note]),
+html:not([data-phone-wide]) :has(> [data-solnext-home-hero]):has(> [data-phone-home-wireless-note]),
+html:not([data-phone-wide]) :has([data-solnext-home-guide], [data-solnext-home-hero]):has(> [data-phone-home-wireless-note]) {
   flex-wrap: wrap;
   justify-content: center;
 }
@@ -234,7 +236,7 @@
   line-height: 1.3;
   user-select: none;
 }
-[data-codex-composer][data-codex-hint] > p[data-placeholder].placeholder::before {
+html:not([data-phone-wide]) [data-codex-composer][data-codex-hint] > p[data-placeholder].placeholder::before {
   content: var(--codex-mobile-hint, attr(data-placeholder)) !important;
 }
 
@@ -374,7 +376,10 @@
     gap: 10px;
   }
   [class~="group/settings"] [class~="@container/settings-row"] > .flex-1 {
-    flex: 1 1 172px;
+    /* Desktop stacks controls at max-sm. Keep the wrap threshold on the
+       inline axis so it doesn't turn into a 172px height per child. */
+    flex: 1 1 0%;
+    min-inline-size: min(172px, 100%);
   }
   [class~="group/settings"] [class~="@container/settings-row"] > .shrink-0 {
     min-width: 0;
@@ -464,4 +469,49 @@
   [data-app-shell-frame]:has([data-codex-settings-rail]) header[data-app-shell-titlebar] {
     display: none !important;
   }
+}
+
+/* One in-flow block above the desktop composer, outside the editable surface. */
+[data-phone-home-details] {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  align-self: center;
+  align-items: center;
+  box-sizing: border-box;
+  min-width: 0;
+  width: min(100%, 580px);
+  margin: 0 auto 12px;
+  gap: 6px;
+  padding-inline: 8px;
+  text-align: center;
+  -webkit-app-region: no-drag;
+}
+[data-phone-home-details] > [data-phone-home-community],
+[data-phone-home-details] > [data-phone-wireless-note] {
+  margin: 0;
+  min-width: 0;
+  box-sizing: border-box;
+  gap: 6px;
+}
+[data-phone-home-details] [data-home-community-action] {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 36px;
+  padding-inline: 9px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+html:has([data-phone-wireless-note]) [data-phone-home-wireless-note],
+[data-codex-ime] [data-phone-home-details],
+[data-codex-drawer-open] [data-phone-home-details],
+[data-codex-right-open] [data-phone-home-details] {
+  display: none;
+}
+@media (max-height: 500px) {
+  [data-phone-home-details] { margin-bottom: 4px; gap: 2px; }
+  [data-phone-home-details] > [data-phone-home-community] { display: flex; gap: 4px; }
+  [data-phone-home-details] > [data-phone-wireless-note] { display: block; }
+  [data-phone-home-details] [data-phone-community-counts] { flex-basis: auto !important; }
+  [data-phone-home-details] [data-phone-model-offer="home"] { display: none; }
 }

@@ -159,6 +159,7 @@ object SkydiveFrameGrid {
         requestImmediateFrame: () -> Unit = {},
         isDestroyed: () -> Boolean = { false },
         nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+        controlsChanged: (() -> Boolean)? = null,
     ): SettleResult {
         val safeMin = minWaitMs.coerceIn(0L, 1_000L)
         val safeQuiet = quietWindowMs.coerceIn(20L, 1_500L)
@@ -174,6 +175,8 @@ object SkydiveFrameGrid {
         var latestDiffCells = 0
         var latestHash = beforeHash
         var nudged = false
+        var nextControlCheck = maxOf(44L, safeMin)
+        var checks = 0
 
         while (!isDestroyed()) {
             val now = nowMs()
@@ -214,6 +217,17 @@ object SkydiveFrameGrid {
                     windowChanged = netWindowChanged || everWindowChanged,
                 )
             }
+            // Native controls can switch well before a transition animation ends. A ripple
+            // alone is insufficient. Never sample the tree at the video frame rate.
+            if (controlsChanged != null && netVisualChanged && !everWindowChanged &&
+                elapsed >= nextControlCheck && checks < 2 && now < deadline
+            ) {
+                checks++
+                nextControlCheck = elapsed + 58L
+                if (controlsChanged()) {
+                    return SettleResult(true, false, nowMs() - start, diffCells, latestHash, false)
+                }
+            }
             // If we have waited past a quiet window with zero change after a gentle nudge,
             // exit cleanly at 155ms instead of hanging the full maxWaitMs cap on a dead click.
             val noChangeBailMs = minOf(safeMax, maxOf(safeMin + safeQuiet + 80L, 155L))
@@ -241,7 +255,8 @@ object SkydiveFrameGrid {
                 nudged = true
                 runCatching { requestImmediateFrame() }
             }
-            val stepWait = minOf(22L, (deadline - now).coerceAtLeast(1L))
+            val untilQuiet = if (netChangedNow) maxOf(safeMin - elapsed, safeQuiet - quietFor) else 22L
+            val stepWait = minOf(22L, deadline - now, untilQuiet).coerceAtLeast(1L)
             withTimeoutOrNull(stepWait) {
                 frameSequence.first { it != seqBefore }
             }

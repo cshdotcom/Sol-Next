@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonArray
@@ -67,8 +68,27 @@ internal class MobileComputerUseShare(private val app: SolNextApp) {
     ) {
         var reactionJob: Job? = null
         @Volatile var push: CliScreenPush? = null
+        // Only one consumer of observation IDs. Passive reads cannot remember(),
+        // publish handles or enter runActions. They share the capture lock for
+        // individual frames, never the duration of a gesture, script or watch.
         val callMutex = Mutex()
-        val screenReadMutex = Mutex()
+        private val screenReadMutex = Mutex()
+
+        suspend fun <T : Any> readFrame(current: () -> Boolean, capture: suspend () -> T?): T? =
+            screenReadMutex.withLock {
+                if (!current() || !connectionCurrent()) return@withLock null
+                capture()?.takeIf { current() && connectionCurrent() }
+            }
+
+        // This is evidence for the current chat, never an action receipt.
+        fun publishChange(visible: List<String>, change: CliScreenPush.Change, current: () -> Boolean): Boolean {
+            if (!liveReactions || !current() || !connectionCurrent()) return false
+            trail.screen(visible, change.seq, change.labels, change.jpeg)
+            if (!current() || !connectionCurrent()) return false
+            push?.offer(change)
+            return true
+        }
+
         val engine = MutableStateFlow(if (nativeOnly) "Responses" else "")
         val interpreter = java.util.concurrent.atomic.AtomicReference<AndroidCuaSession?>()
         fun resetInterpreter() { interpreter.getAndSet(null)?.close() }
@@ -463,12 +483,7 @@ internal class MobileComputerUseShare(private val app: SolNextApp) {
         if (session.nativeOnly && expectedSession !== session)
             return mcpError("仅允许原生 Responses computer_call。未切换为其他控制方式。")
         if (!session.callMutex.tryLock()) return mcpError("已有虚拟屏调用正在执行，请等待本步完成。")
-        var screenLocked = false
         return try {
-            if (session.liveReactions) {
-                session.screenReadMutex.lock()
-                screenLocked = true
-            }
             val wantsImage = args["include_image"]?.let {
                 (it as? JsonPrimitive)?.takeUnless { value -> value.isString }?.booleanOrNull
                     ?: return mcpError("include_image 必须为布尔值。")
@@ -529,7 +544,6 @@ internal class MobileComputerUseShare(private val app: SolNextApp) {
             release(session)
             mcpError(failure.message ?: "共享屏幕操作失败，会话已停止。")
         } finally {
-            if (screenLocked) session.screenReadMutex.unlock()
             session.callMutex.unlock()
         }
     }
@@ -593,11 +607,9 @@ internal class MobileComputerUseShare(private val app: SolNextApp) {
     private suspend fun readChecked(
         session: State, includeImage: Boolean, current: () -> Boolean,
     ): SharedScreen {
-        check(active(session, current)) { "共享已结束。" }
-        val screen = pool.readSharedScreen(session.slot, includeImage, fastCurrent(session, current))
-            ?: throw IllegalStateException("无法安全读取当前虚拟屏。")
-        check(active(session, current)) { "读取期间共享会话已失效。" }
-        return screen
+        return session.readFrame({ active(session, current) }) {
+            pool.readSharedScreen(session.slot, includeImage, fastCurrent(session, current))
+        } ?: throw IllegalStateException("共享已结束或无法安全读取当前虚拟屏。")
     }
 
     private fun remember(session: State, screen: SharedScreen) {

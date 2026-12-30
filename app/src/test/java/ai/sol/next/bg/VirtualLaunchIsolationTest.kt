@@ -7,6 +7,40 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VirtualLaunchIsolationTest {
+    private val home = VirtualLaunchIsolation.Home(8, 10, VirtualLaunchIsolation.HOME, 27)
+    private val pkg = VirtualLaunchIsolation.HOME_PACKAGE
+
+    @Test fun homeExceptionRequiresExactComponentAndOwnedNonMainDisplay() {
+        assertFalse(VirtualLaunchIsolation.allows(pkg, pkg, true))
+        assertTrue(home.permits(pkg, pkg))
+        assertFalse(home.permits("other", pkg))
+        assertFalse(home.permits(pkg, null))
+        for (bad in listOf(home.copy(display = 0), home.copy(user = -1), home.copy(mainTask = -1),
+                home.copy(component = null), home.copy(component = "ai.sol.next/.canvas.SolCanvasActivity"),
+                home.copy(component = "other/.skydive.SolSkydiveHomeActivity"))) {
+            val unexpected = { error("Refused before submission") }
+            assertFalse(VirtualLaunchIsolation.launch(pkg, pkg, true, { true }, true,
+                unexpected, unexpected, unexpected, bad))
+        }
+    }
+
+    @Test fun homeVerifiesActualComponentUserAndTaskAndNeverReplays() {
+        val component = VirtualLaunchIsolation.HOME
+        assertTrue(home.matches(8, 10, component, 32))
+        assertFalse(home.matches(8, 10, component, 27))
+        assertFalse(home.matches(8, 10, "ai.sol.next/.canvas.SolCanvasActivity", 32))
+        assertFalse(home.matches(8, 10, null, 32))
+        assertFalse(home.matches(8, 0, component, 32))
+        assertFalse(home.matches(0, 10, component, 32))
+        assertFalse(home.matches(7, 10, component, 32))
+        for (binder in listOf(false, true)) for (owned in listOf(false, true)) {
+            var calls = 0
+            assertFalse(VirtualLaunchIsolation.launch(pkg, pkg, true, { owned }, binder,
+                { calls++; true }, { calls++; true }, { false }, home))
+            assertEquals(if (owned) 1 else 0, calls)
+        }
+    }
+
     @Test fun refusesMainForegroundOrUnknownPackageBeforeDispatch() {
         val unexpected = { error("Unexpected launch or verification") }
         for ((target, main) in listOf(

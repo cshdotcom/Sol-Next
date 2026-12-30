@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { BrowserWindow, Menu, shell, Notification, powerSaveBlocker } from "../codex-web/src/server/electron";
-import { adaptMobileClipboard } from "../codex-web/src/browser/mobile-desktop";
+import { adaptMobileBrowser, adaptMobileClipboard } from "../codex-web/src/browser/mobile-desktop";
 
 const bridge = (globalThis as any).__codexElectronIpcBridge;
 let previousMobile: string | undefined;
@@ -214,4 +214,34 @@ test("workspace reveal opens an accessible folder without exporting or executing
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("browser host bridges exactly one navigation, preserves sync, lifecycle and desktop callers", async () => {
+  let mobile = false;
+  override("sessionStorage", { getItem: () => mobile ? "1" : null });
+  const calls: unknown[] = [], events: any[] = [];
+  const host = {
+    syncPage(p: object) { calls.push(["sync", p]); return "sync" },
+    runSidebarCommand(p: object) { calls.push(["command", p]); return "host" },
+    other: 42,
+  };
+  const services = { browserHost: Object.assign(function rpcStub() {}, host), settings: {} };
+  const handle = (e: any) => { events.push(e); return e.command?.type === "navigate" };
+  expect(adaptMobileBrowser(services, handle)).toBe(services);
+  mobile = true;
+  const wrapped = adaptMobileBrowser(services, handle);
+  expect(wrapped.settings).toBe(services.settings);
+  const page = { conversationId: "qa", browserTabId: "tab", visible: true };
+  const nav = { ...page, command: {type: "navigate", url: "https://example.com/"} };
+  const close = { ...page, command: {type: "close-tab"} };
+  expect(wrapped.browserHost.syncPage(page)).toBe("sync");
+  const done = wrapped.browserHost.runSidebarCommand(nav) as unknown as Promise<void> & Disposable;
+  expect(typeof done[Symbol.dispose]).toBe("function");
+  await done;
+  done[Symbol.dispose]();
+  expect(wrapped.browserHost.runSidebarCommand(close)).toBe("host");
+  expect(calls).toEqual([["sync", page], ["command", close]]);
+  expect(events).toEqual([{type: "browser-sidebar-sync", payload: page},
+    {...nav, type: "browser-sidebar-command"}, {...close, type: "browser-sidebar-command"}]);
+  expect(wrapped.browserHost.other).toBe(42);
 });

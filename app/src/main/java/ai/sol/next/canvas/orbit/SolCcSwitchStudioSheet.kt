@@ -226,6 +226,18 @@ internal fun SolCcSwitchStudioSheet(
 }
 
 @Composable
+private fun specialistRoutingHint() = solTr(
+    "手动指定优先。只有一个可用配置时，未指定的专项共用它。有多个时，各专项自动匹配合适的模型，无匹配则保持未指定。只剩一个时恢复共用。实际能力取决于模型和服务商。",
+    "Manual choices take priority. Unassigned tasks share one available profile. With two or more, each task gets a suitable model or stays unassigned. Sharing resumes when one remains. Capabilities vary by model and provider.",
+)
+
+private fun usableProfileCount(state: SolCcSwitchStore.CcSwitchState) = state.profiles.count {
+    it.id != SolTrialGatewayClient.TRIAL_PROFILE_ID &&
+        SolCcSwitchStore.isProfileConfiguredInState(it, state) &&
+        SolCcSwitchStore.primaryModelId(it).isNotBlank()
+}
+
+@Composable
 private fun SolCcSwitchStudioSheetLoaded(
     app: SolNextApp,
     ccStore: SolCcSwitchStore,
@@ -254,6 +266,13 @@ private fun SolCcSwitchStudioSheetLoaded(
     val externalChat = subscription || selectedService != null
     val serviceName = ai.sol.next.auth.SolModelServiceProtocol.DISPLAY_MODEL
     val publicView = remember(ccState) { ccStore.toPublicView() }
+    val singleAuto = remember(ccState) { SolCcSwitchStore.singleAutoUniversalProfile(ccState) }
+    val configuredCount = remember(ccState) { usableProfileCount(ccState) }
+    val routingLabel = when {
+        singleAuto != null -> solTr("单模型共用", "Shared model")
+        configuredCount >= 2 -> solTr("自动匹配", "Auto-match")
+        else -> solTr("待配置", "Set up a model")
+    }
     val language = LocalSolLanguage.current
     fun message(zh: String, en: String) = SolZeroBlindspotLocalizer.tr(language, zh, en)
     val trialName = solTr("DeepSeek 体验", "DeepSeek Trial")
@@ -653,18 +672,18 @@ private fun SolCcSwitchStudioSheetLoaded(
                                 onSelectProvider = { spec -> officialLoginSpec = spec },
                                 onToast = onToast,
                             )
-                            // ── Single-Model Sharing Status & Rule Banner ──
-                            val singleSharingActive = !externalChat && publicView.singleAutoProfileId.isNotBlank()
+                            // Specialist routing is independent of the current chat provider.
+                            val routingReady = configuredCount > 0
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
-                                color = if (singleSharingActive) {
+                                color = if (routingReady) {
                                     if (palette.isDark) Color(0xFF17211C) else Color(0xFFF3FAF7)
                                 } else {
                                     cardBg
                                 },
                                 border = BorderStroke(
-                                    width = if (singleSharingActive) 0.9.dp else 0.7.dp,
-                                    color = if (singleSharingActive) palette.green.copy(alpha = 0.45f) else hairline,
+                                    width = if (routingReady) 0.9.dp else 0.7.dp,
+                                    color = if (routingReady) palette.green.copy(alpha = 0.45f) else hairline,
                                 ),
                             ) {
                                 Column(
@@ -677,31 +696,24 @@ private fun SolCcSwitchStudioSheetLoaded(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Text(
-                                            text = solTr("多用途模型规则", "Task routing rule"),
+                                            text = solTr("专项模型选择", "Specialist models"),
                                             style = SolType.Body.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
                                             color = palette.ink,
                                         )
                                         Surface(
                                             shape = CircleShape,
-                                            color = if (singleSharingActive) palette.greenSoft else ed.segmentTrack,
+                                            color = if (routingReady) palette.greenSoft else ed.segmentTrack,
                                         ) {
                                             Text(
-                                                text = if (singleSharingActive) {
-                                                    solTr("单模型共用生效中", "Single-model sharing active")
-                                                } else {
-                                                    solTr("多模型独立配置", "Multi-model mode")
-                                                },
+                                                text = routingLabel,
                                                 style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
-                                                color = if (singleSharingActive) palette.green else palette.ink2,
+                                                color = if (routingReady) palette.green else palette.ink2,
                                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                             )
                                         }
                                     }
                                     Text(
-                                        text = solTr(
-                                            "只配置一个模型时，对话、智能体、视觉、语音、生图和视频共用该模型，手动选择优先。添加第二个模型时保留空白专项，删回一个后恢复。实际能力取决于模型和服务商。",
-                                            "When only one model is configured, Chat, Agent, Vision, Voice, Image, and Video share it, with manual choices taking priority. Adding a second model keeps unassigned specialist slots blank, and deleting back to one restores sharing. Actual capabilities depend on the model and provider.",
-                                        ),
+                                        text = specialistRoutingHint(),
                                         style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 16.5.sp),
                                         color = palette.ink2,
                                     )
@@ -1007,7 +1019,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                         val pos = orderList.indexOf(pv.id)
                         CcSwitchProviderCard(
                             pv = if (!externalChat) pv else pv.copy(isActiveChat = false),
-                            isSingleAutoShared = !externalChat && publicView.singleAutoProfileId == pv.id,
+                            isSingleAutoShared = singleAuto?.id == pv.id,
                             canMoveUp = pos > 0,
                             canMoveDown = pos in 0 until orderList.lastIndex,
                             palette = palette,
@@ -1397,7 +1409,6 @@ private fun SolCcSwitchStudioSheetLoaded(
                             border = BorderStroke(0.7.dp, hairline),
                         ) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                val singleAuto = remember(ccState) { SolCcSwitchStore.singleAutoUniversalProfile(ccState) }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1410,37 +1421,33 @@ private fun SolCcSwitchStudioSheetLoaded(
                                     )
                                     Surface(
                                         shape = CircleShape,
-                                        color = if (singleAuto != null) palette.greenSoft else ed.segmentTrack,
+                                        color = if (configuredCount > 0) palette.greenSoft else ed.segmentTrack,
                                     ) {
                                         Text(
-                                            text = if (singleAuto != null) {
-                                                solTr("单模型共用生效中", "Single-model sharing active")
-                                            } else {
-                                                solTr("多模型独立配置", "Multi-model mode")
-                                            },
+                                            text = routingLabel,
                                             style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
-                                            color = if (singleAuto != null) palette.green else palette.ink2,
+                                            color = if (configuredCount > 0) palette.green else palette.ink2,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                         )
                                     }
                                 }
                                 Text(
-                                    text = solTr(
-                                        "只配置一个模型时，对话、智能体、视觉、语音、生图和视频共用该模型，手动选择优先。添加第二个模型时保留空白专项，删回一个后恢复。实际能力取决于模型和服务商。",
-                                        "When only one model is configured, Chat, Agent, Vision, Voice, Image, and Video share it, with manual choices taking priority. Adding a second model keeps unassigned specialist slots blank, and deleting back to one restores sharing. Actual capabilities depend on the model and provider.",
-                                    ),
+                                    text = specialistRoutingHint(),
                                     style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 16.5.sp),
                                     color = palette.ink3,
                                 )
                                 moduleDefs.forEachIndexed { idx, (modKey, modTitle, activePid) ->
                                     val explicitAssigned = ccState.profiles.firstOrNull { it.id == activePid }
-                                    val explicitConfigured = explicitAssigned?.takeIf { app.ccSwitch.isProfileConfigured(it) }
-                                    val effectiveAssigned = SolCcSwitchStore.resolveExplicitOrSingleAutoModule(ccState, modKey)
+                                    // A projected match belongs to this preview only. Only user actions below pin an override.
+                                    val effectiveAssigned = remember(ccState, modKey) {
+                                        SolCcSwitchStore.resolveExplicitOrSingleAutoModule(ccState, modKey)
+                                    }
                                     val assigned = effectiveAssigned ?: explicitAssigned
                                     val serviceChat = modKey == "chat" && externalChat
                                     val managed = serviceChat || assigned?.id == SolTrialGatewayClient.TRIAL_PROFILE_ID
-                                    val isExplicit = !serviceChat && (explicitConfigured != null || (explicitAssigned != null && effectiveAssigned == null))
-                                    val isAutoShared = !serviceChat && !isExplicit && effectiveAssigned != null && singleAuto != null
+                                    val isExplicit = !serviceChat && activePid.isNotBlank() && assigned?.id == activePid
+                                    val isAutomatic = !serviceChat && !isExplicit && effectiveAssigned != null
+                                    val isAutoShared = isAutomatic && singleAuto != null
                                     val isBlank = !serviceChat && assigned == null
                                     val currentModel = when {
                                         assigned == null -> ""
@@ -1452,7 +1459,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                                         else -> assigned.chatModel
                                     }
                                     val isExpanded = editingModule == modKey
-                                    var modelOverrideDraft by remember(modKey, assigned?.id, currentModel, isExpanded) {
+                                    var modelOverrideDraft by remember(modKey, activePid, assigned?.id, currentModel, isExpanded) {
                                         mutableStateOf(currentModel)
                                     }
                                     val keyReady = app.ccSwitch.isProfileConfigured(assigned)
@@ -1470,29 +1477,40 @@ private fun SolCcSwitchStudioSheetLoaded(
                                             providerName = when {
                                                 serviceChat && subscription -> solTr("ChatGPT 订阅", "ChatGPT subscription")
                                                 serviceChat -> solTr("官方托管服务", "Managed service")
-                                                assigned != null && isAutoShared -> providerName(assigned.id, assigned.name) + " · " + solTr("单模型共用", "Shared")
-                                                assigned != null && isExplicit -> providerName(assigned.id, assigned.name) + " · " + solTr("手动指定", "Manual") +
+                                                assigned != null && isAutoShared -> solTr("单模型共用", "Shared model") + " · " + providerName(assigned.id, assigned.name)
+                                                assigned != null && isAutomatic -> solTr("自动匹配", "Auto-matched") + " · " + providerName(assigned.id, assigned.name)
+                                                assigned != null && isExplicit -> solTr("手动指定", "Manual") + " · " + providerName(assigned.id, assigned.name) +
                                                     if (!keyReady) " · " + solTr("未配置", "Not set") else ""
-                                                isBlank -> solTr("未指定（空白）", "Unassigned (blank)")
-                                                else -> solTr("未指定（空白）", "Unassigned (blank)")
+                                                else -> solTr("未指定", "Unassigned")
                                             },
                                             modelId = when {
                                                 serviceChat && subscription -> solTr("由 Codex 选择", "Codex model picker")
                                                 serviceChat -> serviceName
-                                                isBlank -> solTr("空白", "Blank")
+                                                isBlank && modKey != "chat" && configuredCount > 0 -> solTr("无匹配模型", "No matching model")
+                                                isBlank -> solTr("请选择配置", "Choose a profile")
+                                                currentModel.isBlank() && (modKey == "image" || modKey == "video") -> solTr("未指定模型", "No model selected")
                                                 currentModel.isBlank() -> solTr("默认", "Default")
                                                 else -> currentModel
                                             } + if (isExpanded) " ▴" else " ▾",
                                             palette = palette,
                                         )
                                         if (isExpanded) {
-                                            if (mobile && modKey == "voice") Text(
-                                                solTr("自动共用的模型不支持语音时，手机负责转写和朗读。单独设置语音模型不会改变对话模型。", "If the shared model cannot handle audio, the device handles speech. A separate voice model only affects speech."),
+                                            if (modKey != "chat" && !isExplicit) Text(
+                                                if (isBlank) {
+                                                    solTr("请选择支持此用途的配置，或在配置中添加对应模型。", "Choose a profile that supports this task or add a suitable model to a profile.")
+                                                } else {
+                                                    solTr("选择配置或应用模型后，此用途将改为手动指定。", "Choosing a profile or applying a model sets a manual override for this task.")
+                                                },
                                                 color = palette.ink2,
                                                 style = SolType.Caption,
                                             )
-                                            if (modKey != "chat" && explicitAssigned != null) {
-                                                val expectedPrevId = explicitAssigned.id
+                                            if (mobile && modKey == "voice") Text(
+                                                solTr("没有可用的语音模型时，手机负责转写和朗读。设置语音模型不会改变对话模型。", "Without a compatible voice model, the phone handles transcription and read-aloud. Voice settings do not change your chat model."),
+                                                color = palette.ink2,
+                                                style = SolType.Caption,
+                                            )
+                                            if (modKey != "chat" && activePid.isNotBlank()) {
+                                                val expectedPrevId = activePid
                                                 Surface(
                                                     onClick = {
                                                         scope.launch {
@@ -1502,13 +1520,14 @@ private fun SolCcSwitchStudioSheetLoaded(
                                                             if (!persistErr.isNullOrBlank()) {
                                                                 onToast(ccSwitchPersistFailureMessage("清除指定失败，请重试", "Could not clear override. Try again."))
                                                             } else if (cleared) {
-                                                                modelOverrideDraft = ""
-                                                                val restoredSingle = ccStore.singleAutoProfile() != null
+                                                                val updated = ccStore.state.value
                                                                 onToast(
-                                                                    if (restoredSingle) {
-                                                                        message("已清除指定，已恢复单模型共用", "Override cleared · Single-model sharing restored")
-                                                                    } else {
-                                                                        message("已清除指定，该用途已恢复空白", "Override cleared · Slot is now blank")
+                                                                    when {
+                                                                        SolCcSwitchStore.singleAutoUniversalProfile(updated) != null ->
+                                                                            message("已恢复单模型共用", "Shared model restored")
+                                                                        SolCcSwitchStore.resolveExplicitOrSingleAutoModule(updated, modKey) != null ->
+                                                                            message("已恢复自动匹配", "Auto-matching restored")
+                                                                        else -> message("已恢复自动，暂无匹配模型", "Automatic selection restored. No matching model yet.")
                                                                     },
                                                                 )
                                                             } else {
@@ -1517,12 +1536,12 @@ private fun SolCcSwitchStudioSheetLoaded(
                                                         }
                                                     },
                                                     shape = RoundedCornerShape(10.dp),
-                                                    color = palette.redSoft,
+                                                    color = palette.blueContainer,
                                                 ) {
                                                     Text(
-                                                        text = solTr("清除指定（恢复空白）", "Clear override"),
+                                                        text = solTr("清除指定，恢复自动", "Reset to automatic"),
                                                         style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                                                        color = palette.red,
+                                                        color = palette.onBlueContainer,
                                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                                     )
                                                 }
@@ -1538,7 +1557,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                                                     Surface(
                                                         onClick = {
                                                             val targetDefaultModel = p.chatModel.trim()
-                                                            val nextModel = when (modKey) {
+                                                            val nextModel = if (sel && isAutomatic) currentModel else when (modKey) {
                                                                 "agent" -> p.agentModel.trim().ifBlank { targetDefaultModel }
                                                                 "vision" -> p.visionModel.trim().ifBlank { targetDefaultModel }
                                                                 "image" -> p.imageModel.trim().ifBlank {
@@ -1571,7 +1590,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                                                                 }
                                                                 if (assignedRoute != null && persistErr.isNullOrBlank()) {
                                                                     if (serviceChat) selectedService?.let(app::clearManagedModel)
-                                                                    onToast(modTitle + " · " + message("已使用", "Now using") + " " + profileName)
+                                                                    onToast(modTitle + " · " + message("手动指定", "Manual") + " · " + profileName)
                                                                 } else {
                                                                     onToast(ccSwitchPersistFailureMessage("保存失败，请重试", "Save failed. Try again."))
                                                                 }
@@ -1724,7 +1743,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                                                         onClick = {
                                                             if (testingMediaKind != null) return@Surface
                                                             val trimmedOverride = modelOverrideDraft.trim()
-                                                            if (!keyReady || (!managed && trimmedOverride.isNotEmpty() && trimmedOverride != currentModel)) {
+                                                            if (!keyReady || (!managed && (currentModel.isBlank() || (trimmedOverride.isNotEmpty() && trimmedOverride != currentModel)))) {
                                                                 onToast(message("请先选择配置并应用模型。", "Choose a profile and apply the model first."))
                                                                 return@Surface
                                                             }
@@ -3614,7 +3633,7 @@ private fun CcSwitchProviderCard(
                 if (isSingleAutoShared) {
                     Surface(shape = RoundedCornerShape(8.dp), color = palette.greenSoft) {
                         Text(
-                            text = solTr("6 项共用", "Shared (6)"),
+                            text = solTr("单模型共用", "Shared model"),
                             style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.green,
                             maxLines = 1,
@@ -3952,13 +3971,7 @@ private fun CcSwitchProfileEditorOverlay(
     val subscription = codexSubscriptionSelected(app)
     val managed by app.managedModelChoice.collectAsState()
     val externalChat = subscription || managed?.isCurrent(app) == true
-    val configuredUserCount = remember(ccState.profiles) {
-        ccState.profiles.count {
-            it.id != SolTrialGatewayClient.TRIAL_PROFILE_ID &&
-                app.ccSwitch.isProfileConfigured(it) &&
-                SolCcSwitchStore.primaryModelId(it).isNotBlank()
-        }
-    }
+    val configuredUserCount = remember(ccState) { usableProfileCount(ccState) }
     var purpose by remember(existing?.id, initialPurpose) {
         mutableStateOf(
             when {
@@ -4163,7 +4176,7 @@ private fun CcSwitchProfileEditorOverlay(
                     Text(
                         when {
                             editingActive -> solTr("此配置正在用于对话。保存后，对话将使用更新后的设置。", "This chat uses this profile. Saving updates its settings.")
-                            externalChat || configuredUserCount > 0 -> solTr("保留当前对话选择。要立即切换，请选“对话”。", "Keeps the current chat selection. Choose Chat to switch now.")
+                            externalChat || configuredUserCount > 0 -> solTr("保留当前对话选择。未指定的专项会考虑此配置。", "Keeps your current chat model. Unassigned tasks can use this profile.")
                             else -> solTr("首个可用模型会自动用于对话和未指定的用途。", "Your first model covers chat and unassigned tasks.")
                         },
                         style = SolType.Micro, color = palette.ink2,
@@ -4486,10 +4499,7 @@ private fun CcSwitchProfileEditorOverlay(
                 }
 
                 Text(
-                    text = solTr(
-                        "只配置一个模型时，对话、智能体、视觉、语音、生图和视频共用该模型，手动选择优先。添加第二个模型时保留空白专项，删回一个后恢复。实际能力取决于模型和服务商。",
-                        "When only one model is configured, Chat, Agent, Vision, Voice, Image, and Video share it, with manual choices taking priority. Adding a second model keeps unassigned specialist slots blank, and deleting back to one restores sharing. Actual capabilities depend on the model and provider.",
-                    ),
+                    text = specialistRoutingHint(),
                     style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
                     color = palette.ink3,
                 )
@@ -4649,6 +4659,8 @@ private fun CcSwitchProfileEditorOverlay(
                                 message("已保存，当前对话选择不变", "Saved. Chat selection unchanged.")
                             } else if (app.ccSwitch.singleAutoProfile()?.id == saved.id && submitPurpose != "all") {
                                 message("已保存，未指定的用途自动共用此模型", "Saved. Unassigned tasks now share this model.")
+                            } else if (submitPurpose.isBlank() && usableProfileCount(app.ccSwitch.state.value) >= 2) {
+                                message("已保存，未指定的专项按用途自动匹配", "Saved. Unassigned tasks use automatic matching.")
                             } else savedMessage
                             onSaved(effectiveMsg)
                         }

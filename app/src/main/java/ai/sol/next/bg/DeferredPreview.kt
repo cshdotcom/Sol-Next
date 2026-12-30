@@ -9,22 +9,44 @@ package ai.sol.next.bg
 internal class DeferredPreview(
     private val clock: () -> Long,
     private val postAt: (Runnable, Long) -> Boolean,
+    private val remove: ((Runnable) -> Unit)? = null,
     private val deliver: (Long) -> Unit,
 ) : Runnable {
     private var pending = 0L
     private var deadline = 0L
     private var queued = false
+    private var queuedAt = 0L
+    private var delivered = 0L
+    private var retries = 0
 
     fun defer(sequence: Long, dueAt: Long) {
         if (sequence <= 0) return
-        if (pending == 0L) deadline = dueAt
+        deadline = if (pending == 0L) dueAt else minOf(deadline, dueAt)
         pending = sequence
-        if (!queued) queued = postAt(this, deadline)
+        // A hot input burst can shorten a previously scheduled idle interval.
+        if (queued && deadline < queuedAt && remove != null) {
+            remove.invoke(this)
+            queued = false
+        }
+        if (!queued) {
+            queuedAt = deadline
+            queued = postAt(this, deadline)
+        }
         if (!queued) pending = 0L
+    }
+
+    /** A still-leased bitmap can miss the predicted reuse time. Never retry an
+     * obsolete delivery or let permanent backpressure create an idle timer. */
+    fun retry(sequence: Long, dueAt: Long) {
+        if (sequence <= 0L || sequence != delivered || pending != 0L || retries >= 3) return
+        retries++
+        defer(sequence, maxOf(clock() + 8L, dueAt))
     }
 
     fun published() {
         pending = 0L
+        delivered = 0L
+        retries = 0
     }
 
     override fun run() {
@@ -37,6 +59,8 @@ internal class DeferredPreview(
             return
         }
         pending = 0L
+        if (delivered != sequence) retries = 0
+        delivered = sequence
         deliver(sequence)
     }
 }

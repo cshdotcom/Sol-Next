@@ -14,8 +14,7 @@ class MobileAgentCapacityTest {
     @Test fun defaultsAreEphemeralAndDoNotOverrideUserThreadOrModelChoices() {
         val home = tmp.newFolder()
         val config = File(home, "config.toml")
-        val defaults = listOf("-c", "agents.max_concurrent_threads_per_session=8",
-            "-c", "features.multi_agent_v2.max_concurrent_threads_per_session=8")
+        val defaults = listOf("-c", "agents.max_concurrent_threads_per_session=128")
         assertEquals(defaults, MobileAgentCapacity.overrides(home))
         assertFalse(config.exists())
         config.writeText("[desktop]\nlocaleOverride=\"zh-CN\"\n")
@@ -28,8 +27,18 @@ class MobileAgentCapacityTest {
         }
         for (value in listOf("false", "true")) {
             config.writeText("[features]\nmulti_agent_v2 = $value")
-            assertEquals(defaults.take(2), MobileAgentCapacity.overrides(home))
+            assertEquals(defaults, MobileAgentCapacity.overrides(home))
         }
+    }
+
+    @Test fun normalSessionsProactivelyDelegateWithoutRacingOnTheSameScreen() {
+        val rule = SolWebInstructions.PARALLEL_AGENTS_INSTRUCTION
+        assertTrue(rule in MobileAgentCapacity.GUIDANCE)
+        assertTrue("same screen serialized" in MobileAgentCapacity.GUIDANCE)
+        val cli = SolEmbeddedAgentRuntime.buildDeveloperInstructions("", "", "")
+        if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) assertTrue(rule in cli)
+        val args = SolEmbeddedAgentRuntime.webOverrides("test", "medium", 5678, tmp.newFolder())
+        assertTrue(args.any { rule in it })
     }
 
     private val error = "collab spawn failed: agent thread limit reached"

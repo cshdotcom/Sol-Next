@@ -91,8 +91,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val SHEET_H_MARGIN = 20.dp
-private val SECTION_RHYTHM = 18.dp
+private val SHEET_H_MARGIN = 16.dp
+private val SECTION_RHYTHM = 12.dp
 private val HAIRLINE_BORDER = 0.5.dp
 
 private val CODING_SHEET_TABS = listOf("控制台", "快速配对", "快捷指令")
@@ -136,38 +136,20 @@ private data class TerminalSurfacePalette(
     val mutedInk: Color,
 )
 
-private fun resolveTerminalPalette(isDark: Boolean, palette: OrbitPalette): TerminalSurfacePalette =
-    if (isDark) {
-        TerminalSurfacePalette(
-            bodyBg = Color(0xFF0E1117),
-            headerBg = Color(0xFF151A23),
-            border = Color(0xFF283040),
-            divider = Color(0xFF222938),
-            cwdInk = Color(0xFF93C5FD),
-            stdoutInk = Color(0xFFE5E9F0),
-            userInk = Color(0xFF7DD3FC),
-            userBg = Color(0xFF141D2B),
-            stderrInk = Color(0xFFFCA5A5),
-            systemInk = Color(0xFF6EE7B7),
-            gitInk = Color(0xFFFCD34D),
-            mutedInk = Color(0xFF8B95A7),
-        )
-    } else {
-        TerminalSurfacePalette(
-            bodyBg = Color(0xFFF6F8FB),
-            headerBg = Color(0xFFEDF1F7),
-            border = palette.border,
-            divider = palette.hairline,
-            cwdInk = Color(0xFF1D4ED8),
-            stdoutInk = Color(0xFF1F2937),
-            userInk = Color(0xFF1E40AF),
-            userBg = Color(0xFFEBF2FE),
-            stderrInk = Color(0xFFDC2626),
-            systemInk = Color(0xFF047857),
-            gitInk = Color(0xFFB45309),
-            mutedInk = Color(0xFF64748B),
-        )
-    }
+private fun resolveTerminalPalette(palette: OrbitPalette) = TerminalSurfacePalette(
+    bodyBg = palette.surface,
+    headerBg = palette.surfaceHigh,
+    border = palette.border,
+    divider = palette.hairline,
+    cwdInk = palette.ink,
+    stdoutInk = palette.ink,
+    userInk = palette.ink,
+    userBg = palette.surfaceHigh,
+    stderrInk = palette.red,
+    systemInk = palette.ink2,
+    gitInk = palette.ink,
+    mutedInk = palette.ink2,
+)
 
 /** Maps desktop execution engines to clean, native Sol Next terminology. */
 private fun nativeEngineLabel(cli: DesktopCliKind): String = when (cli.ordinal) {
@@ -200,8 +182,19 @@ fun SolDesktopCodingSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val palette = rememberOrbitPalette(isDark)
-    val terminalColors = remember(isDark, palette) { resolveTerminalPalette(isDark, palette) }
+    val base = rememberOrbitPalette(isDark)
+    val palette = remember(isDark, base) {
+        val c = remoteDesktopColors(isDark)
+        base.copy(
+            bg = c.background, sheetBg = c.surface, surface = c.surface, surfaceHigh = c.surfaceVariant,
+            composerBg = c.surface, border = c.outlineVariant, hairline = c.outlineVariant,
+            ink = c.onSurface, ink2 = c.onSurfaceVariant, ink3 = c.onSurfaceVariant,
+            blue = c.primary, onBlue = c.onPrimary,
+            blueContainer = c.primaryContainer, onBlueContainer = c.onPrimaryContainer,
+            red = c.error, redSoft = if (isDark) Color(0xFF382322) else Color(0xFFFFF1F0),
+        )
+    }
+    val terminalColors = remember(palette) { resolveTerminalPalette(palette) }
     val state by app.desktopBridge.state.collectAsState()
 
     var activeTab by remember { mutableIntStateOf(if (state.activeMachine != null) 0 else 1) }
@@ -275,6 +268,8 @@ fun SolDesktopCodingSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = palette.sheetBg,
+        contentColor = palette.ink,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         dragHandle = {
             Box(
                 modifier = Modifier
@@ -296,8 +291,8 @@ fun SolDesktopCodingSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = SHEET_H_MARGIN)
-                    .padding(top = 4.dp, bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 DesktopSheetHeader(
                     state = state,
@@ -351,7 +346,7 @@ fun SolDesktopCodingSheet(
                             copyToClipboard(
                                 label = "Sol Desktop Bridge",
                                 text = app.desktopBridge.oneLineInstallCommand(),
-                                okToast = "已复制电脑端启动命令，运行后粘贴配对链接即可连接",
+                                okToast = "已复制 Linux x86_64 模板，请先核对来源并配置电脑端参数",
                             )
                         },
                         onRespondApproval = { id, allow ->
@@ -362,7 +357,7 @@ fun SolDesktopCodingSheet(
                         },
                         onInterrupt = {
                             app.desktopBridge.sendInterrupt()
-                            postFeedback("已发送中断信号 (Ctrl+C)")
+                            postFeedback("已请求刷新状态。如需停止任务，请在电脑终端操作。")
                         },
                         onRefreshStatus = {
                             app.desktopBridge.refreshStatus()
@@ -413,7 +408,7 @@ fun SolDesktopCodingSheet(
                             copyToClipboard(
                                 label = "Sol Desktop Bridge",
                                 text = app.desktopBridge.oneLineInstallCommand(),
-                                okToast = "已复制启动命令，请在电脑终端运行",
+                                okToast = "已复制 Linux x86_64 模板，请先核对来源并配置电脑端参数",
                             )
                         },
                         onPasteClipboard = {
@@ -549,9 +544,6 @@ private fun DesktopSheetHeader(
     onDismiss: () -> Unit,
 ) {
     val emeraldDot = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
-    val emeraldBg = if (isDark) Color(0xFF0E2B22) else Color(0xFFE7F7EF)
-    val emeraldBorder = emeraldDot.copy(alpha = if (isDark) 0.35f else 0.28f)
-    val emeraldInk = if (isDark) Color(0xFF6EE7B7) else Color(0xFF047857)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -565,9 +557,9 @@ private fun DesktopSheetHeader(
             Text(
                 text = "远程电脑与代码终端",
                 style = SolType.Title.copy(
-                    fontSize = 22.sp,
-                    lineHeight = 28.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp,
+                    lineHeight = 26.sp,
+                    fontWeight = FontWeight.SemiBold,
                     letterSpacing = (-0.3).sp,
                 ),
                 color = palette.ink,
@@ -579,15 +571,14 @@ private fun DesktopSheetHeader(
             Surface(
                 onClick = onDismiss,
                 shape = CircleShape,
-                color = palette.surfaceHigh,
-                border = BorderStroke(HAIRLINE_BORDER, palette.hairline),
-                modifier = Modifier.size(34.dp),
+                color = Color.Transparent,
+                modifier = Modifier.size(48.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     OrbitIcon(
                         kind = OrbitIconKind.CLOSE,
-                        tint = palette.ink2,
-                        size = 15.dp,
+                        tint = palette.ink,
+                        size = 18.dp,
                     )
                 }
             }
@@ -601,10 +592,10 @@ private fun DesktopSheetHeader(
             // ONE crisp connection status pill
             Surface(
                 shape = SolShapes.Pill,
-                color = if (state.online) emeraldBg else palette.surfaceHigh,
+                color = palette.surfaceHigh,
                 border = BorderStroke(
                     width = HAIRLINE_BORDER,
-                    color = if (state.online) emeraldBorder else palette.border,
+                    color = palette.border,
                 ),
             ) {
                 Row(
@@ -625,7 +616,7 @@ private fun DesktopSheetHeader(
                             lineHeight = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                         ),
-                        color = if (state.online) emeraldInk else palette.ink2,
+                        color = if (state.online) palette.ink else palette.ink2,
                         maxLines = 1,
                         softWrap = false,
                     )
@@ -673,7 +664,7 @@ private fun DesktopSegmentedTabs(
                 border = if (selected) BorderStroke(HAIRLINE_BORDER, palette.border) else null,
                 modifier = Modifier
                     .weight(1f)
-                    .height(38.dp),
+                    .heightIn(min = 48.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
@@ -700,8 +691,8 @@ private fun FeedbackNoticeBanner(
     palette: OrbitPalette,
     onDismiss: () -> Unit,
 ) {
-    val bg = if (isError) palette.redSoft else palette.greenSoft
-    val fg = if (isError) palette.red else palette.green
+    val bg = if (isError) palette.redSoft else palette.surfaceHigh
+    val fg = if (isError) palette.red else palette.ink
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = bg,
@@ -709,7 +700,7 @@ private fun FeedbackNoticeBanner(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -722,7 +713,7 @@ private fun FeedbackNoticeBanner(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(26.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .clickable(onClick = onDismiss),
             ) {
@@ -821,13 +812,13 @@ private fun ConsoleEmptyStateCard(
     onCopyInstallCommand: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(14.dp),
         color = palette.surface,
         border = BorderStroke(HAIRLINE_BORDER, palette.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(22.dp),
+            modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Box(
@@ -867,7 +858,7 @@ private fun ConsoleEmptyStateCard(
                     modifier = Modifier.weight(1f),
                 )
                 SecondaryActionPill(
-                    text = "复制启动命令",
+                    text = "复制 Linux 模板",
                     palette = palette,
                     onClick = onCopyInstallCommand,
                     modifier = Modifier.weight(1f),
@@ -886,7 +877,7 @@ private fun PermissionApprovalBanner(
     onDeny: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         color = palette.redSoft,
         border = BorderStroke(HAIRLINE_BORDER, palette.red.copy(alpha = 0.42f)),
         modifier = Modifier.fillMaxWidth(),
@@ -1023,7 +1014,7 @@ private fun DesktopTerminalCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         color = terminalColors.bodyBg,
         border = BorderStroke(HAIRLINE_BORDER, terminalColors.border),
         modifier = Modifier.fillMaxWidth(),
@@ -1034,9 +1025,9 @@ private fun DesktopTerminalCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(terminalColors.headerBg)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Box(
                     modifier = Modifier
@@ -1212,7 +1203,7 @@ private fun TerminalHeaderIconButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(28.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
     ) {
@@ -1238,7 +1229,7 @@ private fun ConsoleQuickStrip(
             border = BorderStroke(HAIRLINE_BORDER, palette.border),
             modifier = Modifier
                 .weight(1f)
-                .height(42.dp),
+                .heightIn(min = 48.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1263,7 +1254,7 @@ private fun ConsoleQuickStrip(
             border = BorderStroke(HAIRLINE_BORDER, palette.border),
             modifier = Modifier
                 .weight(1f)
-                .height(42.dp),
+                .heightIn(min = 48.dp),
         ) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
                 Text(
@@ -1283,7 +1274,7 @@ private fun ConsoleQuickStrip(
             border = BorderStroke(HAIRLINE_BORDER, palette.border),
             modifier = Modifier
                 .weight(1f)
-                .height(42.dp),
+                .heightIn(min = 48.dp),
         ) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
                 Text(
@@ -1312,7 +1303,7 @@ private fun TerminalCommandComposer(
             .padding(horizontal = SHEET_H_MARGIN, vertical = 14.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(14.dp),
             color = palette.composerBg,
             border = BorderStroke(HAIRLINE_BORDER, palette.border),
             modifier = Modifier.fillMaxWidth(),
@@ -1361,7 +1352,7 @@ private fun TerminalCommandComposer(
                     enabled = canSend,
                     shape = RoundedCornerShape(13.dp),
                     color = if (canSend) palette.blue else palette.surfaceHigh,
-                    modifier = Modifier.height(40.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp),
@@ -1408,7 +1399,7 @@ private fun PairingTabContent(
 ) {
     // Step 1: Launch Bridge Command on Desktop
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         color = palette.surface,
         border = BorderStroke(HAIRLINE_BORDER, palette.border),
         modifier = Modifier.fillMaxWidth(),
@@ -1423,7 +1414,7 @@ private fun PairingTabContent(
                 palette = palette,
             )
             Text(
-                text = "支持 macOS、Linux 与 Windows，本地自动生成 256 位会话密钥，中继链路仅传输密文。",
+                text = "请先在自己的电脑上配置兼容的 sol-bridge v2。下面是 Linux x86_64 模板，需替换占位参数、核对中继与工作区，不能直接运行。切勿向他人发送配对链接或二维码。",
                 style = SolType.Caption.copy(fontSize = 13.sp, lineHeight = 19.sp),
                 color = palette.ink2,
             )
@@ -1445,7 +1436,7 @@ private fun PairingTabContent(
                 )
             }
             SecondaryActionPill(
-                text = "复制启动命令",
+                text = "复制 Linux 启动模板",
                 icon = OrbitIconKind.COPY,
                 palette = palette,
                 onClick = onCopyInstallCommand,
@@ -1456,7 +1447,7 @@ private fun PairingTabContent(
 
     // Step 2: Paste Pairing URI or Decode QR Image
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         color = palette.surface,
         border = BorderStroke(HAIRLINE_BORDER, palette.border),
         modifier = Modifier.fillMaxWidth(),
@@ -1471,7 +1462,7 @@ private fun PairingTabContent(
                 palette = palette,
             )
             Text(
-                text = "粘贴电脑端打印的 solbridge:// 链接，或直接从相册选取电脑屏幕上的配对二维码截图。",
+                text = "粘贴自己电脑提供的 solbridge://v2 链接，或选择配对二维码截图。核对设备后再配对。",
                 style = SolType.Caption.copy(fontSize = 13.sp, lineHeight = 19.sp),
                 color = palette.ink2,
             )
@@ -1479,7 +1470,8 @@ private fun PairingTabContent(
             CleanTextFieldBox(
                 value = pairUriDraft,
                 onValueChange = onPairUriChange,
-                placeholder = "solbridge://v2?room=...&secret_hex=...",
+                placeholder = "solbridge://v2?…",
+                sensitive = true,
                 palette = palette,
                 monospace = true,
                 singleLine = true,
@@ -1525,7 +1517,7 @@ private fun PairingTabContent(
             )
 
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = palette.surface,
                 border = BorderStroke(HAIRLINE_BORDER, palette.border),
                 modifier = Modifier.fillMaxWidth(),
@@ -1709,7 +1701,7 @@ private fun ShortcutsTabContent(
         )
 
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(14.dp),
             color = palette.surface,
             border = BorderStroke(HAIRLINE_BORDER, palette.border),
             modifier = Modifier.fillMaxWidth(),
@@ -1760,7 +1752,7 @@ private fun ShortcutsTabContent(
 
     // 3. Built-in 0ms Local Developer Utilities
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         color = palette.surface,
         border = BorderStroke(HAIRLINE_BORDER, palette.border),
         modifier = Modifier.fillMaxWidth(),
@@ -2044,6 +2036,7 @@ private fun CleanTextFieldBox(
     palette: OrbitPalette,
     monospace: Boolean = false,
     singleLine: Boolean = true,
+    sensitive: Boolean = false,
 ) {
     Surface(
         shape = RoundedCornerShape(13.dp),
@@ -2075,6 +2068,11 @@ private fun CleanTextFieldBox(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = singleLine,
+                keyboardOptions = if (sensitive) KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Password
+                ) else KeyboardOptions.Default,
+                visualTransformation = if (sensitive) androidx.compose.ui.text.input.PasswordVisualTransformation()
+                    else androidx.compose.ui.text.input.VisualTransformation.None,
                 maxLines = if (singleLine) 1 else 5,
                 textStyle = TextStyle(
                     fontSize = if (monospace) 13.sp else 14.sp,
@@ -2102,7 +2100,7 @@ private fun PrimaryActionPill(
         enabled = enabled,
         shape = RoundedCornerShape(13.dp),
         color = if (enabled) palette.blue else palette.surfaceHigh,
-        modifier = modifier.height(44.dp),
+        modifier = modifier.heightIn(min = 48.dp),
     ) {
         Box(
             contentAlignment = Alignment.Center,
@@ -2138,7 +2136,7 @@ private fun SecondaryActionPill(
         color = palette.surfaceHigh,
         border = BorderStroke(HAIRLINE_BORDER, palette.border),
         modifier = modifier
-            .height(44.dp)
+            .heightIn(min = 48.dp)
             .alpha(if (enabled) 1f else 0.45f),
     ) {
         Row(

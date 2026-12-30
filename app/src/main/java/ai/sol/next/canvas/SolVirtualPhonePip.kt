@@ -622,16 +622,17 @@ internal fun VirtualPhoneOverlayContent(
                 else if (app.dualDriver.virtualPreviewSource.value === source) app.session.refreshVirtualPhoneFrame()
             }
             // Observe size only. A static app may not draw another frame after the launch read.
-            // Keep one bounded retry budget across status/geometry changes on this display.
+            // Direct rendering suppresses bitmaps. Leave the retry branch while it owns
+            // the surface so detaching it can restart a missing preview on the same flow.
             val stalled = if (chat != null && !hidden && active && source != null && !isSecureProtected &&
-                missingChatPreview(vdContentState, frames.dimensions.width > 0)
+                missingChatPreview(vdContentState, frames.dimensions.width > 0, source.directActive.collectAsState().value)
             ) {
                 var timedOut by remember(source.frames, refreshId) { mutableStateOf(false) }
                 val refreshCurrent by rememberUpdatedState(refresh)
                 LaunchedEffect(source.frames, refreshId) {
                     timedOut = retryMissingChatPreview(
-                        waiting = { !source.directActive.value &&
-                            missingChatPreview(source.content.value, source.frames.value?.isRecycled == false) },
+                        waiting = { missingChatPreview(source.content.value,
+                            source.frames.value?.isRecycled == false, source.directActive.value) },
                         refresh = { refreshCurrent() },
                     )
                 }

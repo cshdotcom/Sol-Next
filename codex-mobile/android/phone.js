@@ -22,13 +22,16 @@
     github:'<path d="M6 6v12M18 6v2a5 5 0 0 1-5 5h-2a5 5 0 0 0-5 5"/><circle cx="6" cy="4" r="2"/><circle cx="18" cy="4" r="2"/><circle cx="6" cy="20" r="2"/>',
     plugins:'<path d="M9 15l6-6m-7 3-2 2a4 4 0 0 0 6 6l3-3m-6-10 3-3a4 4 0 0 1 6 6l-2 2"/>',
     desktop:'<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 3v14M4.5 7h1m-1 3h1M12 17v4m-4 0h8"/>',
-    commands:'<rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/>',
+    desktopVoice:'<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4m-4 0h8"/>',
+    dragFile:'<path d="M14 2H5a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4M10 14 21 3m-7 0h7v7"/>',
+    mobileTerminal:'<rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/>',
     globe:'<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18M5 6.5q7 3 14 0M5 17.5q7-3 14 0"/>',
     tips:'<path d="M9 18h6M10 21h4M9 15c0-3-4-3-4-7a7 7 0 0 1 14 0c0 4-4 4-4 7Z"/><path d="m10 8 2 2 2-2m-2 2v5"/>',
     system:'<rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>',
     speak:'<path d="M3 10v4m4.5-8v12M12 3v18m4.5-14v10M21 9v6" stroke-width="2.5"/>',
     packs:'<path d="M12 2.5 3.5 7v10L12 21.5l8.5-4.5V7L12 2.5Z"/><path d="M3.5 7 12 11.5 20.5 7M12 11.5v10"/>',
     history:'<path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/>',
+    diagnostics:'<rect x="4" y="3" width="16" height="18" rx="3"/><path d="M7 12h2l2-4 2 8 2-4h2"/>',
     permissions:'<path d="M12 2 4 5v6c0 5 3 8 8 11 5-3 8-6 8-11V5Zm-4 9 3 3 5-5"/>',
     mydot:'<circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/><path d="M4.5 16a8.5 8.5 0 1 1 4.3 4M5 15.5 3 21l5.8-1.6"/>',
     computer:'<rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4m-5 0h10"/>',
@@ -57,6 +60,7 @@
   let port=null, active=false, preview=false, busy=false, taskRunning=false, voiceActive=false, target="", action="运行";
   let pending=null, current=null, lastLayout=null, queued=false, alertTimer=0;
   const quotes=[], received=new Map();
+  let incomingImages=null;
   let chatVoice=false, spokenTurn=null, voiceTimer=0;
   let currentPath=location.pathname;
   let controlsDirty=true, layoutLayers=null, mountedWidth=0;
@@ -80,7 +84,7 @@
   const mobileStrings = new Map([
     ["我的 Dot","My Dot"],["连接电脑","Connect computer"],
     ["模型设置","Models"],["权限与设备","Permissions & devices"],["含悬浮窗","Includes overlay"],
-    ["桌面布局","Desktop layout"],["手机布局","Phone layout"],["命令面板","Codex terminal"],
+    ["桌面布局","Desktop layout"],["手机布局","Phone layout"],["命令面板","Command palette"],["手机终端","Mobile terminal"],
     ["全球社区","Global community"],["玩机助手","Tips"],["Root 助手","Root assistant"],
     ["请查看对话中的代码","See the code in chat"],["Codex 实时语音","Talk with Codex"],["结束语音对话","End voice chat"],
     ["Skydive 实时看屏","Skydive live screen"],["停止 Skydive","Stop Skydive"],
@@ -107,6 +111,8 @@
     ["请先结束 Skydive 看屏语音","End Skydive before starting voice chat."],
     ["请先处理待插入的内容","Review pending content before starting voice."],
     ["已保留当前会话中的草稿","Kept the current chat draft."],
+    ["填写接续草稿","Draft a follow-up"],["诊断日志","Diagnostics"],
+    ["继续核对上一次的执行结果，只做未完成的部分。","Check the previous results and continue only the unfinished work."],
     ["请先确认输入法候选词","Finish IME input first."],
     ["请先处理附件或等待任务提交完成","Finish attachments or wait for the task to start."],
     ["请先停止当前回复或等待完成","Stop the current reply or wait for it to finish."],
@@ -135,7 +141,8 @@
     ["general-settings",[["models","模型设置"],["permissions","权限与设备","含悬浮窗"]]],
     ["appearance",[["replyAnimation","逐字显示回复"]]],
     ["voice",[["models","语音模型"],["calls","AI 接打电话"]]],
-    ["computer-use",[["permissions","手机权限"]]],
+    ["computer-use",[["permissions","手机权限"],["browser","内置浏览器"]]],
+    ["browser-use",[["browser","内置浏览器"]]],
     ["agent",[["models","模型配置"]]],
   ]);
   const selectedPanel='[data-settings-panel-slug][aria-current="page"]';
@@ -150,6 +157,30 @@
     replyHint.textContent=localLabel(enabled?"已开启":"已关闭");
   }
   const settingsChanges=new MutationObserver(queueSettings);
+  // Browser Use is a separately provisioned desktop agent. Manual Android
+  // tabs use their own renderer destination even if that agent is unavailable.
+  function openSettingsBrowser(host,search){
+    const client=port;
+    const back=host.querySelector('[data-sidebar-primary-navigation] button[role="link"]:not([data-settings-panel-slug])');
+    if(!back || !window.solnextBrowser?.open){
+      toast(localLabel("请先返回对话，再打开浏览器"));
+      return;
+    }
+    back.click();
+    const deadline=performance.now()+1800;
+    function openWhenReady(){
+      if(client!==port || document.hidden)return;
+      const active=document.getElementById("settings-search");
+      if(active && active!==search)return;
+      if(active || document.querySelector("dialog[open],#codex-phone-sheet")){
+        if(performance.now()<deadline)requestAnimationFrame(openWhenReady);
+        else toast(localLabel("请先返回对话，再打开浏览器"));
+        return;
+      }
+      if(!window.solnextBrowser?.open())toast(localLabel("浏览器尚未就绪，请稍后重试"));
+    }
+    requestAnimationFrame(openWhenReady);
+  }
   function queueSettings(){
     if(!port || settingsQueued)return;
     settingsQueued=true;
@@ -186,6 +217,7 @@
       const entry=button(icon,ariaLabel,()=>{
         if(!row.isConnected || row!==settingsRow ||
            host.querySelector(selectedPanel)?.dataset.settingsPanelSlug!==slug)return;
+        if(page==="browser"){openSettingsBrowser(host,searchEl);return}
         if(page==="replyAnimation") {
           post({type:"replyAnimation",enabled:window.__mobileReplyAnimation!==true});
           return;
@@ -361,7 +393,30 @@
     ["commands",{type:"command-menu",source:"sidebar"}],
     ["files",{type:"file-search-command-menu"}],
     ["chats",{type:"chat-search-command-menu",source:"command_menu"}],
-    ["find",{type:"find-in-thread"}],
+    ["find",{type:"find-in-thread",trigger:"palette"}],
+    // These are host events in the desktop preload. Their command IDs are
+    // Electron menu items with no renderer run-command handler.
+    ["copyPath",{type:"copy-working-directory"}],
+    ["copyLink",{type:"copy-deeplink"}],
+    ["new",{type:"run-command",id:"newTask"}],
+    ["projectless",{type:"run-command",id:"newProjectlessTask"}],
+    ["split",{type:"run-command",id:"stepWorkspaceLayout"}],
+    ["panel",{type:"run-command",id:"toggleSidePanel"}],
+    ["sideChat",{type:"run-command",id:"openSideChat"}],
+    ["mainChat",{type:"run-command",id:"focusMainChat"}],
+    ["switchChat",{type:"run-command",id:"toggleChatFocus"}],
+    ["tabs",{type:"run-command",id:"showWorkspaceTabView"}],
+    ["prevTab",{type:"run-command",id:"previousTab"}],
+    ["nextTab",{type:"run-command",id:"nextTab"}],
+    ["prevThread",{type:"run-command",id:"previousThread"}],
+    ["nextThread",{type:"run-command",id:"nextThread"}],
+    ["reopen",{type:"run-command",id:"reopenClosedTab"}],
+    ["copyChat",{type:"run-command",id:"copyConversationMarkdown"}],
+    ["copyCode",{type:"run-command",id:"copyLastCodeBlock"}],
+    ["rename",{type:"run-command",id:"renameThread"}],
+    ["pin",{type:"run-command",id:"toggleThreadPin"}],
+    ["model",{type:"run-command",id:"composer.openModelPicker"}],
+    ["project",{type:"run-command",id:"composer.openProjectPicker"}],
     ["settings",{type:"run-command",id:"settings"}],
     ["folder",{type:"run-command",id:"openFolder"}],
     ["terminal",{type:"run-command",id:"toggleTerminal"}],
@@ -376,25 +431,138 @@
     ["forward",{type:"run-command",id:"navigateForward"}],
     ["sidebar",{type:"toggle-sidebar"}],
   ]);
-  let desktop=false, originalViewport=null;
+  const desktopLayoutKey="codex.mobile.desktopLayout";
+  let desktop=false, originalViewport=null, layoutInitialized=false;
+  // Do not infer the physical width from innerWidth after installing the
+  // desktop viewport. It reflects the emulated width, including on rotation.
+  const desktopViewport="width=1180, minimum-scale=0.15, maximum-scale=5, user-scalable=yes, viewport-fit=cover, interactive-widget=resizes-content";
+  const phoneViewport="width=device-width, minimum-scale=1, maximum-scale=5, user-scalable=yes, viewport-fit=cover, interactive-widget=resizes-content";
+  function syncDesktopViewport(){
+    // screen.width stays at the full panel width when Android enters split
+    // screen. outerWidth is the actual WebView width in DIP, invariant to pinch.
+    const screenWidth=window.screen?.width || innerWidth;
+    const width=window.outerWidth>=176 ? Math.min(window.outerWidth,screenWidth) : screenWidth;
+    // A phone keyboard can change the visible height without rotating the
+    // device. Use only the physical width and screen orientation to decide
+    // when to fold desktop panes into drawers. A narrow split is also a phone.
+    const panelHeight=window.screen?.height || width;
+    const compact=width<600 || (width<=768 && screenWidth<=panelHeight);
+    const fitLandscape=!compact && width<1180 && Math.min(width,panelHeight)<600;
+    const mobile=window.navigator?.userAgentData?.mobile!==false;
+    root.toggleAttribute("data-phone-compact",desktop && compact && mobile);
+    if(desktop && mobile && (compact || fitLandscape)){
+      if(originalViewport){
+        if(originalViewport.width!==width || originalViewport.compact!==compact){
+          releaseEditorScale?.();
+          originalViewport.width=width;
+          originalViewport.compact=compact;
+          const v=window.visualViewport;
+          const available=v?.width*v?.scale;
+          const visible=available>width*.7 && available<=width+1?Math.min(available,width):width;
+          originalViewport.meta.content=compact ? phoneViewport+", initial-scale=1" :
+            desktopViewport+", initial-scale="+(visible/1180).toFixed(5);
+        }
+        return;
+      }
+      let meta=document.querySelector('meta[name="viewport"]');
+      const created=!meta;
+      if(created){
+        meta=document.createElement("meta");
+        meta.name="viewport";document.head.append(meta);
+      }
+      originalViewport={meta,created,content:meta.content,width,compact};
+      meta.content=compact ? phoneViewport+", initial-scale=1" : desktopViewport;
+    }else if(originalViewport){
+      const {meta,created,content}=originalViewport;
+      originalViewport=null;
+      if(created)meta.remove();
+      else meta.content=content;
+    }
+  }
+  // WebView can zoom the split composer and dialog inputs to 500% when a
+  // share or draft restore focuses them. Freeze only during the IME animation.
+  // Never pin zoom for a gesture, another window size or a different layout.
+  let releaseEditorScale=null, pinching=false, lastPinch=-Infinity;
+  function protectEditorScale(field, fit=false){
+    const v=window.visualViewport;
+    if(!desktop || !originalViewport || !v?.scale)return;
+    if(!fit && !field?.closest?.('[role="dialog"]') && !field?.closest?.(composerSelector))return;
+    releaseEditorScale?.();
+    const entry=originalViewport;
+    const meta=entry.meta, previous=meta.content;
+    if(entry.compact && !fit && v.scale<4.9)return;
+    const scale=entry.compact ? 1 : fit || v.scale>=4.9 ? v.width*v.scale/1180 : v.scale;
+    if(!Number.isFinite(scale) || scale<.15 || scale>5)return;
+    const factor=scale.toFixed(5);
+    const pinned=(entry.compact?phoneViewport:desktopViewport).replace("maximum-scale=5","maximum-scale="+factor)+", initial-scale="+factor;
+    meta.content=pinned;
+    const release=()=>{
+      clearTimeout(timer);
+      if(originalViewport===entry && meta.content===pinned)meta.content=previous;
+      if(releaseEditorScale===release)releaseEditorScale=null;
+    };
+    const timer=setTimeout(release,1300);
+    releaseEditorScale=release;
+  }
+  document.addEventListener("touchstart",event=>{
+    if(event.touches?.length>1){
+      pinching=true;
+      releaseEditorScale?.();
+    }
+  },{capture:true,passive:true});
+  const pinchFinished=event=>{
+    if(pinching && !event.touches?.length){
+      pinching=false;
+      lastPinch=now();
+    }
+  };
+  for(const type of ["touchend","touchcancel"])
+    document.addEventListener(type,pinchFinished,{capture:true,passive:true});
+  // Electron resolves a desktop file synchronously during dragstart. Accept
+  // its path only in that event's capture/bubble interval, once per gesture.
+  // The native side separately confines it to the signed-in workspace.
+  let dragGesture=null;
+  window.addEventListener("dragstart",event=>{
+    dragGesture=null;
+    if(!port || !desktop || document.hidden || !event.isTrusted || event.defaultPrevented)return;
+    dragGesture=event;
+    // Native input may drain microtasks between capture and React. eventPhase
+    // returns to NONE after dispatch even if propagation was stopped.
+    setTimeout(()=>{if(dragGesture===event)dragGesture=null},0);
+  },true);
+  window.addEventListener("solnext-local-file-drag",event=>{
+    if(!dragGesture?.eventPhase || !port || !desktop || document.hidden || !event.cancelable)return;
+    const path=event.detail;
+    if(typeof path!=="string" || !path || path.length>4096 || /[\x00-\x1f\x7f\\]/.test(path)
+        || path.split("/").some(p=>p==="."||p===".."))return;
+    dragGesture=null;
+    event.preventDefault();
+    post({type:"desktop-drag-file",path});
+  });
+  window.addEventListener("dragend",()=>{dragGesture=null},true);
+  function setDesktopLayout(enable){
+    dragGesture=null;
+    releaseEditorScale?.();
+    desktop=enable;
+    root.toggleAttribute("data-phone-wide",desktop);
+    syncDesktopViewport();
+    shortcuts?.remove();shortcuts=null;
+  }
   function desktopAction(name) {
     if(name==="desktop"||name==="phone"){
       const enable=name==="desktop";
       if(desktop===enable)return;
-      let meta=document.querySelector('meta[name="viewport"]');
-      if(!meta){
-        meta=document.createElement("meta");
-        meta.name="viewport";document.head.append(meta);
-      }
-      if(enable)originalViewport=meta.content;
-      desktop=enable;
-      root.toggleAttribute("data-phone-wide",desktop);
-      // Leave the initial scale unspecified so WebView fits both orientations.
-      meta.content=desktop?"width=1180, minimum-scale=0.15, maximum-scale=5, user-scalable=yes":
-        (originalViewport||"width=device-width, initial-scale=1");
+      setDesktopLayout(enable);
+      try{
+        if(enable)window.localStorage?.setItem(desktopLayoutKey,"1");
+        else window.localStorage?.removeItem(desktopLayoutKey);
+      }catch{} // Privacy-restricted WebViews can still switch in this document.
       post({type:"desktop-layout",wide:desktop});
-      shortcuts?.remove();shortcuts=null;
       schedule();
+      return;
+    }
+    if(name==="fit"){
+      protectEditorScale(null,true);
       return;
     }
     const data=desktopCommands.get(name);
@@ -463,11 +631,13 @@
   document.addEventListener("visibilitychange",()=>{if(document.hidden)endOfficial()});
   window.addEventListener("pagehide",()=>endOfficial());
   const destinations=[
-    ["desktop","桌面布局"],["commands","命令面板"],
+    ["desktop","桌面布局"],["mobileTerminal","手机终端"],
+    ["desktopVoice","桌面语音 · 手机麦克风","Desktop voice · phone mic"],
+    ["dragFile","拖出文件到其他应用","Drag a file to another app"],
     ["globe","全球社区"],["system","Root 助手"],
     ["floating","悬浮窗与共享"],["browser","内置浏览器"],["calls","AI 接打电话"],
     ["mydot","我的 Dot"],["computer","连接电脑"],
-    ["models","模型设置"],["permissions","权限与连接"],["community","用户群与支持"],["reconnect","重新连接"]
+    ["models","模型设置"],["permissions","权限与连接"],["diagnostics","诊断日志"],["community","用户群与支持"],["reconnect","重新连接"]
   ];
   // Desktop profileFooter.showPet / hidePet / showMini dispatch official
   // avatar-overlay-open directly to Codex main process (rendered via official
@@ -868,6 +1038,35 @@
     reflect();mountContextActions();queueSettings();syncHomeHeroWirelessNote();syncLanguagePreference();maybeApplyPendingSystemLocale();schedule();
   }).observe(root,{attributes:true,attributeFilter:["lang","data-codex-locale-ready"]});
   let shortcuts=null;
+  let headerEnd=null;
+  // The main bar references --titlebar-end-controls in its own margin.
+  // Only the trailing slot owns this space, even on WebViews without anchor-size().
+  const endSlot=titlebar+' [data-app-shell-header-slot="end"]';
+  function setHeaderEnd(width){
+    if(Number.isFinite(width) && width>0)root.style?.setProperty("--phone-header-end",Math.ceil(width)+"px");
+    else root.style?.removeProperty?.("--phone-header-end");
+  }
+  const headerObserver=typeof ResizeObserver!=="undefined"?new ResizeObserver(entries=>{
+    for(const entry of entries||[]){
+      if(entry.target===headerEnd)setHeaderEnd(entry.borderBoxSize?.[0]?.inlineSize ?? headerEnd.offsetWidth);
+    }
+  }):null;
+  function observeTitlebarWidth(){
+    const end=document.querySelector(endSlot)||null;
+    if(headerEnd===end)return;
+    headerObserver?.disconnect();
+    headerEnd=end;
+    setHeaderEnd(end?.offsetWidth);
+    if(end)headerObserver?.observe(end);
+  }
+  function desktopToolBlocked(path){
+    if(busy)return localLabel("请等待任务提交完成");
+    if(active || preview || browserSurfaces.size || path!==draftPath())
+      return /^zh(?:[-_]|$)/i.test(activeLocaleTag())
+        ? "请先收起浏览器或虚拟屏，返回普通对话后再试。"
+        : "Close the browser or virtual screen and return to chat first.";
+    return "";
+  }
   function mountSidebar(){
     const nav=document.getElementById?.("app-shell-sidebar");
     if(!nav || !port)return;
@@ -878,16 +1077,40 @@
     group.dataset.phoneShortcuts="";
     group.setAttribute("role","group");
     group.setAttribute("aria-label",localLabel("手机工具"));
-    for(const [name,textLabel] of destinations){
-      const label=localLabel(name==="desktop"&&desktop?"手机布局":textLabel);
-      const entry=button(name==="desktop"&&desktop?"phone":name,label,()=>{
+    for(const [name,textLabel,fallback] of destinations){
+      const desktopBridge=name==="desktopVoice" || name==="dragFile";
+      if(desktopBridge && !desktop)continue;
+      const destination=name==="desktop"&&desktop?"phone":name;
+      const label=fallback && !/^zh(?:[-_]|$)/i.test(activeLocaleTag()) ? fallback :
+        localLabel(destination==="phone"?"手机布局":textLabel);
+      const entry=button(destination,label,()=>{
         if(!port || !group.isConnected || group!==shortcuts)return;
         if(busy){toast(localLabel("请等待任务提交完成"));return}
         if(name==="desktop"){desktopAction(desktop?"phone":"desktop");return}
-        const client=port;
-        if(root.hasAttribute("data-codex-drawer-open"))window.__codexMobile?.closeIfOpen();
-        requestAnimationFrame(()=>{
+        const client=port, path=location.pathname;
+        if(desktopBridge){
+          if(!desktop || document.hidden || !visible(entry) || currentPath!==path)return;
+          const blocked=desktopToolBlocked(path);
+          if(blocked)return toast(blocked);
+        }
+        const drawer=root.hasAttribute("data-codex-drawer-open");
+        const deadline=now()+800;
+        if(drawer)window.__codexMobile?.closeIfOpen();
+        requestAnimationFrame(function deliver(){
           if(client!==port)return;
+          if(desktopBridge){
+            if(!desktop || path!==location.pathname || path!==currentPath || document.hidden)return;
+            const blocked=desktopToolBlocked(path);
+            if(blocked)return toast(blocked);
+            // The native drawer can remain mounted throughout its exit transition.
+            // Request dismissal only once and never dispatch through another overlay.
+            if(drawer && root.hasAttribute("data-codex-drawer-open") && now()<deadline){
+              setTimeout(deliver,32);return;
+            }
+            if(overlay(blockers))return toast(localLabel("请先关闭打开的菜单或弹窗"));
+            post({type:"open",page:name,path});
+            return;
+          }
           if(name==="reconnect"){reconnect();return}
           if(name==="browser"){
             if(!window.solnextBrowser?.open())toast(localLabel("浏览器尚未就绪，请稍后重试"));
@@ -896,7 +1119,7 @@
           post({type:"open",page:name});
         });
       });
-      entry.dataset.phoneDestination=name;
+      entry.dataset.phoneDestination=destination;
       const title=document.createElement("span");
       title.textContent=label;
       entry.append(title);group.append(entry);
@@ -969,7 +1192,7 @@
   }
   let modelOffer="", offerDismissed=false;
   const offerRows={home:null,sidebar:null};
-  let homeCommunityBar=null;
+  let homeCommunityBar=null,desktopHomeDetails=null;
   let homeWirelessNote=null;
   let homeHeroWirelessNote=null;
   let watchedHomeSource=null;
@@ -986,6 +1209,8 @@
     if(next)homeHeadingTextObserver.observe(next,{subtree:true,childList:true,characterData:true});
   }
   function removeHomeCommunity() {
+    desktopHomeDetails?.remove();
+    desktopHomeDetails=null;
     homeCommunityBar?.remove();
     homeCommunityBar=null;
     homeWirelessNote?.remove();
@@ -1068,7 +1293,7 @@
   }
   function syncHomeHeroWirelessNote() {
     followHomeHeadingSource();
-    if(!port || location.pathname!=="/" || active || preview || busy || taskRunning || browserSurfaces.size){
+    if(desktop || !port || location.pathname!=="/" || active || preview || busy || taskRunning || browserSurfaces.size){
       removeHomeHeroWirelessNote();
       return;
     }
@@ -1100,13 +1325,17 @@
       removeHomeCommunity();
       return;
     }
-    const host=document.querySelector(homeFeedComposer);
+    // The desktop feed uses display:contents. Anchor to its DOM, never its zero-size rect.
+    const host=current?.closest(homeFeedComposer) || document.querySelector(homeFeedComposer) ||
+      (desktop && current?.closest(homeGroup.trim()));
+    const parent=desktop?desktopHomeDetails:host;
     if(!host?.isConnected){removeHomeCommunity();return}
     const langTag=activeLocaleTag();
     const noteText=wirelessNoteText(langTag);
-    if(homeCommunityBar?.isConnected && homeCommunityBar.parentElement===host &&
+    if((!desktop || parent?.parentElement===host) &&
+        homeCommunityBar?.isConnected && homeCommunityBar.parentElement===parent &&
         homeCommunityBar.dataset.homeCommunityLang===langTag &&
-        homeWirelessNote?.isConnected && homeWirelessNote.parentElement===host &&
+        homeWirelessNote?.isConnected && homeWirelessNote.parentElement===parent &&
         homeWirelessNote.dataset.wirelessNoteLang===langTag &&
         homeWirelessNote.textContent===noteText)return;
     removeHomeCommunity();
@@ -1143,7 +1372,14 @@
     note.dataset.wirelessNoteLang=langTag;
     note.textContent=noteText;
     homeWirelessNote=note;
-    host.append(bar,note);
+    if(desktop){
+      // Keep the native heading, project picker and editable subtree intact.
+      const details=document.createElement("div");
+      details.dataset.phoneHomeDetails="";
+      details.append(bar,note);
+      desktopHomeDetails=details;
+      host.prepend(details);
+    }else host.append(bar,note);
   }
   function removeOffer(slot) {
     offerRows[slot]?.remove();
@@ -1153,9 +1389,10 @@
     const old=offerRows[slot], tier=modelOffer, client=port;
     if(!anchor?.isConnected){removeOffer(slot);return}
     const home=slot==="home";
+    const inlineHome=home && anchor!==desktopHomeDetails;
     const label=localLabel(offerKey,langForOffer);
     if(old?.isConnected && old.dataset.offerLabel===label &&
-        (home?old.previousElementSibling===anchor:old.parentElement===anchor))return;
+        (inlineHome?old.previousElementSibling===anchor:old.parentElement===anchor))return;
     removeOffer(slot);
     const row=document.createElement("div");
     row.dataset.phoneModelOffer=slot;
@@ -1180,13 +1417,18 @@
     });
     row.append(open,dismiss);
     offerRows[slot]=row;
-    if(home)anchor.after(row);
+    if(inlineHome)anchor.after(row);
     else anchor.prepend(row);
   }
   function mountOffers() {
     if(!modelOffer || offerDismissed || active || preview || busy || taskRunning || browserSurfaces.size){
       removeOffer("home");
       removeOffer("sidebar");
+      return;
+    }
+    if(desktop){
+      removeOffer("sidebar");
+      showOffer("home",desktopHomeDetails,activeLocaleTag());
       return;
     }
     const home=location.pathname==="/";
@@ -1462,6 +1704,62 @@
   },true);
   window.addEventListener("pagehide",checkpoint);
   document.addEventListener("visibilitychange",()=>{if(document.hidden)checkpoint()});
+  // A single bounded stream on the private Android channel. Native has already
+  // validated MIME and decoded dimensions. Never fetch a dropped URL or open a
+  // local path from the web document, and never cache these bytes in storage.
+  function receiveImagePart(msg){
+    const {id,path,sequence,data}=msg;
+    if(!id || received.has(id) || quotes.some(item=>item.id===id) ||
+       path!==location.pathname || path!==draftPath() || typeof data!=="string" ||
+       !data.length || data.length>262144 || data.length%4 || !Number.isInteger(sequence))return;
+    if(sequence===0)incomingImages={id,path,parts:[],bytes:0};
+    const group=incomingImages;
+    if(!group || group.id!==id || group.path!==path)return;
+    if(sequence!==group.parts.length || sequence>=40){incomingImages=null;return}
+    try{
+      const decoded=window.atob(data);
+      group.bytes+=decoded.length;
+      if(group.bytes>6291456){incomingImages=null;return}
+      const bytes=new Uint8Array(decoded.length);
+      for(let i=0;i<bytes.length;i++)bytes[i]=decoded.charCodeAt(i);
+      group.parts.push(bytes);
+    }catch{incomingImages=null}
+  }
+  function takeImages(msg){
+    const group=incomingImages;
+    if(!group || group.id!==msg.id)return null;
+    incomingImages=null;
+    if(msg.task || group.path!==msg.path || group.path!==location.pathname ||
+       !Array.isArray(msg.images) || !msg.images.length || msg.images.length>8 ||
+       typeof msg.caption!=="string")return null;
+    let offset=0;
+    try{
+      const files=[];
+      for(const image of msg.images){
+        const {parts,name,mime}=image;
+        if(!Number.isInteger(parts) || parts<1 || offset+parts>group.parts.length ||
+           typeof name!=="string" || name.length>120 || !/^[^/\\:\x00-\x1f]+\.(?:jpe?g|png|webp)$/i.test(name) ||
+           !["image/png","image/jpeg","image/webp"].includes(mime))return null;
+        files.push(new window.File(group.parts.slice(offset,offset+parts),name,{type:mime}));
+        offset+=parts;
+      }
+      return offset===group.parts.length?files:null;
+    }catch{return null}
+  }
+  function pasteImages(el,files){
+    try{
+      const clipboardData=new window.DataTransfer();
+      for(const file of files)clipboardData.items.add(file);
+      if(clipboardData.files.length!==files.length)return false;
+      el.focus({preventScroll:true});
+      window.getSelection().collapse(el,el.childNodes.length);
+      // Let the normal desktop composer apply its attachment and model limits.
+      const event=new window.ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData});
+      const handled=!el.dispatchEvent(event);
+      // The file bridge claims the initial paste before uploading its bytes.
+      return event[Symbol.for("codex.mobile.file-transfer")] ?? handled;
+    }catch{return false}
+  }
   function insertPending(){
     const el=editor();
     followEditor(el);
@@ -1478,6 +1776,7 @@
       }else if(!text && !hasAttachments(el)){
         const restoredText=restore.draft;
         const restoredRev=restore.rev||0;
+        protectEditorScale(el);
         if(window.codexAppendDraft?.(restoredText,el)){
           restore=null;
           lastDraft={path,draft:restoredText,rev:restoredRev||bumpDraftRev()};
@@ -1494,7 +1793,38 @@
     const index=quotes.findIndex(q=>q.path===path);
     if(index<0)return;
     const q=quotes[index];
-    if(!window.codexAppendDraft?.(q.text,el))return;
+    protectEditorScale(el);
+    if(q.image){
+      if(q.uploading || document.hidden || restore?.path===path || draftReadyPath!==path ||
+         active || busy || voiceActive || reconnectRequired)return;
+      if(q.files){
+        const client=port;
+        q.uploading=true;
+        const result=pasteImages(el,q.files);
+        q.files=null;
+        if(typeof result?.then==="function"){
+          const complete=accepted=>{
+            if(port!==client || !quotes.includes(q))return;
+            q.uploading=false;
+            if(currentPath!==path || location.pathname!==path)return;
+            if(accepted===true && el.isConnected && editor()===el)q.acceptedBy=el;
+            schedule();
+          };
+          result.then(complete,()=>complete(false));
+          return;
+        }
+        q.uploading=false;
+        if(result===true)q.acceptedBy=el;
+      }
+    }
+    // Preserve complete workspace references for any replacement editor.
+    // Retrying the caption must never re-paste files.
+    const text=q.acceptedBy===el?q.caption:q.text;
+    // End an imported path with a word boundary. Otherwise the desktop
+    // editor interprets the Android workspace variable as a skill search.
+    const quoted=text && /(?:^|\n)\$SOL_WORKSPACE\/shared-[a-f0-9]{8}-[a-f0-9]{3}\/\d+-[^\n]+\S$/.test(text)
+      ? text+" " : text;
+    if(quoted && !window.codexAppendDraft?.(quoted,el))return;
     quotes.splice(index,1);
     checkpoint();
     if(q.id) {
@@ -1593,6 +1923,7 @@
     }else if(observed?.id===rpc.id && observed.ended==null){
       observed.ended=now();
       observed.success=rpc.status==="completed";
+      observed.interrupted=rpc.status==="interrupted";
     }
   });
   // The desktop creates a local UUID before app-server assigns a thread.
@@ -1617,6 +1948,11 @@
     if(!text)return false;
     return !!(i18n()?.isSendLabel?.(text) || /^(发送|提交|Send|Envoyer|Enviar|送信|전송|Senden|Invia|Отправить)/i.test(text));
   };
+  function nativeStop(button){
+    if(!button)return false;
+    const label=button.ariaLabel||button.getAttribute?.("aria-label")||"";
+    return button.dataset?.testid==="stop-button" || isStopAria(label) || isEndCallAria(label);
+  }
   const spokenIds=new Set();
   const generatingReply=()=>!!current && [...current.querySelectorAll('button[aria-label],[data-testid="stop-button"]')].some(b=>{
     if(b===voiceBtn || b===chatBtn || !visible(b))return false;
@@ -1625,7 +1961,103 @@
     if(isEndCallAria(aria))return official?.path!==location.pathname;
     return isStopAria(aria);
   });
+  // A follow-up belongs only to the user bubble which opened this voice turn.
+  // Never replay an ambiguous request, edit a draft, or start a new turn here.
+  function finishCorrection(turn,job,accepted){
+    if(turn!==spokenTurn || turn.inflight!==job)return;
+    clearTimeout(job.timer);turn.inflight=null;
+    if(!accepted || job.halt)cancelSpoken();
+    post({type:"chat-voice-steered",id:turn.id,path:location.pathname,accepted,halt:job.halt});
+    if(accepted && !job.halt && editor() && !plainText(editor()))flushCorrection(turn);
+  }
+  function flushCorrection(turn){
+    if(turn!==spokenTurn || !turn.corrections.length || turn.inflight)return;
+    const path=location.pathname, reply=turn.replies.get(path);
+    const job=turn.corrections[0];
+    if(document.hidden || !chatVoice || active || voiceActive || reconnectRequired ||
+       now()-job.at>4000 || reply?.ended!=null)return finishSpoken(turn);
+    if(!turn.sent || !turn.seen || !reply || path!==turn.path || path==="/")return;
+    const user=[...document.querySelectorAll(userText)].at(-1);
+    if(!visible(user) || voiceKey(voiceRow(user))!==reply.id)return;
+    const el=editor();
+    if(!visible(el) || composingEditor || plainText(el) || hasAttachments(el) ||
+       overlay(blockers) || restore || quotes.some(q=>q.path===path))return finishSpoken(turn);
+    const stops=[...current.querySelectorAll('button[aria-label],[data-testid="stop-button"]')].filter(b=>{
+      const label=b.ariaLabel||b.getAttribute("aria-label")||"";
+      return b!==voiceBtn && b!==chatBtn && visible(b) && !b.disabled &&
+        b.getAttribute("aria-disabled")!=="true" && !isEndCallAria(label) &&
+        (b.dataset.testid==="stop-button" || isStopAria(label));
+    });
+    if(stops.length!==1)return;
+    turn.corrections.shift();
+    turn.inflight=job;
+    job.target=reply.id;
+    job.timer=setTimeout(()=>finishCorrection(turn,job,false),8000);
+    if(job.halt){
+      job.dispatched=true;
+      stops[0].click();
+      return;
+    }
+    const mode=el.getAttribute("inputmode");
+    try{
+      el.setAttribute("inputmode","none");
+      protectEditorScale(el);
+      el.focus({preventScroll:true});
+      if(!window.codexAppendDraft?.(job.text,el) || document.activeElement!==el ||
+         plainText(el).trim()!==job.text || !chatVoice || active || voiceActive ||
+         document.hidden || location.pathname!==path || editor()!==el ||
+         spokenTurn!==turn || turn.inflight!==job || reply.ended!=null ||
+         hasAttachments(el) || composingEditor || overlay(blockers))
+        return finishCorrection(turn,job,false);
+      // The renderer owns the running conversation and its follow-up policy.
+      // Invoke its explicit steering action once. Never press generic Send on failure.
+      job.dispatched=true;turn.steered=true;
+      voiceCommand("composer.steer");
+    }catch{finishCorrection(turn,job,false)}
+    finally{
+      if(mode===null)el.removeAttribute("inputmode");else el.setAttribute("inputmode",mode);
+      requestAnimationFrame(()=>{
+        if(document.activeElement===el && !composingEditor && !plainText(el))el.blur();
+      });
+    }
+  }
+  function correctSpoken(msg){
+    const turn=spokenTurn;
+    if(!turn || turn.id!==msg.id || !chatVoice || !turn.sent ||
+       typeof msg.request!=="string" || !/^[a-f0-9-]{36}$/.test(msg.request) ||
+       spokenIds.has(msg.request))return;
+    if(msg.path!==turn.path || typeof msg.text!=="string" || !msg.text.trim() ||
+       msg.text.length>4096 || document.hidden)return finishSpoken(turn);
+    if(turn.inflight?.halt || turn.corrections[0]?.halt)return;
+    spokenIds.add(msg.request);
+    if(spokenIds.size>256)spokenIds.delete(spokenIds.values().next().value);
+    if(msg.halt===true){
+      turn.corrections.length=0;
+      clearTimeout(turn.inflight?.timer);turn.inflight=null;
+    }
+    if(turn.corrections.length>=4)return finishSpoken(turn);
+    turn.corrections.push({id:msg.request,text:msg.text.trim(),at:now(),halt:msg.halt===true});
+    flushCorrection(turn);
+  }
+  window.addEventListener("message",event=>{
+    const turn=spokenTurn,msg=event.data;
+    if(!turn?.sent || event.source!==window || event.origin!==location.origin ||
+       msg?.type!=="mcp-notification" || msg.hostId!=="local" ||
+       (msg.method!=="item/started" && msg.method!=="item/completed"))return;
+    const {item,threadId,turnId}=msg.params||{};
+    if(item?.type!=="userMessage" || typeof item.id!=="string" || !item.id ||
+       item.id.length>256 || typeof threadId!=="string" || typeof turnId!=="string" ||
+       "/thread/"+threadId!==location.pathname || turn.receipts.has(item.id))return;
+    if(turn.receipts.size>=256)return finishSpoken(turn);
+    turn.receipts.add(item.id);
+    const job=turn.inflight;
+    if(!job?.dispatched || job.halt || job.target!==turnId || turn.path!==location.pathname ||
+       !Array.isArray(item.content) || item.content.length!==1 || item.content[0]?.type!=="text" ||
+       typeof item.content[0].text!=="string" || item.content[0].text.trim()!==job.text)return;
+    finishCorrection(turn,job,!document.hidden && chatVoice);
+  });
   function cancelSpoken(){
+    clearTimeout(spokenTurn?.inflight?.timer);
     clearTimeout(voiceTimer);spokenTurn=null;
   }
   function finishSpoken(turn,text=""){
@@ -1642,6 +2074,8 @@
     if(currentPath!==location.pathname)sync();
     const {pathname:path}=location;
     if(creatingSpokenThread() && now()-turn.at<12000 && !document.hidden && !active && !voiceActive){
+      if(turn.corrections.length)flushCorrection(turn);
+      if(turn!==spokenTurn)return;
       voiceTimer=setTimeout(()=>monitorSpoken(turn),200);
       return;
     }
@@ -1649,6 +2083,7 @@
        (path!==turn.path && !(turn.path==="/" && path===draftPath() && path!=="/")))
       return finishSpoken(turn);
     const reply=turn.replies.get(path);
+    if(reply?.interrupted && turn.inflight?.halt)return finishCorrection(turn,turn.inflight,true);
     if(reply?.ended!=null && (!reply.success || now()-reply.ended>10000))return finishSpoken(turn);
     const user=[...document.querySelectorAll(userText)].at(-1);
     const row=voiceRow(user), key=voiceKey(row);
@@ -1656,9 +2091,12 @@
     // history is virtualized. Node identity is not a durable turn identifier.
     // Ignore the previous row even if the user speaks the same prompt again.
     const previous=user===turn.previous || (key && key===turn.previousKey);
-    if(visible(user) && !previous && user.textContent.trim()===turn.text) {
+    if(visible(user) && !previous && (user.textContent.trim()===turn.text ||
+       (turn.seen && reply && key===reply.id && turn.steered))) {
       turn.seen=true;
       if(turn.path!==path){turn.path=path;post({type:"chat-voice-bound",id:turn.id,path})}
+      flushCorrection(turn);
+      if(turn!==spokenTurn)return;
       const answer=[...(row?.querySelectorAll(answerText)||[])].filter(el=>{
         const item=el.closest("[data-completed-response-item]")?.dataset;
         if(!item || path!=="/thread/"+item.responseUpdateThread)return false;
@@ -1670,7 +2108,7 @@
       }).at(-1);
       const value=answer?.textContent?.trim()||"";
       if(value!==turn.value){turn.value=value;turn.changed=now()}
-      if(value && !generatingReply() && now()-turn.changed>(reply?.success?250:1200)) {
+      if(value && !turn.inflight && !turn.corrections.length && !generatingReply() && now()-turn.changed>(reply?.success?250:1200)) {
         const copy=answer.cloneNode(true);
         copy.querySelectorAll("button,pre,script,style,[aria-hidden=true]").forEach(el=>el.remove());
         return finishSpoken(turn,(copy.textContent.trim()||localLabel("请查看对话中的代码")).slice(0,3500));
@@ -1704,6 +2142,7 @@
     let appended=false;
     try {
       el.setAttribute("inputmode","none");
+      protectEditorScale(el);
       appended=window.codexAppendDraft?.(msg.text,el);
     } catch {
       // Preserve any partial draft and let Android finish this turn once.
@@ -1714,7 +2153,7 @@
     }
     if(!appended)return reject();
     const previous=[...document.querySelectorAll(userText)].at(-1);
-    const turn=spokenTurn={id:msg.id,path,text:msg.text.trim(),at:now(),replies:new Map(),
+    const turn=spokenTurn={id:msg.id,path,text:msg.text.trim(),at:now(),replies:new Map(),corrections:[],receipts:new Set(),
       previous,previousKey:voiceKey(voiceRow(previous))};
     function sendOnce(){
       if(spokenTurn!==turn)return;
@@ -1747,10 +2186,12 @@
       toast(localLabel(reason));
     };
     const el=editor();
+    // A temporary desktop thread does not yet own a native draft key.
+    if(location.pathname!==draftPath() || currentPath!==location.pathname || !el || !visible(el))
+      return blocked("请等输入框加载完成再重新连接");
     if(composingEditor)return blocked("请先确认输入法候选词");
     if(busy||hasAttachments(el))return blocked("请先处理附件或等待任务提交完成");
     if(generatingReply())return blocked("请先停止当前回复或等待完成");
-    if(!el)return blocked("请等输入框加载完成再重新连接");
     const draft=plainText(el);
     if(draft.length>24000)return blocked("草稿过长，请先保存");
     cancelCheckpoint();
@@ -1788,6 +2229,9 @@
     const regular=trail && [...trail.querySelectorAll("button")].find(el=>el!==send && el!==voiceBtn && el!==chatBtn &&
       (el.querySelector(".icon-primary-action") || isSendAria(el.getAttribute("aria-label")||"") || isStopAria(el.getAttribute("aria-label")||"") ||
       /^(发送|Send|提交|补充|排队|停止|Stop|Queue|Steer)/i.test(el.getAttribute("aria-label")||"")));
+    // Stop/end-call must remain owned by the renderer, even if a send button
+    // was reused in place when generation began.
+    const primary=nativeStop(regular)?null:regular;
     const previous=next.querySelector("[data-codex-phone-primary]");
     if(!active){
       if(typeof next.querySelectorAll==="function"){
@@ -1797,11 +2241,11 @@
       } else if(previous) {
         previous.removeAttribute("data-codex-phone-primary");
       }
-    }else if(previous && previous!==regular){
+    }else if(previous && previous!==primary){
       previous.removeAttribute("data-codex-phone-primary");
     }
     // One stable order. Observing our own changes must converge in a single pass.
-    if(active && regular && previous!==regular)regular.setAttribute("data-codex-phone-primary","");
+    if(active && primary && previous!==primary)primary.setAttribute("data-codex-phone-primary","");
     if(!active || !trail)send.remove();
     if(trail){
       const parent=regular?.parentElement || trail;
@@ -1816,11 +2260,83 @@
     }else{voiceBtn.remove();chatBtn.remove()}
     insertPending();
   }
+  // Live failures are rendered as standalone activity cards. On reload
+  // the same errors can be system-error rows. Only match the final row's
+  // renderer-owned aside, never quoted errors, markdown, or tool output.
+  let recovery=null;
+  const recoveryItem='[data-transcript-key^="system-error"]';
+  const liveInterruption='[data-transcript-key^="activity-agent-activity-standalone:"]';
+  const recoveryCard='aside.relative.isolate .text-pretty > span.wrap-anywhere';
+  function latestError(){
+    if(!current || location.pathname!==draftPath() || location.pathname==="/")return null;
+    const turns=current.closest("main")?.querySelectorAll?.("[data-turn-key]");
+    const last=turns?.[turns.length-1];
+    const rows=last?.querySelectorAll("[data-transcript-key]");
+    const row=rows?.[rows.length-1];
+    const item=row?.matches(recoveryItem)?row.querySelector(recoveryCard):
+      row?.matches(liveInterruption)?row.querySelector("[data-local-conversation-item-target-ids] "+recoveryCard):null;
+    if(!visible(item))return null;
+    if(/^(?:stream disconnected before completion\b|unexpected status \d{3}\b|request timed out\b|HTTP [45]\d\d\b|error\b|错误|请求失败|网络异常|连接失败)/i.test(item.textContent.trim()))return item;
+    return null;
+  }
+  function latestInterruption(){
+    const item=latestError();
+    if(!item)return null;
+    return /^(?:stream disconnected before completion\b|unexpected status (?:502|503|504)\b|request timed out\b)/i.test(item.textContent.trim())?item:null;
+  }
+  function mountRecovery(){
+    const item=latestError(), path=location.pathname;
+    if(item && recovery?.item===item && recovery.path===path && recovery.button.isConnected)return;
+    if(recovery && recovery.button!==recovery.diagnostics)recovery.button.remove();
+    recovery?.diagnostics.remove();
+    recovery=null;
+    if(!item)return;
+    const button=document.createElement("button");
+    button.type="button";
+    button.textContent=localLabel("填写接续草稿");
+    button.className="codex-phone-recovery";
+    button.onclick=event=>{
+      if(!event.isTrusted || document.hidden || recovery?.button!==button || !visible(button) ||
+         path!==currentPath || path!==location.pathname || latestInterruption()!==item)return;
+      const el=editor();
+      if(!visible(el) || el!==watchedEditor || active || busy || taskRunning || chatVoice ||
+         voiceActive || official || spokenTurn || generatingReply() || pending || overlay(blockers))
+        return toast(localLabel("请先停止当前回复或等待完成"));
+      if(composingEditor)return toast(localLabel("请先确认输入法候选词"));
+      if(hasAttachments(el))return toast(localLabel("请先处理输入框中的附件"));
+      if(!emptyEditor(el) || plainText(el) || restore || quotes.some(q=>q.path===path))
+        return toast(localLabel("已保留当前会话中的草稿"));
+      // A new, visible draft only. Never replay the failed request, copy its
+      // contents or trigger a model call without an ordinary send gesture.
+      protectEditorScale(el);
+      if(window.codexAppendDraft?.(localLabel("继续核对上一次的执行结果，只做未完成的部分。"),el))checkpoint();
+    };
+    const diagnostics=document.createElement("button");
+    diagnostics.type="button";
+    diagnostics.className="codex-phone-recovery";
+    diagnostics.textContent=localLabel("诊断日志");
+    diagnostics.onclick=event=>{
+      if(!event.isTrusted || document.hidden || !visible(diagnostics) || path!==location.pathname ||
+         path!==currentPath || recovery?.diagnostics!==diagnostics || latestError()!==item)return;
+      post({type:"open",page:"diagnostics"});
+    };
+    // Do not send DOM strings, conversation IDs, routes or provider bodies.
+    const error=item.textContent.trim().slice(0,100);
+    const status=Number(/^(?:unexpected status|HTTP) ([45][0-9]{2})\b/i.exec(error)?.[1])||0;
+    const code=status?"chat_http":/^stream disconnected/i.test(error)?"chat_interrupted":
+      /^request timed out/i.test(error)?"chat_timeout":"chat_error";
+    post({type:"chat-diagnostic",code,status});
+    const recoverable=latestInterruption()===item;
+    if(recoverable)item.parentElement.append(button);
+    item.parentElement.append(diagnostics);
+    recovery={item,path,button:recoverable?button:diagnostics,diagnostics};
+  }
   function sync(mount=true) {
     if(!port||!document.body)return;
     if(currentPath!==location.pathname) {
       mount=true;
       cancelCheckpoint();
+      for(const quote of quotes)quote.acceptedBy=null;
       currentPath=location.pathname;
       restore=null;lastDraft=null;draftReadyPath=null;
       const nextPath=draftPath();
@@ -1844,12 +2360,14 @@
     if(mount || mountedWidth!==innerWidth || (current && (!current.isConnected || !watchedEditor?.isConnected))){
       mountedWidth=innerWidth;
       layoutLayers=null;
+      observeTitlebarWidth();
       mountSidebar();
       mountProfileMenu();
       mountControls();
+      mountRecovery();
       syncHomeHeroWirelessNote();
-      mountOffers();
       mountHomeCommunity();
+      mountOffers();
       renderDownloadCount();
       if(pendingSystemLocale?.posted)maybeApplyPendingSystemLocale();
       mount=true;
@@ -1857,7 +2375,7 @@
     const dark=root.dataset.theme==="dark" || (!root.dataset.theme && matchMedia("(prefers-color-scheme:dark)").matches);
     // Preview only requests a rectangle. It must never enable task controls,
     // intercept the renderer's Enter key, or change where a draft is sent.
-    const watch=active||preview?current:null;
+    const watch=active||preview||desktop?current:null;
     const header=!mount&&watch===observed&&observedHeader?.isConnected
       ?observedHeader:watch?.closest("main")?.querySelector(titlebar);
     const r=watch?.getBoundingClientRect();
@@ -1890,7 +2408,7 @@
   let observed=null,observedHeader;
   const observer=new ResizeObserver(measureSoon);
   function measureSoon(){
-    if(active||preview)requestSync();
+    if(active||preview||desktop)requestSync();
   }
   function schedule(){
     controlsDirty=true;
@@ -1931,6 +2449,9 @@
     forgetSubmission();
     seenChatReceipts.clear();
     draftReadyPath=null;
+    incomingImages=null;
+    // Android replays unacknowledged quotes for the new channel's owner.
+    quotes.length=0;
     port=event.ports[0];lastLayout=null;
     reflectReplyAnimation(false);
     const attached=port;
@@ -1975,9 +2496,17 @@
         postPendingSystemLocale(entry);
         return;
       }
+      if(msg.type==="refresh-chat-path"){
+        // The renderer can replace the temporary route between the first bubble
+        // and the first tool call. Only report this document's real, visible route.
+        if(!document.hidden && !temporaryThread() && /^\/thread\/[A-Za-z0-9_-]{1,160}$/.test(location.pathname)){
+          post({type:"chat-path",path:location.pathname});
+        }
+        return;
+      }
       if(msg.type==="official-voice-open"){startOfficial(msg);return}
       if(msg.type==="official-voice-close"){if(official?.id===msg.id)endOfficial();return}
-      if(msg.type==="desktop-action" && desktop){desktopAction(msg.name);return}
+      if(msg.type==="desktop-action" && (desktop||msg.name==="desktop")){desktopAction(msg.name);return}
       if(msg.type==="desktop-notice-result"){
         window.dispatchEvent(new CustomEvent("codex-notice-result",{detail:{id:msg.id,shown:msg.shown}}));
         return;
@@ -2072,20 +2601,31 @@
       }else if(msg.type==="chat-level"){
         if(chatVoice && orb?.renderer)orb.renderer.setAudioLevels(msg.levels);
         return;
+      }else if(msg.type==="chat-voice-steer"){
+        correctSpoken(msg);return;
       }else if(msg.type==="chat-voice-send"){
         sendSpoken(msg);return;
+      }else if(msg.type==="quote-image"){
+        receiveImagePart(msg);return;
       }else if(msg.type==="quote"){
         const path=msg.path || draftPath(), id=msg.id || "";
         if(id && received.get(id)===path){post({type:"quote-ack",id,path});return}
         if(id && quotes.some(q=>q.id===id))return;
         if(quotes.length>=64 || !msg.text)return;
-        active=msg.task===true;reflect();quotes.push({path,text:msg.text,id});
+        const files=takeImages(msg);
+        active=msg.task===true;reflect();quotes.push({path,text:msg.text,id,files,image:!!files,caption:msg.caption});
       }
       schedule();
     };
     browserSurfaces.clear();
     window.solnextBrowser?.connect(forwardBrowser);
     root.setAttribute("data-phone-client","");
+    if(!layoutInitialized){
+      layoutInitialized=true;
+      let restoreDesktop=false;
+      try{restoreDesktop=window.localStorage?.getItem(desktopLayoutKey)==="1"}catch{}
+      if(restoreDesktop)setDesktopLayout(true);
+    }
     reflect();sync();syncSettings();
     const initialLang=typeof root.lang==="string"?root.lang.trim():"";
     const readyPayload={type:"ready",path:location.pathname,wide:desktop};
@@ -2124,10 +2664,11 @@
       window.solnextBrowser?.follow?.(link.href);
       return;
     }
+    const btn=event.target.closest?.("button");
+    if(nativeStop(btn))return;
     if((reconnectRequired || !active) && current?.contains(event.target)){
-      const btn=event.target.closest?.("button");
       const label=btn?.ariaLabel||btn?.getAttribute?.("aria-label")||"";
-      if(btn && !isStopAria(label) && !isEndCallAria(label) &&
+      if(btn &&
           (btn===send || btn.type==="submit" && btn.hasAttribute("type") ||
            isSendAria(label) || btn.querySelector?.(".icon-primary-action") || /^(补充|排队|Queue|Steer)/i.test(label))){
         if(reconnectRequired)return requestReconnect(event);
@@ -2141,7 +2682,7 @@
     }
   },true);
   window.addEventListener("submit",event=>{
-    if(!current || (!current.contains(event.target)&&!event.target.contains(current)))return;
+    if(!current || nativeStop(event.submitter) || (!current.contains(event.target)&&!event.target.contains(current)))return;
     if(reconnectRequired)return requestReconnect(event);
     if(!active){rememberSubmission(event);return}
     event.preventDefault();event.stopImmediatePropagation();
@@ -2267,7 +2808,8 @@
   const attachmentNodes="[data-composer-attachments],[data-composer-attachment-pill],[data-inline-selection-pill]";
   const controls=[composerSelector,editorSelector,"[data-composer-leading-controls]","[data-composer-trailing-controls]",contextSection,titlebar,"#app-shell-sidebar","[data-app-action-sidebar-scroll]","[data-sidebar-destination]","[data-phone-shortcuts]","[data-solnext-home-guide]","[data-solnext-home-hero]",'[data-feature="game-source"]','[data-feature="game-source"] .heading-xl','[data-feature="game-surface"]','[data-testid="home-icon"]',"[data-phone-model-offer]",homeFeedComposer,"[data-phone-home-community]","[data-phone-wireless-note]","[data-phone-home-wireless-note]",profileMenu,menuKey].join(",");
   const homeHeadingTarget='[data-solnext-home-guide],[data-solnext-home-hero],[data-feature="game-source"]';
-  const watched=[controls,blockers].join(",");
+  const chatControls=[controls,recoveryItem,liveInterruption,"[data-turn-key]","aside.relative.isolate"].join(",");
+  const watched=[chatControls,blockers].join(",");
   const streamedText="[data-markdown-animated],[data-markdown-copy-content],pre,code";
   const transcript='[data-thread-user-message-navigation-content],[data-markdown-text-style="assistant-message"]';
   const chatContent=transcript+","+streamedText;
@@ -2307,10 +2849,10 @@
       return false;
     }))checkpoint();
     if(queued&&controlsDirty)return;
-    const needsLayers=active||preview||restore||quotes.length;
-    const selector=needsLayers?watched:controls;
+    const needsLayers=active||preview||desktop||restore||quotes.length;
+    const selector=needsLayers?watched:chatControls;
     // A dialog inside a turn can suspend preview or pending draft insertion.
-    // In ordinary chat the transcript contains no phone controls.
+    // System errors are separate from assistant markdown and user content.
     const ignored=needsLayers?streamedText:chatContent;
     for(const change of changes){
       if(textOnly(change)){
@@ -2335,13 +2877,24 @@
     }
   }).observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:["data-theme","data-visible-attachments","data-solnext-uploading","data-codex-drawer-open","data-codex-right-open","data-sol-dirty",...layerAttributes]});
   for(const name of ["popstate","pageshow","focus"])window.addEventListener(name,schedule,{passive:true});
-  window.addEventListener("resize",()=>mountedWidth!==innerWidth?schedule():measureSoon(),{passive:true});
-  window.visualViewport?.addEventListener("resize",measureSoon);
+  window.addEventListener("resize",()=>{
+    if(desktop)syncDesktopViewport();
+    mountedWidth!==innerWidth?schedule():measureSoon();
+  },{passive:true});
+  window.visualViewport?.addEventListener("resize",()=>{
+    if(desktop)syncDesktopViewport();
+    // Selecting a file from the mention popup can re-open the IME without
+    // another focus/input event. Correct that late zoom only at the cap.
+    if(desktop && originalViewport && !releaseEditorScale && !pinching &&
+       window.visualViewport.scale>=4.9 && now()-lastPinch>900)
+      protectEditorScale(document.activeElement);
+    measureSoon();
+  });
   window.visualViewport?.addEventListener("scroll",measureSoon,{passive:true});
   // The short home page scrolls its own container to reveal the composer.
   // Scrolling the transcript or inside the text editor cannot move the card.
   document.addEventListener("scroll",event=>{
-    if((active || preview) && current && (event.target===document || event.target.contains?.(current)))measureSoon();
+    if((active || preview || desktop) && current && (event.target===document || event.target.contains?.(current)))measureSoon();
   },{capture:true,passive:true});
   document.addEventListener("visibilitychange",measureSoon);
   const editableInputSelector='[contenteditable="true"],textarea,input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="file"]):not([type="hidden"])';
@@ -2367,11 +2920,15 @@
     if(!target || typeof target.closest!=="function")return;
     if(target.closest('button,a,[role="button"],[data-composer-leading-controls],[data-composer-trailing-controls]'))return;
     if(target.closest(editableInputSelector)){
+      // After hiding the keyboard the same field can still be focused.
+      // A second tap shows the IME without firing another focusin event.
+      if(event.isPrimary!==false)protectEditorScale(target);
       notifyComposerFocus();
       return;
     }
     const owner=target.closest(composerSelector);
     if(owner && owner.querySelector(editorSelector)){
+      if(event.isPrimary!==false)protectEditorScale(owner);
       notifyComposerFocus();
     }
   },{capture:true,passive:true});
@@ -2393,12 +2950,18 @@
     if(owner&&owner!==current)schedule();
     else if(owner)measureSoon();
     if(target && typeof target.closest==="function" && target.closest(editableInputSelector)){
-      notifyComposerFocus();
+      // Desktop restores editor focus on tab changes. Only explicit taps
+      // should force the Android keyboard over the restored conversation.
+      if(!desktop || !owner){
+        protectEditorScale(target);
+        notifyComposerFocus();
+      }
     }
   });
   document.addEventListener("input",event=>{
     const target=event.target;
     if(target && typeof target.closest==="function" && target.closest(editableInputSelector)){
+      if(!releaseEditorScale && window.visualViewport?.scale>=4.9)protectEditorScale(target);
       notifyComposerTyping();
     }
   },{capture:true,passive:true});

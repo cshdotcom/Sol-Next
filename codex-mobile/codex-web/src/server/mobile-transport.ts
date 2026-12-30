@@ -71,6 +71,7 @@ type UploadPart = {
   size: number;
   offset: number;
   writing: boolean;
+  identity?: { dev: bigint; ino: bigint };
 };
 type UploadBatch = {
   stage: string;
@@ -87,9 +88,40 @@ function uploadFailure(cause: unknown) {
   return error(code === "ENOSPC" || code === "EDQUOT" ? 507 : 500);
 }
 
+// A desktop file chooser reserves a single batch ID. An IPC reply may
+// acknowledge that batch, but can never supply a path or reuse an old upload.
+const pickerUploads = new Map<string, UploadBatch | null>();
+export function reservePickerUpload() {
+  const id = randomUUID();
+  pickerUploads.set(id, null);
+  return {
+    id,
+    cancel() { pickerUploads.delete(id); },
+    async take(multiple: boolean, extensions: string[]): Promise<string[]> {
+      const batch = pickerUploads.get(id);
+      pickerUploads.delete(id);
+      if (!batch?.committed || batch.cancelled || (!multiple && batch.parts.length !== 1)) return [];
+      const workspace = await fs.promises.realpath(process.env.CODEX_WEB_WORKSPACE!);
+      if (path.dirname(batch.dest) !== path.join(workspace, ".uploads")) return [];
+      const paths: string[] = [];
+      for (const part of batch.parts) {
+        const file = path.join(batch.dest, part.name);
+        if (extensions.length && !extensions.some(ext => part.name.toLowerCase().endsWith("." + ext))) return [];
+        if (await safeWorkspacePath(file) !== file) return [];
+        const stat = await fs.promises.lstat(file, { bigint: true });
+        if (!stat.isFile() || stat.nlink !== 1n || stat.size !== BigInt(part.size) ||
+            stat.dev !== part.identity?.dev || stat.ino !== part.identity?.ino) return [];
+        await fs.promises.access(file, fs.constants.R_OK);
+        paths.push(file);
+      }
+      return paths;
+    },
+  };
+}
+
 // One batch is published by a single directory rename. A lost reply can be
 // recovered by asking for the same ID, even after publication.
-function mobileUploads(directory: string) {
+export function mobileUploads(directory: string) {
   const batches = new Map<string, UploadBatch>();
   const opening = new Set<string>();
   let writers = 0;
@@ -204,11 +236,13 @@ function mobileUploads(directory: string) {
         for (const part of batch.parts) {
           const file = path.join(batch.stage, part.name);
           if (!part.size) await fs.promises.writeFile(file, "", {flag: "a", mode: 0o600});
-          const stat = await fs.promises.lstat(file);
-          if (!stat.isFile() || stat.size !== part.size) return error(409);
+          const stat = await fs.promises.lstat(file, {bigint: true});
+          if (!stat.isFile() || stat.size !== BigInt(part.size)) return error(409);
+          if (pickerUploads.has(id)) part.identity = { dev: stat.dev, ino: stat.ino };
         }
         await fs.promises.rename(batch.stage, batch.dest);
         batch.committed = true;
+        if (pickerUploads.get(id) === null) pickerUploads.set(id, batch);
         return describe(batch);
       } finally {
         batch.finishing = false;

@@ -1,3 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:drawable="@drawable/ic_sol_next" android:inset="19%" />
+<!-- The launcher tints this alpha mask. Keep the hat, pom-pom and terminal cutouts distinct. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android" android:inset="19%">
+    <vector android:width="104dp" android:height="104dp"
+        android:viewportWidth="104" android:viewportHeight="104">
+        <path android:fillColor="#FFFFFFFF"
+            android:pathData="M26,24 Q51,-4 77,10 Q88,17 90,35 L81,35 Q77,26 73,25 L71,34 Q48,21 26,24 Z" />
+        <path android:fillColor="#FFFFFFFF"
+            android:pathData="M20,32 Q20,27 28,28 Q56,27 74,39 Q80,43 76,49 Q74,52 68,49 Q49,39 24,40 Q18,40 20,32 Z M83,46 A7.5,7.5 0,1 0,98,46 A7.5,7.5 0,1 0,83,46 Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+            android:pathData="M18,45 Q45,41 66,54 Q80,60 82,52 C96,61 90,80 77,82 C70,99 52,101 42,94 C23,98 10,85 12,72 C1,63 5,50 18,45 Z M28,58 Q25,54 30,52 Q32,51 34,54 L45,65 Q48,68 45,71 L34,82 Q29,86 27,80 L38,68 Z M54,75 H71 A3.5,3.5 0,0 1,71,82 H54 A3.5,3.5 0,0 1,54,75 Z" />
+    </vector>
+</inset>

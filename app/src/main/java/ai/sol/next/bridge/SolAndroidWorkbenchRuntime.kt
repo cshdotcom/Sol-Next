@@ -998,7 +998,7 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
         ?.let { "${it.uid}@${it.loggedInAtMs}" }
 
     internal suspend fun openMobileTab(
-        owner: String?, target: String, task: String = "", current: () -> Boolean = { true },
+        owner: String?, target: String, task: String = "", thread: String? = null, current: () -> Boolean = { true },
     ): Pair<Boolean, String> {
         if (owner == null || owner != browserOwner() || !current()) return false to "当前登录已失效，请重新进入对话。"
         // Never put a task description through DNS as a bare hostname.
@@ -1008,7 +1008,7 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
             return false to "请提供单个公开 HTTPS 网址。标签页只能确认网页加载，未执行额外操作。"
         }
         val candidate = if ("://" !in raw && ':' !in raw.substringBefore('/')) "https://$raw" else raw
-        val opened = MobileCodexBrowser.open(owner, candidate) { current() && owner == browserOwner() }
+        val opened = MobileCodexBrowser.open(owner, candidate, thread) { current() && owner == browserOwner() }
         if (opened.first && task.isNotBlank() && task.trim() != raw) {
             return false to "${opened.second} 仅确认页面加载，未执行或核验后续浏览器任务。"
         }

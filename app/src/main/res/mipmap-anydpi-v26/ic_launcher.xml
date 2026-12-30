@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@android:color/white" />
-    <foreground android:drawable="@drawable/codex_go" />
+    <background android:drawable="@drawable/codex_go" />
+    <foreground>
+        <inset android:drawable="@drawable/codex_go" android:inset="14dp" />
+    </foreground>
 </adaptive-icon>

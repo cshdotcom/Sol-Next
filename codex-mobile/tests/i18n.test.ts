@@ -2117,3 +2117,12 @@ test("lockfile legacy header precedence and raw byte prefix re-verification acro
     rmSync(dir, { recursive: true, force: true });
   }
 }, 15_000);
+
+test("desktop command palette and mobile terminal are distinct in each locale", () => {
+  const labels = loadFreshI18n();
+  for (const locale of labels.supportedLocales) {
+    expect(labels.t("命令面板", locale)).not.toBe(labels.t("手机终端", locale));
+  }
+  expect(labels.t("命令面板", "en-US")).toBe("Command palette");
+  expect(labels.t("手机终端", "zh-CN")).toBe("手机终端");
+});

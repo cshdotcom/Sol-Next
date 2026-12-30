@@ -1,5 +1,6 @@
 package ai.sol.next.core.net
 
+import ai.sol.next.core.v2.SolAnyModelMasterEngine
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Protocol
@@ -20,6 +21,42 @@ class SolProviderGatewayTest {
     private fun reply(request: Request, body: String, status: Int = 200) = Response.Builder()
         .request(request).protocol(Protocol.HTTP_1_1).code(status).message("fixture")
         .body(body.toResponseBody()).build()
+
+    @Test fun magpieKeepsFlashRoutesDistinctThroughDiscoverySelectionAndValidation() {
+        val gateway = SolProviderGateway
+        val base = "http://127.0.0.1:3425/v1"
+        val raccoon = "raccoon/sn-deepseek-v4-1-flash-1214"
+        val workbuddy = "workbuddy/deepseek-v4-1-flash-1214"
+        val request = Request.Builder().url("$base/models").build()
+        val catalog = gateway.readCatalog(request, base) {
+            reply(it, """{"data":[{"id":"$workbuddy"},{"id":"gpt-4o"},
+                {"id":"$raccoon","context_length":65536},{"id":"$raccoon"},
+                {"id":"raccoon/sn-deepseek-v4-1-pro-1214"}]}""")
+        }
+        assertTrue(catalog.ok)
+        assertEquals(listOf(raccoon, workbuddy, "gpt-4o"), catalog.models)
+        assertTrue(catalog.modelMetadata.any { it.id == raccoon })
+        for (id in listOf(raccoon, workbuddy)) {
+            assertTrue(gateway.selectableModel(id, base, catalog.models))
+            assertEquals(id, gateway.enforceDeepSeekV41Flash(id, base))
+        }
+        assertFalse(gateway.selectableModel(raccoon, base, listOf(workbuddy)))
+        assertEquals(SolAnyModelMasterEngine.ModelFamily.DEEPSEEK,
+            SolAnyModelMasterEngine.detectFamily(base, raccoon))
+        assertEquals(SolAnyModelMasterEngine.normalizeBareModelId(workbuddy),
+            SolAnyModelMasterEngine.normalizeBareModelId(raccoon))
+        val leaf = raccoon.substringAfter('/')
+        assertTrue(gateway.allowedModelReport(raccoon, raccoon))
+        assertTrue(gateway.allowedModelReport(raccoon, leaf))
+        assertFalse(gateway.allowedModelReport(workbuddy, leaf))
+        assertFalse(gateway.allowedModelReport(raccoon, leaf.replace("1214", "1215")))
+        assertFalse(gateway.allowedModelReport(raccoon, leaf.replace("flash", "pro")))
+        assertFalse(gateway.allowedModelReport(raccoon, "gpt-4o"))
+        for (id in listOf("$raccoon:pro", "$raccoon-extra", "other/sn-deepseek-v4-1-flash-1214",
+            "raccoon/sn-deepseek-r1", "raccoon/sn-deepseek-v4-1-flash-1214/other")) {
+            assertFalse(gateway.isAllowedDeepSeekModel(id, base))
+        }
+    }
 
     @Test fun studioCatalogUsesTheSelectedWireAndPaginatesOnTheSameOrigin() {
         val gateway = SolProviderGateway
@@ -122,6 +159,25 @@ class SolProviderGatewayTest {
             assertEquals(mapOf("models/custom" to 8192L, "custom" to 4096L),
                 result.modelMetadata.associate { it.id to it.contextWindow })
         }
+    }
+
+    @Test fun modelMetadataDistinguishesReadingFromGenerationAndRetainsOutputOnlyRows() {
+        val byId = SolProviderGateway.parseModelMetadataResponse("""
+            {"data":[
+              {"id":"read","architecture":{"modality":"text+image->text"},"supported_parameters":["tools"]},
+              {"id":"draw","architecture":{"modality":"text->text","output_modalities":["IMAGE"]}},
+              {"id":"clip","outputModalities":["video"]},
+              {"id":"audio","output_modalities":["AUDIO","audio"]},
+              {"id":"plain","supports_tools":false,"supported_parameters":["tools"]}
+            ]}
+        """.trimIndent()).associateBy { it.id }
+        assertEquals(listOf("text", "image"), byId.getValue("read").inputModalities)
+        assertEquals(listOf("text"), byId.getValue("read").outputModalities)
+        assertEquals(true, byId.getValue("read").supportsTools)
+        assertEquals(listOf("image"), byId.getValue("draw").outputModalities)
+        assertEquals(listOf("video"), byId.getValue("clip").outputModalities)
+        assertEquals(listOf("audio"), byId.getValue("audio").outputModalities)
+        assertEquals(false, byId.getValue("plain").supportsTools)
     }
 
     @Test fun modelMetadataHonorsExplicitInputAndProviderEffortNames() {

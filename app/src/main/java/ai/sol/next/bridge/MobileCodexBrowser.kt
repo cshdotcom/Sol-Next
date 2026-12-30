@@ -20,12 +20,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
+internal typealias MobileBrowserAction =
+    suspend (String, String, String, String, () -> Boolean) -> Pair<Boolean, String>
+
 /** A request belongs to one signed-in renderer. It is never queued for a future port. */
 internal object MobileCodexBrowser {
     private val tabs = MobileBrowserRequests()
 
-    suspend fun serve(owner: String, send: (JSONObject) -> Unit) {
-        tabs.serve(owner) { id, url ->
+    suspend fun serve(owner: String, action: MobileBrowserAction, send: (JSONObject) -> Unit) {
+        tabs.serve(owner, action) { id, url ->
             send(JSONObject().put("type", "codex-tab-open").put("requestId", id).put("url", url))
         }
     }
@@ -33,11 +36,14 @@ internal object MobileCodexBrowser {
     fun receive(owner: String, event: JSONObject) {
         if (event.optString("type") != "codex-tab-result") return
         tabs.receive(owner, event.optString("requestId"), event.opt("ok") == true,
-            event.optString("url"), event.optString("title"), event.optString("error"))
+            event.optString("url"), event.optString("title"), event.optString("error"), event.optString("mobileTabId"))
     }
 
-    suspend fun open(owner: String, url: String, current: () -> Boolean): Pair<Boolean, String> =
-        tabs.open(owner, current) {
+    suspend fun act(owner: String, thread: String?, op: String, target: String, value: String, current: () -> Boolean) =
+        tabs.act(owner, thread, op, target, value, current)
+
+    suspend fun open(owner: String, url: String, thread: String? = null, current: () -> Boolean): Pair<Boolean, String> =
+        tabs.open(owner, current, thread) {
             SolExternalApiBridge.validateSafeOutboundUrl(url)?.first?.toString()
         }
 }
@@ -47,19 +53,22 @@ internal class MobileBrowserRequests(private val resolver: CoroutineDispatcher =
         val id = UUID.randomUUID().toString()
         val result = CompletableDeferred<Pair<Boolean, String>>()
         var sent = false
+        var tabId: String? = null
     }
 
-    private class Port(val owner: String, val scope: CoroutineScope, val send: (String, String) -> Unit) {
+    private class Port(val owner: String, val scope: CoroutineScope, val action: MobileBrowserAction?, val send: (String, String) -> Unit) {
         var pending: Request? = null
+        var binding: Pair<String, String>? = null
+        var acting = false
     }
 
     private val lock = Any()
     private var active: Port? = null
     private val offline = false to "当前账户的浏览器标签页连接不可用，请返回对话查看已有标签页。"
 
-    suspend fun serve(owner: String, send: (String, String) -> Unit) {
+    suspend fun serve(owner: String, action: MobileBrowserAction? = null, send: (String, String) -> Unit) {
         if (owner.isBlank()) return
-        val port = Port(owner, CoroutineScope(currentCoroutineContext()), send)
+        val port = Port(owner, CoroutineScope(currentCoroutineContext()), action, send)
         synchronized(lock) {
             port.scope.coroutineContext.ensureActive()
             val previous = active
@@ -76,13 +85,46 @@ internal class MobileBrowserRequests(private val resolver: CoroutineDispatcher =
         }
     }
 
+    // A model can control only the tab whose committed navigation this thread
+    // requested. A renderer change, a new open or a user takeover revokes it.
+    suspend fun act(
+        owner: String, thread: String?, op: String, target: String, value: String, current: () -> Boolean,
+    ): Pair<Boolean, String> {
+        val denied = false to "当前对话没有可操作的浏览器标签页，或标签页已被接管。请检查页面，勿重复操作。"
+        val (port, tab) = synchronized(lock) {
+            val port = active ?: return denied
+            val binding = port.binding ?: return denied
+            if (thread.isNullOrBlank() || thread != binding.first || port.owner != owner ||
+                port.acting || port.pending != null || !port.scope.isActive || !current()) return denied
+            port.acting = true
+            port to binding.second
+        }
+        try {
+            val action = port.action ?: return denied
+            val dispatcher = port.scope.coroutineContext[ContinuationInterceptor] ?: EmptyCoroutineContext
+            return withTimeoutOrNull(15_000L) {
+                withContext(dispatcher) {
+                    val job = currentCoroutineContext()[Job]
+                    fun valid() = job?.isActive != false && port.scope.isActive && current() &&
+                        synchronized(lock) { active === port && port.binding?.second == tab }
+                    if (!valid()) return@withContext denied
+                    val result = action(tab, op, target, value, ::valid)
+                    if (valid()) result else denied
+                }
+            } ?: (false to "未确认浏览器结果，请先检查页面，不要重复操作。")
+        } finally {
+            synchronized(lock) { port.acting = false }
+        }
+    }
+
     suspend fun open(
-        owner: String, current: () -> Boolean, resolve: suspend () -> String?,
+        owner: String, current: () -> Boolean, thread: String? = null, resolve: suspend () -> String?,
     ): Pair<Boolean, String> {
         val request = Request()
         val port = synchronized(lock) {
             val live = active?.takeIf { it.owner == owner && it.scope.isActive && current() } ?: return offline
-            if (live.pending != null) return false to "正在打开另一个标签页，请等候确认，勿重复提交。"
+            if (live.pending != null || live.acting) return false to "正在打开另一个标签页，请等候确认，勿重复提交。"
+            live.binding = null
             live.pending = request
             live
         }
@@ -117,7 +159,13 @@ internal class MobileBrowserRequests(private val resolver: CoroutineDispatcher =
                 }
                 if (!request.sent) return@withTimeoutOrNull offline
                 val response = request.result.await()
-                if (current() && port.scope.isActive && synchronized(lock) { active === port }) response else offline
+                synchronized(lock) {
+                    if (current() && port.scope.isActive && active === port) {
+                        val id = request.tabId
+                        if (response.first && !thread.isNullOrBlank() && id != null) port.binding = thread to id
+                        response
+                    } else offline
+                }
             } ?: (false to "未能在 26 秒内确认网页加载，请检查现有标签页，勿重复打开。")
         } catch (e: kotlinx.coroutines.CancellationException) {
             currentCoroutineContext().ensureActive()
@@ -129,7 +177,7 @@ internal class MobileBrowserRequests(private val resolver: CoroutineDispatcher =
         }
     }
 
-    fun receive(owner: String, id: String, ok: Boolean, url: String, title: String, error: String) {
+    fun receive(owner: String, id: String, ok: Boolean, url: String, title: String, error: String, tabId: String = "") {
         val request = synchronized(lock) {
             val port = active?.takeIf { it.owner == owner && it.scope.isActive } ?: return
             port.pending?.takeIf { it.sent && it.id == id && !it.result.isCompleted } ?: return
@@ -143,6 +191,10 @@ internal class MobileBrowserRequests(private val resolver: CoroutineDispatcher =
         } else {
             true to "已在内置标签页加载 $host。页面标题：${title.lineSequence().first().take(180)}"
         }
-        request.result.complete(result)
+        synchronized(lock) {
+            if (request.result.isCompleted || active?.pending !== request) return
+            request.tabId = tabId.takeIf { it.matches(Regex("[a-zA-Z0-9_-]{1,80}")) }
+            request.result.complete(result)
+        }
     }
 }

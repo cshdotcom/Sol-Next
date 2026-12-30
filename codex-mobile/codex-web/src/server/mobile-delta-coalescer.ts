@@ -34,29 +34,35 @@ type IpcMainEventMessage = {
 };
 
 type BufferedEntry = {
-  key: string;
-  channel: string;
   payload: CoalesceablePayload;
   chars: number;
   timer: ReturnType<typeof setTimeout> | null;
 };
 
+type Stream = {
+  hostId: unknown;
+  method: string;
+  threadId: unknown;
+  turnId: unknown;
+  itemId: unknown;
+  summaryIndex: unknown;
+  contentIndex: unknown;
+};
+
 type WindowState = {
-  lastSentKey: string | null;
+  stream: Stream | null;
   lastSentAt: number;
   buffered: BufferedEntry | null;
 };
 
-function extractDelta(message: unknown): {
-  channel: string;
-  key: string;
-  payload: CoalesceablePayload;
-} | null {
+const channel = "codex_desktop:message-for-view";
+
+function extractDelta(message: unknown): CoalesceablePayload | null {
   if (!message || typeof message !== "object") return null;
   const msg = message as Partial<IpcMainEventMessage>;
   if (
     msg.type !== "ipc-main-event" ||
-    msg.channel !== "codex_desktop:message-for-view" ||
+    msg.channel !== channel ||
     !Array.isArray(msg.args) ||
     msg.args.length !== 1
   ) {
@@ -84,19 +90,11 @@ function extractDelta(message: unknown): {
   ) {
     return null;
   }
-  const host = typeof payload.hostId === "string" ? payload.hostId : "";
-  const extra =
-    params.summaryIndex !== undefined
-      ? `|s:${String(params.summaryIndex)}`
-      : params.contentIndex !== undefined
-        ? `|c:${String(params.contentIndex)}`
-        : "";
-  const key = `${host}|${payload.method}|${params.threadId}|${params.turnId}|${params.itemId}${extra}`;
-  return {
-    channel: msg.channel,
-    key,
-    payload: payload as CoalesceablePayload,
-  };
+  // Frames carrying per-message metadata must retain it and their boundaries.
+  if (Object.keys(payload).length !== (Object.hasOwn(payload, "hostId") ? 4 : 3) ||
+      Object.keys(params).length !== 4 + Number(Object.hasOwn(params, "summaryIndex")) +
+        Number(Object.hasOwn(params, "contentIndex"))) return null;
+  return payload as CoalesceablePayload;
 }
 
 export class MobileDeltaCoalescer<TMessage> {
@@ -115,24 +113,33 @@ export class MobileDeltaCoalescer<TMessage> {
 
     if (!delta) {
       if (state?.buffered) this.flush(webContentsId);
-      if (state) state.lastSentKey = null;
+      if (state) state.stream = null;
       this.emit(webContentsId, message);
       return;
     }
 
     if (!state) {
-      state = { lastSentKey: null, lastSentAt: 0, buffered: null };
+      state = { stream: null, lastSentAt: 0, buffered: null };
       this.states.set(webContentsId, state);
     }
 
     const currentTime = this.now();
     const buffered = state.buffered;
+    // Compare fields directly. Avoid allocating and flattening a concatenated
+    // key per token, and keep IDs containing delimiters unambiguous.
+    const { hostId, method, params } = delta;
+    const { threadId, turnId, itemId, contentIndex, summaryIndex } = params;
+    const stream = state.stream;
+    const same = stream && stream.method === method && stream.hostId === hostId &&
+      stream.threadId === threadId && stream.turnId === turnId && stream.itemId === itemId &&
+      stream.contentIndex === contentIndex && stream.summaryIndex === summaryIndex;
 
     if (buffered) {
-      if (buffered.key === delta.key) {
-        buffered.payload.params.delta += delta.payload.params.delta;
-        buffered.chars += delta.payload.params.delta.length;
-        if (buffered.chars >= this.maxChars) {
+      if (same) {
+        buffered.payload.params.delta += params.delta;
+        buffered.chars += params.delta.length;
+        // A busy stdio drain can temporarily starve timers.
+        if (buffered.chars >= this.maxChars || currentTime - state.lastSentAt >= this.windowMs) {
           this.flush(webContentsId);
         }
         return;
@@ -142,11 +149,11 @@ export class MobileDeltaCoalescer<TMessage> {
 
     // Deliver the first delta (or after an idle gap >= windowMs) immediately for 0ms TTFT.
     if (
-      state.lastSentKey !== delta.key ||
+      !same ||
       currentTime - state.lastSentAt >= this.windowMs ||
-      delta.payload.params.delta.length >= this.maxChars
+      params.delta.length >= this.maxChars
     ) {
-      state.lastSentKey = delta.key;
+      if (!same) state.stream = { hostId, method, threadId, turnId, itemId, summaryIndex, contentIndex };
       state.lastSentAt = currentTime;
       this.emit(webContentsId, message);
       return;
@@ -154,12 +161,10 @@ export class MobileDeltaCoalescer<TMessage> {
 
     const delay = Math.max(1, this.windowMs - (currentTime - state.lastSentAt));
     const clonedPayload: CoalesceablePayload = {
-      ...delta.payload,
-      params: { ...delta.payload.params },
+      ...delta,
+      params: { ...params },
     };
     const entry: BufferedEntry = {
-      key: delta.key,
-      channel: delta.channel,
       payload: clonedPayload,
       chars: clonedPayload.params.delta.length,
       timer: setTimeout(() => this.flush(webContentsId), delay),
@@ -174,11 +179,10 @@ export class MobileDeltaCoalescer<TMessage> {
     if (!state || !entry) return;
     if (entry.timer) clearTimeout(entry.timer);
     state.buffered = null;
-    state.lastSentKey = entry.key;
     state.lastSentAt = this.now();
     this.emit(webContentsId, {
       type: "ipc-main-event",
-      channel: entry.channel,
+      channel,
       args: [entry.payload],
     } as unknown as TMessage);
   }

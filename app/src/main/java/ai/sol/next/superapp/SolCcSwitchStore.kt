@@ -290,11 +290,7 @@ class SolCcSwitchStore private constructor(
     /** Atomic helper returning a single consistent configured endpoint for chat/agent tasks. */
     fun resolveConfiguredChatEndpoint(): ProviderProfile? = activeChatProfile()
 
-    /**
-     * Resolves an explicitly assigned module profile; when the user has NOT separately assigned
-     * purpose-specific models and has only configured a single model profile, automatically applies
-     * that sole model to every unassigned purpose (`chat|agent|vision|voice|image|video`).
-     */
+    /** Resolve from one snapshot so the selected model, endpoint and credential always belong together. */
     fun explicitModuleProfile(module: String): ProviderProfile? {
         val st = _state.value
         return resolveExplicitOrSingleAutoModule(st, module) { isProfileConfiguredInState(it, st) }
@@ -2258,17 +2254,18 @@ class SolCcSwitchStore private constructor(
             }
         }
 
+        private fun configuredModelProfiles(
+            state: CcSwitchState,
+            isConfigured: (ProviderProfile) -> Boolean,
+        ) = state.profiles.filter {
+            it.id.isNotBlank() && it.id != SolTrialGatewayClient.TRIAL_PROFILE_ID &&
+                isConfigured(it) && primaryModelId(it).isNotBlank()
+        }
+
         internal fun singleAutoUniversalProfile(
             state: CcSwitchState,
             isConfigured: (ProviderProfile) -> Boolean = { isProfileConfiguredInState(it, state) },
-        ): ProviderProfile? {
-            val configured = state.profiles.filter {
-                it.id != SolTrialGatewayClient.TRIAL_PROFILE_ID &&
-                    isConfigured(it) &&
-                    primaryModelId(it).isNotBlank()
-            }
-            return configured.singleOrNull()
-        }
+        ): ProviderProfile? = configuredModelProfiles(state, isConfigured).singleOrNull()
 
         /** Project the voice route just like the other tasks. Never persist this projection. */
         internal fun conversationVoiceProfile(state: CcSwitchState): ProviderProfile? =
@@ -2566,25 +2563,19 @@ class SolCcSwitchStore private constructor(
                 "video" -> state.activeVideoProfileId
                 else -> return null
             }
-            val explicit = state.profiles.firstOrNull { it.id == explicitId && isConfigured(it) }
-            val single = singleAutoUniversalProfile(state, isConfigured)
-            if (explicit != null) {
-                return if (single != null && single.id == explicit.id) {
-                    projectProfileForModule(explicit, mod)
-                } else {
-                    explicit
-                }
+            val configured = configuredModelProfiles(state, isConfigured)
+            val single = configured.singleOrNull()
+            val explicit = if (explicitId.isBlank()) null else state.profiles.firstOrNull {
+                it.id == explicitId && isConfigured(it)
             }
-            return single?.let { projectProfileForModule(it, mod) }
+            if (explicit != null) {
+                return if (single?.id == explicit.id) projectProfileForModule(explicit, mod) else explicit
+            }
+            if (single != null) return projectProfileForModule(single, mod)
+            return SolModuleMatcher.best(configured, mod, state.activeChatProfileId)
         }
 
-        /**
-         * Ensures the sole configured model is immediately active for chat when chat is unassigned.
-         * Deliberately leaves unassigned specialist slots (`agent`/`vision`/`voice`/`image`/`video`)
-         * untouched in persisted state so [resolveExplicitOrSingleAutoModule] applies the sole model
-         * dynamically while only 1 model exists, without leaving stale empty-model bindings behind
-         * once the user later configures a 2nd model.
-         */
+        /** Keep automatic specialist choices transient, including across add, edit, removal and import. */
         internal fun autoBindSingleModelSlots(
             state: CcSwitchState,
             isConfigured: (ProviderProfile) -> Boolean = { isProfileConfiguredInState(it, state) },

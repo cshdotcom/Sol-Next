@@ -451,7 +451,9 @@ fun SolCanvasRoot(
                     var panel by rememberSaveable { mutableStateOf("") }
                     var codexDark by rememberSaveable { mutableStateOf(isThemeDark) }
                     var pendingPackPrompt by rememberSaveable { mutableStateOf<String?>(null) }
-                    val mobileLink = pendingDeepLinkConfirm as? SolPendingDeepLinkConfirm.ModelProviderImport
+                    val mobileLink = pendingDeepLinkConfirm?.takeIf {
+                        it is SolPendingDeepLinkConfirm.ModelProviderImport || it is SolPendingDeepLinkConfirm.DesktopBridgePair
+                    }
                     LaunchedEffect(openCallsInitially, requestedTab, incomingSharedUrisEvent, incomingIntent, incomingTaskMode) {
                         when {
                             openCallsInitially || requestedTab == SolTab.CALL -> panel = "calls"
@@ -465,7 +467,10 @@ fun SolCanvasRoot(
                     LaunchedEffect(openStarPetInitially, openDesktopCliInitially, openPluginPlazaInitially,
                         mirrorPanel, pendingScreenRadarConfirm, pendingDeepLinkConfirm) {
                         if (openStarPetInitially) onConsumeOpenStarPet()
-                        if (openDesktopCliInitially) onConsumeOpenDesktopCli()
+                        if (openDesktopCliInitially) {
+                            panel = "computer"
+                            onConsumeOpenDesktopCli()
+                        }
                         if (openPluginPlazaInitially) onConsumeOpenPluginPlaza()
                         if (mirrorPanel.isNotBlank()) onConsumeMirrorPanel()
                         if (pendingScreenRadarConfirm) onConsumePendingScreenRadar()
@@ -499,7 +504,7 @@ fun SolCanvasRoot(
                         SolCanvasConfirmationAndAskDialogs(app = app, isDark = codexDark)
                         if (mobileLink != null) SolPendingDeepLinkConfirmDialog(
                             payload = mobileLink, isDark = codexDark, app = app,
-                            onDismiss = onConsumePendingDeepLink, onAppliedDesktopPair = {},
+                            onDismiss = onConsumePendingDeepLink, onAppliedDesktopPair = { panel = "computer-linked" },
                             onToast = { android.widget.Toast.makeText(app, it, android.widget.Toast.LENGTH_SHORT).show() },
                         )
                     }
@@ -633,6 +638,9 @@ private fun MobileSettingsPanel(
     BackHandler { if (records) records = false else close() }
     Box(Modifier.fillMaxSize().background(palette.bg)) {
         when (page) {
+            "computer", "computer-linked" -> MobileRemoteDesktopPanel(
+                app = app, dark = dark, paired = page == "computer-linked", close = close,
+            )
             "calls" -> {
                 val state by app.calls.state.collectAsState()
                 ai.sol.next.canvas.orbit.SolOrbitAiCallScreen(

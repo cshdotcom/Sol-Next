@@ -60,44 +60,41 @@ export function adaptMobileClipboard<T extends object>(services: T): T {
 export function adaptMobileSettings<T extends object>(services: T): T {
   if (!sessionStorage.getItem("codex.mobile")) return services;
   const original = Reflect.get(services, "settings");
-  if (!original || typeof original !== "object") return services;
+  // RpcStub is a callable proxy. Accessing method.apply / method.call on
+  // it sends an RPC for a different path, so invoke the stub via Reflect.
+  if (!original || (typeof original !== "object" && typeof original !== "function")) return services;
   const notify = () => {
     try {
       window.dispatchEvent(new CustomEvent("solnext-language-preference-changed"));
     } catch {}
   };
+  const wrappers = new Map<PropertyKey, Function>();
   const settings = new Proxy(original, {
     get(target, key) {
-      const value = Reflect.get(target, key);
-      if (key === "write" && typeof value === "function") {
-        return (...args: unknown[]) => {
-          const result = value.apply(target, args);
-          if (args[0] === "localeOverride") {
-            Promise.resolve(result).then(notify, () => {});
-          }
-          return result;
-        };
-      }
-      if (key === "subscribe" && typeof value === "function") {
-        return (settingKey: unknown, cb: unknown, ...rest: unknown[]) => {
-          if (settingKey === "localeOverride" && typeof cb === "function") {
-            const wrapped = (...cbArgs: unknown[]) => {
-              notify();
-              return (cb as (...a: unknown[]) => unknown)(...cbArgs);
-            };
-            return value.call(target, settingKey, wrapped, ...rest);
-          }
-          return value.call(target, settingKey, cb, ...rest);
-        };
-      }
-      if (key === "readAll" && typeof value === "function") {
-        return (...args: unknown[]) => {
-          const result = value.apply(target, args);
-          Promise.resolve(result).then(notify, () => {});
-          return result;
-        };
-      }
-      return value;
+      if (key !== "readAll" && key !== "write" && key !== "subscribe") return Reflect.get(target, key);
+      if (wrappers.has(key)) return wrappers.get(key);
+      const method = Reflect.get(target, key);
+      if (typeof method !== "function") return method;
+      const invoke = (...args: unknown[]) => {
+        if (key === "subscribe" && args[0] === "localeOverride" && typeof args[1] === "function") {
+          const callback = args[1];
+          args[1] = (...values: unknown[]) => {
+            notify();
+            return Reflect.apply(callback, undefined, values);
+          };
+        }
+        const result = Reflect.apply(method, target, args);
+        if (key !== "readAll" && !(key === "write" && args[0] === "localeOverride")) return result;
+        // Pull the RPC result only once. Desktop also disposes that handle
+        // on abort or completion, even when the underlying write failed.
+        const pending = Promise.resolve(result);
+        pending.then(notify, () => {});
+        if (pending !== result && typeof result?.[Symbol.dispose] === "function")
+          return Object.assign(pending, { [Symbol.dispose]() { result[Symbol.dispose](); } });
+        return pending;
+      };
+      wrappers.set(key, invoke);
+      return invoke;
     },
   });
   return new Proxy(services, {
@@ -264,5 +261,43 @@ export function showMobileMenu(id: string, payload: unknown): Promise<number | n
       dialog.showModal();
       render();
     } catch { cancel(); }
+  });
+}
+
+// Desktop moved browser operations from renderer IPC to an app service.
+// Leave persistence, annotations, tab ownership and unrecognized commands with
+// the desktop host. Only the mobile WebView should perform a page navigation.
+export function adaptMobileBrowser<T extends object>(
+  services: T,
+  handle: (event: Record<string, unknown>) => boolean,
+): T {
+  if (!sessionStorage.getItem("codex.mobile")) return services;
+  const original = Reflect.get(services, "browserHost");
+  // Desktop RPC stubs on Android are callable proxies.
+  if (!original || (typeof original !== "object" && typeof original !== "function")) return services;
+  const wrappers = new Map<PropertyKey, Function>();
+  const browser = new Proxy(original, {
+    get(target, key) {
+      const method = Reflect.get(target, key);
+      if ((key !== "syncPage" && key !== "runSidebarCommand") || typeof method !== "function")
+        return method;
+      if (!wrappers.has(key)) wrappers.set(key, (...args: unknown[]) => {
+        const payload = args[0];
+        if (payload && typeof payload === "object") {
+          if (key === "syncPage") {
+            handle({ type: "browser-sidebar-sync", payload });
+          } else if (handle({ ...payload, type: "browser-sidebar-command" })) {
+            // The renderer awaits navigate but uses a synchronous 'using'
+            // binding for reload, back, forward and stop.
+            return Object.assign(Promise.resolve(), { [Symbol.dispose]() {} });
+          }
+        }
+        return Reflect.apply(method, target, args);
+      });
+      return wrappers.get(key);
+    },
+  });
+  return new Proxy(services, {
+    get: (target, key) => key === "browserHost" ? browser : Reflect.get(target, key),
   });
 }

@@ -1,7 +1,7 @@
 // Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { mobileChatHomeHeadline, mobileHomeChildren, upgradeChatHomeHeadline, upgradeHomeHero, upgradeIntlStore } from "../renderer-patches.mjs";
+import { homeLayoutHook, mobileChatHomeHeadline, mobileHomeChildren, upgradeChatHomeHeadline, upgradeHomeHero, upgradeIntlStore } from "../renderer-patches.mjs";
 
 const i18n = require(new URL("../android/i18n.js", import.meta.url).pathname);
 
@@ -14,6 +14,53 @@ const cls = (...parts: any[]) => parts.filter(Boolean).join(" ");
 const logo = {}, heading = {};
 const copy = "自然语言对话，Codex 自主判断调用 CLI 或虚拟屏执行任务";
 const workMessage = { props: {id:"home.hero.workModeWhatShouldWeWorkOn"} };
+
+test("wide layout switches the live chat headline and its spacer without changing the renderer message", () => {
+  const g = globalThis as any;
+  const keys = ["__codexUseHomeWide", "__codexUseIntl", "__codexMobileHomeHeadlineComp", "document", "MutationObserver"];
+  const saved = keys.map(k => g[k]);
+  try {
+    let wide = false, disconnects = 0, updates = 0;
+    let onChange: Function, subscribe: Function;
+    g.document = { documentElement: { hasAttribute: (name: string) => name === "data-phone-wide" && wide } };
+    g.MutationObserver = class {
+      constructor(fn: Function) { onChange = fn; }
+      observe(root: unknown, options: any) {
+        expect(root).toBe(g.document.documentElement);
+        expect(options.attributeFilter).toEqual(["data-phone-wide"]);
+      }
+      disconnect() { disconnects++; }
+    };
+    g.__codexUseHomeWide = homeLayoutHook({
+      useSyncExternalStore(sub: Function, snapshot: Function) { subscribe = sub; return snapshot(); }
+    });
+    g.__codexUseIntl = () => ({locale: "zh-CN"});
+    delete g.__codexMobileHomeHeadlineComp;
+    const msg = {props: {id: "home.hero.noProjectWhatShouldWeBuild"}};
+    const leading = {type: "button"};
+    const visible = renderChatHeadline(jsx, msg, false, leading, cls, jsxs);
+    const spacer = renderChatHeadline(jsx, msg, true);
+    expect(spacer.type(spacer.props).props["data-solnext-home-guide"]).toBe("");
+    const unsubscribe = subscribe!(() => updates++);
+    wide = true;
+    onChange!();
+    const desktop = visible.type(visible.props);
+    expect(desktop.props.className).toBe("heading-xl font-normal whitespace-pre-wrap text-default browser:min-h-10.5");
+    const children = desktop.props.children.props.children;
+    expect(children[0]).toBe(leading);
+    expect(children[1].props.className).toBe("inline");
+    expect(children[1].props.children).toBe(msg);
+    expect(spacer.type(spacer.props).props.children).toBe(msg);
+    wide = false;
+    onChange!();
+    expect(visible.type(visible.props).props.children.props.children[1].props["data-solnext-home-guide"]).toBe("");
+    expect(updates).toBe(2);
+    unsubscribe();
+    expect(disconnects).toBe(1);
+  } finally {
+    keys.forEach((key, i) => { if (saved[i] === undefined) delete g[key]; else g[key] = saved[i]; });
+  }
+});
 
 test("Chinese new chat shows the exact heading once, with or without a logo", () => {
   for (const locale of ["zh-CN", "zh", "zh_Hans_CN","zh-SG"]) {

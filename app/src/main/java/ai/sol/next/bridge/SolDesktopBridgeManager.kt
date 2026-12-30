@@ -116,6 +116,28 @@ data class DesktopBridgeUiState(
         get() = pairedMachines.firstOrNull { it.machineId == activeMachineId } ?: pairedMachines.firstOrNull()
 }
 
+internal const val DESKTOP_RELAY = "E2EE 加密中继"
+
+/** When a write can only be attempted once, start on the current route. */
+internal fun DesktopBridgeUiState.hasActiveRelay(machineId: String): Boolean =
+    online && transportLabel == DESKTOP_RELAY && activeMachine?.let {
+        it.machineId == machineId && it.relayUrl.isNotBlank()
+    } == true
+
+/** A different computer must not inherit the prior terminal, worktree or run state. */
+internal fun desktopMachineSelection(
+    machines: List<PairedDesktopRecord>, machineId: String,
+): DesktopBridgeUiState {
+    val target = machines.firstOrNull { it.machineId == machineId } ?: machines.firstOrNull()
+    return DesktopBridgeUiState(
+        pairedMachines = machines,
+        activeMachineId = target?.machineId.orEmpty(),
+        cwd = target?.defaultWorkspace.orEmpty(),
+        selectedCli = DesktopCliKind.fromId(target?.preferredCliId),
+        transportLabel = if (target == null) "未连接" else "连接中…",
+    )
+}
+
 /**
  * Sol Next Native Zero-Knowledge E2EE Desktop CLI Orchestrator for Android.
  *
@@ -182,7 +204,9 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
     @Volatile private var lastPcBootId: String = ""
     @Volatile private var lastHeartbeatMs: Long = 0L
     private val cryptoRng = SecureRandom()
-    @Volatile private var lineCounter: Long = 0L
+    private val lineCounter = AtomicLong()
+    private val sessionId = AtomicLong()
+    private val receipts = DesktopCommandReceipts()
     private val cmdIdCounter = AtomicLong(0L)
 
     init {
@@ -269,21 +293,12 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
         )
         val updated = (_state.value.pairedMachines.filterNot { it.machineId == rec.machineId } + rec).takeLast(8)
         saveMachines(updated, rec.machineId)
-        resetMachinePersistedSeqState(rec.machineId)
         resetSessionCursors()
-        _state.update {
-            it.copy(
-                pairedMachines = updated,
-                activeMachineId = rec.machineId,
-                cwd = rec.defaultWorkspace,
-                online = false,
-                transportLabel = "连接中…",
-                lastError = null,
-                lines = it.lines + DesktopConsoleLine(++lineCounter, "system", "✓ 已配对电脑「${rec.machineName}」（AEAD v2 端到端加密），正在握手…"),
-            )
-        }
+        resetMachinePersistedSeqState(rec.machineId)
+        _state.value = desktopMachineSelection(updated, rec.machineId)
+        appendLine("system", "✓ 已配对电脑「${rec.machineName}」（AEAD v2 端到端加密），正在握手…")
         startPollingActive()
-        scope.launch { sendCommand(buildBridgeCmd(action = "status", cmdIdPrefix = "status")) }
+        requestStatusFor(rec.machineId)
         return Result.success(rec)
     }
 
@@ -302,19 +317,17 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
             runCatching { if (seqStateFile.exists()) seqStateFile.delete() }
         }
         resetSessionCursors()
-        _state.update {
-            it.copy(
-                pairedMachines = emptyList(),
-                activeMachineId = "",
-                online = false,
-                busy = false,
-                pendingApproval = null,
-                lastError = null,
-            )
-        }
+        _state.value = DesktopBridgeUiState()
     }
 
     private fun resetSessionCursors() {
+        sessionId.incrementAndGet()
+        synchronized(pollLock) {
+            pollJob?.cancel()
+            pollJob = null
+        }
+        receipts.reset()
+        lastPcBootId = ""
         lastSeqLan = 0L
         lastSeqRelay = 0L
         lastRelayBootId = ""
@@ -429,53 +442,49 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
         synchronized(seqLock) {
             lastPcBootId = machineSeqStates[machineId]?.lastPcBootId.orEmpty()
         }
-        _state.update {
-            it.copy(
-                activeMachineId = machineId,
-                cwd = target.defaultWorkspace,
-                selectedCli = DesktopCliKind.fromId(target.preferredCliId),
-                online = false,
-                transportLabel = "连接中…",
-                pendingApproval = null,
-                lastError = null,
-            )
-        }
+        _state.update { desktopMachineSelection(it.pairedMachines, machineId) }
         startPollingActive()
-        scope.launch { sendCommand(buildBridgeCmd(action = "status", cmdIdPrefix = "status")) }
+        requestStatusFor(target.machineId)
+    }
+
+    private fun requestStatusFor(machineId: String) {
+        scope.launch {
+            sendCommand(buildBridgeCmd(action = "status", cmdIdPrefix = "status"), expectedMachineId = machineId)
+        }
     }
 
     fun removeMachine(machineId: String) {
         ensureHydratedSync()
-        val updated = _state.value.pairedMachines.filterNot { it.machineId == machineId }
-        val nextId = if (_state.value.activeMachineId == machineId) updated.firstOrNull()?.machineId.orEmpty() else _state.value.activeMachineId
+        val current = _state.value
+        val updated = current.pairedMachines.filterNot { it.machineId == machineId }
+        if (updated.size == current.pairedMachines.size) return
+        val active = current.activeMachine?.machineId == machineId
+        val nextId = if (active) updated.firstOrNull()?.machineId.orEmpty() else current.activeMachineId
         saveMachines(updated, nextId)
+        if (active) resetSessionCursors()
         removeMachinePersistedSeqState(machineId)
-        _state.update {
-            it.copy(
-                pairedMachines = updated,
-                activeMachineId = nextId,
-                online = if (nextId.isEmpty()) false else it.online,
-                pendingApproval = null,
-            )
+        if (!active) {
+            _state.update { it.copy(pairedMachines = updated) }
+            return
         }
-        if (nextId.isEmpty()) {
-            synchronized(pollLock) {
-                pollJob?.cancel()
-                pollJob = null
-            }
-        } else {
+        _state.value = desktopMachineSelection(updated, nextId)
+        if (nextId.isNotEmpty()) {
+            synchronized(seqLock) { lastPcBootId = machineSeqStates[nextId]?.lastPcBootId.orEmpty() }
             startPollingActive()
+            requestStatusFor(nextId)
         }
     }
 
     fun selectCli(cli: DesktopCliKind) {
         ensureHydratedSync()
-        _state.update { it.copy(selectedCli = cli) }
         val active = _state.value.activeMachine ?: return
         val updated = _state.value.pairedMachines.map {
             if (it.machineId == active.machineId) it.copy(preferredCliId = cli.id) else it
         }
         saveMachines(updated, active.machineId)
+        _state.update {
+            if (it.activeMachine?.machineId == active.machineId) it.copy(selectedCli = cli, pairedMachines = updated) else it
+        }
     }
 
     fun clearConsole() {
@@ -485,9 +494,15 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
     fun launchPrompt(prompt: String, cli: DesktopCliKind = _state.value.selectedCli, workspace: String = "") {
         val clean = prompt.trim()
         if (clean.isEmpty()) return
+        val machine = _state.value.activeMachine ?: return
+        val owner = app.auth.account.value?.uid
+        val session = sessionId.get()
+        fun stillSelected() = session == sessionId.get() && app.auth.account.value?.uid == owner &&
+            _state.value.activeMachine?.machineId == machine.machineId
         appendLine("user", "[${cli.label}] $clean")
         val args = buildCliRunCommandArgs(cli, clean)
         scope.launch {
+            if (!stillSelected()) return@launch
             _state.update { it.copy(busy = true) }
             val ok = sendCommand(
                 buildBridgeCmd(
@@ -497,10 +512,13 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                     timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
                     cmdIdPrefix = "run",
                 ),
+                expectedMachineId = machine.machineId,
+                expectedOwnerUid = owner,
+                allowRelayFallback = false,
             )
-            if (!ok) {
+            if (!ok && stillSelected()) {
                 _state.update { it.copy(online = false, busy = false, transportLabel = "已离线", lastError = "发送失败：电脑未在线或网络不可达") }
-                appendLine("stderr", "发送失败：未连接到电脑，请确认电脑端 sol-bridge 正在运行。")
+                appendLine("stderr", "未能确认送达，请在电脑核对任务状态后再决定是否重发。")
             }
         }
     }
@@ -517,12 +535,13 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
     }
 
     fun sendInterrupt() {
-        _state.update { it.copy(busy = false) }
-        appendLine("system", "⏹ 已请求刷新电脑端状态（Rust sol-bridge 按单命令超时隔离执行）")
-        scope.launch { sendCommand(buildBridgeCmd(action = "status", cmdIdPrefix = "status")) }
+        // The Rust v2 protocol currently exposes status, not a remote signal.
+        appendLine("system", "已请求刷新状态。请在电脑终端确认或停止当前任务。")
+        refreshStatus()
     }
 
     fun requestGitDiff(workspace: String = "") {
+        val machineId = _state.value.activeMachine?.machineId ?: return
         scope.launch {
             sendCommand(
                 buildBridgeCmd(
@@ -531,23 +550,54 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                     timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
                     cmdIdPrefix = "git_diff",
                 ),
+                expectedMachineId = machineId,
             )
         }
     }
 
     fun respondApproval(approvalId: String, allow: Boolean) {
-        _state.update { it.copy(pendingApproval = null) }
-        appendLine("system", if (allow) "✓ 已远程授权电脑继续执行" else "✕ 已远程拒绝该操作")
-        scope.launch {
-            sendCommand(buildBridgeCmd(action = "status", cmdIdPrefix = "status"))
-        }
+        // No approval action in the Rust v2 schema. Keep the pending request visible.
+        val pending = _state.value.pendingApproval
+        if (pending == null || pending.id != approvalId) return
+        val choice = if (allow) "批准" else "拒绝"
+        appendLine("system", "当前连接无法提交审批，请在电脑端$choice。")
+        refreshStatus()
     }
 
     fun refreshStatus() {
-        scope.launch { sendCommand(buildBridgeCmd(action = "status", cmdIdPrefix = "status")) }
+        _state.value.activeMachine?.let { requestStatusFor(it.machineId) }
     }
 
-    /** Executes `desktop_cli` agent tool calls cleanly from Voice or Chat using Rust `sol-bridge` `BridgeCmd` wire format! */
+    /** Await the authenticated reply for exactly this request, including fast local responses. */
+    private suspend fun queryDesktop(
+        target: DesktopReviewTarget,
+        action: String,
+        args: List<String> = emptyList(),
+        prefix: String = action,
+        waitMs: Long = DEFAULT_QUERY_TIMEOUT_MS + 3_000,
+    ): DesktopCommandReceipt? {
+        val machineId = target.machine ?: return null
+        val session = sessionId.get()
+        fun stillSelected(): Boolean = sessionId.get() == session &&
+            _state.value.activeMachine?.machineId == machineId && app.auth.account.value?.uid == target.account
+        if (!stillSelected()) return null
+        val id = "${prefix}_${UUID.randomUUID()}"
+        val timeout = if (action == "run_command") DEFAULT_RUN_TIMEOUT_MS else DEFAULT_QUERY_TIMEOUT_MS
+        val payload = buildBridgeCmdJson(id, action, args, target.workspace.ifBlank { null }, timeout)
+        val reply = receipts.request(machineId, id, waitMs) {
+            stillSelected() && sendCommand(
+                payload, expectedMachineId = machineId, expectedOwnerUid = target.account,
+                allowRelayFallback = action != "run_command" && action != "write_file",
+            )
+        }
+        return reply?.takeIf { stillSelected() }
+    }
+
+    internal suspend fun queryGit(target: DesktopReviewTarget, action: String): DesktopCommandReceipt? {
+        require(action == "git_status" || action == "git_diff")
+        return queryDesktop(target, action)
+    }
+
     suspend fun handleAgentToolCall(
         op: String,
         cli: String,
@@ -559,148 +609,56 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
         initialHydrationDone.await()
         val machine = _state.value.activeMachine
             ?: return@withContext "尚未配对任何电脑。请先在电脑运行 1 行命令启动 Sol 电脑中枢（sol-bridge），然后在手机「远程编程」粘贴配对链接。"
-        val cleanWorkspace = workspace.trim().takeIf { it.isNotEmpty() }
-        when (op.lowercase(Locale.US)) {
+        val target = DesktopReviewTarget(app.auth.account.value?.uid, machine.machineId, workspace.trim())
+        val missing = "未收到电脑「${machine.machineName}」本次请求的匹配回执，请核对连接和任务状态。"
+        val action = op.lowercase(Locale.US)
+        when (action) {
             "status", "ping" -> {
-                sendCommand(
-                    buildBridgeCmd(
-                        action = "status",
-                        cwd = cleanWorkspace,
-                        timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
-                        cmdIdPrefix = if (op.equals("ping", ignoreCase = true)) "ping" else "status",
-                    ),
-                )
-                delay(450L)
-                val s = _state.value
-                "电脑：${machine.machineName}（${if (s.online) "在线 · ${s.transportLabel}" else "待连接"}）\n" +
-                    "工作目录：${s.cwd.ifBlank { machine.defaultWorkspace }}\n" +
-                    "可用 CLI：${s.installedClis.joinToString(", ")}\n" +
-                    "当前状态：${if (s.busy) "正在执行 ${s.selectedCli.label}" else "空闲就绪"}"
+                val reply = queryDesktop(target, "status", prefix = action) ?: return@withContext missing
+                "电脑「${machine.machineName}」\n" + reply.summary(1600, "电脑已回应，未提供状态详情。")
             }
-            "git_status" -> {
-                val ok = sendCommand(
-                    buildBridgeCmd(
-                        action = "git_status",
-                        cwd = cleanWorkspace,
-                        timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
-                        cmdIdPrefix = "git_status",
-                    ),
-                )
-                if (!ok) return@withContext "读取 Git 状态失败：无法送达电脑「${machine.machineName}」。"
-                delay(900L)
-                _state.value.gitSummary.ifBlank { "已请求电脑读取 Git 状态，请稍候在远程编程台查看。" }
-            }
+            "git_status", "git_diff" -> queryGit(target, action)?.summary(
+                32_000, if (action == "git_diff") "当前目录没有未暂存的差异。" else "未发现变更。",
+            ) ?: missing
             "run", "run_command" -> {
                 if (prompt.isBlank()) return@withContext "ERROR: prompt 不能为空"
                 val kind = if (cli.isNotBlank()) DesktopCliKind.fromId(cli) else _state.value.selectedCli
                 selectCli(kind)
                 appendLine("user", "[${kind.label}] $prompt")
-                val ok = sendCommand(
-                    buildBridgeCmd(
-                        action = "run_command",
-                        args = buildCliRunCommandArgs(kind, prompt.trim()),
-                        cwd = cleanWorkspace,
-                        timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
-                        cmdIdPrefix = "run",
-                    ),
-                )
-                if (!ok) return@withContext "执行失败：无法送达电脑「${machine.machineName}」，请检查电脑端 sol-bridge 是否在线。"
-                // Wait briefly for initial streaming output so the user immediately hears/sees live progress
-                delay(1_200L)
-                val tail = _state.value.lines.takeLast(6).joinToString("\n") { it.text }.take(900)
-                "已将任务加密下发给电脑「${machine.machineName}」的 ${kind.label}（${_state.value.transportLabel}）。\n" +
-                    if (tail.isNotBlank()) "最新实时输出：\n$tail" else "正在后台执行中，完成或需审批时将立即通知你。"
+                // Long tasks continue in the terminal. Never attach a previous command's console tail.
+                val reply = queryDesktop(target, "run_command", buildCliRunCommandArgs(kind, prompt.trim()),
+                    prefix = "run", waitMs = 2_500)
+                reply?.summary(1800, "电脑端命令已完成。") ?: "$missing 请查看远程终端，勿重复提交。"
             }
-            "git_diff" -> {
-                sendCommand(
-                    buildBridgeCmd(
-                        action = "git_diff",
-                        cwd = cleanWorkspace,
-                        timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
-                        cmdIdPrefix = "git_diff",
-                    ),
-                )
-                delay(900L)
-                _state.value.gitSummary.ifBlank { "已请求电脑读取 Git Diff，请稍候在远程编程台查看。" }
-            }
-            "list_files" -> {
-                val args = listOfNotNull(prompt.trim().takeIf { it.isNotEmpty() })
-                val ok = sendCommand(
-                    buildBridgeCmd(
-                        action = "list_files",
-                        args = args,
-                        cwd = cleanWorkspace,
-                        timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
-                        cmdIdPrefix = "list_files",
-                    ),
-                )
-                if (!ok) return@withContext "列目录失败：无法送达电脑「${machine.machineName}」。"
-                delay(700L)
-                _state.value.lines.takeLast(6).joinToString("\n") { it.text }.take(1200)
-                    .ifBlank { "已发送目录查询指令，请稍候查看输出。" }
-            }
+            "list_files" -> queryDesktop(target, action, listOfNotNull(prompt.trim().ifEmpty { null }))
+                ?.summary(2400, "目录为空。") ?: missing
             "read_file" -> {
-                val pathArg = prompt.trim()
-                if (pathArg.isEmpty()) return@withContext "ERROR: read_file 需要文件路径"
-                val ok = sendCommand(
-                    buildBridgeCmd(
-                        action = "read_file",
-                        args = listOf(pathArg),
-                        cwd = cleanWorkspace,
-                        timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
-                        cmdIdPrefix = "read_file",
-                    ),
-                )
-                if (!ok) return@withContext "读文件失败：无法送达电脑「${machine.machineName}」。"
-                delay(700L)
-                _state.value.lines.takeLast(4).joinToString("\n") { it.text }.take(1600)
-                    .ifBlank { "已发送文件读取指令，请稍候查看输出。" }
+                if (prompt.isBlank()) return@withContext "ERROR: read_file 需要文件路径"
+                queryDesktop(target, action, listOf(prompt.trim()))?.summary(3200, "文件为空。") ?: missing
             }
             "write_file" -> {
-                val sepIdx = prompt.indexOf('\n')
-                if (sepIdx <= 0) return@withContext "ERROR: write_file 需要第一行为相对路径、其余行为内容"
-                val relPath = prompt.substring(0, sepIdx).trim()
-                val content = prompt.substring(sepIdx + 1)
-                if (relPath.isEmpty()) return@withContext "ERROR: write_file 文件路径不能为空"
-                val ok = sendCommand(
-                    buildBridgeCmd(
-                        action = "write_file",
-                        args = listOf(relPath, content),
-                        cwd = cleanWorkspace,
-                        timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
-                        cmdIdPrefix = "write_file",
-                    ),
-                )
-                if (!ok) return@withContext "写文件失败：无法送达电脑「${machine.machineName}」。"
-                delay(700L)
-                _state.value.lines.takeLast(3).joinToString("\n") { it.text }.take(800)
-                    .ifBlank { "已加密发送写入指令至电脑。" }
+                val sep = prompt.indexOf('\n')
+                if (sep <= 0) return@withContext "ERROR: write_file 需要第一行为相对路径、其余行为内容"
+                val path = prompt.substring(0, sep).trim()
+                if (path.isBlank()) return@withContext "ERROR: write_file 文件路径不能为空"
+                queryDesktop(target, action, listOf(path, prompt.substring(sep + 1)))
+                    ?.summary(1200, "电脑已确认写入。") ?: "$missing 请先核对文件，勿重复提交。"
             }
             "search_files" -> {
-                val pattern = prompt.trim()
-                if (pattern.isEmpty()) return@withContext "ERROR: search_files 搜索关键词不能为空"
-                val ok = sendCommand(
-                    buildBridgeCmd(
-                        action = "run_command",
-                        args = listOf("rg", "--line-number", "--max-count", "50", pattern),
-                        cwd = cleanWorkspace,
-                        timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
-                        cmdIdPrefix = "search_files",
-                    ),
-                )
-                if (!ok) return@withContext "搜索文件失败：无法送达电脑「${machine.machineName}」。"
-                delay(900L)
-                _state.value.lines.takeLast(6).joinToString("\n") { it.text }.take(1400)
-                    .ifBlank { "已发送文件搜索指令，请稍候查看结果。" }
+                if (prompt.isBlank()) return@withContext "ERROR: search_files 搜索关键词不能为空"
+                val args = listOf("rg", "--line-number", "--max-count", "50", "--", prompt.trim(), ".")
+                val reply = queryDesktop(target, "run_command", args, prefix = action) ?: return@withContext missing
+                if (reply.exitCode == 1 && reply.stderr.isBlank()) "未找到匹配项。"
+                else reply.summary(2400, "未找到匹配项。")
             }
             "approve" -> {
                 val id = approvalId.ifBlank { _state.value.pendingApproval?.id.orEmpty() }
                 respondApproval(id, allow ?: true)
-                if (allow != false) "已向电脑发送「允许执行」授权。" else "已向电脑发送「拒绝」指令。"
+                "当前连接不支持远程审批，请在电脑端处理。"
             }
             "interrupt" -> {
                 sendInterrupt()
-                "已向电脑发送状态同步/中断请求。"
+                "已请求刷新状态，当前连接无法确认中断。请在电脑终端处理。"
             }
             "logs" -> {
                 val tail = _state.value.lines.takeLast(14).joinToString("\n") { "[${it.stream}] ${it.text}" }
@@ -717,13 +675,14 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                 pollJob = null
                 return
             }
+            val session = sessionId.get()
             pollJob = scope.launch {
             var backoffMs = 500L
             var consecutiveFailures = 0
             var lastStatusPingMs = 0L
             while (isActive) {
                 val cur = _state.value.activeMachine ?: break
-                if (cur.machineId != machine.machineId) break
+                if (cur.machineId != machine.machineId || session != sessionId.get()) break
                 val rawKey = unsealKey(cur.keyEnc)
                 val secret32 = decodeSecret32(rawKey)
                 if (secret32 == null) {
@@ -733,6 +692,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                 val roomAuthMac = deriveRoomAuthMac(secret32, cur.roomId)
                 val polledLan = if (cur.lanUrl.isNotBlank()) {
                     pollLanEndpoint(
+                        session = session,
                         machineId = cur.machineId,
                         lanBaseUrl = cur.lanUrl,
                         rawKey = rawKey,
@@ -742,8 +702,10 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                     )
                 } else false
 
+                if (!isActive || session != sessionId.get()) break
                 val polledRelay = if (!polledLan && cur.relayUrl.isNotBlank()) {
                     pollRelayEndpoint(
+                        session = session,
                         machineId = cur.machineId,
                         relayBaseUrl = cur.relayUrl,
                         rawKey = rawKey,
@@ -753,6 +715,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                     )
                 } else false
 
+                if (!isActive || session != sessionId.get()) break
                 val nowMs = System.currentTimeMillis()
                 if (polledLan) {
                     // Direct LAN /events HTTP 200 proves PC bridge process is alive right now!
@@ -768,7 +731,8 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                     // Periodically ping PC via BridgeAction::Status and mark offline if no real PC event arrived within 45s.
                     if (nowMs - lastHeartbeatMs > 25_000L && nowMs - lastStatusPingMs > 20_000L) {
                         lastStatusPingMs = nowMs
-                        runCatching { sendCommand(buildBridgeCmd(action = "status", cmdIdPrefix = "ping")) }
+                        runCatching { sendCommand(buildBridgeCmd(action = "status", cmdIdPrefix = "ping"),
+                            expectedMachineId = machine.machineId) }
                     }
                     if (lastHeartbeatMs > 0L && nowMs - lastHeartbeatMs > 45_000L && _state.value.online) {
                         _state.update {
@@ -818,6 +782,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
             .build()
 
     private fun pollLanEndpoint(
+        session: Long,
         machineId: String,
         lanBaseUrl: String,
         rawKey: String,
@@ -837,11 +802,13 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
+                if (session != sessionId.get()) return false
                 if (!resp.isSuccessful) {
                     _state.update { it.copy(lastError = "局域网直连 返回 HTTP ${resp.code}") }
                     return false
                 }
                 val body = resp.body?.string().orEmpty()
+                if (session != sessionId.get()) return false
                 val obj = json.parseToJsonElement(body) as? JsonObject ?: return false
                 val serverSeq = ((obj["current_seq"] ?: obj["currentSeq"]) as? JsonPrimitive)?.longOrNull
                 val bootId = ((obj["boot_id"] ?: obj["bootId"]) as? JsonPrimitive)?.contentOrNull.orEmpty()
@@ -853,6 +820,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                 }
                 val items = (obj["items"] as? JsonArray).orEmpty()
                 for (el in items) {
+                    if (session != sessionId.get()) return false
                     val item = el as? JsonObject ?: continue
                     val itemSeq = (item["seq"] as? JsonPrimitive)?.longOrNull ?: 0L
                     if (itemSeq > lastSeqLan) lastSeqLan = itemSeq
@@ -873,6 +841,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
     }
 
     private fun pollRelayEndpoint(
+        session: Long,
         machineId: String,
         relayBaseUrl: String,
         rawKey: String,
@@ -896,12 +865,14 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
+                if (session != sessionId.get()) return false
                 if (!resp.isSuccessful) {
                     val hint = if (resp.code == 401) "中继鉴权失败（room_auth_mac 不匹配，请重新配对）" else "E2EE 加密中继 返回 HTTP ${resp.code}"
                     _state.update { it.copy(lastError = hint) }
                     return false
                 }
                 val body = resp.body?.string().orEmpty()
+                if (session != sessionId.get()) return false
                 val obj = json.parseToJsonElement(body) as? JsonObject ?: return false
                 if ((obj["ok"] as? JsonPrimitive)?.booleanOrNull == false) return false
 
@@ -926,6 +897,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
 
                 val items = (obj["items"] as? JsonArray).orEmpty()
                 for (el in items) {
+                    if (session != sessionId.get()) return false
                     val item = el as? JsonObject ?: continue
                     processIncomingEnvelopeItem(
                         machineId = machineId,
@@ -933,7 +905,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                         secret32 = secret32,
                         rawKey = rawKey,
                         roomId = roomId,
-                        transportLabel = "E2EE 加密中继",
+                        transportLabel = DESKTOP_RELAY,
                     )
                 }
 
@@ -1014,12 +986,26 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                 (evObj["stderr"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
                 (evObj["truncated"] as? JsonPrimitive)?.booleanOrNull==true)
         }
+        if (machineId != _state.value.activeMachine?.machineId) return
         ingestEvent(evObj, transportLabel)
+        if (requestId.isNotBlank() && evObj.containsKey("ok")) {
+            receipts.deliver(machineId, DesktopCommandReceipt(
+                commandId = requestId,
+                ok = (evObj["ok"] as? JsonPrimitive)?.booleanOrNull == true,
+                exitCode = (evObj["exit_code"] as? JsonPrimitive)?.intOrNull,
+                stdout = (evObj["stdout"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                stderr = (evObj["stderr"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                truncated = (evObj["truncated"] as? JsonPrimitive)?.booleanOrNull == true,
+            ))
+        }
     }
 
     private suspend fun sendCommand(payload: JsonObject, expectedMachineId:String? = null, allowRelayFallback:Boolean = true, expectedOwnerUid:String? = null): Boolean = withContext(Dispatchers.IO) {
         initialHydrationDone.await()
+        val session = sessionId.get()
         val cur = _state.value.activeMachine ?: return@withContext false
+        fun stillSelected() = session == sessionId.get() && _state.value.activeMachine?.machineId == cur.machineId &&
+            (expectedOwnerUid == null || app.auth.account.value?.uid == expectedOwnerUid)
         if(expectedMachineId!=null && cur.machineId!=expectedMachineId) return@withContext false
         if(expectedOwnerUid!=null && app.auth.account.value?.uid!=expectedOwnerUid) return@withContext false
         val commandClient=if(allowRelayFallback) fastClient else fastClient.newBuilder().retryOnConnectionFailure(false).followRedirects(false).build()
@@ -1044,7 +1030,8 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
         )
 
         // Try zero-latency LAN direct first (validated strictly as private RFC1918/loopback)
-        if (cur.lanUrl.isNotBlank()) {
+        val relayOnly = !allowRelayFallback && _state.value.hasActiveRelay(cur.machineId)
+        if (!relayOnly && cur.lanUrl.isNotBlank()) {
             val validatedLan = SolExternalApiBridge.validatePrivateLanUrl(cur.lanUrl)
             if (validatedLan != null) {
                 val (lanHttpUrl, lanAddrs) = validatedLan
@@ -1055,6 +1042,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                     put("room_auth_mac", roomAuthMac)
                     put("envelope", envV2Obj)
                 }.toString().toRequestBody(JSON_MEDIA)
+                if (!stillSelected()) return@withContext false
                 val lanOk = runCatching {
                     val req = Request.Builder()
                         .url("${lanHttpUrl.toString().trimEnd('/')}/cmd")
@@ -1063,6 +1051,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                         .build()
                     lanClient.newCall(req).execute().use { it.isSuccessful }
                 }.getOrDefault(false)
+                if (!stillSelected()) return@withContext false
                 if (lanOk) {
                     lastHeartbeatMs = System.currentTimeMillis()
                     _state.update { it.copy(online = true, transportLabel = "局域网直连", lastError = null) }
@@ -1086,6 +1075,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                 put("room_auth_mac", roomAuthMac)
                 put("envelope", envV2Obj)
             }.toString().toRequestBody(JSON_MEDIA)
+            if (!stillSelected()) return@withContext false
             val relayOk = runCatching {
                 val req = Request.Builder()
                     .url("${relayHttpUrl.toString().trimEnd('/')}/push")
@@ -1094,8 +1084,9 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                     .build()
                 relayClient.newCall(req).execute().use { it.isSuccessful }
             }.getOrDefault(false)
+            if (!stillSelected()) return@withContext false
             if (relayOk) {
-                _state.update { it.copy(transportLabel = "E2EE 加密中继", lastError = null) }
+                _state.update { it.copy(transportLabel = DESKTOP_RELAY, lastError = null) }
                 return@withContext true
             }
         }
@@ -1237,10 +1228,13 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                         }
                         if (cmdId.startsWith("ping_")) return
                     } else {
-                        _state.update { it.copy(online = true, busy = false, transportLabel = transportLabel, lastError = null) }
+                        _state.update {
+                            val finished = cmdId.startsWith("run_") || cmdId.startsWith("handoff_")
+                            it.copy(online = true, busy = it.busy && !finished, transportLabel = transportLabel, lastError = null)
+                        }
                     }
                     if (isGitReply && ok) {
-                        val summary = stdout.trim().ifBlank { "(工作区干净，无变更)" }
+                        val summary = stdout.trimEnd().ifBlank { "(本次 Git 查询没有输出)" }
                         _state.update { it.copy(gitSummary = summary) }
                         appendLine("git", summary)
                         return
@@ -1259,7 +1253,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
     }
 
     private fun appendLine(stream: String, text: String) {
-        val item = DesktopConsoleLine(++lineCounter, stream, text)
+        val item = DesktopConsoleLine(lineCounter.incrementAndGet(), stream, text)
         _state.update { cur -> cur.copy(lines = (cur.lines + item).takeLast(140)) }
     }
 

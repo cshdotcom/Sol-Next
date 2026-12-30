@@ -993,7 +993,7 @@ internal fun OrbitAddCustomModelDialog(
         selectedModelMetadata?.supportsReasoning == false -> listOf("none")
         else -> commonEfforts
     }
-    var modelSearch by remember { mutableStateOf("") }
+    var modelSearch by remember(baseUrl, apiKey, protocol) { mutableStateOf("") }
     var importRaw by remember { mutableStateOf("") }
     var showSecret by remember { mutableStateOf(false) }
     var effort by remember(editingProfile?.id) { mutableStateOf(editingProfile?.effort ?: ai.sol.next.settings.defaultChatEffort) }
@@ -1787,8 +1787,9 @@ internal fun OrbitAddCustomModelDialog(
                                 )
                             }
 
-                            if (candidateModels.isNotEmpty()) {
-                                if (discoveredModels.size > 6) {
+                            // A miss must leave the search field available to clear or refine the query.
+                            if (candidateModels.isNotEmpty() || modelSearch.isNotEmpty()) {
+                                if (discoveredModels.size > 6 || modelSearch.isNotEmpty()) {
                                     OutlinedTextField(
                                         value = modelSearch,
                                         onValueChange = { modelSearch = it },

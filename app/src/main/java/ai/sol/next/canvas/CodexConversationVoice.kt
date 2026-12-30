@@ -46,7 +46,7 @@ internal class CodexConversationVoice(
     private var lineLocalizedPair by mutableStateOf<Pair<String, String>?>(null)
     private var startTime = 0L
     private var mic: MobileLiveTalk? = null
-    private var reader: MobileDockVoice? = null
+    private var micId = ""
     private var timer: Job? = null
     private var id = ""
     private var path = ""
@@ -172,49 +172,59 @@ internal class CodexConversationVoice(
             else -> setRawLine(configuredSpeechProfile(config, profile)?.voiceModel.orEmpty())
         }
         val token = UUID.randomUUID().toString()
-        id = token
+        micId = token
+        fun listening() = micId == token && ok()
         val talk = MobileLiveTalk(app, profile, phoneApproved = true,
-            valid = { id == token && phase == Phase.LISTEN && ok() },
+            valid = ::listening, continuousChat = true,
+            awaitingReply = { listening() && phase == Phase.WAIT },
             onInfo = {
-                if (id == token && phase == Phase.LISTEN) {
-                    val snippet = it.take(100)
-                    setLocalizedLine(snippet, snippet)
-                }
+                if (listening() && phase == Phase.LISTEN) setRawLine(it.take(100))
             },
             onMissedSpeech = {
-                if (id == token && phase == Phase.LISTEN && ok()) {
-                    setLocalizedLine("没听清，请再说一遍", "I didn’t catch that. Please speak again.")
-                }
+                if (listening()) setLocalizedLine("没听清，请再说一遍", "I didn’t catch that. Please speak again.")
             },
-            onPartial = { rawPartial ->
-                if (id == token && phase == Phase.LISTEN) setRawLine(rawPartial.take(100))
+            onBeginning = {
+                if (listening() && phase == Phase.READ) resume()
+            },
+            onPartial = { partial ->
+                if (listening()) setRawLine(partial.take(100))
             },
             onText = { transcript ->
-                if (id == token && phase == Phase.LISTEN && ok()) {
+                if (listening()) {
                     if (MobileVoiceRules.isEndVoiceCommand(transcript, currentLanguage())) {
                         stop(tr("已结束语音", "Voice session ended"))
                         return@MobileLiveTalk
                     }
-                    phase = Phase.WAIT
-                    mic?.close()
-                    mic = null
+                    val halt = MobileVoiceRules.parse(transcript, currentLanguage()) == MobileUtterance.STOP
+                    if (phase == Phase.READ) resume()
                     setRawLine(transcript)
-                    timer = scope.launch {
-                        delay(185_000)
-                        if (token == id) failed()
-                    }
-                    post(JSONObject().put("type","chat-voice-send").put("id",token)
-                        .put("path",path).put("text",transcript))
+                    if (phase == Phase.WAIT) {
+                        // Same voice turn, including while its initial thread is still binding.
+                        // Never launch a second turn on a timeout or uncertain delivery.
+                        post(JSONObject().put("type","chat-voice-steer").put("id",id)
+                            .put("request",UUID.randomUUID().toString())
+                            .put("path",path).put("text",transcript).put("halt",halt))
+                    } else if (phase == Phase.LISTEN && !halt) {
+                        phase = Phase.WAIT
+                        val turn = UUID.randomUUID().toString()
+                        id = turn
+                        timer = scope.launch {
+                            delay(185_000)
+                            if (turn == id && phase == Phase.WAIT) failed()
+                        }
+                        post(JSONObject().put("type","chat-voice-send").put("id",turn)
+                            .put("path",path).put("text",transcript))
+                    } else if (halt) setLocalizedLine("已停止朗读，正在听", "Listening")
                 }
             },
-            onEnd = { reason -> if (id == token && phase == Phase.LISTEN) {
+            onEnd = { reason -> if (micId == token) {
                 stop(if (reason.isBlank()) "" else tr(reason, "Voice session ended. Check your voice settings."))
             } },
             chatPath = route, chatProfile = configuredSpeechProfile(config, profile),
             sponsored = relay, localEngine = engine,
             onLevels = { bars ->
                 val now = android.os.SystemClock.elapsedRealtime()
-                if (id == token && phase == Phase.LISTEN && bars.isNotEmpty() && now - lastMeterAt >= 80) {
+                if (listening() && bars.isNotEmpty() && now - lastMeterAt >= 80) {
                     lastMeterAt = now
                     val volume = bars.maxOrNull()?.coerceIn(0f,1f)?.toDouble() ?: 0.0
                     post(JSONObject().put("type","chat-level").put("levels",JSONObject()
@@ -237,18 +247,29 @@ internal class CodexConversationVoice(
             return
         }
         if (target != path || target != current) return stop()
+        if (event.optString("type") == "chat-voice-steered") {
+            if (!event.optBoolean("accepted")) return failed()
+            if (event.optBoolean("halt")) {
+                mic?.finishChatTurn()
+                timer?.cancel()
+                id = ""
+                phase = Phase.LISTEN
+                setLocalizedLine("已请求停止，请核对操作进度", "Stop requested. Check progress in chat.")
+            } else setLocalizedLine("已补充 · 可以继续说", "Updated · Still listening")
+            return
+        }
         timer?.cancel()
         val text = event.optString("text").trim().take(3500)
         if (text.isEmpty()) return failed()
+        mic?.finishChatTurn()
         phase = Phase.READ
         setRawLine(text)
         val token = id
-        val voice = MobileDockVoice(app, relay, onlyDevice = config.engineMode == SolVoiceEngineMode.LOCAL_ONLY,
-            offlineReader = true)
-        reader = voice
-        voice.speak(text) { success ->
+        val talk = mic ?: return failed()
+        talk.speak(text) { success ->
             if (token == id && phase == Phase.READ) {
-                if (success) resume() else stop(tr("朗读不可用，回复已保留在对话里", "Playback unavailable. See the reply in chat."))
+                resume()
+                if (!success) setLocalizedLine("朗读不可用，回复已保留在对话里", "Playback unavailable. See the reply in chat.")
             }
         }
     }
@@ -256,15 +277,15 @@ internal class CodexConversationVoice(
     fun resume() {
         if (phase != Phase.READ) return
         id = ""
-        reader?.close()
-        reader = null
-        timer = scope.launch {
-            delay(400)
-            if (ok()) listen() else stop()
-        }
+        phase = Phase.LISTEN
+        mic?.interrupt()
+        setLocalizedLine("请继续说", "Listening")
     }
 
-    private fun failed() = stop(tr("请检查当前对话与草稿，未自动重发", "Check the chat and draft. No automatic retry."))
+    private fun failed() {
+        ai.sol.next.kernel.MobileDiagnostics.record(app, app.auth.account.value?.uid, "voice_error")
+        stop(tr("请检查当前对话与草稿，未自动重发", "Check the chat and draft. No automatic retry."))
+    }
     fun stop(reason: String = "") {
         if (phase == Phase.DESKTOP) post(JSONObject().put("type","official-voice-close").put("id",id))
         micGrantPending = false
@@ -272,13 +293,12 @@ internal class CodexConversationVoice(
         phase = Phase.IDLE
         timer?.cancel()
         mic?.close()
-        reader?.close()
+        micId = ""
         relay = null
         engine?.let { old -> app.appScope.launch(Dispatchers.IO) { runCatching { old.close() } } }
         engine = null
         timer = null
         mic = null
-        reader = null
         path = ""
         current = ""
         lineLocalizedPair = null
@@ -301,8 +321,8 @@ internal fun ConversationVoiceBar(voice: CodexConversationVoice, dark: Boolean) 
                 Text(when (voice.phase) {
                     CodexConversationVoice.Phase.DESKTOP -> solTr("Codex 桌面语音", "Codex desktop voice")
                     CodexConversationVoice.Phase.PREPARE -> solTr("正在连接语音", "Connecting voice")
-                    CodexConversationVoice.Phase.READ -> solTr("正在朗读", "Reading aloud")
-                    CodexConversationVoice.Phase.WAIT -> solTr("等待 Codex 回复", "Waiting for Codex")
+                    CodexConversationVoice.Phase.READ -> solTr("朗读中 · 可打断", "Reading · Speak to interrupt")
+                    CodexConversationVoice.Phase.WAIT -> solTr("执行中 · 可以继续说", "Working · Still listening")
                     else -> solTr("Codex 正在听", "Listening")
                 }, fontSize = 15.sp)
                 if (shownLine.isNotBlank()) Text(shownLine, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

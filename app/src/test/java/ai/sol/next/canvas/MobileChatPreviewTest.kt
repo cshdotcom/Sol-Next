@@ -10,6 +10,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MobileChatPreviewTest {
+    @Test fun dragDeduplicatesExactSourcesWithinOneBatchOnly() {
+        val a = "content://photos/1/same.jpg"
+        val b = "content://photos/2/same.jpg"
+        val ordered = listOf(a, b, "$a?revision=2")
+        assertEquals(ordered, mobileShareSources(listOf(a, a, b, a, "$a?revision=2", b)))
+        assertEquals(ordered, mobileShareSources(ordered))
+        assertEquals(listOf(a), mobileShareSources(List(20) { a }))
+        assertThrows(IllegalArgumentException::class.java) { mobileShareSources(List(21) { a }) }
+        assertThrows(IllegalArgumentException::class.java) { mobileShareSources(emptyList<String>()) }
+    }
+
+    @Test fun standbyKeepsNewChatVisibleWithoutHidingLiveControls() {
+        val ready = listOf(MobileScreen(12, "v1", false))
+        assertFalse(showChatPreview(ready, "/", tasks = false, live = false))
+        assertFalse(showChatPreview(ready, "", tasks = false, live = false))
+        assertTrue(showChatPreview(ready, "/", tasks = false, live = true))
+        assertTrue(showChatPreview(ready, "/thread/abc", tasks = false, live = false))
+        assertTrue(showChatPreview(ready + MobileScreen(13, "v2", true), "/", tasks = false, live = false))
+        assertFalse(showChatPreview(ready, "/", tasks = true, live = true))
+        assertFalse(showChatPreview(emptyList(), "/", tasks = false, live = true))
+    }
+
     private val slot = SlotView(
         id = "v1", index = 1, title = "虚拟屏 1", task = "打开地图", appPkg = "sample.maps",
         displayId = 12, backendMode = "shell_vd", status = "running", humanTakeover = false,

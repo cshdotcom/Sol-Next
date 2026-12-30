@@ -157,7 +157,15 @@ internal object SkydiveLiveVideoProtocol {
         }
     }
 
-    /** Pure adaptive frame-push pacing policy (0 wasted frames when static, up to 2 FPS when changing). */
+    // Reserve the socket for voice and tool receipts when it is already congested.
+    // A drained Realtime connection can deliver the next active scene earlier.
+    fun minFrameInterval(major: Boolean, active: Boolean, realtime: Boolean, buffered: Long): Long = when {
+        active && realtime && buffered == 0L -> if (major) 120L else 200L
+        major -> MIN_MAJOR_SCENE_FRAME_INTERVAL_MS
+        active -> MIN_ACTIVE_TURN_FRAME_INTERVAL_MS
+        else -> MIN_DYNAMIC_FRAME_INTERVAL_MS
+    }
+
     fun shouldPushFrame(
         nowMs: Long,
         lastPushedAtMs: Long,
@@ -167,15 +175,15 @@ internal object SkydiveLiveVideoProtocol {
         majorChange: Boolean,
         queueBytes: Long,
         turnActive: Boolean,
+        realtime: Boolean = false,
     ): Boolean {
         if (queueBytes >= MAX_SOCKET_QUEUE_BYTES) return false
         if (frameEpoch <= 0L) return false
         if (lastPushedAtMs <= 0L) return true // first frame establishes live visual state immediately
         val elapsed = (nowMs - lastPushedAtMs).coerceAtLeast(0L)
-        if (frameEpoch == lastPushedEpoch) return false
-        if (majorChange && elapsed >= MIN_MAJOR_SCENE_FRAME_INTERVAL_MS) return true
-        val dynamicMin = if (turnActive) MIN_ACTIVE_TURN_FRAME_INTERVAL_MS else MIN_DYNAMIC_FRAME_INTERVAL_MS
-        if (diffCells >= 2 && elapsed >= dynamicMin) return true
+        if (frameEpoch <= lastPushedEpoch) return false
+        if ((majorChange || diffCells >= 2) &&
+            elapsed >= minFrameInterval(majorChange, turnActive, realtime, queueBytes)) return true
         return turnActive && elapsed >= MAX_STATIC_HEARTBEAT_MS
     }
 
@@ -593,17 +601,43 @@ internal class SkydiveLiveVideoChannel(
         }
     }
 
+    fun needsHeartbeat(now: Long, active: Boolean): Boolean {
+        val at = lastPushedAtMs.get()
+        return at <= 0L || active && now - at >= SkydiveLiveVideoProtocol.MAX_STATIC_HEARTBEAT_MS
+    }
+
+    /** A single scene change can arrive during the pacing interval with no
+     * subsequent frame. Keep that change until due, not a copy of the image. */
+    fun remainingFrameDelay(nowMs: Long, frameEpoch: Long, cells: Int, major: Boolean, active: Boolean): Long {
+        val last = lastPushedAtMs.get()
+        if (last <= 0L || frameEpoch <= lastPushedEpoch.get()) return 0L
+        if (!major && cells < 2) return 0L
+        val interval = SkydiveLiveVideoProtocol.minFrameInterval(
+            major, active, backend == LiveVideoBackend.OPENAI_REALTIME, socketRef.get()?.queueSize() ?: 0L,
+        )
+        return (interval - (nowMs - last).coerceAtLeast(0L)).coerceAtLeast(0L)
+    }
+
     /** Pushes a live JPEG video frame ONLY when change/pacing policy approves (0 waste on static screens). */
-    fun maybePushFrame(
+    // Only serializes competing video producers (connection bootstrap and
+    // monitor). Audio, tool receipts, cancellation and socket reads never wait.
+    @Synchronized fun maybePushFrame(
         nowMs: Long,
         frameEpoch: Long,
         diffCells: Int,
         majorChange: Boolean,
         turnActive: Boolean,
+        eligible: () -> Boolean = { true },
+        onBackpressure: () -> Unit = {},
         jpegBase64Supplier: () -> String?,
     ): Boolean {
         val ws = socketRef.get() ?: return false
-        if (!isReady) return false
+        if (!isReady || !eligible()) return false
+        val buffered = ws.queueSize()
+        if (buffered >= SkydiveLiveVideoProtocol.MAX_SOCKET_QUEUE_BYTES) {
+            onBackpressure()
+            return false
+        }
         val allowed = SkydiveLiveVideoProtocol.shouldPushFrame(
             nowMs = nowMs,
             lastPushedAtMs = lastPushedAtMs.get(),
@@ -611,12 +645,23 @@ internal class SkydiveLiveVideoChannel(
             frameEpoch = frameEpoch,
             diffCells = diffCells,
             majorChange = majorChange,
-            queueBytes = ws.queueSize(),
+            queueBytes = buffered,
             turnActive = turnActive,
+            realtime = backend == LiveVideoBackend.OPENAI_REALTIME,
         )
-        if (!allowed) return false
+        if (!allowed) {
+            // A tool receipt may have changed the pacing interval since the worker woke.
+            if (remainingFrameDelay(nowMs, frameEpoch, diffCells, majorChange, turnActive) > 0L) onBackpressure()
+            return false
+        }
         val jpeg = jpegBase64Supplier()?.takeIf { it.isNotEmpty() } ?: return false
+        if (!isReady || socketRef.get() !== ws || !eligible()) return false
         val payload = SkydiveLiveVideoProtocol.buildVideoFrameMessage(backend, jpeg, frameEpoch)
+        if (!isReady || socketRef.get() !== ws || !eligible()) return false
+        if (ws.queueSize() >= SkydiveLiveVideoProtocol.MAX_SOCKET_QUEUE_BYTES) {
+            onBackpressure()
+            return false
+        }
         val sent = runCatching { ws.send(payload) }.getOrDefault(false)
         if (sent) {
             lastPushedAtMs.set(nowMs)

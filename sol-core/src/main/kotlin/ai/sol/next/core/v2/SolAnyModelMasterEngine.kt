@@ -78,8 +78,13 @@ object SolAnyModelMasterEngine {
      * Normalizes any provider-prefixed or quantized-tag model ID into its canonical bare lowercase ID:
      * e.g. `"Pro/deepseek-ai/DeepSeek-V3:free"` -> `"deepseek-v3"`, `"openai/o3-mini"` -> `"o3-mini"`.
      */
-    fun normalizeBareModelId(model: String): String =
-        model.trim().lowercase(Locale.ROOT).substringAfterLast('/').substringBefore(':')
+    fun normalizeBareModelId(model: String): String {
+        val lower = model.trim().lowercase(Locale.ROOT)
+        if (lower.startsWith("raccoon/sn-")) {
+            ai.sol.next.core.net.SolProviderGateway.deepSeekFlashLeaf(lower)?.let { return it }
+        }
+        return lower.substringAfterLast('/').substringBefore(':')
+    }
 
     /** Formats an exact 9-character alphanumeric tool_call_id (`sol000001`, etc.) accepted by Mistral/Anthropic/OpenAI/Gemini. */
     fun nextSyntheticToolCallId(): String {

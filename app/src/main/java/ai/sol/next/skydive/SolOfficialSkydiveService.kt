@@ -322,6 +322,8 @@ class SolOfficialSkydiveService : Service() {
     private var recoveryStatus: String? = null
     private var taskActionStarted = false
     @Volatile private var boundVd: ai.sol.next.bg.SolVirtualDisplay? = null
+    private data class VirtualAim(val window: Long, val display: Int, val patch: ai.sol.next.bg.SkydivePointerPatch)
+    @Volatile private var virtualAim: VirtualAim? = null
     private val vdDragLock = Any()
     private var vdDragId: Long = -1L
     private val vdDragPoints = ArrayList<Pair<Int, Int>>(16)
@@ -1115,6 +1117,10 @@ class SolOfficialSkydiveService : Service() {
                     "skydive_cursor" -> {
                         val nx = toNx(params.optDouble("x", pw * 0.5))
                         val ny = toNy(params.optDouble("y", ph * 0.5))
+                        // Inspect the unannotated staging surface before drawing the pointer.
+                        val patch = vd.pointerPatch(nx, ny)
+                        if (!canAct()) return@runCatching false
+                        virtualAim = patch?.let { VirtualAim(epoch, vd.displayId, it) }
                         ai.sol.next.bg.SkydiveVirtualHud.emitPointer(vd.displayId, nx.toFloat(), ny.toFloat(), holdMs = 1_800L)
                         true
                     }
@@ -1128,6 +1134,14 @@ class SolOfficialSkydiveService : Service() {
                             inputWidth = vd.inputWidth,
                             inputHeight = vd.inputHeight,
                         )
+                        // Recheck the original visual point even if the accessibility tree
+                        // now suggests a different snap destination. Never retarget on drift.
+                        val aim = virtualAim
+                        if (aim != null && aim.window == epoch && aim.display == vd.displayId &&
+                            aim.patch.changed(vd.pointerPatch(rawNx, rawNy))) {
+                            diagnostic = "pointer_target_changed"
+                            return@runCatching false
+                        }
                         val isLong = params.optString("mouse_button").equals("right", ignoreCase = true) ||
                             params.optString("button").equals("right", ignoreCase = true)
                         val clicks = params.optInt("clicks", 1).coerceIn(1, 3)
@@ -1135,6 +1149,7 @@ class SolOfficialSkydiveService : Service() {
                             label = if (isLong) "长按" else if (clicks >= 2) "双击" else "点击", canAct = ::canAct))
                     }
                     "drag" -> {
+                        virtualAim = null
                         val phase = params.optString("phase").trim().lowercase()
                         val gid = params.optLong("gesture_id", -1L)
                         when (phase) {

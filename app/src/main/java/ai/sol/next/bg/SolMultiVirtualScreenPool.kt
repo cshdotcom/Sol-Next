@@ -85,25 +85,6 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-// Reuse the strip including its tail on a partial last row group, matching
-// historical Bitmap.getPixels signatures for all display dimensions.
-private inline fun sharedStripSignature(width: Int, height: Int, read: (IntArray, Int, Int) -> Unit): Long {
-    val strip = IntArray(width * 16)
-    var signature = (width.toLong() shl 32) or height.toLong()
-    for (y in 0 until height step 16) {
-        read(strip, y, minOf(16, height - y))
-        signature = signature * 1_000_003L + strip.contentHashCode()
-    }
-    return signature
-}
-
-internal fun sharedArgbSignature(pixels: IntArray, width: Int, height: Int): Long {
-    require(width > 0 && height > 0 && width.toLong() * height == pixels.size.toLong())
-    return sharedStripSignature(width, height) { strip, y, rows ->
-        pixels.copyInto(strip, 0, y * width, (y + rows) * width)
-    }
-}
-
 /** One live shared-screen observation. Node bounds and actions use [width] x [height] pixels. */
 internal data class SharedScreen(
     val nodes: String,
@@ -2595,12 +2576,14 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
     private val observingScreens = ConcurrentHashMap.newKeySet<String>()
 
     /** A one-shot CLI observation never acquires control, wakes a screen or changes capture demand. */
-    internal suspend fun observeComputerUseFrame(expected: SlotView): ByteArray? {
+    internal suspend fun observeComputerUseFrame(
+        expected: SlotView, clipValid: (() -> Boolean)? = null, stage: (String) -> Unit = {},
+    ): ByteArray? {
         if (!ComputerUseObservation.eligible(expected) || !observingScreens.add(expected.id)) return null
         return try {
             withTimeoutOrNull(4_000L) {
                 kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    runCatchingNonFatal { readComputerUseFrame(expected) }.getOrNull()
+                    runCatchingNonFatal { readComputerUseFrame(expected, clipValid, stage) }.getOrNull()
                 }
             }
         } finally {
@@ -2608,7 +2591,12 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         }
     }
 
-    private suspend fun readComputerUseFrame(expected: SlotView): ByteArray? {
+    private suspend fun readComputerUseFrame(
+        expected: SlotView, clipValid: (() -> Boolean)?, stage: (String) -> Unit,
+    ): ByteArray? {
+        val forClip = clipValid != null
+        val observer = currentCoroutineContext()[Job] ?: return null
+        stage("screen no longer active")
         val owner = app.auth.account.value?.takeIf { it.uid.isNotBlank() } ?: return null
         val helper = app.bgHelper.currentShell() ?: return null
         val accessibility = SolOsAccessibilityService.instance ?: return null
@@ -2617,7 +2605,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             slot to (slot.previewDisplay(expected) ?: return null)
         }
         fun current(): Boolean {
-            if (app.auth.account.value !== owner || !app.bgHelper.connected.value ||
+            if (!observer.isActive || clipValid?.invoke() == false || app.auth.account.value !== owner || !app.bgHelper.connected.value ||
                 app.bgHelper.currentShell() !== helper || SolOsAccessibilityService.instance !== accessibility ||
                 app.session.paused.value || app.session.pendingConfirmation.value != null ||
                 ai.sol.next.interaction.SolTaskInteractionHub.pendingPrompts.value.any { it.turnId == "slot_${expected.id}" })
@@ -2631,16 +2619,23 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         // No Binder, accessibility, model or image work under the pool lock. Compact health
         // replies synthesize a group number, so require the helper's detailed ownership proof.
         fun safeDisplay(): Boolean {
+            stage("foreground application changed")
             if (!current() || vd.topPackage().trim() != expected.appPkg) return false
+            stage("display health unavailable")
             val raw = helper.runShellCommand(SolBgShellService.INTERNAL_DISPLAY_HEALTH_DETAIL_CMD_PREFIX + vd.displayId)
                 ?.takeIf { it.startsWith("OK:alive=1;") && ";group=" in it } ?: return false
             val health = vd.parseShellDisplayHealth(raw) ?: return false
-            if (!ComputerUseObservation.independent(health, expected.appPkg) ||
-                helper.runShellCommand(SolBgShellService.INTERNAL_DISPLAY_SECURE_CMD_PREFIX + vd.displayId) != "OK:0" ||
+            stage("display isolation unverified")
+            if (!ComputerUseObservation.independent(health, expected.appPkg)) return false
+            stage("screen protection unverified")
+            if (helper.runShellCommand(SolBgShellService.INTERNAL_DISPLAY_SECURE_CMD_PREFIX + vd.displayId) != "OK:0" ||
                 !current()) return false
+            stage("screen controls unavailable")
             val page = accessibility.captureGroundedUiSnapshot(
                 vd.displayId, "background_virtual_display", vd.width, vd.height,
+                pinnedPackage = expected.appPkg.takeIf { forClip }, publishHandles = !forClip,
             ) ?: return false
+            stage("screen privacy check failed")
             return SolOsAccessibilityService.recentPasswordRectsNorm(vd.displayId).isEmpty() &&
                 ComputerUseObservation.safePage(expected, page) && current()
         }
@@ -2650,18 +2645,27 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         val baseMs = vd.lastNonBlackFrameMs
         val requested = android.os.SystemClock.uptimeMillis()
         fun fresh() = ComputerUseObservation.fresh(baseEpoch, baseMs, requested, vd.frameEpoch, vd.lastNonBlackFrameMs)
-        val wait = VirtualFrameWait(700L, android.os.SystemClock::uptimeMillis)
+        stage("no fresh frame")
+        val wait = VirtualFrameWait(if (forClip) 1_100L else 700L, android.os.SystemClock::uptimeMillis)
+        fun done() = !vd.aliveCached || vd.isSecureProtected || !observer.isActive || fresh()
         vd.requestImmediateFrame()
-        if (!wait.await(vd.frameSequence) { !vd.aliveCached || vd.isSecureProtected || fresh() } ||
-            !fresh() || !current()) return null
+        // On a still screen the producer may never enqueue a second buffer. Request
+        // a real re-composition only for a consented export, on the same deadline.
+        if (forClip && !wait.await(vd.frameSequence, wait.untilElapsed(50L), ::done) && current()) {
+            vd.requestStaticSharedFrame(baseEpoch, wait, ::current)
+        }
+        if (!wait.await(vd.frameSequence, ready = ::done) || !fresh() || !current()) return null
         // One local analysis produces the JPEG and privacy signals from the same pixels.
         // Never encode a second, unexamined frame after checking the OCR and QR results.
         val capturedMs = vd.lastNonBlackFrameMs
+        stage("frame analysis unavailable")
         val shot = vd.captureScreenSnapshot(overlayCoordGrid = false, skipOcrAndQr = false, overlaySomBoxes = false)
             ?: return null
+        stage("image privacy or size check failed")
         if (shot.imageMime != "image/jpeg" || shot.imageBase64.length !in 1..699_052 ||
             shot.qrCodes.isNotEmpty() || !ComputerUseObservation.safeText(shot.ocrText) ||
             !fresh() || !safeDisplay()) return null
+        stage("frame expired")
         val bytes = android.util.Base64.decode(shot.imageBase64, android.util.Base64.NO_WRAP)
         kotlin.coroutines.coroutineContext.ensureActive()
         return bytes.takeIf {

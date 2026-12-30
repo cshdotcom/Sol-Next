@@ -554,20 +554,27 @@ internal class SolRgbaPlaneReader {
             ?: ByteBuffer.allocateDirect(outputBytes.toInt()).also { scratch = it }
         output.clear()
         val first = input.position()
-        val limit = input.limit()
-        for (y in 0 until height) {
-            val start = first + y * rowStride
-            if (pixelStride == 4) {
+        if (pixelStride == 4) {
+            val limit = input.limit()
+            for (y in 0 until height) {
+                val start = first + y * rowStride
                 input.limit(limit).position(start).limit(start + rowBytes.toInt())
                 output.put(input)
-            } else {
+            }
+            output.flip()
+        } else {
+            // A consumer may have changed the scratch buffer's byte order. Match it
+            // so one 32-bit transfer copies RGBA verbatim, even for unaligned pixels.
+            input.order(output.order())
+            for (y in 0 until height) {
+                val start = first + y * rowStride
+                val dest = y * width * 4
                 for (x in 0 until width) {
-                    val pixel = start + x * pixelStride
-                    for (c in 0..3) output.put(input.get(pixel + c))
+                    output.putInt(dest + x * 4, input.getInt(start + x * pixelStride))
                 }
             }
+            // Absolute writes leave position at zero. The scratch capacity is exact.
         }
-        output.flip()
         return output
     }
 }

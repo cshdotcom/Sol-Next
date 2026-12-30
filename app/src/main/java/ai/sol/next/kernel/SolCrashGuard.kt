@@ -6,6 +6,7 @@
 package ai.sol.next.kernel
 
 import ai.sol.next.BuildConfig
+import ai.sol.next.SolNextApp
 import android.app.Application
 import android.content.Context
 import android.os.Build
@@ -18,8 +19,8 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * The mobile build leaves uncaught exceptions to Android. It keeps only the previous
- * exit category and startup decision in RAM. Legacy diagnostics are for other builds.
+ * Android handles mobile crashes. Only abnormal exit categories enter the local journal.
+ * Raw crash reports belong to legacy non-mobile builds.
  */
 object SolCrashGuard {
     private const val TAG = "SolCrashGuard"
@@ -41,11 +42,19 @@ object SolCrashGuard {
             MobileExitPolicy.Decision()
         }
         lastMobileExit = decision
+        if (decision.cause in DiagnosticJournal.abnormal && app is SolNextApp) {
+            // Already on the startup IO worker. Never pass exception text or OS descriptions.
+            runCatching { MobileDiagnostics.exit(app, app.auth.account.value?.uid, decision.cause) }
+        }
         return decision
     }
 
     fun install(context: Context) {
-        if (BuildConfig.SOL_CODEX_MOBILE || installed) return
+        if (BuildConfig.SOL_CODEX_MOBILE) {
+            MobileDiagnostics.start(context)
+            return
+        }
+        if (installed) return
         installed = true
         val app = context.applicationContext
         val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -57,6 +66,10 @@ object SolCrashGuard {
 
     fun recordNonFatal(context: Context, tag: String, throwable: Throwable) {
         if (BuildConfig.SOL_CODEX_MOBILE) {
+            val app = context.applicationContext as? SolNextApp
+            if (app != null && app.mobileAccountRead.ready) {
+                MobileDiagnostics.record(app, app.auth.account.value?.uid, "runtime_error")
+            }
             Log.w(TAG, "Non-fatal application error")
             return
         }

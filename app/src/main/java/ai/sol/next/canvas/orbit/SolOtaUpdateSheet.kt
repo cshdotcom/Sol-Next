@@ -308,10 +308,8 @@ internal fun SolOtaUpdateSheet(
                                 .padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
+                    // Keep long localized source-build labels from squeezing the ABI into a single letter.
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         val versionTransitionText = if (isSourceBuild) {
                             solTr(
                                 "源码编译版 → 官方正式版 Build ${info.latestVersionCode}",
@@ -336,18 +334,9 @@ internal fun SolOtaUpdateSheet(
                             ),
                             color = palette.ink2,
                         )
-                        if (sizeLabel.isNotBlank()) {
-                            Text("·", color = palette.ink3, fontSize = 12.sp)
-                            Text(
-                                text = sizeLabel,
-                                style = SolType.Micro.copy(fontSize = 12.5.sp, fontFeatureSettings = "tnum"),
-                                color = palette.ink3,
-                            )
-                        }
-                        Text("·", color = palette.ink3, fontSize = 12.sp)
                         Text(
-                            text = abiBadge,
-                            style = SolType.Micro.copy(fontSize = 12.sp),
+                            text = listOf(sizeLabel, abiBadge).filter { it.isNotBlank() }.joinToString(" · "),
+                            style = SolType.Micro.copy(fontSize = 12.sp, fontFeatureSettings = "tnum"),
                             color = palette.ink3,
                         )
                     }
