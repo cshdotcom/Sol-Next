@@ -2,8 +2,11 @@ package ai.sol.next.settings
 
 import ai.sol.next.BuildConfig
 import ai.sol.next.calls.SolCallScamShield
+import ai.sol.next.core.net.SolProviderGateway as Gateway
+import ai.sol.next.core.net.SolProviderGateway.ModelMetadata
 import ai.sol.next.os.SolQuicHttpEngine
 import ai.sol.next.os.SolVoiceSpeaker
+import ai.sol.next.personal.SolLocalCipher
 import ai.sol.next.session.SolSessionHub
 import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
@@ -15,6 +18,91 @@ import org.junit.Test
 import java.net.URI
 
 class SolByokSettingsTest {
+    @Test fun accountCapabilitiesSurviveSaveSwitchAndRestartIncludingFalseAndUnknown() {
+        val prefs = mapPrefs(mutableMapOf())
+        val facts = listOf(
+            ModelMetadata("ywd/z-ai/glm-5.3-flash", contextWindow = 128000, maxOutputTokens = 8192,
+                inputModalities = listOf("text", "image"), outputModalities = listOf("text", "audio"),
+                supportsReasoning = true, reasoningEfforts = listOf("low", "high"),
+                supportsGenerateContent = false, supportsTools = true),
+            ModelMetadata("models/other", supportsTools = false, supportsReasoning = false,
+                supportsGenerateContent = true, outputModalities = listOf("image")),
+            ModelMetadata("unknown"),
+        )
+        val first = SolSettingsStore(prefs)
+        val card = first.addCustomModelProfile("Models", "https://relay.test/v1", facts.first().id, "key-one",
+            cachedModels = facts.map { it.id }, modelMetadata = facts)
+        val restarted = SolSettingsStore(prefs)
+        assertEquals(facts, restarted.customModelProfiles.value.single().modelMetadata)
+        restarted.quickSwitchModelId(card.id, "models/other")
+        val next = SolSettingsStore(prefs)
+        assertEquals(facts, next.customModelProfiles.value.single().modelMetadata)
+        val rotated = next.updateCustomModelProfile(card.id, card.displayName, card.baseUrl, card.modelId, "key-two")
+        assertTrue(rotated!!.modelMetadata.isEmpty())
+        assertTrue(SolSettingsStore(prefs).customModelProfiles.value.single().modelMetadata.isEmpty())
+    }
+
+    @Test fun studioResourceIdsUseTheSameNamespaceAsTheirCachedCapabilities() {
+        val prefs = mapPrefs(mutableMapOf())
+        val source = ModelMetadata("models/gemini-3-flash", supportsGenerateContent = true,
+            outputModalities = listOf("text"), supportsTools = false)
+        SolSettingsStore(prefs).addCustomModelProfile(
+            "Google", "https://generativelanguage.googleapis.com/v1beta", source.id, "key",
+            cachedModels = listOf(source.id), modelMetadata = listOf(source),
+        )
+        val card = SolSettingsStore(prefs).customModelProfiles.value.single()
+        assertEquals(listOf("gemini-3-flash"), card.cachedModels)
+        assertEquals(source.copy(id = "gemini-3-flash"), card.modelMetadata.single())
+    }
+
+    @Test fun legacyProtocolBecomesAutomaticWithoutRewritingEncryptedProfilesOrMixingAccounts() {
+        val saved = SolLocalCipher("sol-next-byok-api-key-aes").encryptStringToBase64("""
+            [
+              {"id":"a","name":"A","url":"https://relay.test/v1","model":"ywd/z-ai/glm-5.3-flash","key":"key-a","protocol":"openai","cachedModels":["other"]},
+              {"id":"b","name":"B","url":"https://relay.test/v1","model":"ywd/z-ai/glm-5.3-flash","key":"key-b","protocol":"openai_responses"},
+              {"id":"s","name":"S","url":"https://relay.test/v1","model":"m","key":"sub-key","authMode":"subscription_oauth","protocol":"openai"}
+            ]
+        """.trimIndent())
+        val records = mutableMapOf<String, Any?>("custom_model_profiles_enc" to saved, "active_model_profile_id" to "b")
+        val prefs = mapPrefs(records)
+        val store = SolSettingsStore(prefs)
+        val profiles = store.customModelProfiles.value
+        assertEquals(listOf("auto", "auto", "openai"), profiles.map { it.protocol })
+        assertEquals(listOf("other"), profiles.first().cachedModels)
+        assertEquals(saved, records["custom_model_profiles_enc"])
+        assertEquals("key-b", store.primaryRouteConfig.value.apiKey)
+        assertEquals("ywd/z-ai/glm-5.3-flash", store.primaryRouteConfig.value.model)
+        assertEquals(Gateway.PROTO_AUTO, store.primaryRouteConfig.value.protocol)
+        store.selectModelProfile("a")
+        val restored = SolSettingsStore(prefs)
+        assertEquals("key-a", restored.primaryRouteConfig.value.apiKey)
+        assertEquals(Gateway.PROTO_AUTO, restored.customApiProtocol.value)
+    }
+
+    @Test fun pathPreferenceSurvivesRestartAndQuickSwapButDoesNotCrossAccounts() {
+        val prefs = mapPrefs(mutableMapOf())
+        val store = SolSettingsStore(prefs)
+        val card = store.addCustomModelProfile("A", "https://relay.test/v1/chat/completions", "m", "key-a")
+        assertEquals("https://relay.test/v1", card.baseUrl)
+        assertEquals(Gateway.PROTO_AUTO_CHAT, card.protocol)
+        val restored = SolSettingsStore(prefs)
+        assertEquals(Gateway.PROTO_AUTO_CHAT, restored.quickSwitchModelId(card.id, "n")!!.protocol)
+        assertTrue(restored.saveCustomModelConfigAtomic(card.baseUrl, "n", "key-b",
+            explicitActiveProfileId = SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID, activateNow = true))
+        assertEquals(Gateway.PROTO_AUTO, restored.primaryRouteConfig.value.protocol)
+        assertEquals("key-b", restored.primaryRouteConfig.value.apiKey)
+    }
+
+    @Test fun legacyCustomRouteUnlocksAndManagedTrialStaysOnChat() {
+        val prefs = mapPrefs(mutableMapOf("byok_api_base_url_v1" to "https://relay.test/v1",
+            "byok_api_protocol_v1" to "openai_responses", "byok_api_key_v1" to "legacy-key"))
+        val store = SolSettingsStore(prefs)
+        assertEquals(Gateway.PROTO_AUTO, store.primaryRouteConfig.value.protocol)
+        assertTrue(store.saveCustomModelConfigAtomic("https://service.test/v2/trial/v1", "deepseek-flash", "trial-key",
+            protocol = "openai", explicitActiveProfileId = SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID, activateNow = true))
+        assertEquals(Gateway.PROTO_OPENAI, SolSettingsStore(prefs).primaryRouteConfig.value.protocol)
+    }
+
     @Test fun explicitBuiltInSelectionLeavesSubscriptionAndPreservesSavedProfiles() {
         val prefs = mapPrefs(mutableMapOf())
         val store = SolSettingsStore(prefs)

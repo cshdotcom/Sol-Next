@@ -59,6 +59,52 @@ import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
 /**
+ * Request only children that can still reach the front of a bounded FIFO. Null
+ * results do not consume a slot. Valid only when every dequeue counts as a visit.
+ */
+internal inline fun <N : Any> enqueueBfsChildren(
+    childCount: Int, slots: Int, read: (Int) -> N?, enqueue: (N) -> Unit,
+) {
+    var free = slots
+    for (index in 0 until childCount) {
+        if (free <= 0) break
+        val child = read(index) ?: continue
+        enqueue(child)
+        free--
+    }
+}
+
+/** A covering sibling can be exactly as large as the button. Check the
+ * framework node identities in the parent chain, never a label or rectangle. */
+internal object MainScreenClickGuard {
+    const val UNCERTAIN = "main_click_uncertain"
+
+    fun <T : Any> ancestor(node: T, covering: T?, parent: (T) -> T?, release: (T) -> Unit): Boolean {
+        if (covering == null || covering == node) return false
+        var cursor: T? = null
+        try {
+            repeat(48) {
+                val previous = cursor
+                val next = parent(previous ?: node) ?: return false
+                if (next === node || next === previous) return false
+                cursor = next
+                if (previous != null && previous !== covering) release(previous)
+                if (next == covering) return true
+            }
+            return false
+        } finally {
+            cursor?.let { if (it !== covering) release(it) }
+        }
+    }
+
+    fun unconfirmed(display: Int, claimed: Boolean): String? = when {
+        display == Display.DEFAULT_DISPLAY -> UNCERTAIN
+        claimed -> "cli_click_uncertain"
+        else -> null
+    }
+}
+
+/**
  * Pure Clean-Slate Android 16 Accessibility + Multi-Display Window Tree + Vision OS Driver.
  *
  * Feeds live window/click/scroll events to [ai.sol.next.personal.SolPersonalPerception],
@@ -1143,14 +1189,23 @@ class SolOsAccessibilityService : AccessibilityService() {
             else if(displayId==Display.DEFAULT_DISPLAY)this.windows.orEmpty() else emptyList()
         }.getOrDefault(emptyList())
         if(windows.isEmpty())return null
-        val entries=ArrayList<TouchOcclusion.Window>(windows.size)
-        try {
-            for(window in windows) {
-                val region=android.graphics.Region()
-                val bounds=Rect()
-                if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.R)window.getRegionInScreen(region)
-                else {window.getBoundsInScreen(bounds);region.set(bounds)}
-                // An empty touchable region cannot swallow a tap, even when its visual frame fills the screen.
+        val region = android.graphics.Region()
+        val bounds = Rect()
+        val hit = try {
+            TouchOcclusion.probe(
+                windows, targetPackage, targetWindow, id = { it.id }, layer = { it.layer },
+                application = { it.type == AccessibilityWindowInfo.TYPE_APPLICATION },
+                contains = { window ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        region.setEmpty()
+                        window.getRegionInScreen(region)
+                        region.contains(x, y)
+                    } else {
+                        window.getBoundsInScreen(bounds)
+                        bounds.contains(x, y)
+                    }
+                },
+            ) { window, inside ->
                 val root=runCatching {window.root}.getOrNull()
                 try {
                     val pkg=root?.packageName?.toString().orEmpty()
@@ -1167,16 +1222,13 @@ class SolOsAccessibilityService : AccessibilityService() {
                             title.contains("Sidebar", ignoreCase = true) ||
                             title.contains("EdgePanel", ignoreCase = true) ||
                             pkg in PASSIVE_CHROME_PACKAGES)
-                    if (!isPassiveSystemChrome) {
-                        entries+=TouchOcclusion.Window(window.id,window.layer,pkg,
-                            window.type==AccessibilityWindowInfo.TYPE_APPLICATION,region.contains(x,y),
-                            isOwnNonAppOverlay,
-                            title)
-                    }
-                } finally {safeRecycleNode(root)}
+                    if (isPassiveSystemChrome) null else TouchOcclusion.Window(
+                        window.id, window.layer, pkg, window.type == AccessibilityWindowInfo.TYPE_APPLICATION,
+                        inside, isOwnNonAppOverlay, title,
+                    )
+                } finally { safeRecycleNode(root) }
             }
-        } finally {windows.forEach {safeRecycleWindow(it)}}
-        val hit=TouchOcclusion.blocker(entries,targetPackage,targetWindow) ?: return null
+        } finally { windows.forEach { safeRecycleWindow(it) } } ?: return null
         val label=hit.title.ifBlank {hit.pkg}.ifBlank {"上层窗口"}.take(80)
         return "执行失败：目标被「$label」的可触摸区域覆盖，未发出点击。先处理提示并重新读取画面，不要重复点击原位置。"
     }
@@ -1353,24 +1405,23 @@ class SolOsAccessibilityService : AccessibilityService() {
 
     fun dumpUiGraph(): String {
         val (w, h) = realDisplaySize()
-        val root = rootOnDisplay(Display.DEFAULT_DISPLAY) ?: return "当前无活动窗口"
-        return formatNodeTree(root, w, h, Display.DEFAULT_DISPLAY)
+        return dumpUiGraphForDisplay(Display.DEFAULT_DISPLAY, w, h) ?: "当前无活动窗口"
     }
 
     fun dumpUiGraphForDisplay(displayId: Int, widthPx: Int, heightPx: Int): String? {
-        val root = rootOnDisplay(displayId) ?: return null
-        return formatNodeTree(root, widthPx.coerceAtLeast(1), heightPx.coerceAtLeast(1), displayId)
+        // Package and nodes must come from the same window snapshot.
+        val allRoots = allAppRootsOnDisplay(displayId)
+        if (allRoots.isEmpty()) return null
+        return formatNodeTree(allRoots, widthPx.coerceAtLeast(1), heightPx.coerceAtLeast(1), displayId)
     }
 
-    private fun formatNodeTree(root: AccessibilityNodeInfo, w: Int, h: Int, displayId: Int): String {
+    private fun formatNodeTree(allRoots: List<AccessibilityNodeInfo>, w: Int, h: Int, displayId: Int): String {
         val rawTsv = StringBuilder(6144)
         val queue = ArrayDeque<AccessibilityNodeInfo>()
-        val rootPkg = root.packageName?.toString()?.takeIf { it.isNotBlank() }
+        val rootPkg = allRoots.first().packageName?.toString()?.takeIf { it.isNotBlank() }
             ?: foregroundPackageForDisplay(displayId).ifBlank { _foregroundPkg.value }
-        val allRoots = allAppRootsOnDisplay(displayId)
-        val roots = allRoots.take(3).ifEmpty { listOf(root) }
+        val roots = allRoots.take(3)
         val allocated = ArrayList<AccessibilityNodeInfo>(128)
-        allocated.add(root)
         allocated.addAll(allRoots)
         roots.forEach(queue::addLast)
         var seen = 0
@@ -1410,11 +1461,9 @@ class SolOsAccessibilityService : AccessibilityService() {
                     .append(cx).append('\t')
                     .append(cy).append('\t')
                     .append(area).append('\n')
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { ch ->
-                        allocated.add(ch)
-                        queue.addLast(ch)
-                    }
+                enqueueBfsChildren(node.childCount, 720 - seen - queue.size, node::getChild) { ch ->
+                    allocated.add(ch)
+                    queue.addLast(ch)
                 }
             }
         } finally {
@@ -1555,8 +1604,9 @@ class SolOsAccessibilityService : AccessibilityService() {
                     (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || node.hintText.isNullOrBlank()),
             )
             else ai.sol.next.bg.CliTreeElements.marker(visited, children, rect.height(), dh)
-            for (i in 0 until children) {
-                node.getChild(i)?.let { child -> queue.addLast(child); parents?.addLast(marker) }
+            enqueueBfsChildren(children, 1_200 - visited - queue.size, node::getChild) { child ->
+                queue.addLast(child)
+                parents?.addLast(marker)
             }
             if (!visible) continue
             val isPwd = node.isPassword
@@ -1890,9 +1940,7 @@ class SolOsAccessibilityService : AccessibilityService() {
                         if (found != null && found != chChecked) return null
                         found = chChecked
                     }
-                    for (i in 0 until ch.childCount.coerceAtMost(4)) {
-                        ch.getChild(i)?.let(q::addLast)
-                    }
+                    enqueueBfsChildren(ch.childCount.coerceAtMost(4), 10 - seen - q.size, ch::getChild, q::addLast)
                 } finally {
                     safeRecycleNode(ch)
                 }
@@ -1933,8 +1981,8 @@ class SolOsAccessibilityService : AccessibilityService() {
                     if (t.isNotEmpty() && t.length <= 40 && parts.none { it.equals(t, ignoreCase = true) }) {
                         parts += t
                     }
-                    for (i in 0 until n.childCount.coerceAtMost(6)) {
-                        n.getChild(i)?.let(q::addLast)
+                    if (parts.size < 4) {
+                        enqueueBfsChildren(n.childCount.coerceAtMost(6), 28 - seen - q.size, n::getChild, q::addLast)
                     }
                 } finally {
                     safeRecycleNode(n)
@@ -2071,11 +2119,9 @@ class SolOsAccessibilityService : AccessibilityService() {
                 while (q.isNotEmpty() && seen < 650) {
                     val n = q.removeFirst()
                     seen++
-                    for (i in 0 until n.childCount) {
-                        n.getChild(i)?.let { ch ->
-                            allocated.add(ch)
-                            q.addLast(ch)
-                        }
+                    enqueueBfsChildren(n.childCount, 650 - seen - q.size, n::getChild) { ch ->
+                        allocated.add(ch)
+                        q.addLast(ch)
                     }
                     if (!n.isVisibleToUser) continue
                     if (topRoot != null && topRoot.windowId != -1 && n.windowId != -1 && n.windowId != topRoot.windowId && !topWinBounds.isEmpty) {
@@ -2203,7 +2249,10 @@ class SolOsAccessibilityService : AccessibilityService() {
                             val interH = (minOf(liveRect.bottom, ob.bottom) - maxOf(liveRect.top, ob.top)).coerceAtLeast(0).toLong()
                             val interArea = interW * interH
                             val otherArea = ob.width().toLong().coerceAtLeast(1L) * ob.height().toLong().coerceAtLeast(1L)
-                            val isParentWrapper = otherArea >= targetAreaPx && interArea * 100L >= targetAreaPx * 75L
+                            val large = otherArea >= targetAreaPx && interArea * 100L >= targetAreaPx * 75L
+                            val isParentWrapper = large && (displayId != Display.DEFAULT_DISPLAY || node == null ||
+                                MainScreenClickGuard.ancestor(node, other.node,
+                                    { runCatching { it.parent }.getOrNull() }, ::safeRecycleNode))
                             interArea > 0L && !isParentWrapper
                         }
                 }
@@ -2230,6 +2279,10 @@ class SolOsAccessibilityService : AccessibilityService() {
             )
             val cxPx = safePt.x.coerceIn(2, (dw - 2).coerceAtLeast(2))
             val cyPx = safePt.y.coerceIn(2, (dh - 2).coerceAtLeast(2))
+            if (displayId == Display.DEFAULT_DISPLAY && node != null && siblingOccluders.any {
+                    cxPx in it.left until it.right && cyPx in it.top until it.bottom
+                }) return GroundedHandleClickAttempt(false, "target_occluded", label, null, null,
+                    blockedReason = "目标被其他控件遮挡，请重新读取当前画面。")
             val cxNorm = ((cxPx.toDouble() / (dw - 1).coerceAtLeast(1)) * 999.0).roundToInt().coerceIn(0, 999)
             val cyNorm = ((cyPx.toDouble() / (dh - 1).coerceAtLeast(1)) * 999.0).roundToInt().coerceIn(0, 999)
 
@@ -2260,10 +2313,12 @@ class SolOsAccessibilityService : AccessibilityService() {
                             return GroundedHandleClickAttempt(false, "stale_handle_blocked", label, null, null, stale = true)
                         }
                         val performed = capable && runCatching { candidate.performAction(action) }.getOrDefault(false)
-                        if (capable && claimOnce != null && !performed) {
+                        if (capable && !performed) {
                             // Binder failure may have happened after dispatch. Do not try
                             // another ancestor, the API 33 fallback, or a physical tap.
-                            return GroundedHandleClickAttempt(false, "cli_click_uncertain", label, null, null)
+                            MainScreenClickGuard.unconfirmed(displayId, claimOnce != null)?.let {
+                                return GroundedHandleClickAttempt(false, it, label, null, null)
+                            }
                         }
                         if (performed) {
                             return GroundedHandleClickAttempt(
@@ -2454,11 +2509,9 @@ class SolOsAccessibilityService : AccessibilityService() {
             while (q.isNotEmpty() && seen < 480) {
                 val n = q.removeFirst()
                 seen++
-                for (i in 0 until n.childCount) {
-                    n.getChild(i)?.let { ch ->
-                        allocated.add(ch)
-                        q.addLast(ch)
-                    }
+                enqueueBfsChildren(n.childCount, 480 - seen - q.size, n::getChild) { ch ->
+                    allocated.add(ch)
+                    q.addLast(ch)
                 }
                 if (!n.isScrollable || !n.isVisibleToUser) continue
                 val cls = n.className?.toString()?.lowercase().orEmpty()
@@ -2658,11 +2711,9 @@ class SolOsAccessibilityService : AccessibilityService() {
                 if (!node.isVisibleToUser) continue
                 node.getBoundsInScreen(rect)
                 if (rect.isEmpty || !rect.contains(px, py)) continue
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { ch ->
-                        allocated.add(ch)
-                        queue.addLast(ch)
-                    }
+                enqueueBfsChildren(node.childCount, 650 - seen - queue.size, node::getChild) { ch ->
+                    allocated.add(ch)
+                    queue.addLast(ch)
                 }
                 val area = rect.width().toLong().coerceAtLeast(1L) * rect.height().toLong().coerceAtLeast(1L)
                 if (isActionClickCapable(node, longPress) && area in 100L..maxClickableArea && area < bestArea) {
@@ -2718,11 +2769,9 @@ class SolOsAccessibilityService : AccessibilityService() {
                         }
                     }
                 }
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { ch ->
-                        allocated.add(ch)
-                        queue.addLast(ch)
-                    }
+                enqueueBfsChildren(node.childCount, 200 - seen - queue.size, node::getChild) { ch ->
+                    allocated.add(ch)
+                    queue.addLast(ch)
                 }
             }
             if (fallbackIconNode != null && fallbackIconNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
@@ -2825,11 +2874,9 @@ class SolOsAccessibilityService : AccessibilityService() {
                         }
                     }
                 }
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { ch ->
-                        allocated.add(ch)
-                        queue.addLast(ch)
-                    }
+                enqueueBfsChildren(node.childCount, 180 - seen - queue.size, node::getChild) { ch ->
+                    allocated.add(ch)
+                    queue.addLast(ch)
                 }
             }
             return fallbackIconCenter
@@ -2928,11 +2975,9 @@ class SolOsAccessibilityService : AccessibilityService() {
                         return node
                     }
                 }
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { ch ->
-                        allocated.add(ch)
-                        queue.addLast(ch)
-                    }
+                enqueueBfsChildren(node.childCount, 520 - seen - queue.size, node::getChild) { ch ->
+                    allocated.add(ch)
+                    queue.addLast(ch)
                 }
             }
             return null
@@ -2981,11 +3026,9 @@ class SolOsAccessibilityService : AccessibilityService() {
                         onlyMatch = node
                     }
                 }
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { ch ->
-                        allocated.add(ch)
-                        queue.addLast(ch)
-                    }
+                enqueueBfsChildren(node.childCount, 900 - seen - queue.size, node::getChild) { ch ->
+                    allocated.add(ch)
+                    queue.addLast(ch)
                 }
             }
             kept = onlyMatch
@@ -3425,11 +3468,9 @@ class SolOsAccessibilityService : AccessibilityService() {
                         }
                     }
                 }
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { ch ->
-                        allocated.add(ch)
-                        queue.addLast(ch)
-                    }
+                enqueueBfsChildren(node.childCount, 1_200 - seen - queue.size, node::getChild) { ch ->
+                    allocated.add(ch)
+                    queue.addLast(ch)
                 }
             }
             return ai.sol.next.core.graph.SolActionContractVerifier.ChatBubbleSnapshot(
@@ -3497,11 +3538,9 @@ class SolOsAccessibilityService : AccessibilityService() {
                 if (!isRoot && !rect.isEmpty && (rect.right <= 0 || rect.left >= dw || rect.bottom <= 0 || rect.top >= dh)) {
                     continue
                 }
-                for (i in 0 until n.childCount) {
-                    n.getChild(i)?.let { ch ->
-                        allocated.add(ch)
-                        queue.addLast(ch)
-                    }
+                enqueueBfsChildren(n.childCount, 640 - visited - queue.size, n::getChild) { ch ->
+                    allocated.add(ch)
+                    queue.addLast(ch)
                 }
                 if (!n.isVisibleToUser || rect.isEmpty) continue
                 val isPwd = n.isPassword
@@ -3574,8 +3613,10 @@ class SolOsAccessibilityService : AccessibilityService() {
                         }
                         lines += "d$depth:$cls#$rid[$flags]"
                     }
-                    for (i in 0 until n.childCount) {
-                        n.getChild(i)?.let { queue.addLast(it to (depth + 1)) }
+                    if (lines.size < 48) {
+                        enqueueBfsChildren(n.childCount, 220 - visited - queue.size, n::getChild) {
+                            queue.addLast(it to (depth + 1))
+                        }
                     }
                 } finally {
                     safeRecycleNode(n)
@@ -3629,11 +3670,9 @@ class SolOsAccessibilityService : AccessibilityService() {
                         if (n.isVisibleToUser && n.viewIdResourceName?.endsWith("/$shortRid") == true) {
                             if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
                         }
-                        for (i in 0 until n.childCount) {
-                            n.getChild(i)?.let { ch ->
-                                allocated.add(ch)
-                                queue.addLast(ch)
-                            }
+                        enqueueBfsChildren(n.childCount, 360 - seen - queue.size, n::getChild) { ch ->
+                            allocated.add(ch)
+                            queue.addLast(ch)
                         }
                     }
                 }
@@ -3689,11 +3728,9 @@ class SolOsAccessibilityService : AccessibilityService() {
                         }
                     }
                 }
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let {
-                        allocated.add(it)
-                        queue.addLast(it)
-                    }
+                enqueueBfsChildren(node.childCount, 400 - visited - queue.size, node::getChild) {
+                    allocated.add(it)
+                    queue.addLast(it)
                 }
             }
             val target = bestNode ?: return false
@@ -3763,11 +3800,9 @@ class SolOsAccessibilityService : AccessibilityService() {
                         }
                     }
                 }
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let {
-                        allocated.add(it)
-                        queue.addLast(it)
-                    }
+                enqueueBfsChildren(node.childCount, 400 - visited - queue.size, node::getChild) {
+                    allocated.add(it)
+                    queue.addLast(it)
                 }
             }
             // Prefer exact point match; only fall back to bare resId when that resId is unique on screen.
@@ -4703,11 +4738,9 @@ class SolOsAccessibilityService : AccessibilityService() {
                         }
                     }
                 }
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { ch ->
-                        allocatedChildren.add(ch)
-                        queue.addLast(ch)
-                    }
+                enqueueBfsChildren(node.childCount, 720 - seen - queue.size, node::getChild) { ch ->
+                    allocatedChildren.add(ch)
+                    queue.addLast(ch)
                 }
             }
             return bestNode to bestScore

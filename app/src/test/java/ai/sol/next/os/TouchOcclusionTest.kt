@@ -32,4 +32,44 @@ class TouchOcclusionTest {
         for(text in listOf("已通过系统控件树直接点击「按钮」","点击已受理，结果待核验。请先读取最新画面，不要重复点击。",
             "已通过系统控件树直接点击「执行失败的记录」"))assertTrue(text,TouchOcclusion.acceptedReply(text))
     }
+
+    private fun probe(windows: List<TouchOcclusion.Window>, target: Int?, read: (Int) -> Unit = {}) =
+        TouchOcclusion.probe(
+            windows, "target", target, id = { it.id }, layer = { it.layer },
+            application = { it.application }, contains = { it.containsPoint },
+        ) { window, inside ->
+            read(window.id)
+            window.takeUnless { it.title == "passive" }?.copy(containsPoint = inside)
+        }
+
+    @Test fun onlyPotentialBlockersRequireLiveRootsAndEachProbeIsFresh() {
+        val system = TouchOcclusion.Window(2, 20, "os", false, false)
+        val background = app.copy(id = 3, layer = 2, pkg = "other")
+        val reads = mutableListOf<Int>()
+        val windows = listOf(app, system, background, system.copy(id = 4, layer = 21))
+        assertNull(probe(windows, app.id) { reads.add(it) })
+        assertEquals(emptyList<Int>(), reads)
+        val popup = system.copy(id = 5, containsPoint = true)
+        assertEquals(popup, probe(windows + popup, app.id) { reads.add(it) })
+        assertEquals(listOf(5), reads)
+        assertNull(probe(windows, app.id) { reads.add(it) })
+        assertEquals(listOf(5), reads)
+    }
+
+    @Test fun lazyAndEagerChecksAgreeForUnknownOwnerModalDuplicateIdAndTiedLayers() {
+        val random = kotlin.random.Random(20261230)
+        repeat(5_000) {
+            val windows = List(random.nextInt(12)) {
+                val application = random.nextBoolean()
+                TouchOcclusion.Window(
+                    random.nextInt(6), random.nextInt(-3, 4),
+                    if (random.nextBoolean()) "target" else "other", application, random.nextBoolean(),
+                    !application && random.nextBoolean(), if (!application && random.nextInt(5) == 0) "passive" else "panel",
+                )
+            }
+            val target = random.nextInt(-2, 8).takeUnless { it == -2 }
+            val all = windows.filterNot { it.title == "passive" }
+            assertEquals(TouchOcclusion.blocker(all, "target", target), probe(windows, target))
+        }
+    }
 }

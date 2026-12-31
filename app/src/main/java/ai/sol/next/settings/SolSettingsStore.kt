@@ -7,19 +7,20 @@ package ai.sol.next.settings
 
 import ai.sol.next.BuildConfig
 import ai.sol.next.core.net.SolProviderGateway
+import ai.sol.next.core.net.SolProviderGateway.ModelMetadata
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.UUID
@@ -334,7 +335,7 @@ class SolSettingsStore internal constructor(
     val customModelId: StateFlow<String> = _customModelId.asStateFlow()
 
     private val _customApiProtocol = MutableStateFlow(
-        ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(prefs.getString(K_CUSTOM_API_PROTOCOL, "auto")),
+        profileProtocol(_customApiBaseUrl.value, prefs.getString(K_CUSTOM_API_PROTOCOL, null), _customModelId.value),
     )
     val customApiProtocol: StateFlow<String> = _customApiProtocol.asStateFlow()
 
@@ -350,7 +351,7 @@ class SolSettingsStore internal constructor(
         val subscriptionProvider: String = "",
         val protocol: String = "auto",
         val cachedModels: List<String> = emptyList(),
-        val modelMetadata: List<ai.sol.next.core.net.SolProviderGateway.ModelMetadata> = emptyList(),
+        val modelMetadata: List<ModelMetadata> = emptyList(),
     )
 
     /** Immutable atomic snapshot of the active primary route so URL/key/model/protocol can never mix across providers. */
@@ -447,17 +448,16 @@ class SolSettingsStore internal constructor(
             val activeId = _activeModelProfileId.value
             val matched = _customModelProfiles.value.firstOrNull { it.id == activeId }
             if (matched != null) {
-                val normProto = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(matched.protocol)
                 _customApiBaseUrl.value = matched.baseUrl
                 _customApiKey.value = matched.apiKey
                 _customModelId.value = matched.modelId
-                _customApiProtocol.value = normProto
+                _customApiProtocol.value = matched.protocol
                 buildAtomicPrimaryRouteConfig(
                     activeProfileId = matched.id,
                     baseUrl = matched.baseUrl,
                     apiKey = matched.apiKey,
                     model = matched.modelId,
-                    protocol = normProto,
+                    protocol = matched.protocol,
                 )
             } else {
                 buildAtomicPrimaryRouteConfig(
@@ -493,7 +493,7 @@ class SolSettingsStore internal constructor(
                     _customApiBaseUrl.value = matched.baseUrl
                     _customApiKey.value = matched.apiKey
                     _customModelId.value = matched.modelId
-                    _customApiProtocol.value = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(matched.protocol)
+                    _customApiProtocol.value = matched.protocol
                     _primaryRouteConfig.value = buildAtomicPrimaryRouteConfig(
                         activeProfileId = matched.id,
                         baseUrl = matched.baseUrl,
@@ -507,8 +507,8 @@ class SolSettingsStore internal constructor(
         if (apiKeyDecryptFailed) {
             val reloadedKey = loadEncryptedApiKey(prefs)
             if (!apiKeyDecryptFailed && reloadedKey.isNotBlank()) {
-                _customApiKey.value = reloadedKey
                 if (_activeModelProfileId.value.isBlank() || _activeModelProfileId.value == "legacy_custom" || _activeModelProfileId.value == CCSWITCH_ACTIVE_PROFILE_ID) {
+                    _customApiKey.value = reloadedKey
                     _primaryRouteConfig.value = buildAtomicPrimaryRouteConfig(
                         activeProfileId = _activeModelProfileId.value.ifBlank { "legacy_custom" },
                         baseUrl = _customApiBaseUrl.value,
@@ -587,28 +587,16 @@ class SolSettingsStore internal constructor(
                     val eff = normalizeModelThinkingLevel((o["effort"] as? JsonPrimitive)?.contentOrNull.orEmpty())
                     val authMode = (o["authMode"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifBlank { "api_key" }
                     val subProvider = (o["subProvider"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                    val protocol = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(
-                        (o["protocol"] as? JsonPrimitive)?.contentOrNull,
-                    )
+                    val protocol = profileProtocol(url, (o["protocol"] as? JsonPrimitive)?.contentOrNull, model, authMode)
                     val cachedModels = runCatching {
                         o["cachedModels"]?.jsonArray?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
                     }.getOrNull().orEmpty().take(60)
-                    val modelMetadata = runCatching {
-                        o["modelMetadata"]?.jsonArray?.mapNotNull { entry ->
-                            val value = entry.jsonObject
-                            val modelId = (value["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                            if (modelId.isBlank() || modelId.length > 256 || modelId.any(Char::isISOControl)) null else {
-                                ai.sol.next.core.net.SolProviderGateway.ModelMetadata(
-                                    id = modelId,
-                                    contextWindow = (value["contextWindow"] as? JsonPrimitive)?.longOrNull,
-                                    maxOutputTokens = (value["maxOutputTokens"] as? JsonPrimitive)?.longOrNull,
-                                    inputModalities = value["inputModalities"]?.jsonArray?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }?.take(16).orEmpty(),
-                                    supportsReasoning = (value["supportsReasoning"] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull(),
-                                    reasoningEfforts = value["reasoningEfforts"]?.jsonArray?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }?.take(16).orEmpty(),
-                                )
-                            }
-                        }
-                    }.getOrNull().orEmpty().take(60)
+                    // Read each fact independently so one damaged cache entry cannot
+                    // discard a whole account's tool, reasoning and media support.
+                    val facts = (o["modelMetadata"] as? JsonArray).orEmpty().take(60).mapNotNull { entry ->
+                        runCatching { profilesJson.decodeFromJsonElement(ModelMetadata.serializer(), entry) }.getOrNull()
+                    }
+                    val modelMetadata = boundedMetadata(url, facts)
                     if (id.isNotBlank() && name.isNotBlank() && url.isNotBlank()) {
                         add(CustomModelProfile(id, name, url, model, key, eff, authMode, subProvider, protocol, cachedModels, modelMetadata))
                     }
@@ -663,18 +651,7 @@ class SolSettingsStore internal constructor(
                         if (p.modelMetadata.isNotEmpty()) {
                             put("modelMetadata", buildJsonArray {
                                 p.modelMetadata.take(60).forEach { metadata ->
-                                    add(buildJsonObject {
-                                        put("id", metadata.id)
-                                        metadata.contextWindow?.let { put("contextWindow", it) }
-                                        metadata.maxOutputTokens?.let { put("maxOutputTokens", it) }
-                                        if (metadata.inputModalities.isNotEmpty()) {
-                                            put("inputModalities", buildJsonArray { metadata.inputModalities.take(16).forEach { add(JsonPrimitive(it)) } })
-                                        }
-                                        metadata.supportsReasoning?.let { put("supportsReasoning", it) }
-                                        if (metadata.reasoningEfforts.isNotEmpty()) {
-                                            put("reasoningEfforts", buildJsonArray { metadata.reasoningEfforts.take(16).forEach { add(JsonPrimitive(it)) } })
-                                        }
-                                    })
+                                    add(profilesJson.encodeToJsonElement(ModelMetadata.serializer(), metadata))
                                 }
                             })
                         }
@@ -707,7 +684,7 @@ class SolSettingsStore internal constructor(
         subscriptionProvider: String = "",
         protocol: String = "auto",
         cachedModels: List<String> = emptyList(),
-        modelMetadata: List<ai.sol.next.core.net.SolProviderGateway.ModelMetadata> = emptyList(),
+        modelMetadata: List<ModelMetadata> = emptyList(),
         explicitId: String = "",
     ): CustomModelProfile = synchronized(routeLock) {
         if (profilesDecryptFailed) {
@@ -723,9 +700,9 @@ class SolSettingsStore internal constructor(
         val cleanKey = normalizeApiKey(apiKey)
         val cleanEffort = normalizeModelThinkingLevel(effort)
         val cleanAuth = if (authMode == "subscription_oauth") "subscription_oauth" else "api_key"
-        val cleanProto = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(protocol)
+        val cleanProto = profileProtocol(baseUrl, protocol, cleanModel, cleanAuth)
         val cleanModels = ai.sol.next.core.net.SolProviderGateway.filterAllowedModels(
-            listOf(SolProviderGateway.catalogId(cleanModel, cleanUrl)) + cachedModels,
+            (listOf(cleanModel) + cachedModels).map { SolProviderGateway.catalogId(it, cleanUrl) },
             cleanUrl,
         ).take(60)
         val safeExplicitId = explicitId.trim().takeIf { it.isNotEmpty() }
@@ -742,7 +719,7 @@ class SolSettingsStore internal constructor(
             subscriptionProvider = subscriptionProvider.trim(),
             protocol = cleanProto,
             cachedModels = cleanModels,
-            modelMetadata = modelMetadata.filter { it.id in cleanModels }.distinctBy { it.id }.take(60),
+            modelMetadata = boundedMetadata(cleanUrl, modelMetadata, cleanModels),
         )
         val updated = _customModelProfiles.value.filterNot { it.id == resolvedId } + profile
         if (persistModelProfiles(updated) && activateNow) {
@@ -763,7 +740,7 @@ class SolSettingsStore internal constructor(
         subscriptionProvider: String = "",
         protocol: String = "auto",
         cachedModels: List<String>? = null,
-        modelMetadata: List<ai.sol.next.core.net.SolProviderGateway.ModelMetadata>? = null,
+        modelMetadata: List<ModelMetadata>? = null,
         activateNow: Boolean = true,
     ): CustomModelProfile? = synchronized(routeLock) {
         if (profilesDecryptFailed && !tryRecoverLockedKeyStoreLocked()) return null
@@ -789,10 +766,11 @@ class SolSettingsStore internal constructor(
         }
         val cleanEffort = normalizeModelThinkingLevel(effort, existing.effort)
         val cleanAuth = if (authMode == "subscription_oauth") "subscription_oauth" else "api_key"
-        val cleanProto = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(protocol)
+        val cleanProto = profileProtocol(baseUrl, protocol, cleanModel, cleanAuth)
         val unchanged = existing.baseUrl == cleanUrl && existing.apiKey == cleanKey && existing.protocol == cleanProto
         val mergedModels = ai.sol.next.core.net.SolProviderGateway.filterAllowedModels(
-            listOf(SolProviderGateway.catalogId(cleanModel, cleanUrl)) + (cachedModels ?: existing.cachedModels.takeIf { unchanged }.orEmpty()),
+            (listOf(cleanModel) + (cachedModels ?: existing.cachedModels.takeIf { unchanged }.orEmpty()))
+                .map { SolProviderGateway.catalogId(it, cleanUrl) },
             cleanUrl,
         ).take(60)
         val updatedProfile = existing.copy(
@@ -805,8 +783,7 @@ class SolSettingsStore internal constructor(
             subscriptionProvider = subscriptionProvider.trim(),
             protocol = cleanProto,
             cachedModels = mergedModels,
-            modelMetadata = (modelMetadata ?: existing.modelMetadata.takeIf { unchanged }.orEmpty())
-                .filter { it.id in mergedModels }.distinctBy { it.id }.take(60),
+            modelMetadata = boundedMetadata(cleanUrl, modelMetadata ?: existing.modelMetadata.takeIf { unchanged }.orEmpty(), mergedModels),
         )
         val nextList = _customModelProfiles.value.map { if (it.id == profileId) updatedProfile else it }
         if (!persistModelProfiles(nextList)) return null
@@ -817,8 +794,7 @@ class SolSettingsStore internal constructor(
     }
 
     /**
-     * Model-Name-Only Quick Switch (`只换模型名`): swaps ONLY `modelId` on an existing custom/New API/Sub2API
-     * provider without touching Base URL, API Key, or protocol, and immediately applies it live!
+     * Keep the account and endpoint together and re-evaluate routing for the new model.
      */
     fun quickSwitchModelId(profileId: String, newModelId: String): CustomModelProfile? = synchronized(routeLock) {
         if (profilesDecryptFailed && !tryRecoverLockedKeyStoreLocked()) return null
@@ -828,7 +804,10 @@ class SolSettingsStore internal constructor(
         if (!SolProviderGateway.isAllowedDeepSeekModel(cleanModel, existing.baseUrl)) return null
         val mergedModels = (listOf(SolProviderGateway.catalogId(cleanModel, existing.baseUrl)) + existing.cachedModels)
             .distinct().take(60)
-        val updated = existing.copy(modelId = cleanModel, cachedModels = mergedModels)
+        val updated = existing.copy(
+            modelId = cleanModel, cachedModels = mergedModels,
+            protocol = profileProtocol(existing.baseUrl, existing.protocol, cleanModel, existing.authMode),
+        )
         val nextList = _customModelProfiles.value.map { if (it.id == profileId) updated else it }
         if (!persistModelProfiles(nextList)) return null
         selectModelProfile(profileId)
@@ -909,8 +888,8 @@ class SolSettingsStore internal constructor(
     }
 
     fun setCustomApiProtocol(protocol: String) {
-        val norm = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(protocol)
         synchronized(routeLock) {
+            val norm = profileProtocol(_customApiBaseUrl.value, protocol, _customModelId.value)
             prefs.edit().putString(K_CUSTOM_API_PROTOCOL, norm).apply()
             _primaryRouteConfig.value = buildAtomicPrimaryRouteConfig(
                 activeProfileId = _activeModelProfileId.value,
@@ -1022,8 +1001,11 @@ class SolSettingsStore internal constructor(
                 .ifBlank { normalizeByokBaseUrl(baseUrl) }
             val cleanModel = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(modelId.trim(), cleanUrl)
             val cleanKey = normalizeApiKey(apiKey)
-            val cleanProto = protocol?.let { ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(it) }
-                ?: _customApiProtocol.value
+            // A missing hint is meaningful only on the same account and endpoint.
+            val hint = protocol ?: _customApiProtocol.value.takeIf {
+                cleanUrl == _customApiBaseUrl.value && cleanKey == _customApiKey.value
+            }
+            val cleanProto = profileProtocol(baseUrl, hint, cleanModel)
             val isLocal = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(cleanUrl)
             val hasCustomTarget = cleanKey.isNotBlank() || isLocal || cleanModel.isNotBlank()
             val curActive = _activeModelProfileId.value.trim()
@@ -1471,6 +1453,28 @@ class SolSettingsStore internal constructor(
     }
 
     companion object {
+        private fun boundedMetadata(
+            url: String, facts: List<ModelMetadata>, models: List<String>? = null,
+        ): List<ModelMetadata> = facts.asSequence().mapNotNull { fact ->
+            val id = SolProviderGateway.catalogId(fact.id, url)
+            if (id.isBlank() || id.length > 256 || id.any(Char::isISOControl) || (models != null && id !in models)) {
+                return@mapNotNull null
+            }
+            fact.copy(
+                id = id,
+                inputModalities = fact.inputModalities.take(16),
+                outputModalities = fact.outputModalities.take(16),
+                reasoningEfforts = fact.reasoningEfforts.take(16),
+            )
+        }.distinctBy { it.id }.take(60).toList()
+
+        // Read old BYOK records without rewriting their ciphertext at startup. Managed
+        // subscriptions and the app's own trial endpoint have a fixed transport.
+        private fun profileProtocol(url: String, hint: String?, model: String, authMode: String = "api_key"): String =
+            if (authMode == "subscription_oauth" || url.trimEnd('/').endsWith("/v2/trial/v1"))
+                SolProviderGateway.normalizeProtocol(hint)
+            else SolProviderGateway.automaticProtocol(url, hint, model)
+
         private val profilesJson = Json { ignoreUnknownKeys = true; isLenient = true }
         private const val PREFS_NAME = "sol_next_zero_config_settings"
         private const val K_PARALLEL_DUAL_MIND = "parallel_dual_mind"

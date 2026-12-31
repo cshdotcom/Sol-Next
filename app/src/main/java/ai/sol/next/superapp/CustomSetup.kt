@@ -126,7 +126,7 @@ internal object CustomSetup {
         val base = Gateway.normalizeGatewayBaseUrl(endpoint.toHttpUrlOrNull()?.toString() ?: return null)
         if (!validBase(base)) return null
         val preference = ModelSetupAdvisor.parse(fields["preference"].orEmpty()).preference
-        return Draft(base, if (protocol == Gateway.PROTO_AUTO) inferred else protocol, key, model, preference)
+        return Draft(base, Gateway.automaticProtocol(raw, protocol, model), key, model, preference)
     }
 
     private val specialist = Regex("""(?:^|[-_./:])(?:live|video|robotics|search|research|computer-use|translation|diarize|stt|asr|tts|embedding|reranker|image|moderation)(?:$|[-_.:/])""")
@@ -135,6 +135,13 @@ internal object CustomSetup {
         baseUrl: String, models: List<String>, metadata: List<Gateway.ModelMetadata>, preference: String,
     ): List<String> {
         if (!validBase(baseUrl)) return emptyList()
+        return rankCatalog(baseUrl, models, metadata, preference)
+    }
+
+    /** Local ranking only. No credential or URL is used to contact a provider. */
+    internal fun rankCatalog(
+        baseUrl: String, models: List<String>, metadata: List<Gateway.ModelMetadata>, preference: String = "balanced",
+    ): List<String> {
         val mode = ModelSetupAdvisor.parse(preference).preference
         val byId = metadata.associateBy { it.id }
         return Gateway.filterAllowedModels(models, baseUrl).asSequence().filter { id ->
@@ -152,7 +159,7 @@ internal object CustomSetup {
             val quick = segments.any { it in fast }
             val smart = segments.any { it in quality }
             val conversational = segments.any { it in chat }
-            when (mode) {
+            ModelSetupAdvisor.capabilityPriority(byId[id], mode) * 4 + when (mode) {
                 "quality" -> if (smart) 3 else if (quick) 0 else 1
                 "fast" -> if (quick) 3 else if (smart) 0 else 1
                 else -> if (conversational) 2 else 1

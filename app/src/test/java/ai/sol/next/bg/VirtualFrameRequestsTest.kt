@@ -98,3 +98,114 @@ class VirtualFrameRequestsTest {
         assertTrue(work.isEmpty())
     }
 }
+
+class VirtualFrameDrainsTest {
+    @Test fun capturesJoinOnlyAfterTheirOwnBlitAndBeforeReading() {
+        val queue = ArrayDeque<Runnable>()
+        val results = mutableListOf<Int>()
+        var producer = 0
+        var reads = 0
+        var image = -1
+        lateinit var frames: VirtualFrameDrains
+        frames = VirtualFrameDrains({ queue.add(it) }) {
+            image = producer
+            if (++reads == 1) {
+                // An action racing the first acquisition must get a second read.
+                producer++
+                frames.request { ok -> check(ok); results.add(image) }
+            }
+            true
+        }
+        repeat(128) {
+            producer++
+            frames.request { ok -> check(ok); results.add(image) }
+        }
+        assertEquals(1, queue.size)
+        val first = queue.removeFirst()
+        first.run()
+        assertEquals(List(128) { 128 }, results)
+        first.run()
+        assertEquals(1, reads)
+        assertEquals(1, queue.size)
+        queue.removeFirst().run()
+        assertEquals(2, reads)
+        assertEquals(129, results.last())
+        assertEquals(129, results.size)
+    }
+
+    @Test fun aBurstRacingTheHandlerAndAnotherDisplayDoesNotStrandAnyone() {
+        val queue = ConcurrentLinkedQueue<Runnable>()
+        val values = ConcurrentLinkedQueue<Boolean>()
+        val frames = VirtualFrameDrains(queue::add) { true }
+        val other = VirtualFrameDrains(queue::add) { false }
+        val pool = Executors.newFixedThreadPool(8)
+        try {
+            val start = CountDownLatch(1)
+            val futures = List(8) {
+                pool.submit {
+                    start.await()
+                    repeat(16) { frames.request { values.add(it) } }
+                }
+            }
+            start.countDown()
+            futures.forEach { it.get(5, TimeUnit.SECONDS) }
+            other.request { values.add(it) }
+            assertEquals(2, queue.size)
+            queue.remove().run()
+            assertEquals(128, values.size)
+            assertTrue(values.all { it })
+            queue.remove().run()
+            assertEquals(129, values.size)
+            assertEquals(false, values.last())
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test fun closeAndRejectionReleaseEveryWaiterWithoutRunningAStaleRead() {
+        val queue = ArrayDeque<Runnable>()
+        val results = mutableListOf<Boolean>()
+        var accept = false
+        var reads = 0
+        val frames = VirtualFrameDrains({ queue.add(it); accept }) { ++reads; true }
+        frames.request { results.add(it) }
+        accept = true
+        frames.request { results.add(it) }
+        queue.removeFirst().run()
+        assertEquals(listOf(false), results)
+        frames.request { results.add(it) }
+        frames.close()
+        frames.close()
+        queue.removeFirst().run()
+        frames.request { results.add(it) }
+        assertEquals(List(4) { false }, results)
+        assertEquals(0, reads)
+    }
+
+    @Test fun aFailedContinuationDoesNotLoseTheRestOfTheBatch() {
+        val queue = ArrayDeque<Runnable>()
+        val results = mutableListOf<Boolean>()
+        val frames = VirtualFrameDrains({ queue.add(it) }) { true }
+        frames.request { results.add(it) }
+        frames.request { error("failed to post the next blit") }
+        frames.request { results.add(it) }
+        assertTrue(runCatching { queue.removeFirst().run() }.isFailure)
+        assertEquals(listOf(true, true), results)
+        frames.request { results.add(it) }
+        queue.removeFirst().run()
+        assertEquals(3, results.size)
+    }
+
+    @Test fun inlineCompletionAndExceptionAreNotMistakenForAValidFrame() {
+        val results = mutableListOf<Boolean>()
+        var reads = 0
+        val frames = VirtualFrameDrains({ it.run(); false }) {
+            if (++reads == 1) error("gone")
+            true
+        }
+        frames.request { results.add(it) }
+        frames.request { results.add(it) }
+        assertEquals(listOf(false, true), results)
+        assertEquals(2, reads)
+    }
+}

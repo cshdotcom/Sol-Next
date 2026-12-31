@@ -558,7 +558,7 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
             val baseUrl = snap.baseUrl.trim()
             if (model.isBlank() || baseUrl.isBlank()) return
             if (!isManaged && snap.apiKey.isBlank() && !snap.allowKeylessLocal) return
-            if (!ai.sol.next.core.net.SolProviderGateway.isAllowedDeepSeekModel(model, baseUrl)) return
+            if (!SolProviderGateway.isAllowedDeepSeekModel(model, baseUrl, snap.isBuiltInCharity)) return
             if (!seenEndpoints.add(ChatEndpoint(snap, isManaged))) return
             val (slug, prettyDisplay) = allocateSlug(model, providerLabel, forceExact = isPrimary)
             val cand = ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel(

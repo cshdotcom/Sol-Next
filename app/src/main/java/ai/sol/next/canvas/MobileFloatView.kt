@@ -97,6 +97,11 @@ internal val DockState.phase:DockPhase get() = when {
 internal val DockState.needsStop get() = control || sharing || voiceActive || working || speaking
 internal val DockState.showScreenPicker get() = open && !control && !confirm
 internal val DockState.showFreefall get() = !control && !confirm && !working && !voiceActive
+// Compact mode contains only the launcher, a generic status and the stop target.
+// The expanded panel can contain a draft or a screenshot, including while settling.
+internal fun DockState.protectPanel(hasDraft: Boolean) = open && (sharing || confirm || control ||
+    answer.isNotEmpty() || marked != null || hasDraft || voiceActive || rawStatus)
+
 internal val DockState.canSubmitFromKeyboard get() = !voiceActive && !(confirm && freefall)
 internal val DockState.dockNotice:String get() = when {
     confirm && freefall -> SolLabels.show("点箭头后，当前屏幕画面会发给所选模型，AI 只操作当前应用。可能产生用量，可随时接回。")
@@ -245,6 +250,14 @@ internal class MobileFloatView(
     private val compact=column().apply {gravity=Gravity.CENTER_HORIZONTAL}
     private val launcher=ImageView(context).apply {
         scaleType=ImageView.ScaleType.FIT_CENTER
+        // Same circular mask as the launcher, even when the day/night icon
+        // bitmap includes its full square background. Keep the full hit area.
+        outlineProvider=object:ViewOutlineProvider() {
+            override fun getOutline(view:View, outline:Outline) {
+                outline.setOval(0, 0, view.width, view.height)
+            }
+        }
+        clipToOutline=true
         contentDescription=SolLabels.show("展开 codex go 悬浮窗，拖动可移动")
         press(DockAction.OPEN)
         setOnTouchListener(drag)
@@ -308,7 +321,14 @@ internal class MobileFloatView(
         setPadding(dp(3),dp(6),dp(3),0)
         accessibilityLiveRegion=ACCESSIBILITY_LIVE_REGION_POLITE
     }
-    val input=EditText(context).apply {
+    val input:EditText=object : EditText(context) {
+        // TextView marks every multiline connection as no-action, even with ACTION_SEND.
+        override fun onCreateInputConnection(outAttrs:EditorInfo):android.view.inputmethod.InputConnection? {
+            val connection=super.onCreateInputConnection(outAttrs) ?: return null
+            outAttrs.imeOptions=outAttrs.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION.inv()
+            return connection
+        }
+    }.apply {
         background=null;textSize=14f;typeface=Typeface.DEFAULT
         setPadding(0,0,dp(4),0);setSingleLine(false);maxLines=4;isVerticalScrollBarEnabled=true;gravity=Gravity.CENTER_VERTICAL
         importantForAutofill=IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
@@ -329,12 +349,26 @@ internal class MobileFloatView(
         }
         setOnClickListener {act(DockAction.INPUT)}
         setOnFocusChangeListener { _,_ -> updateField() }
+        fun composing()=android.view.inputmethod.BaseInputConnection.getComposingSpanStart(text)>=0
+        var pendingEnter=false
+        setOnKeyListener { _,key,event ->
+            if(key!=KeyEvent.KEYCODE_ENTER && key!=KeyEvent.KEYCODE_NUMPAD_ENTER)return@setOnKeyListener false
+            if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0) {
+                pendingEnter=event.hasNoModifiers() && !composing() && state.canSubmitFromKeyboard
+            }
+            if(!pendingEnter)return@setOnKeyListener false
+            if(event.action==KeyEvent.ACTION_UP) {
+                pendingEnter=false
+                if(!event.isCanceled && event.hasNoModifiers() && !composing() &&
+                    state.canSubmitFromKeyboard && canSend())act(DockAction.SEND)
+            }
+            true
+        }
         setOnEditorActionListener { _,id,event ->
-            if(id==EditorInfo.IME_ACTION_SEND || event?.keyCode==KeyEvent.KEYCODE_ENTER){
-                if(state.canSubmitFromKeyboard && canSend() && (event==null || event.action==KeyEvent.ACTION_UP))
-                    act(DockAction.SEND)
-                true
-            } else false
+            if(id!=EditorInfo.IME_ACTION_SEND || event!=null)return@setOnEditorActionListener false
+            pendingEnter=false
+            if(state.canSubmitFromKeyboard && canSend() && !composing())act(DockAction.SEND)
+            true
         }
         doAfterTextChanged {send.show(canSend());updateMicLabel(it);changed()}
     }

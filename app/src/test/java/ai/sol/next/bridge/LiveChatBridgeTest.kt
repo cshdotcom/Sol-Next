@@ -17,6 +17,41 @@ class LiveChatBridgeTest {
         return SolEmbeddedAgentRuntime.translateResponsesRequestToChat(req, model, "high", managed = managed)["messages"]!!.jsonArray
     }
 
+    private fun liveShot(id: Int) = shot(id).replace("OCR状态$id", "VIRTUAL_SCREEN frame=$id age_ms=1")
+        .replace("sol_vscreen_skydive", "mcp__sol_bridge__sol_vscreen_skydive")
+
+    @Test fun retiringLiveFramesDoesNotInvalidateThePrefixOnEveryStep() {
+        for ((managed, capacity, keep) in listOf(Triple(false, 16, 4), Triple(true, 6, 2))) {
+            fun wire(n: Int) = send(start + "," + (1..n).joinToString(",") { liveShot(it) }, managed)
+            val first = wire(capacity)
+            val next = wire(capacity + 1)
+            assertTrue(png in first.first().toString())
+            assertEquals(first.toList(), next.take(first.size))
+            val results = next.filter { it.jsonObject["role"] == JsonPrimitive("tool") }
+            assertEquals(capacity + 1, results.size)
+            for ((i,r) in results.withIndex()) {
+                val content = r.toString()
+                assertTrue("frame=${i+1} " in content)
+                assertEquals(i >= capacity - keep, png in content)
+                assertEquals(png in content, "image=attached" in content)
+                assertEquals(png !in content, "image=expired" in content)
+            }
+            assertTrue(png in wire(64).last().toString())
+        }
+    }
+
+    @Test fun unrelatedToolsAndMultiImageOutputsDoNotJoinLiveFrameEviction() {
+        val unrelated = liveShot(1).replace("sol_vscreen_skydive", "image_editor")
+        val batch = liveShot(2).replace(image, "$image,$image")
+        val input = start + "," + unrelated + "," + batch + "," +
+            (3..18).joinToString(",") { liveShot(it) }
+        val sent = send(input)
+        assertTrue(png in sent[2].toString())
+        assertEquals(2, sent[4].jsonObject["content"]!!.jsonArray.count { png in it.toString() })
+        assertTrue(png in sent.last().toString())
+        assertFalse("image=attached" in send(input, model = "deepseek-chat").toString())
+    }
+
     @Test fun latestOfFortyFramesPreservesCurrentUploadEveryReceiptAndToolOrder() {
         val input = start + "," + (1..40).joinToString(",") { shot(it) }
         for (managed in listOf(false, true)) {

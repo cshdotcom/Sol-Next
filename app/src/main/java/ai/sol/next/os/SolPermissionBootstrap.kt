@@ -191,7 +191,7 @@ object SolPermissionBootstrap {
             model.isNotBlank() && model.none { it.isISOControl() } &&
                 !ai.sol.next.superapp.SolCcSwitchStore.isPlaceholderEndpoint(route.baseUrl) &&
                 (route.apiKey.isNotBlank() || route.allowKeylessLocal) &&
-                ai.sol.next.core.net.SolProviderGateway.isAllowedDeepSeekModel(model, route.baseUrl)
+                ai.sol.next.core.net.SolProviderGateway.isAllowedDeepSeekModel(model, route.baseUrl, route.isBuiltInCharity)
         }.orEmpty()
     }
 

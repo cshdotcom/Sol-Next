@@ -2,6 +2,7 @@ package ai.sol.next.core.net
 
 import ai.sol.next.core.v2.SolAnyModelMasterEngine
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Protocol
 import okhttp3.Request
@@ -17,6 +18,31 @@ import org.junit.Test
 import java.util.Base64
 
 class SolProviderGatewayTest {
+    @Test fun automaticProfilesKeepEndpointSemanticsWhenStoredAndReloaded() {
+        val g = SolProviderGateway
+        val relay = "https://gateway.invalid/team/v1"
+        for ((url, wire) in listOf(
+            "$relay/chat/completions" to g.PROTO_OPENAI,
+            "$relay/responses" to g.PROTO_OPENAI_RESPONSES,
+            "$relay/messages" to g.PROTO_ANTHROPIC,
+            "$relay/models/demo:streamGenerateContent" to g.PROTO_GEMINI,
+            "https://api.deepseek.com/anthropic/v1" to g.PROTO_ANTHROPIC,
+            "https://api.openai.com/v1" to g.PROTO_OPENAI_RESPONSES,
+            "https://generativelanguage.googleapis.com/v1beta/openai" to g.PROTO_OPENAI,
+            "https://generativelanguage.googleapis.com/v1beta" to g.PROTO_GEMINI,
+            "https://api.groq.com" to g.PROTO_OPENAI,
+            "https://api.cloudflare.com/client/v4/accounts/demo/ai/v1" to g.PROTO_OPENAI,
+        )) {
+            val mode = g.automaticProtocol(url, "openai_responses", "demo")
+            val normalized = g.normalizeGatewayBaseUrl(url)
+            assertEquals(url, mode, g.automaticProtocol(normalized, mode, "demo"))
+            assertEquals(url, wire, g.resolveCodexWireProtocol(normalized, mode, "demo"))
+        }
+        for (legacy in listOf("openai", "openai_responses", "chat", "responses")) {
+            assertEquals(g.PROTO_AUTO, g.automaticProtocol(relay, legacy, "custom"))
+        }
+        for (relayType in listOf("newapi", "sub2api")) assertEquals(relayType, g.automaticProtocol(relay, relayType))
+    }
     private val studio = "https://generativelanguage.googleapis.com/v1beta"
     private fun reply(request: Request, body: String, status: Int = 200) = Response.Builder()
         .request(request).protocol(Protocol.HTTP_1_1).code(status).message("fixture")
@@ -34,7 +60,7 @@ class SolProviderGatewayTest {
                 {"id":"raccoon/sn-deepseek-v4-1-pro-1214"}]}""")
         }
         assertTrue(catalog.ok)
-        assertEquals(listOf(raccoon, workbuddy, "gpt-4o"), catalog.models)
+        assertEquals(listOf(raccoon, workbuddy, "gpt-4o", "raccoon/sn-deepseek-v4-1-pro-1214"), catalog.models)
         assertTrue(catalog.modelMetadata.any { it.id == raccoon })
         for (id in listOf(raccoon, workbuddy)) {
             assertTrue(gateway.selectableModel(id, base, catalog.models))
@@ -54,8 +80,30 @@ class SolProviderGatewayTest {
         assertFalse(gateway.allowedModelReport(raccoon, "gpt-4o"))
         for (id in listOf("$raccoon:pro", "$raccoon-extra", "other/sn-deepseek-v4-1-flash-1214",
             "raccoon/sn-deepseek-r1", "raccoon/sn-deepseek-v4-1-flash-1214/other")) {
-            assertFalse(gateway.isAllowedDeepSeekModel(id, base))
+            assertFalse(gateway.isDeepSeekV41Flash(id))
+            assertFalse(gateway.isAllowedDeepSeekModel(id, base, isBuiltInCharity = true))
+            assertFalse(gateway.allowedModelReport(raccoon, id))
         }
+    }
+
+    @Test fun customDeepSeekRoutesKeepTheirNamespaceAndRejectDifferentReceipts() {
+        val ids = listOf("deepseek-chat", "deepseek-reasoner", "deepseek-r1:8b",
+            "org/DeepSeek-V3.2:free", "cluster/west/deepseek-pro", "raccoon/sn-deepseek-v4-1-pro-1214")
+        val base = "http://127.0.0.1:11434/v1"
+        assertEquals(ids, SolProviderGateway.filterAllowedModels(ids + listOf(" ", ids.first(), "deepseek-\nextra"), base))
+        for (id in ids) {
+            assertEquals(id, SolProviderGateway.enforceDeepSeekV41Flash(" $id ", base))
+            assertTrue(SolProviderGateway.selectableModel(id, base, ids))
+            assertTrue(SolProviderGateway.allowedModelReport(id, id))
+            assertTrue(SolProviderGateway.allowedModelReport(id, id.substringAfterLast('/')))
+            assertFalse(SolProviderGateway.allowedModelReport(id, "deepseek-flash"))
+            assertFalse(SolProviderGateway.allowedModelReport(id, "other/${id.substringAfterLast('/')}"))
+            assertFalse(SolProviderGateway.isDeepSeekV41Flash(id))
+            assertFalse(SolProviderGateway.isAllowedDeepSeekModel(id, base, isBuiltInCharity = true))
+        }
+        assertFalse(SolProviderGateway.allowedModelReport("deepseek-r1:8b", "deepseek-r1:70b"))
+        assertTrue(SolProviderGateway.allowedModelReport("deepseek-flash", "deepseek-v4.1-flash-1214"))
+        assertFalse(SolProviderGateway.allowedModelReport("deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-1215"))
     }
 
     @Test fun studioCatalogUsesTheSelectedWireAndPaginatesOnTheSameOrigin() {
@@ -159,6 +207,100 @@ class SolProviderGatewayTest {
             assertEquals(mapOf("models/custom" to 8192L, "custom" to 4096L),
                 result.modelMetadata.associate { it.id to it.contextWindow })
         }
+    }
+
+    @Test fun codexUsesOnlyTheSelectedModelsDeclaredOperationsOnAutomaticOpenAiRoutes() {
+        val g = SolProviderGateway
+        val relay = "https://relay.invalid/team/v1"
+        val chatFirst = "https://api.siliconflow.cn/v1"
+        val model = "ywd/z-ai/glm-5.3-flash"
+        val chat = SolProviderGateway.ModelMetadata(model, advertisedWire = g.PROTO_OPENAI)
+        val native = chat.copy(advertisedWire = g.PROTO_OPENAI_RESPONSES)
+        for (mode in listOf(g.PROTO_AUTO, g.PROTO_NEWAPI, g.PROTO_SUB2API)) {
+            assertEquals(g.PROTO_OPENAI, g.resolveCodexWireProtocol(relay, mode, model, chat))
+            assertEquals(g.PROTO_OPENAI_RESPONSES, g.resolveCodexWireProtocol(chatFirst, mode, model, native))
+            assertEquals(g.resolveCodexWireProtocol(relay, mode, model),
+                g.resolveCodexWireProtocol(relay, mode, model, null))
+            for (other in listOf("other/z-ai/glm-5.3-flash", "glm-5.3-flash", model.uppercase(), "$model:free")) {
+                assertEquals(g.PROTO_OPENAI_RESPONSES, g.resolveCodexWireProtocol(relay, mode, other, chat))
+                assertEquals(null, g.catalogMetadata(relay, other, listOf(chat)))
+            }
+            assertEquals(g.PROTO_OPENAI_RESPONSES, g.resolveCodexWireProtocol(relay, mode, model,
+                chat.copy(advertisedWire = "https://wrong.invalid/v1/chat/completions")))
+            assertEquals(g.PROTO_OPENAI_RESPONSES, g.resolveCodexWireProtocol("https://api.openai.com/v1", mode, model, chat))
+            assertEquals(g.PROTO_ANTHROPIC, g.resolveCodexWireProtocol("$relay/anthropic/v1", mode, model, chat))
+            assertEquals(g.PROTO_GEMINI, g.resolveCodexWireProtocol(studio, mode, model, chat))
+            assertEquals(g.PROTO_OPENAI, g.resolveCodexWireProtocol("$studio/openai", mode, model, native))
+            assertEquals(g.PROTO_OPENAI, g.resolveCodexWireProtocol("$relay/chat/completions", mode, model, native))
+            assertEquals(g.PROTO_OPENAI_RESPONSES, g.resolveCodexWireProtocol("$relay/responses", mode, model, chat))
+            assertEquals(g.PROTO_ANTHROPIC, g.resolveCodexWireProtocol("$relay/messages", mode, model, native))
+            assertEquals(g.PROTO_GEMINI, g.resolveCodexWireProtocol("$relay/models/demo:generateContent", mode, model, chat))
+        }
+        for (mode in listOf(g.PROTO_OPENAI, g.PROTO_AUTO_CHAT)) {
+            assertEquals(g.PROTO_OPENAI, g.resolveCodexWireProtocol(relay, mode, model, native))
+        }
+        for (mode in listOf(g.PROTO_OPENAI_RESPONSES, g.PROTO_AUTO_RESPONSES)) {
+            assertEquals(g.PROTO_OPENAI_RESPONSES, g.resolveCodexWireProtocol(chatFirst, mode, model, chat))
+        }
+        assertEquals(g.PROTO_OPENAI, g.resolveCodexWireProtocol("https://api.solnext.app/v1/models-service/v1",
+            "openai_chat", model, native))
+        assertEquals(g.PROTO_OPENAI, g.resolveCodexWireProtocol("https://api.solnext.app/v1/models-service/v1",
+            g.PROTO_AUTO, model, native))
+        assertEquals(g.PROTO_OPENAI, g.resolveCodexWireProtocol("$relay/v2/trial/v1", g.PROTO_AUTO, model, native))
+        assertEquals(chat, g.catalogMetadata(relay, model, listOf(chat)))
+        val studioEntry = chat.copy(id = "models/demo")
+        assertEquals(studioEntry, g.catalogMetadata(studio, "demo", listOf(studioEntry)))
+        assertEquals(null, g.catalogMetadata(relay, "demo", listOf(studioEntry)))
+    }
+
+    @Test fun advertisedOperationsPreferResponsesAndStayBoundToTheExactModelId() {
+        val gateway = SolProviderGateway
+        val base = "https://relay.invalid/team/v1"
+        val result = gateway.readCatalog(Request.Builder().url("$base/models").build(), base) {
+            reply(it, """{"data":[
+                {"id":"alpha/shared","supported_endpoints":["/v1/chat/completions", "Responses"]},
+                {"id":"beta/shared","supported_endpoint_types":["OPENAI","chat_completions"]},
+                {"id":"both","supported_endpoint_types":["openai-response"],"endpoints":["chat/completions"]},
+                {"id":"both2","supported_endpoints":["chat.completions"],"supported_apis":["openai_responses"]},
+                {"id":"map","supported_apis":{"responses":false,"chat/completions":true}},
+                {"id":"descriptor","endpoints":[{"type":"responses","enabled":false},{"path":"/v1/chat/completions"}]},
+                {"id":"only","endpoints":"/v1/responses"},
+                {"id":"native","supportedApis":[" OpenAI-Responses "],"supports_tools":false}
+            ]}""")
+        }
+        assertTrue(result.ok)
+        val byId = result.modelMetadata.associateBy { it.id }
+        assertEquals(result.models.toSet(), byId.keys)
+        for (id in listOf("alpha/shared", "both", "both2", "only", "native")) {
+            assertEquals(id, gateway.PROTO_OPENAI_RESPONSES, byId.getValue(id).advertisedWire)
+        }
+        for (id in listOf("beta/shared", "map", "descriptor")) {
+            assertEquals(id, gateway.PROTO_OPENAI, byId.getValue(id).advertisedWire)
+        }
+        assertEquals(false, byId.getValue("native").supportsTools)
+    }
+
+    @Test fun ambiguousCatalogHintsAndForeignUrlsNeverSelectOrPersistATransport() {
+        val byId = SolProviderGateway.parseModelMetadataResponse("""
+            {"models":[
+                {"name":"openai-responses","supported_endpoints":["openai", "chat", "completions", "other-responses"]},
+                {"name":"tools","supported_parameters":["tools","responses"],"supports_tools":true},
+                {"name":"url","endpoints":["https://untrusted.invalid/v1/responses","/v1/responses?x=1",
+                    "/v1/responses/compact","/other/chat/completions"],"context_length":8192},
+                {"name":"model","supported_apis":[{"model":"responses","url":"/v1/responses"}]},
+                {"name":"no","supported_endpoint_types":{"responses":false,"chat_completions":"true"}},
+                {"name":"disabled","endpoints":[{"type":"responses","supported":false},1,null,[]]}
+            ]}
+        """.trimIndent()).associateBy { it.id }
+        assertEquals(setOf("tools", "url"), byId.keys)
+        assertTrue(byId.values.all { it.advertisedWire == null })
+        assertEquals(true, byId.getValue("tools").supportsTools)
+        val codec = SolProviderGateway.ModelMetadata.serializer()
+        assertFalse(Json.encodeToString(codec, byId.getValue("url")).contains("untrusted"))
+        val legacy = Json.decodeFromString(codec, """{"id":"before","contextWindow":4096}""")
+        assertEquals(null, legacy.advertisedWire)
+        val current = legacy.copy(advertisedWire = SolProviderGateway.PROTO_OPENAI_RESPONSES)
+        assertEquals(current, Json.decodeFromString(codec, Json.encodeToString(codec, current)))
     }
 
     @Test fun modelMetadataDistinguishesReadingFromGenerationAndRetainsOutputOnlyRows() {

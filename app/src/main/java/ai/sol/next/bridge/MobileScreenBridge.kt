@@ -2,6 +2,7 @@
 package ai.sol.next.bridge
 
 import ai.sol.next.SolNextApp
+import ai.sol.next.bg.MobileScreenOwner
 import ai.sol.next.bg.SolMultiVirtualScreenPool.SlotView
 import ai.sol.next.bg.mobileGuidanceRejection
 import ai.sol.next.session.SolSessionHub.TurnOutcome
@@ -149,6 +150,7 @@ internal class MobileScreenBridge(private val app: SolNextApp) {
     ): Pair<Boolean, String> {
         if (thread.isNullOrBlank()) return false to "无法确认发起请求的 CLI 会话，未派发。"
         if (owner() != account) return false to "登录会话已切换"
+        val conversation = MobileScreenOwner(account, thread)
         val initial = pool.snapshot.value.slots
         val target = mobileScreenId(initial, screen)
         // Pin an explicit creation to the number available at admission. A concurrent
@@ -156,7 +158,7 @@ internal class MobileScreenBridge(private val app: SolNextApp) {
         val missing = target.isNotBlank() && initial.none { it.id == target }
         val explicitNextIndex = if (missing) pool.nextStandbyIndex() else null
         val key = requestId.ifEmpty { UUID.randomUUID().toString() }
-        val receipt = runs.dispatch(account, goal, key, waitMs, target, awaitFirstFrame = waitMs > 0) { assign, reject ->
+        val receipt = runs.dispatch(account, goal, key, waitMs, target, awaitFirstFrame = waitMs > 0, thread = thread) { assign, reject ->
             // Reject only when no job was sent. Exceptions during claim are
             // uncertain and must reach the receipt listener to prevent replay.
             if (!app.bgHelper.connected.value) {
@@ -173,13 +175,26 @@ internal class MobileScreenBridge(private val app: SolNextApp) {
                             reject("", "登录会话已切换")
                             return@withLock
                         }
-                        val liveSlots = if (missing) initial else pool.snapshot.value.slots
+                        val allSlots = if (missing) initial else pool.snapshot.value.slots
+                        // Never map an explicit occupied number to another surface. For
+                        // automatic dispatch, preserve the original display across turns.
+                        val preferred = if (target.isBlank()) pool.preferredConversationSlot(conversation) else null
+                        val requested = preferred ?: target
+                        if (requested.isNotEmpty() && !missing && !pool.availableToConversation(requested, conversation)) {
+                            reject("", "这块虚拟屏正在另一个对话中使用，未执行。")
+                            return@withLock
+                        }
+                        val liveSlots = allSlots.filter { pool.availableToConversation(it.id, conversation) }
+                        val foreignOnly = liveSlots.isEmpty() && allSlots.isNotEmpty()
                         // Calls from the CLI can arrive concurrently. Compute an automatic
                         // creation index while holding this mutex so accepted calls receive
                         // different slots and never race into the same new display.
                         val nextIndex = explicitNextIndex ?: if (target.isBlank()) pool.nextStandbyIndex() else null
-                        val choice = selectMobileScreenForTask(
-                            liveSlots, target, app.bgHelper.connected.value, nextIndex, allowParallel = true,
+                        val choice = if (foreignOnly && requested.isBlank()) {
+                            nextIndex?.let { MobileScreenSelection.CreateNext(it) }
+                                ?: MobileScreenSelection.Refused("当前虚拟屏都在使用中，未操作其他对话。")
+                        } else selectMobileScreenForTask(
+                            liveSlots, requested, app.bgHelper.connected.value, nextIndex, allowParallel = true,
                         ) { lost ->
                             if (pool.restoreSelected(lost) && owner() == account && app.bgHelper.connected.value)
                                 pool.snapshotStates() else null
@@ -199,7 +214,7 @@ internal class MobileScreenBridge(private val app: SolNextApp) {
                             owner() != account -> reject("", "登录会话已切换")
                             !app.bgHelper.connected.value -> reject("", "虚拟屏助手连接已断开，请先恢复连接。")
                             selected == null -> reject("", "独立屏创建失败，请检查虚拟屏助手与可用资源。")
-                            target.isNotBlank() && selected.id != target -> reject("", "屏号已变化，未执行。请核对原任务。")
+                            requested.isNotBlank() && selected.id != requested -> reject("", "屏号已变化，未执行。请核对原任务。")
                             selected.mobileBlocker() != null -> reject("", "独立屏暂不可用，请先 inspect 核对状态。")
                             !claim(selected, goal, assign, account, effort,
                                 steps = steps(account, key, thread, timing),
@@ -275,7 +290,9 @@ internal class MobileScreenBridge(private val app: SolNextApp) {
                 if (screen.isNotBlank()) return false to "请按 request_id 查询，不要仅凭屏号匹配任务。"
                 if (op != "inspect") return false to "请先 inspect 获取 request_id，再按编号读取结果。"
                 val list = runs.list(account)
-                val screens = pool.snapshot.value.slots.joinToString("\n") { describe(it) }
+                val conversation = thread?.let { MobileScreenOwner(account, it) }
+                val screens = pool.snapshot.value.slots.filter { pool.availableToConversation(it.id, conversation) }
+                    .joinToString("\n") { describe(it) }
                 val status = when {
                     !app.bgHelper.connected.value -> "虚拟屏助手未连接，请在「权限与连接」中恢复连接。"
                     screens.isEmpty() -> "当前没有独立屏，省略 screen 可创建第一块。"

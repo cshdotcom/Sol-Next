@@ -33,11 +33,12 @@ internal enum class OfficialCodex(val method: String) {
                 url.encodedPath.trimEnd('/') in setOf("", "/v1", "/v1/responses")
         }
 
-        // An explicitly selected Responses API profile uses the same account-bound Android
+        // An API key profile using Responses uses the same account-bound Android
         // transport as other Responses profiles. Subscription OAuth remains CLI-only.
         fun webMode(selected: SolBuilderModelSelector.SelectedBuilderRoute): OfficialCodex? =
             mode(selected)?.takeUnless { it == API &&
-                SolProviderGateway.normalizeProtocol(selected.routeSnapshot.protocol) == SolProviderGateway.PROTO_OPENAI_RESPONSES }
+                SolProviderGateway.normalizeProtocol(selected.routeSnapshot.protocol) in
+                    setOf(SolProviderGateway.PROTO_OPENAI_RESPONSES, SolProviderGateway.PROTO_AUTO_RESPONSES) }
 
         fun mode(selected: SolBuilderModelSelector.SelectedBuilderRoute): OfficialCodex? {
             val route = selected.routeSnapshot
@@ -45,7 +46,8 @@ internal enum class OfficialCodex(val method: String) {
             if (!apiEndpoint(route.baseUrl) || route.apiKey.isBlank() || route.apiKey.any { it.isISOControl() }) return null
             return API.takeIf {
                 SolProviderGateway.normalizeProtocol(route.protocol) in
-                    setOf(SolProviderGateway.PROTO_AUTO, SolProviderGateway.PROTO_OPENAI_RESPONSES, SolProviderGateway.PROTO_OPENAI)
+                    setOf(SolProviderGateway.PROTO_AUTO, SolProviderGateway.PROTO_OPENAI_RESPONSES,
+                        SolProviderGateway.PROTO_AUTO_RESPONSES, SolProviderGateway.PROTO_OPENAI)
             }
         }
     }

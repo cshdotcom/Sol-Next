@@ -64,6 +64,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
+/** Only a live handle with no attempted node action can fall back to its
+ * service-computed point. A missing handle never authorizes model coordinates. */
+internal fun SolOsAccessibilityService.GroundedHandleClickAttempt?.mayUseLivePoint(): Boolean =
+    this != null && !dispatched && !stale && blockedReason == null &&
+        (method == "handle_coord_fallback" || method == "ocr_handle_coord") && centerPx != null && centerNorm != null
+
 /** A found editor can still reject ACTION_SET_TEXT. Do not echo its value or retry blindly. */
 internal fun exclusiveInputReceipt(found: Boolean, verified: Boolean): Pair<Boolean, String> = when {
     !found -> false to "未找到可编辑的输入框，请检查当前页面。"
@@ -1418,7 +1424,7 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
             if (!isTakeoverOwned(runId)) return null
             val content = typeMatch.groupValues[1].trim()
             val out = svc.tryDirectSetTextOnDisplay(Display.DEFAULT_DISPLAY, content, clearFirst = false)
-            if (exclusiveRunId == runId) {
+            if (exclusiveRunId == runId || (out.targetFoundEditable && !out.verified)) {
                 val (ok, receipt) = exclusiveInputReceipt(out.targetFoundEditable, out.verified)
                 return (if (ok) "done" else "incomplete") to receipt
             }
@@ -1729,20 +1735,12 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                     val attempt = svc.attemptGroundedHandleClick(Display.DEFAULT_DISPLAY, act.id, longPress = false)
                     if (attempt != null && attempt.dispatched) {
                         ActionExecResult(true, "点击 ${attempt.label}")
-                    } else if (attempt?.centerPx != null) {
+                    } else if (attempt?.centerPx != null && attempt.mayUseLivePoint() && isTakeoverOwned(runId)) {
                         val (px, py) = attempt.centerPx
                         val ok = svc.performTapPx(px, py, Display.DEFAULT_DISPLAY)
                         ActionExecResult(ok, if (ok) "坐标点击 ${attempt.label}" else "坐标点击被系统取消 ${attempt.label}")
-                    } else if (act.x in 0..1000 && act.y in 0..1000) {
-                        val res = svc.performTapNorm(act.x, act.y, Display.DEFAULT_DISPLAY)
-                        val ok = isA11yGestureResultOk(res)
-                        ActionExecResult(ok, if (ok) "坐标点击 (${act.x},${act.y})" else res.ifBlank { "坐标点击被系统取消" })
-                    } else if (act.text.isNotBlank()) {
-                        svc.performClickTextOnDisplay(Display.DEFAULT_DISPLAY, act.text)
-                            ?.let { ActionExecResult(true, "点击「${act.text}」") }
-                            ?: ActionExecResult(false, "未命中 #${act.id}")
                     } else {
-                        ActionExecResult(false, "未命中 #${act.id}")
+                        ActionExecResult(false, attempt?.blockedReason ?: "点击目标或结果不明确，请重新读取画面，勿重复点击。")
                     }
                 }
             }
@@ -1750,16 +1748,13 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                 withTouchPassThrough {
                     if (!isTakeoverOwned(runId)) return@withTouchPassThrough ActionExecResult(false, "接管已交还用户")
                     val attempt = svc.attemptGroundedHandleClick(Display.DEFAULT_DISPLAY, act.id, longPress = true)
-                    if (attempt?.dispatched == true) ActionExecResult(true, "长按 ${attempt.label}")
-                    else if (act.x in 0..1000 && act.y in 0..1000) {
-                        val res = svc.performLongPressNorm(act.x, act.y, act.durationMs.coerceIn(450L, 3_000L), Display.DEFAULT_DISPLAY)
+                    if (attempt?.dispatched == true) ActionExecResult(true, "长按 "+attempt.label)
+                    else if (attempt?.centerNorm != null && attempt.mayUseLivePoint() && isTakeoverOwned(runId)) {
+                        val (nx, ny) = attempt.centerNorm
+                        val res = svc.performLongPressNorm(nx, ny, act.durationMs.coerceIn(450L, 3_000L), Display.DEFAULT_DISPLAY)
                         ActionExecResult(isA11yGestureResultOk(res), res)
-                    } else if (act.text.isNotBlank()) {
-                        svc.performLongClickTextOnDisplay(Display.DEFAULT_DISPLAY, act.text)
-                            ?.let { ActionExecResult(true, it) }
-                            ?: ActionExecResult(false, "长按失败")
                     } else {
-                        ActionExecResult(false, "长按失败")
+                        ActionExecResult(false, attempt?.blockedReason ?: "长按目标或结果不明确，请重新读取画面。")
                     }
                 }
             }
@@ -1778,45 +1773,32 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                 }
             }
             "type_id" -> {
+                if (act.id <= 0) return ActionExecResult(false, "输入目标无效，请重新读取画面。")
                 val out = svc.tryDirectSetTextOnDisplay(
-                    displayId = Display.DEFAULT_DISPLAY,
-                    text = act.text,
-                    clearFirst = act.clearFirst,
-                    preferredHandleId = act.id.takeIf { it > 0 },
+                    displayId = Display.DEFAULT_DISPLAY, text = act.text,
+                    clearFirst = act.clearFirst, preferredHandleId = act.id,
                 )
-                if (exclusiveRunId == runId) {
+                if (exclusiveRunId == runId || out.targetFoundEditable) {
                     checkedInput(out)
-                } else if (out.targetFoundEditable) {
-                    ActionExecResult(true, "在 ${out.label.ifBlank { "#${act.id}" }} 输入「${act.text.take(24)}」")
                 } else {
-                    withTouchPassThrough {
-                        if (!isTakeoverOwned(runId)) return@withTouchPassThrough Unit
+                    val focused = withTouchPassThrough {
+                        if (!isTakeoverOwned(runId)) return@withTouchPassThrough false
                         val attempt = svc.attemptGroundedHandleClick(Display.DEFAULT_DISPLAY, act.id, preferEditable = true)
-                        if (attempt?.dispatched != true && attempt?.centerPx != null) {
-                            svc.performTapPx(attempt.centerPx.first, attempt.centerPx.second, Display.DEFAULT_DISPLAY)
-                        }
-                        Unit
+                        attempt?.dispatched == true ||
+                            (attempt?.centerPx != null && attempt.mayUseLivePoint() && isTakeoverOwned(runId) &&
+                                svc.performTapPx(attempt.centerPx.first, attempt.centerPx.second, Display.DEFAULT_DISPLAY))
                     }
+                    if (!focused) return ActionExecResult(false, "未能确认目标输入框，请重新读取画面。")
                     delay(220L)
                     if (!isTakeoverOwned(runId)) return ActionExecResult(false, "接管已交还用户")
-                    val retry = svc.tryDirectSetTextOnDisplay(Display.DEFAULT_DISPLAY, act.text, clearFirst = act.clearFirst)
-                    if (retry.targetFoundEditable) {
-                        ActionExecResult(true, "聚焦并输入「${act.text.take(24)}」")
-                    } else {
-                        ActionExecResult(false, "未能聚焦输入框 #${act.id}")
-                    }
+                    // A focus animation can switch editors. Never write into another field.
+                    checkedInput(svc.tryDirectSetTextOnDisplay(Display.DEFAULT_DISPLAY, act.text,
+                        clearFirst = act.clearFirst, preferredHandleId = act.id))
                 }
             }
-            "type_current" -> {
-                val out = svc.tryDirectSetTextOnDisplay(Display.DEFAULT_DISPLAY, act.text, clearFirst = act.clearFirst)
-                if (exclusiveRunId == runId) {
-                    checkedInput(out)
-                } else if (out.targetFoundEditable) {
-                    ActionExecResult(true, "当前输入框填入「${act.text.take(24)}」")
-                } else {
-                    ActionExecResult(false, "未找到可编辑输入框")
-                }
-            }
+            "type_current" -> checkedInput(
+                svc.tryDirectSetTextOnDisplay(Display.DEFAULT_DISPLAY, act.text, clearFirst = act.clearFirst)
+            )
             "scroll_down" -> {
                 val ok = withTouchPassThrough {
                     if (!isTakeoverOwned(runId)) return@withTouchPassThrough false
@@ -1991,7 +1973,7 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                 val attempt = svc.attemptGroundedHandleClick(Display.DEFAULT_DISPLAY, a11yMatch.id)
                 if (attempt?.dispatched == true) {
                     true
-                } else if (attempt?.centerPx != null) {
+                } else if (attempt?.centerPx != null && attempt.mayUseLivePoint() && isTakeoverOwned(runId)) {
                     svc.performTapPx(attempt.centerPx.first, attempt.centerPx.second, Display.DEFAULT_DISPLAY)
                 } else {
                     false

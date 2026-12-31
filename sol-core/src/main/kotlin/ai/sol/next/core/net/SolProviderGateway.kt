@@ -49,15 +49,16 @@ object SolProviderGateway {
         return lowModel.isNotEmpty() && lowModel.contains("deepseek")
     }
 
-    /**
-     * DeepSeek V4.1 Flash Exclusive Policy:
-     * Only DeepSeek V4.1 Flash (`deepseek-flash` / `deepseek-v4.1-flash` / `deepseek-v41-flash`)
-     * is permitted among DeepSeek models. All non-DeepSeek models pass through untouched.
-     */
-    fun isAllowedDeepSeekModel(modelId: String, baseUrl: String = ""): Boolean {
+    /** Only the built-in quota is tied to Flash. A BYOK route owns its model namespace. */
+    fun isAllowedDeepSeekModel(modelId: String, baseUrl: String = "", isBuiltInCharity: Boolean = false): Boolean {
+        if (isBuiltInCharity) return isDeepSeekV41Flash(modelId)
         if (!isDeepSeekFamilyTarget(modelId, baseUrl)) return true
-        return deepSeekFlashLeaf(modelId.trim().lowercase(Locale.ROOT)) != null
+        return modelId.isNotBlank() && modelId.trim().none(Char::isISOControl)
     }
+
+    /** Capability defaults such as the Flash context window never apply to arbitrary DeepSeek IDs. */
+    fun isDeepSeekV41Flash(modelId: String): Boolean =
+        deepSeekFlashLeaf(modelId.trim().lowercase(Locale.ROOT)) != null
 
     // Magpie exposes SenseNova's branded leaf under raccoon/. Strip its prefix
     // for the family check only. The complete ID still selects the upstream route.
@@ -72,26 +73,25 @@ object SolProviderGateway {
     /** Some relays echo only the selected model's leaf. Never infer a namespace
      * for a different provider, different release, or arbitrary reported ID. */
     internal fun allowedModelReport(requested: String, reported: String): Boolean {
-        val id = if (reported.startsWith("sn-", ignoreCase = true) && '/' !in reported &&
-            requested.equals("raccoon/$reported", ignoreCase = true)) requested else reported
-        return isAllowedDeepSeekModel(id) && (!isDeepSeekFamilyTarget(requested) || isDeepSeekFamilyTarget(id))
+        if (!isDeepSeekFamilyTarget(requested) && !isDeepSeekFamilyTarget(reported)) return true
+        if (requested.equals(reported, ignoreCase = true)) return true
+        if ('/' in requested) {
+            return '/' !in reported && requested.substringAfterLast('/').equals(reported, ignoreCase = true)
+        }
+        // The unversioned Flash aliases may resolve to a dated Flash snapshot.
+        if ('/' in reported) return false
+        val requestedFlash = deepSeekFlashLeaf(requested.lowercase(Locale.ROOT)) ?: return false
+        return requestedFlash.endsWith("flash") && isDeepSeekV41Flash(reported)
     }
 
-    /**
-     * Enforces DeepSeek V4.1 Flash exclusively across all DeepSeek routes and model IDs.
-     * Non-DeepSeek models (`gpt-*`, `claude-*`, `gemini-*`, `qwen-*`, `glm-*`, etc.) are unchanged.
-     */
+    /** Historical settings/import entry point. Only an empty official selection gets the default.
+     * Keep the full upstream ID (including casing, namespaces, dates and local tags) on the wire. */
     fun enforceDeepSeekV41Flash(modelId: String, baseUrl: String = ""): String {
         val clean = modelId.trim()
-        if (!isDeepSeekFamilyTarget(clean, baseUrl)) return clean
-        return if (isAllowedDeepSeekModel(clean, baseUrl)) {
-            clean.ifBlank { DEEPSEEK_V41_FLASH_MODEL }
-        } else {
-            DEEPSEEK_V41_FLASH_MODEL
-        }
+        return if (clean.isEmpty() && isDeepSeekFamilyTarget(clean, baseUrl)) DEEPSEEK_V41_FLASH_MODEL else clean
     }
 
-    /** Filters discovered model lists to exclude non-V4.1-Flash DeepSeek models. */
+    /** Keep every usable upstream model ID, including user-hosted DeepSeek variants. */
     fun filterAllowedModels(models: List<String>, baseUrl: String = ""): List<String> {
         return models
             .map(String::trim)
@@ -105,8 +105,16 @@ object SolProviderGateway {
     const val PROTO_NEWAPI = "newapi"
     const val PROTO_SUB2API = "sub2api"
 
+    // A complete URL carries information that normalizing to a base URL would lose.
+    // These are routing preferences, never additional wire formats or UI choices.
+    const val PROTO_AUTO_CHAT = "auto_chat"
+    const val PROTO_AUTO_RESPONSES = "auto_responses"
+    val automaticModes = setOf(PROTO_AUTO, PROTO_NEWAPI, PROTO_SUB2API, PROTO_AUTO_CHAT, PROTO_AUTO_RESPONSES)
+
     val VALID_PROTOCOLS = setOf(
         PROTO_AUTO,
+        PROTO_AUTO_CHAT,
+        PROTO_AUTO_RESPONSES,
         PROTO_OPENAI,
         PROTO_OPENAI_RESPONSES,
         PROTO_ANTHROPIC,
@@ -172,6 +180,11 @@ object SolProviderGateway {
             id.removePrefix("models/") else id
     }
 
+    fun catalogMetadata(baseUrl: String, modelId: String, metadata: List<ModelMetadata>): ModelMetadata? {
+        val selected = catalogId(modelId, baseUrl)
+        return metadata.firstOrNull { catalogId(it.id, baseUrl) == selected }
+    }
+
     /** Public, provider-reported model capabilities. Unknown fields remain unknown. */
     @Serializable
     data class ModelMetadata(
@@ -184,6 +197,8 @@ object SolProviderGateway {
         val outputModalities: List<String> = emptyList(),
         val supportsGenerateContent: Boolean? = null,
         val supportsTools: Boolean? = null,
+        /** Only a declared OpenAI operation. Never an endpoint URL, provider label or model-name guess. */
+        val advertisedWire: String? = null,
     ) {
         val supportedLevels: List<String>
             get() = if (supportsReasoning == false) emptyList() else reasoningEfforts.mapNotNull(::validEffort).distinct()
@@ -263,13 +278,13 @@ object SolProviderGateway {
         ),
         ProviderPreset(
             id = "deepseek",
-            label = "DeepSeek V4.1 Flash",
+            label = "DeepSeek",
             badge = "官方直连",
             defaultBaseUrl = "https://api.deepseek.com/v1",
             defaultModel = DEEPSEEK_V41_FLASH_MODEL,
             protocol = PROTO_OPENAI,
             quickModels = listOf(DEEPSEEK_V41_FLASH_MODEL),
-            hint = "DeepSeek V4.1 Flash 专属极速直连（仅允许使用 V4.1 Flash）",
+            hint = "使用自己的密钥直连 DeepSeek，可从账号可用的模型中选择",
         ),
         ProviderPreset(
             id = "openai",
@@ -448,6 +463,7 @@ object SolProviderGateway {
     fun normalizeProtocol(raw: String?): String {
         val clean = raw?.trim()?.lowercase(Locale.ROOT)?.replace('-', '_').orEmpty()
         return when (clean) {
+            PROTO_AUTO_CHAT, PROTO_AUTO_RESPONSES -> clean
             PROTO_OPENAI, "openai_chat", "openai_chat_completions", "openai_completions", "openai_compatible",
             "chat", "chat_completions" -> PROTO_OPENAI
             PROTO_OPENAI_RESPONSES, "openai_responses_api", "responses", "codex", "codex_responses" -> PROTO_OPENAI_RESPONSES
@@ -563,6 +579,7 @@ object SolProviderGateway {
     fun isAstraReasoningModel(modelId: String): Boolean = canonicalAstraModelId(modelId) != null
 
     private val CHAT_ONLY_CODEX_HOSTS = setOf(
+        "api.groq.com",
         "api.deepseek.com",
         "api.siliconflow.cn",
         "api.moonshot.cn",
@@ -577,6 +594,31 @@ object SolProviderGateway {
         "dashscope-intl.aliyuncs.com",
     )
 
+    private val geminiMethod = Regex("""/models/[^/]+:(?:streamgeneratecontent|generatecontent)$""")
+
+    /** Normalize only user-managed profiles. OAuth, built-in plans and actual transport
+     * calls keep their internal wire contracts. A saved API format from an older client
+     * may just be the result of a previous test, so do not lock the CLI to that wire. */
+    fun automaticProtocol(baseUrl: String, hint: String? = null, modelId: String = ""): String {
+        val mode = normalizeProtocol(hint)
+        val raw = baseUrl.trim().substringBefore('?').substringBefore('#').trimEnd('/')
+        val target = normalizeGatewayBaseUrl(raw).toHttpUrlOrNull()
+        val host = target?.host.orEmpty()
+        val officialGoogle = host == "generativelanguage.googleapis.com"
+        if (host == "api.openai.com") return PROTO_AUTO_RESPONSES
+        if (host == "api.anthropic.com") return PROTO_ANTHROPIC
+        if (officialGoogle) return if (target?.encodedPath?.trimEnd('/')?.endsWith("/openai", true) == true)
+            PROTO_AUTO_CHAT else PROTO_GEMINI
+        endpointPreference(raw)?.let { return it }
+        if (mode == PROTO_AUTO_CHAT || mode == PROTO_AUTO_RESPONSES) return mode
+        val inferred = resolveWireProtocol(raw, PROTO_AUTO, modelId)
+        if (inferred == PROTO_ANTHROPIC || inferred == PROTO_GEMINI) return inferred
+        if (mode == PROTO_NEWAPI || mode == PROTO_SUB2API) return mode
+        // Private Messages / Gemini endpoints may have a completely opaque prefix.
+        if (host !in CHAT_ONLY_CODEX_HOSTS && (mode == PROTO_ANTHROPIC || mode == PROTO_GEMINI)) return mode
+        return PROTO_AUTO
+    }
+
     /**
      * Only the CLI has a native Responses stream and a checked Chat adapter. Other clients
      * must keep resolving their own wire format through [resolveWireProtocol].
@@ -585,16 +627,44 @@ object SolProviderGateway {
         baseUrl: String,
         explicitProtocol: String = PROTO_AUTO,
         modelId: String = "",
+    ): String = resolveCodexWireProtocol(baseUrl, explicitProtocol, modelId, null)
+
+    /** Catalog evidence is valid only for this exact model on the caller's current profile.
+     * A declared OpenAI operation can override a provider-wide guess, never an explicit
+     * method, a native authentication contract, or a managed account route. */
+    fun resolveCodexWireProtocol(
+        baseUrl: String,
+        explicitProtocol: String,
+        modelId: String,
+        modelMetadata: ModelMetadata?,
     ): String {
         val mode = normalizeProtocol(explicitProtocol)
-        if (mode != PROTO_AUTO && mode != PROTO_SUB2API && mode != PROTO_NEWAPI) return mode
+        if (mode !in automaticModes) return mode
+        if (mode == PROTO_AUTO_CHAT) return PROTO_OPENAI
+        if (mode == PROTO_AUTO_RESPONSES) return PROTO_OPENAI_RESPONSES
+        // Some callers supply the pasted method before the settings layer strips it.
+        if (endpointPreference(baseUrl.substringBefore('#')) != null) {
+            return resolveWireProtocol(baseUrl, automaticProtocol(baseUrl, mode, modelId), modelId)
+        }
         // Sub2 and New API describe gateways, not a request format. Honor native paths
         // before attempting a Responses POST with the OpenAI authentication scheme.
         val native = resolveWireProtocol(baseUrl, PROTO_AUTO, modelId)
         if (native == PROTO_ANTHROPIC || native == PROTO_GEMINI) return native
         val target = normalizeGatewayBaseUrl(baseUrl).toHttpUrlOrNull() ?: return PROTO_OPENAI
         val host = target.host.lowercase(Locale.ROOT)
+        val path = target.encodedPath.trimEnd('/')
+        if ((host == "api.solnext.app" && path == "/v1/models-service/v1") ||
+            path.endsWith("/v2/trial/v1")) return PROTO_OPENAI
+        val advertised = modelMetadata?.advertisedWire
+        if (modelMetadata != null && advertised != null &&
+            (advertised == PROTO_OPENAI_RESPONSES || advertised == PROTO_OPENAI) &&
+            host != "api.openai.com" && host != "chatgpt.com" && host != "chat.openai.com" &&
+            host != "generativelanguage.googleapis.com" && modelId.isNotBlank() &&
+            catalogId(modelMetadata.id, baseUrl) == catalogId(modelId, baseUrl)) {
+            return advertised
+        }
         if (host in CHAT_ONLY_CODEX_HOSTS) return PROTO_OPENAI
+        if (host == "api.cloudflare.com" && path.endsWith("/ai/v1")) return PROTO_OPENAI
         if (host == "generativelanguage.googleapis.com" && target.encodedPath.contains("/openai", ignoreCase = true)) {
             return PROTO_OPENAI
         }
@@ -603,7 +673,7 @@ object SolProviderGateway {
 
     /**
      * Resolves the effective wire transport (`"anthropic"`, `"gemini"`, `"openai_responses"`, or `"openai"`)
-     * from explicit user protocol selection, gateway URL hints, and model name.
+     * from an internal adapter, gateway URL hints, and model name.
      */
     fun resolveWireProtocol(
         baseUrl: String,
@@ -613,8 +683,8 @@ object SolProviderGateway {
         val norm = normalizeProtocol(explicitProtocol)
         if (norm == PROTO_ANTHROPIC) return PROTO_ANTHROPIC
         if (norm == PROTO_GEMINI) return PROTO_GEMINI
-        if (norm == PROTO_OPENAI_RESPONSES) return PROTO_OPENAI_RESPONSES
-        if (norm == PROTO_OPENAI || norm == PROTO_NEWAPI) return PROTO_OPENAI
+        if (norm == PROTO_OPENAI_RESPONSES || norm == PROTO_AUTO_RESPONSES) return PROTO_OPENAI_RESPONSES
+        if (norm == PROTO_OPENAI || norm == PROTO_AUTO_CHAT) return PROTO_OPENAI
 
         val cleanUrl = normalizeGatewayBaseUrl(baseUrl)
         val uri = runCatching { URI(cleanUrl) }.getOrNull()
@@ -622,7 +692,7 @@ object SolProviderGateway {
         val path = uri?.path.orEmpty().trimEnd('/').lowercase(Locale.ROOT)
 
         if (host == "api.anthropic.com" || host.endsWith(".anthropic.com") ||
-            path == "/anthropic" || path.startsWith("/anthropic/") || path.contains("/antigravity/") ||
+            "anthropic" in path.split('/') || path.contains("/antigravity/") ||
             ((host == "ark.cn-beijing.volces.com" || (host.startsWith("ark.") && host.endsWith(".volces.com"))) &&
                 (path == "/api/coding" || path == "/api/coding/v1"))
         ) {
@@ -721,7 +791,7 @@ object SolProviderGateway {
                         voiceModel = outer("voicemodel", "voice_model") ?: inner.voiceModel,
                         imageModel = outer("imagemodel", "image_model") ?: inner.imageModel,
                         videoModel = outer("videomodel", "video_model") ?: inner.videoModel,
-                        protocol = explicitImportProtocol(params) ?: inner.protocol,
+                        protocol = endpointPreference(outerUrls.firstOrNull()) ?: explicitImportProtocol(params) ?: inner.protocol,
                         app = outer("app", "apptype", "app_type") ?: inner.app,
                         sourceId = outer("sourceid", "source_id") ?: inner.sourceId,
                         isCurrent = currentSelection(outer("iscurrent", "is_current")) ?: inner.isCurrent,
@@ -1078,7 +1148,7 @@ object SolProviderGateway {
             baseUrl = cleanUrl,
             apiKey = apiKey.trim(),
             modelId = literalImportValue(modelId),
-            protocol = protocol,
+            protocol = endpointPreference(endpointParts.firstOrNull()) ?: protocol,
             agentModel = params["agentmodel"] ?: params["agent_model"] ?: params["subagentmodel"] ?: params["subagent_model"] ?: "",
             visionModel = params["visionmodel"] ?: params["vision_model"] ?: "",
             voiceModel = params["voicemodel"] ?: params["voice_model"] ?: "",
@@ -1098,6 +1168,21 @@ object SolProviderGateway {
     }
 
     // Validate before adding an https:// prefix. Otherwise an unsupported scheme can become a hostname.
+    // Preserve just the terminal method before we strip it from a pasted address.
+    // Other import metadata must round-trip untouched through the CC Switch parser.
+    private fun endpointPreference(raw: String?): String? {
+        if (raw == null) return null
+        val value = literalImportValue(raw).substringBefore('?').trimEnd('/')
+        val path = "/" + value.substringAfter("://").substringAfter('/', "").lowercase(Locale.ROOT)
+        return when {
+            path.endsWith("/chat/completions") -> PROTO_AUTO_CHAT
+            path.endsWith("/responses") -> PROTO_AUTO_RESPONSES
+            path.endsWith("/messages") -> PROTO_ANTHROPIC
+            geminiMethod.containsMatchIn(path) -> PROTO_GEMINI
+            else -> null
+        }
+    }
+
     private fun normalizeImportEndpoint(raw: String): String? {
         val value = literalImportValue(raw)
         if (value.isEmpty() || value.length > 4096 || value.any { it.isWhitespace() || it.isISOControl() } ||
@@ -1299,6 +1384,44 @@ object SolProviderGateway {
     fun parseModelMetadataResponse(rawJson: String, baseUrl: String = ""): List<ModelMetadata> {
         if (rawJson.isBlank()) return emptyList()
         val studio = baseUrl.toHttpUrlOrNull()?.isStudioOrigin() == true
+        val endpointFields = listOf("supported_endpoints", "supported_endpoint_types", "supported_apis", "endpoints",
+            "supportedEndpoints", "supportedEndpointTypes", "supportedApis")
+        fun advertisedWire(item: JsonObject): String? {
+            var preferred: String? = null
+            fun observe(raw: String) {
+                if (raw.length > 64 || preferred == PROTO_OPENAI_RESPONSES) return
+                when (raw.trim().lowercase(Locale.ROOT).replace('_', '-')) {
+                    "responses", "responses-api", "openai-responses", "openai-response", "openai-responses-api",
+                    "/responses", "v1/responses", "/v1/responses" -> preferred = PROTO_OPENAI_RESPONSES
+                    "chat-completions", "chat.completions", "chat completions", "openai-chat-completions",
+                    "chat/completions", "/chat/completions", "v1/chat/completions", "/v1/chat/completions" ->
+                        preferred = PROTO_OPENAI
+                }
+            }
+            fun entry(value: JsonElement) {
+                when (value) {
+                    is JsonPrimitive -> if (value.isString) observe(value.content)
+                    is JsonObject -> {
+                        // Accept capability maps with explicit true values, or enabled descriptors.
+                        if (value["enabled"]?.let { it != JsonPrimitive(true) } == true ||
+                            value["supported"]?.let { it != JsonPrimitive(true) } == true) return
+                        for ((key, field) in value) {
+                            if (field == JsonPrimitive(true)) observe(key)
+                            if (key == "type" || key == "path" || key == "endpoint") {
+                                if (field is JsonPrimitive && field.isString) observe(field.content)
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+            for (field in endpointFields) {
+                val value = item[field] ?: continue
+                if (value is JsonArray) value.forEach(::entry) else entry(value)
+                if (preferred == PROTO_OPENAI_RESPONSES) break
+            }
+            return preferred
+        }
         return runCatching {
             val root = lenientJson.parseToJsonElement(rawJson)
             val arr = when (root) {
@@ -1372,10 +1495,12 @@ object SolProviderGateway {
                 val generateContent = if (studio) (item["supportedGenerationMethods"] as? JsonArray)?.any {
                     (it as? JsonPrimitive)?.contentOrNull.equals("generateContent", ignoreCase = true)
                 } else null
+                val wire = advertisedWire(item)
                 if (context == null && maxOutput == null && input.isEmpty() && reasoning == null && levels.isEmpty() &&
-                    generateContent == null && output.isEmpty() && tools == null) null
+                    generateContent == null && output.isEmpty() && tools == null && wire == null) null
                 else ModelMetadata(id, context, maxOutput, input, reasoning, if (reasoning == false) emptyList() else levels,
-                    outputModalities = output, supportsGenerateContent = generateContent, supportsTools = tools)
+                    outputModalities = output, supportsGenerateContent = generateContent, supportsTools = tools,
+                    advertisedWire = wire)
             }.distinctBy(ModelMetadata::id)
         }.getOrDefault(emptyList())
     }

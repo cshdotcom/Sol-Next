@@ -44,17 +44,17 @@ These recordings show earlier builds. Start with the [28-second Taobao price com
 
 <a name="release"></a>
 
-## Download · v0.3.9 · ARM64 Build 1119
+## Download · v0.3.9 · ARM64 Build 1124
 
 For virtual screens, use Android 10–17. Install over your existing official app to keep your data.
 
-- [Added] The Christmas hat is now visible with themed app icons on supported phones.
-- [Improved] The Christmas icon now matches across the launcher, startup screen, sign-in page and chat home.
-- [Fixed] Fixed the old icon appearing in dark mode and update details wrapping one letter at a time on some narrow screens.
+- [Added] Enter your service address and any required key to get a suggested model. Codex Go selects the connection type automatically.
+- [Improved] Keep existing settings and model choices. Codex Go remembers working connections for smoother conversations and tool use.
+- [Fixed] Resolved missing replies from some relays in main chat and cases where tools ignored the requested selection or order.
 
-[Release notes](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1119)
+[Release notes](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1124)
 
-- **Android ARM64** · [Fast download](https://dl.solnext.app/fast/) · [Direct APK](https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1119-arm64.apk) · [GitHub APK](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1119/Sol-Next-v0.3.9-build.1119-arm64.apk) · [SHA-256](../../SHA256SUMS.txt)
+- **Android ARM64** · [Fast download](https://dl.solnext.app/fast/) · [Direct APK](https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1124-arm64.apk) · [GitHub APK](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1124/Sol-Next-v0.3.9-build.1124-arm64.apk) · [SHA-256](../../SHA256SUMS.txt)
 - [Legacy universal APK](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) for ARM64 and x86_64, Build 1059, manual updates only.
 - [iOS and HarmonyOS installation](../../README.md#platforms) · [All download options](../../README.md#release)
 

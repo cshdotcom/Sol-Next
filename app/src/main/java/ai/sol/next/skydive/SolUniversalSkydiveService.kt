@@ -22,6 +22,7 @@ import ai.sol.next.assist.SpokenRecognizer
 import ai.sol.next.canvas.DockVoiceRoute
 import ai.sol.next.canvas.MobileVoiceGate
 import ai.sol.next.canvas.MobileVoiceRules
+import ai.sol.next.skydive.SkydiveVoiceRecoveryPolicy.Overlap
 import ai.sol.next.skydive.SkydiveVoiceRecoveryPolicy.VisionRetry
 import ai.sol.next.os.SolA11yImeInjector
 import ai.sol.next.os.SolOsAccessibilityService
@@ -295,6 +296,7 @@ class SolUniversalSkydiveService : Service() {
     private val stitcher = SkydiveUtteranceStitcher()
     private var continuationJob: Job? = null
     private val pendingAsr = AtomicInteger()
+    private val speakerChecks = SkydiveVoiceRecoveryPolicy.SpeakerChecks()
     @Volatile private var speechInFlight = false
     @Volatile private var headsetActive = false
     @Volatile private var aecAvailable = false
@@ -314,7 +316,7 @@ class SolUniversalSkydiveService : Service() {
     private var spectrum: SolVoiceSpectrum? = null
     private data class CapturedVoiceClip(
         val pcm: ByteArray,
-        val captureId: Long,
+        val overlap: Overlap,
     )
 
     // Optional MediaProjection frame grabber (for OCR fusion on WebView/games & multimodal JPEG)
@@ -460,6 +462,7 @@ class SolUniversalSkydiveService : Service() {
                     return@observeInvalidation
                 }
                 captureGeneration++
+                speakerChecks.invalidate()
                 interruptInput(fromScreenTouch = false)
                 interruptTts()
                 continuationJob?.cancel()
@@ -952,6 +955,7 @@ class SolUniversalSkydiveService : Service() {
         if (muted == value) return
         muted = value
         captureGeneration++
+        speakerChecks.invalidate()
         if (value) {
             stopObserving()
             continuationJob?.cancel()
@@ -1732,6 +1736,11 @@ class SolUniversalSkydiveService : Service() {
             lastActionDiagnostic = message
             return false
         }
+        // Wait before (never after) revalidating the page and target.
+        val captureId = captureGeneration
+        if (speakerChecks.waiting(captureId) &&
+            !speakerChecks.awaitQuiet(captureId) { captureGeneration == captureId && current() }
+        ) return reject("voice_input_pending")
         if (!current()) return false
         val verifyOcr = SkydiveActionGuard.requiresOcr(action, source.screen)
         suspend fun checkTarget() = captureSpatialSnapshot(emptySet(), treeOnly = !verifyOcr,
@@ -1831,8 +1840,12 @@ class SolUniversalSkydiveService : Service() {
     private fun quickVirtualWindowSig(displayId: Int): String = app.skydiveCore.quickWindowSig(displayId)
 
     private suspend fun executeAction(act: SolUniversalSkydiveEngine.ActionInstruction): Boolean {
-        lastActionDiagnostic = ""
         lastActionUserMessage = ""
+        if (speakerChecks.waiting(captureGeneration)) {
+            lastActionDiagnostic = "voice_input_pending"
+            return false
+        }
+        lastActionDiagnostic = ""
         touchSessionActivity()
         if (virtualScreenMode) {
             return executeActionOnVirtualDisplay(act)
@@ -1936,7 +1949,7 @@ class SolUniversalSkydiveService : Service() {
                         } == true
                     val outcome = SkydiveActionPolicy.verifyText(act.text, act.clear, read = {
                         if (!stillSafe()) null else if (editor.isShowingHintText) "" else editor.text?.toString().orEmpty()
-                    }) { method, original, expected ->
+                    }, signals = ai.sol.next.bg.SkydiveReadback.mainWindow(safe.second)) { method, original, expected ->
                         if (!stillSafe() || SolShellUiTree.focusedEditorKey(0, editor, original) == null) false else when (method) {
                             SkydiveActionPolicy.Write.SET_TEXT -> editor.performAction(
                                 AccessibilityNodeInfo.ACTION_SET_TEXT, android.os.Bundle().apply {
@@ -2091,9 +2104,14 @@ class SolUniversalSkydiveService : Service() {
                 }
                 "scroll" -> {
                     val (fx, fy, tx, ty) = SolUniversalSkydiveEngine.scrollPath(act)
-                    val dur = ai.sol.next.bg.SolAntiFlingSwipe.computeDurationMs(fx, fy, tx, ty, 280L)
-                    ai.sol.next.bg.SkydiveVirtualHud.emitSwipe(vd.displayId, fx.toFloat(), fy.toFloat(), tx.toFloat(), ty.toFloat(), dur, "滚动")
-                    verified(app.skydiveCore.performVerifiedSwipe(vd, fx, fy, tx, ty, 280L, canAct = ::canAct))
+                    val standard = !act.hasCoords
+                    val span = maxOf(kotlin.math.abs(tx - fx), kotlin.math.abs(ty - fy))
+                    val dur = if (standard) ai.sol.next.bg.SolAntiFlingSwipe.scrollDurationMs(span)
+                        else ai.sol.next.bg.SolAntiFlingSwipe.computeDurationMs(fx, fy, tx, ty, 280L)
+                    val total = if (standard) dur + ai.sol.next.bg.SolAntiFlingSwipe.SCROLL_TAIL_MS else dur
+                    ai.sol.next.bg.SkydiveVirtualHud.emitSwipe(vd.displayId, fx.toFloat(), fy.toFloat(), tx.toFloat(), ty.toFloat(), total, "滚动")
+                    verified(app.skydiveCore.performVerifiedSwipe(vd, fx, fy, tx, ty, dur,
+                        standardScroll = standard, canAct = ::canAct))
                 }
                 "type_text" -> {
                     val pkg = vd.topPackage().trim()
@@ -2462,15 +2480,18 @@ class SolUniversalSkydiveService : Service() {
     ) {
         // Keep adjacent segments in order even if the previous ASR response is slow.
         // A small bounded queue prevents a stalled provider accumulating unbounded PCM.
-        val clips = Channel<CapturedVoiceClip>(capacity = 4, onUndeliveredElement = { pendingAsr.decrementAndGet() })
+        val clips = Channel<CapturedVoiceClip>(capacity = 4, onUndeliveredElement = {
+            speakerChecks.release(it.overlap)
+            pendingAsr.decrementAndGet()
+        })
         val decoder = scope.launch {
             for (clip in clips) {
                 try {
-                    if (closed || muted || clip.captureId != captureGeneration) continue
-                    phase(SkydiveVoicePhase.THINKING, "正在识别你的指令…")
+                    if (closed || muted || clip.overlap.captureId != captureGeneration) continue
+                    if (!playingTts) phase(SkydiveVoicePhase.THINKING, "正在识别你的指令…")
                     val text = withTimeoutOrNull(40_000L) { transcribe(clip.pcm) }.orEmpty().trim()
-                    if (closed || muted || clip.captureId != captureGeneration) continue
-                    if (text.isNotEmpty()) handleVoiceTranscript(text)
+                    if (closed || muted || clip.overlap.captureId != captureGeneration) continue
+                    if (text.isNotEmpty()) handleVoiceTranscript(text, clip.overlap, clip.overlap.heardPlayback)
                     else if (!playingTts && !_state.value.busy) _state.update { it.copy(statusText = idleStatus) }
                 } catch (e: CancellationException) {
                     currentCoroutineContext().ensureActive()
@@ -2478,6 +2499,7 @@ class SolUniversalSkydiveService : Service() {
                     Log.w("SolUniversalSkydive", "ASR turn recovered: "+ e.javaClass.simpleName)
                     _state.update { it.copy(statusText = "没听清，请再说一遍") }
                 } finally {
+                    speakerChecks.release(clip.overlap)
                     if (pendingAsr.decrementAndGet() == 0 && !speechInFlight && stitcher.pending.isEmpty()) stopObserving()
                     if (!_state.value.busy) resumePhase()
                 }
@@ -2496,6 +2518,7 @@ class SolUniversalSkydiveService : Service() {
                 var gate = MobileVoiceGate(silenceMs = SkydiveUtteranceStitcher.SILENCE_MS)
                 fun nextGate() = MobileVoiceGate(SkydiveUtteranceStitcher.SILENCE_MS, gate.currentNoiseDb)
                 var captureId = captureGeneration
+                var overlap = Overlap(captureId)
                 var suppressed = false
                 var interruptPending = false
                 var previousRoute = routeGeneration
@@ -2610,6 +2633,9 @@ class SolUniversalSkydiveService : Service() {
                             }
                             if (captureId != captureGeneration) {
                                 captureId = captureGeneration
+                                speakerChecks.release(overlap)
+                                overlap = Overlap(captureId)
+                                speechInFlight = false
                                 gate = nextGate()
                                 preRoll.clear()
                                 bargeInFrames = 0
@@ -2630,19 +2656,17 @@ class SolUniversalSkydiveService : Service() {
                             }
                             val rms = kotlin.math.sqrt(sumSquares / (buf.size / 2))
                             val nowElapsed = SystemClock.elapsedRealtime()
-                            if (!playingTts) interruptPending = false
-                            if (!interruptPending && (playingTts || nowElapsed < micGateEchoUntilMs)) {
+                            val guarding = playingTts || nowElapsed < micGateEchoUntilMs
+                            if (!guarding) interruptPending = false
+                            // A command already in progress owns the mic. Process its
+                            // current frame normally, including a possible endpoint.
+                            if (guarding && !interruptPending && gate.active) {
+                                interruptPending = true
+                                if (playingTts && !overlap.heardPlayback) requestBargeIn(captureId, ttsGeneration)
+                            }
+                            if (guarding && !interruptPending) {
                                 preRoll.push(buf)
-                                if (!suppressed) {
-                                    suppressed = true
-                                    // Never erase a live command just because synthesis started mid-word.
-                                    if (gate.active) {
-                                        interruptPending = true
-                                        main.post { bargeIn() }
-                                        gate.accept(buf)
-                                        continue
-                                    }
-                                }
+                                suppressed = true
                                 val ambient = 32768.0 * 10.0.pow(gate.currentNoiseDb / 20.0)
                                 val headset = headsetActive
                                 val aecOn = aecAvailable
@@ -2656,8 +2680,9 @@ class SolUniversalSkydiveService : Service() {
                                     bargeInFrames = 0
                                     suppressed = false
                                     interruptPending = true
-                                    micGateEchoUntilMs = 0L
-                                    main.post { bargeIn() }
+                                    // The loudspeaker can trip even an enabled AEC. Keep the
+                                    // full pre-roll and decode before cancelling work or TTS.
+                                    if (headset) requestBargeIn(captureId, ttsGeneration)
                                 }
                                 continue
                             }
@@ -2677,29 +2702,45 @@ class SolUniversalSkydiveService : Service() {
                                 if (bands != null) emitBands(bands)
                             }
                             val finished = gate.accept(buf)
+                            if (gate.active || finished) overlap.observe(audiblePlayback(nowElapsed))
                             if (gate.active && !speechInFlight) {
                                 speechInFlight = true
-                                touchSessionActivity()
-                                main.post { if (speechInFlight) onSpeechOnset() }
+                                if (!headsetActive && (playingTts || nowElapsed < echoUntilMs)) {
+                                    speakerChecks.hold(overlap)
+                                } else {
+                                    touchSessionActivity()
+                                    main.post { if (speechInFlight) onSpeechOnset() }
+                                }
                             }
                             if (finished) {
                                 if (gate.speechDetected) {
-                                    val clip = CapturedVoiceClip(gate.audio(), captureId)
+                                    val clip = CapturedVoiceClip(gate.audio(), overlap)
                                     pendingAsr.incrementAndGet()
-                                    if (clips.trySend(clip).isSuccess) {
-                                        touchSessionActivity()
-                                        main.post { haptic() }
-                                    } else {
+                                    if (clips.trySend(clip).isFailure) {
+                                        speakerChecks.release(overlap)
                                         pendingAsr.decrementAndGet()
                                         if (!closed) _state.update { it.copy(statusText = "语音识别较慢，请稍后重复刚才那句") }
+                                    } else if (!overlap.heardPlayback) {
+                                        touchSessionActivity()
+                                        main.post { if (clip.overlap.captureId == captureGeneration) haptic() }
                                     }
-                                }
+                                } else speakerChecks.release(overlap)
+                                overlap = Overlap(captureId)
+                                interruptPending = false
                                 speechInFlight = false
                                 preRoll.clear()
                                 gate = nextGate()
                             }
                         }
                     } finally {
+                        speakerChecks.release(overlap)
+                        overlap = Overlap(captureId)
+                        speechInFlight = false
+                        gate = nextGate()
+                        preRoll.clear()
+                        bargeInFrames = 0
+                        suppressed = false
+                        interruptPending = false
                         readWatchdog.cancel()
                         if (liveRecorder === activeRec) liveRecorder = null
                         aecAvailable = false
@@ -2739,25 +2780,41 @@ class SolUniversalSkydiveService : Service() {
             val turn = CompletableDeferred<Pair<String?, Int>>()
             systemTurn = turn
             val captureId = captureGeneration
+            val overlap = Overlap(captureId)
+            fun observeSpeech(): String {
+                val playback = audiblePlayback(SystemClock.elapsedRealtime())
+                overlap.observe(playback)
+                if (!headsetActive && playback.isNotEmpty()) speakerChecks.hold(overlap)
+                return playback
+            }
             sr.start(
                 tag = Locale.getDefault().toLanguageTag(),
                 offline = offline,
                 onPartial = { partial ->
                     if (!turn.isCompleted && !closed && !muted && captureId == captureGeneration && partial.isNotBlank()) {
-                        if (playingTts && MobileVoiceRules.echo(partial, lastPlaybackText)) return@start
+                        val output = observeSpeech()
+                        if (overlap.heardPlayback && MobileVoiceRules.tentativePartial(partial)) return@start
+                        if (overlap.echo(partial, partial, output)) return@start
                         if (playingTts) bargeIn()
                         onSpeechOnset()
                         _state.update { it.copy(statusText = "听见：" + partial.take(40)) }
                     }
                 },
                 onResult = { text, code -> turn.complete(text to code) },
-                onSpeech = { if (!turn.isCompleted && !muted && captureId == captureGeneration) onSpeechOnset() },
+                onSpeech = {
+                    if (!turn.isCompleted && !closed && !muted && captureId == captureGeneration &&
+                        observeSpeech().isEmpty()) onSpeechOnset()
+                },
                 onRms = { rms -> if (!turn.isCompleted && !muted && captureId == captureGeneration) emitBands(SolVoiceSpectrum.bandsFromRmsDb(rms)) },
             )
-            val (text, code) = withTimeoutOrNull(22_000L) { turn.await() } ?: run {
-                turn.complete(null to SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
-                sr.stop()
-                null to SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+            val (text, code) = try {
+                withTimeoutOrNull(22_000L) { turn.await() } ?: run {
+                    turn.complete(null to SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                    sr.stop()
+                    null to SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                }
+            } finally {
+                speakerChecks.release(overlap)
             }
             systemTurn = null
             emitBands(DoubleArray(SolVoiceSpectrum.BANDS))
@@ -2766,9 +2823,7 @@ class SolUniversalSkydiveService : Service() {
             if (muted || captureId != captureGeneration) continue
             if (code == 0 && !text.isNullOrBlank()) {
                 rapidFatalErrors = 0
-                touchSessionActivity()
-                haptic()
-                handleVoiceTranscript(text)
+                handleVoiceTranscript(text, overlap)
                 if (stitcher.pending.isEmpty()) stopObserving()
                 delay(60L)
             } else {
@@ -2848,12 +2903,23 @@ class SolUniversalSkydiveService : Service() {
         }
     }
 
-    private fun handleVoiceTranscript(raw: String) {
+    private fun audiblePlayback(now: Long): String =
+        if (playingTts || now < echoUntilMs) lastPlaybackText else ""
+
+    private fun requestBargeIn(captureId: Long, playbackId: Long) {
+        main.post {
+            if (captureId == captureGeneration && playingTts && playbackId == ttsGeneration) bargeIn()
+        }
+    }
+
+    private fun handleVoiceTranscript(raw: String, overlap: Overlap, acknowledge: Boolean = true) {
         if (raw.isBlank() || closed || muted) return
         val text = runCatching { SolAsrHotwordCorrector.correct(raw, context = app) }.getOrDefault(raw).trim()
         if (text.isBlank()) return
         val now = SystemClock.elapsedRealtime()
-        if ((playingTts || now < echoUntilMs) && MobileVoiceRules.echo(text, lastPlaybackText)) return
+        if (overlap.echo(raw, text, audiblePlayback(now))) return
+        speakerChecks.release(overlap)
+        if (acknowledge) haptic()
         touchSessionActivity()
         val lower = text.lowercase(Locale.ROOT).trim('。', '！', '？', '.', '!', '?', '，', ',')
         continuationJob?.cancel()
@@ -2873,6 +2939,7 @@ class SolUniversalSkydiveService : Service() {
             }
         }
         if (activeGoalJob?.isActive == true && lower.length < 2 && stitcher.pending.isEmpty()) return
+        if (playingTts) interruptInput(fromScreenTouch = false)
         interruptTts(true)
         val control = SkydiveVoiceReflex.match(lower)
         if (control != null) {

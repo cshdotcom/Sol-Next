@@ -60,3 +60,24 @@ class MobileScreenControlTest {
         assertTrue(exclusiveInputReceipt(true, true).first)
     }
 }
+
+class MobilePhysicalLeaseTest {
+    @Test fun idleDisplayAllocationIsNotAnInputLease() {
+        assertFalse(phoneControlBusy(false, false, false, false))
+        for (busy in 1..15) {
+            assertTrue(phoneControlBusy(busy and 1 != 0, busy and 2 != 0, busy and 4 != 0, busy and 8 != 0))
+        }
+    }
+
+    @Test fun neverShareAnExpandedPrivatePanelButAllowTheCommittedFoldedIcon() {
+        val panel = DockState(open = true)
+        assertFalse(panel.protectPanel(false))
+        assertTrue(panel.protectPanel(true))
+        for (s in listOf(panel.copy(answer = "private"), panel.copy(sharing = true),
+            panel.copy(confirm = true), panel.copy(control = true), panel.copy(listening = true),
+            panel.copy(rawStatus = true), panel.copy(preparingVoice = true))) {
+            assertTrue(s.protectPanel(false))
+            assertFalse(s.copy(open = false).protectPanel(true))
+        }
+    }
+}

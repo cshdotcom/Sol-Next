@@ -608,6 +608,8 @@ internal class CliScreenActions(
                         return@withLock reject("QQ 等级页未确认本行可操作，请继续核对其他项目。")
                     // QQ uses a task-and-progress key. A generic button label such
                     // as 领取 can occur on multiple unrelated rows in one list.
+                    if (SkydiveFeedback.signInControl(target.label))
+                        return@withLock reject("检测到登录入口，请用户自行完成登录或选择免登录功能。")
                     if (qq == null) clickKey = ClickKey(page.activity, caption(target), target.checked, target.selected)
                     val repeat = clickKey in uncertainClicks
                     val title = confirmation(page, target) ?: if (repeat) "上次点击结果不明，确认再次点击？" else null

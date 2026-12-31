@@ -22,6 +22,18 @@ html[data-codex-zero-vh] [data-radix-popper-content-wrapper] > [role="dialog"] {
   max-height: min(var(--radix-popper-available-height, var(--codex-visible-height)), calc(var(--codex-visible-height) - 16px)) !important;
   overflow-y: auto;
 }
+/* Drag offsets only affect the sheet itself. WebViews supporting registered
+   properties need not invalidate the whole conversation list every frame. */
+@property --codex-drag-x {
+  syntax: "<length-percentage>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --codex-right-drag {
+  syntax: "<length-percentage>";
+  inherits: false;
+  initial-value: 0px;
+}
 /* Based on the 26.1103 Android mobile-interactions-v3 layout.
  * These are WebView viewport dimensions. Android provides its own app bar. */
 @media (max-width: 768px) {
@@ -31,6 +43,12 @@ html[data-codex-zero-vh] [data-radix-popper-content-wrapper] > [role="dialog"] {
   }
   html[data-codex-drawer-open] [data-pip-obstacle="app-shell-floating-left-panel"] {
     display: none !important;
+  }
+  /* The companion owns a separate touch surface. While the drawer is open,
+     keep its layout and position alive but let rows receive the entire swipe. */
+  html[data-codex-drawer-open] body > #solnext-avatar-overlay-frame {
+    visibility: hidden !important;
+    pointer-events: none !important;
   }
   /* The titlebar measures a second invisible copy of the same flex row.
      Keep both copies in flow, including when the new-chat action appears. */
@@ -303,6 +321,7 @@ html[data-codex-zero-vh] [data-radix-popper-content-wrapper] > [role="dialog"] {
     z-index: 89;
     background: #10131c50;
     touch-action: none;
+    transition: opacity 150ms ease-out;
   }
   [data-codex-right-dragging] {
     transition: none !important;
@@ -326,6 +345,10 @@ html[data-codex-zero-vh] [data-radix-popper-content-wrapper] > [role="dialog"] {
   [data-app-shell-focus-area="right-panel"] [role="tabpanel"] {
     overscroll-behavior: contain;
   }
+}
+/* During a drag follow the finger immediately. Ease the shade only after release. */
+[data-codex-shade-dragging] {
+  transition: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
   aside[data-codex-right-panel] {
@@ -391,9 +414,13 @@ html[data-codex-zero-vh] [data-radix-popper-content-wrapper] > [role="dialog"] {
   [data-codex-mobile-drawer] > [class~="group/panel-resizer"] {
     display: none !important;
   }
-  [data-codex-mobile-drawer] nav a,
-  [data-codex-mobile-drawer] nav button {
-    touch-action: manipulation;
+  /* WebView stops walking up touch-action at the nearest scroll container.
+     Reserve horizontal drags there too, including the nested history list.
+     Vertical scrolling, pinch zoom and individual row taps stay native. */
+  [data-codex-mobile-drawer] #app-shell-sidebar,
+  [data-codex-mobile-drawer] #app-shell-sidebar :is(nav, [data-app-action-sidebar-scroll], .overflow-y-auto) {
+    touch-action: pan-y pinch-zoom;
+    overscroll-behavior-y: contain;
   }
   [data-radix-popper-content-wrapper] [role="menu"],
   [role="listbox"] {
@@ -454,3 +481,45 @@ html[data-codex-zero-vh] [data-radix-popper-content-wrapper] > [role="dialog"] {
     transition: none !important;
   }
 }
+
+/* Full-access disclosure in the existing composer banner slot. The original
+   status card and both dismissal buttons remain available in the disclosure. */
+[data-codex-access-notice] > summary {
+  display: none;
+}
+[data-codex-access-notice][data-compact] {
+  max-height: max(72px, calc(var(--codex-visible-height, 100vh) * .42));
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  border-radius: 14px;
+  background: var(--color-surface, Canvas);
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+}
+[data-codex-access-notice][data-compact] > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  min-height: 44px;
+  list-style: none;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+[data-codex-access-notice] > summary::-webkit-details-marker { display: none; }
+[data-codex-access-notice] > summary:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+[data-codex-access-notice] > summary > svg { flex: none; width: 18px; height: 18px; }
+[data-codex-access-notice] > summary::after {
+  content: "";
+  flex: none;
+  margin-inline-start: auto;
+  width: 8px;
+  height: 8px;
+  border-inline-end: 1.5px solid;
+  border-bottom: 1.5px solid;
+  transform: rotate(45deg);
+}
+[data-codex-access-notice][open] > summary::after { transform: rotate(225deg); }
+[data-codex-risk] { display: block; font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }

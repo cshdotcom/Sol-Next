@@ -1,5 +1,6 @@
 import com.android.build.api.artifact.SingleArtifact
 import java.security.MessageDigest
+import java.util.zip.ZipFile
 
 plugins {
     alias(libs.plugins.android.application)
@@ -27,6 +28,11 @@ if (withDsh) {
 val solLite = providers.gradleProperty("solLite").orNull == "true"
 val solArm64Only = providers.gradleProperty("solArm64Only").orNull == "true"
 val codexWebAssets = providers.gradleProperty("solCodexWebAssets").orNull?.let(rootProject::file)
+val solBoardEnabled = codexWebAssets != null && !solLite
+val solBoardFromApk = providers.gradleProperty("solBoardFromApk").orNull
+val solBoardOutput = layout.buildDirectory.dir(
+    if (solBoardFromApk == null) "generated/solBoardUci" else "generated/solBoardFromApk"
+)
 // Explicit opt-in for a signed mobile channel. Never repurpose the Aurora application ID.
 val mobileRelease = providers.gradleProperty("solMobileReleaseChannel").orNull
 if (mobileRelease != null) {
@@ -86,9 +92,9 @@ android {
         minSdk = 29
         targetSdk = 36
         versionCode = when {
-            mobileRelease == "public" -> 1119
+            mobileRelease == "public" -> 1124
             mobileRelease == "dev" -> 1070
-            codexWebAssets != null -> 1119
+            codexWebAssets != null -> 1124
             aurora -> 1050
             else -> 1069
         }
@@ -96,7 +102,7 @@ android {
         buildConfigField("String", "SOL_RUNTIME_SHA", "\"${if (solLite) runtimeSha else ""}\"")
         buildConfigField("String", "SOL_RUNTIME_URL", "\"${if (solLite) runtimeUrl else ""}\"")
         buildConfigField("boolean", "SOL_CODEX_MOBILE", (codexWebAssets != null).toString())
-        versionName = if (mobileRelease == "public") "0.3.9" else if (mobileRelease != null) "0.3.8" else if (codexWebAssets != null) "0.3.9-preview.1119" else if (aurora) "0.3.8-aurora.3" else "0.3.9-source"
+        versionName = if (mobileRelease == "public") "0.3.9" else if (mobileRelease != null) "0.3.8" else if (codexWebAssets != null) "0.3.9-preview.1124" else if (aurora) "0.3.8-aurora.3" else "0.3.9-source"
 
         val deepseekUrl = providers.gradleProperty("solDeepseekUrl")
             .orElse("https://api.deepseek.com/v1").get().trim()
@@ -231,6 +237,8 @@ android {
             dex.useLegacyPackaging = providers.gradleProperty("solCompressDex").orNull != "false"
         }
         jniLibs {
+            // The separate UCI executable has already been stripped and verified by the NDK.
+            if (solBoardEnabled) keepDebugSymbols += "**/libsol_board_uci.so"
             keepDebugSymbols += "**/libsol_agent_rt.so"
             keepDebugSymbols += "**/libsol_t_*.so"
             keepDebugSymbols += "**/libsol_py_*.so"
@@ -261,6 +269,11 @@ android {
         }
     }
 
+    if (solBoardEnabled) {
+        // Only arm64-v8a is produced. AGP excludes it from other ABI splits.
+        sourceSets.getByName("main").jniLibs.srcDir(solBoardOutput.map { it.dir("jni") })
+        sourceSets.getByName("main").assets.srcDir(solBoardOutput.map { it.dir("assets") })
+    }
     sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/solKernelJni"))
     if (!solLite) sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/solAgentRtJni"))
     if (!solLite) sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/solTermuxJni"))
@@ -603,6 +616,79 @@ val stageSolTermuxAssets by tasks.registering(Sync::class) {
         }
     }
 }
+if (solBoardEnabled) {
+    val buildBoardUci = if (solBoardFromApk != null) {
+        require(solArm64Only && providers.gradleProperty("solSkipSelfSourceArchive").orNull == "true") {
+            "Reusing a board engine is restricted to on-device builds"
+        }
+        val installed = solBoardFromApk.takeIf { it.isNotEmpty() }?.let(rootProject::file)
+        val targetDir = solBoardOutput
+        tasks.register("buildBoardUci") {
+            if (installed != null) inputs.file(installed)
+            outputs.dir(targetDir)
+            outputs.upToDateWhen { false }
+            doLast {
+                val output = targetDir.get().asFile
+                check(!output.exists() || output.deleteRecursively()) { "Could not clear previous UCI outputs" }
+                check(output.mkdirs())
+                if (installed == null) return@doLast
+                // Only the reproducible ARM64 executable and its exact corresponding source
+                // bundle may be reused. No loose binaries, arbitrary ZIP paths or APK-supplied hashes.
+                val binary = "lib/arm64-v8a/libsol_board_uci.so"
+                val assets = "assets/board-engine/"
+                val expected = mapOf(
+                    binary to "6e55ed1c0e636d44b118ac48790347fc28fb7eb5dbf71fce07971a62985e51e6",
+                    assets + "Fairy-Stockfish-4214d898896ce536a79c9d92494f7a5d22e99044.tgz" to "b915b6b58946387f603d6183374fbf48aad435a206015f00f1d9ea601adcd96b",
+                    assets + "AUTHORS" to "9000f880e616a0c6833cca322b9954f1bba85e23543d063fc2ded4eb6d714a5f",
+                    assets + "COPYING" to "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+                    assets + "README.txt" to "8d376183f77fba135888175237c9aad6e769be7fcf092b9ea3ef25d47059957e",
+                    assets + "SHA256SUMS" to "bf81d196e8f3bfa997e3c2774104c62e0e47ac81f92915b6bebf371c545af90c",
+                    assets + "build-uci.sh" to "d8c234668b44ce2c89d13bd829133f957abaebc7be697a01298dc0d1571fb6d8",
+                )
+                ZipFile(installed).use { apk ->
+                    val entries = apk.entries().asSequence().filter { it.name in expected }.toList()
+                    if (entries.isEmpty()) return@use // A legacy APK has no board engine.
+                    check(entries.size == expected.size && entries.map { it.name }.toSet() == expected.keys) {
+                        "Incomplete or duplicate APK board-engine entries"
+                    }
+                    val verified = entries.associate { entry ->
+                        val limit = 2 * 1024 * 1024
+                        check(entry.size in 1L..limit.toLong())
+                        val data = apk.getInputStream(entry).use { it.readNBytes(limit + 1) }
+                        val sha = MessageDigest.getInstance("SHA-256").digest(data)
+                            .joinToString("") { "%02x".format(it) }
+                        check(data.size.toLong() == entry.size && sha == expected.getValue(entry.name)) {
+                            "Unverified APK board-engine file: ${entry.name}"
+                        }
+                        entry.name to data
+                    }
+                    verified.forEach { (name, data) ->
+                        val destination = output.resolve(if (name == binary) "jni/" + name.removePrefix("lib/") else name)
+                        destination.parentFile.mkdirs()
+                        destination.writeBytes(data)
+                    }
+                }
+            }
+        }
+    } else tasks.register<Exec>("buildBoardUci") {
+        val script = file("build-uci.sh")
+        val ndk = android.ndkDirectory
+        val archive = providers.environmentVariable("SOL_BOARD_UCI_ARCHIVE")
+            .orNull?.trim()?.takeIf { it.isNotEmpty() }?.let(rootProject::file)
+        inputs.file(script)
+        inputs.file(ndk.resolve("source.properties"))
+        if (archive != null) {
+            inputs.file(archive)
+            environment("SOL_BOARD_UCI_ARCHIVE", archive.absolutePath)
+        }
+        outputs.dir(solBoardOutput)
+        commandLine("bash", script.absolutePath, solBoardOutput.get().asFile.absolutePath, ndk.absolutePath)
+    }
+    tasks.matching {
+        it.name == "preBuild" || it.name.startsWith("merge") &&
+            (it.name.endsWith("Assets") || it.name.endsWith("JniLibFolders") || it.name.endsWith("NativeLibs"))
+    }.configureEach { dependsOn(buildBoardUci) }
+}
 val solSkipSelfSourceArchiveTask = providers.gradleProperty("solSkipSelfSourceArchive").orNull == "true"
 val generatedSolSelfSourceDir = layout.buildDirectory.dir("generated/solSelfSource/assets/codex-go-source")
 val packageSelfSourceArchive by tasks.registering(Tar::class) {
@@ -621,6 +707,7 @@ val packageSelfSourceArchive by tasks.registering(Tar::class) {
             "gradlew.bat",
             "gradle/**",
             "app/build.gradle.kts",
+            "app/build-uci.sh",
             "app/proguard-rules.pro",
             "app/src/**",
             "sol-core/build.gradle.kts",
@@ -644,7 +731,14 @@ val packageSelfSourceArchive by tasks.registering(Tar::class) {
             // Restored from the APK's Java resources by SolSelfSourceSync and the self-build script.
             "sol-core/src/main/resources/solusage/cl100k_base.ranks",
             "sol-core/src/main/resources/solusage/o200k_base.ranks",
+            "**/.npmrc",
+            "**/sol-models.properties",
+            "**/vault_blob_sealed.rs",
+            "**/.cargo/credentials",
+            "**/.cargo/credentials.toml",
             "**/*.jks",
+            "**/*.p12",
+            "**/*.pfx",
             "**/*.keystore",
             "**/*.pass",
             "**/*.pem",

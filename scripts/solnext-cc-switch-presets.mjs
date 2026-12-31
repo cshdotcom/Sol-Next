@@ -219,9 +219,6 @@ function collect(m, searchAliases) {
       const model = raw?.trim().replace(/\[1m\]$/i, '')
       if (!model || !/^[\w][\w.+:/-]*$/.test(model) ||
           /^(?:auto|default|model|custom|placeholder|example|your[-_].*)$/i.test(model)) continue
-      // Match SolProviderGateway.isAllowedDeepSeekModel without silently changing the selected id.
-      if ((/deepseek/i.test(model) || new URL(baseUrl).hostname === 'api.deepseek.com') &&
-          !/^(?:deepseek-flash|deepseek-v4\.1-flash|deepseek-v41-flash|deepseek-v4\.1flash|deepseek-v4-1-flash)$/i.test(model.split('/').at(-1))) continue
       const key = [baseUrl, protocol, model].join(' ')
       const declaredAlias = typeof input === 'object' && input
         ? (input.alias ?? input.name ?? input.displayName ?? input.display_name) : null
@@ -375,7 +372,8 @@ function check(m, rows) {
       Array.isArray(x) && x.every(y => typeof y === 'string' && y.length < 100)))
   }
   for (const [host, api, model] of [
-    ['api.deepseek.com', 'openai', 'deepseek-flash'], ['api.openai.com', 'openai_responses'],
+    ['api.deepseek.com', 'openai', 'deepseek-flash'], ['api.deepseek.com', 'anthropic', 'deepseek-v4-pro'],
+    ['api.openai.com', 'openai_responses'],
     ['api.anthropic.com', 'anthropic'], ['generativelanguage.googleapis.com', 'gemini'],
     ['openrouter.ai', 'openai'], ['api.moonshot.cn', 'openai'], ['localhost', 'openai'],
   ]) assert(rows.some(p => new URL(p.baseUrl).hostname === host && p.protocol === api && (!model || model === p.model)), host)

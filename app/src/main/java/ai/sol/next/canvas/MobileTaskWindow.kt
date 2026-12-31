@@ -34,6 +34,11 @@ internal class DockReturn(val tasks:Boolean, val screen:DockScreen?, val draft:S
 internal fun DockState.allowsSpokenQuestion() =
     sharing && !confirm && !control && !working && !voiceActive
 
+// The overlay folds temporarily while obtaining the shared frame. Only a live
+// spoken question can keep the reply window open, never dictation or typed work.
+internal fun DockState.awaitingSpokenReply(question: Job?): Boolean =
+    sharing && listening && working && !confirm && !control && question?.isActive == true
+
 /** Android may fold the panel while asking permission. Keep the original intent,
  * especially dictation from a takeover confirmation that has since been folded. */
 internal class DockVoiceRequest(
@@ -47,7 +52,7 @@ internal class DockVoiceRequest(
     fun current(state:DockState, epoch:Int, inputRevision:Long, sessionId:Long, version:Long,
                 currentProfile:ProviderProfile? = null) =
         generation==epoch && revision==inputRevision && shareId==sessionId &&
-            settingsVersion==version && profile==currentProfile &&
+            settingsVersion==version && sameVoiceRoute(profile, currentProfile) &&
             !state.voiceActive && (!state.working || state.control) &&
             when(mode) {
                 DockVoiceMode.SHARE -> state.allowsSpokenQuestion() && sessionId!=0L
@@ -83,6 +88,15 @@ internal class DockVisibility {
     }
 
     fun hideInApp() { showInApp = false }
+
+    // Regranting overlay permission from Settings need not change either app
+    // foreground state or the persisted preference. Reattach only the shortcut.
+    fun restoreBackgroundShortcut(inApp: Boolean, preference: Boolean, attached: Boolean, locked: Boolean): Boolean {
+        if (inApp || !preference || attached || locked) return false
+        update(inApp = false, preference = true)
+        hideInApp()
+        return true
+    }
 
     fun visible(state: DockState) = enabled && (!foreground || showInApp || state.sharing || state.control)
 }
@@ -155,6 +169,7 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
     private val dock=DockPlacement()
     private var touchSlop=0
     private var frameQueued=false
+    private var compactCommit=0L
     private var generation=0
     private var inputRevision=0L
     private val owner=app.auth.account.value?.takeIf { it.uid.isNotBlank() }?.let{it.uid to it.loggedInAtMs}
@@ -183,7 +198,7 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
                 override fun onViewDetachedFromWindow(v:View) {
                     if(!attached)return
                     // The system removed our only stop control (e.g. overlay permission revoked).
-                    attached=false;dock.cancel();frameQueued=false
+                    attached=false;dock.cancel();frameQueued=false;compactCommit++
                     hideIme()
                     windowUnavailable()
                 }
@@ -217,9 +232,20 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
         val permissionListener=AppOpsManager.OnOpChangedListener { _, changedPackage ->
             if (changedPackage == null || changedPackage == app.packageName) {
                 launch(Dispatchers.Main.immediate) {
-                    if (ownsSession() && !SolPermissionBootstrap.hasOverlayPermission(app)) {
+                    if (!ownsSession()) return@launch
+                    if (!SolPermissionBootstrap.hasOverlayPermission(app)) {
                         detach()
                         reset()
+                    } else if (visibility.restoreBackgroundShortcut(
+                            inApp = app.session.appInForeground.value,
+                            preference = app.settings.floatingCapsule.value,
+                            attached = attached,
+                            locked = lock || keys.isKeyguardLocked,
+                        )) {
+                        // draw() rechecks login, workspace and permission. Do not
+                        // re-enable the setting or resume any cancelled activity.
+                        if (state.open) fold()
+                        draw()
                     }
                 }
             }
@@ -263,7 +289,8 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
                     } else if(live) {
                         if(!state.sharing) silence()
                         visibility.update(app.session.appInForeground.value,true)
-                        set(state.copy(sharing=true,open=true,confirm=false,grid=false,status="",answer=""))
+                        set(state.copy(sharing=true,open=true,confirm=false,grid=false,status="",answer="",
+                            marked=null,rawStatus=false,statusKind=DockStatusKind.NONE))
                     } else if(state.sharing) endShare()
                 }
             }
@@ -301,7 +328,7 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
     private fun detach(){
         screenObserver.hide()
         if(!attached)return
-        attached=false;dock.cancel();frameQueued=false
+        attached=false;dock.cancel();frameQueued=false;compactCommit++
         hideIme()
         runCatching{windows.removeViewImmediate(ui)}
         lp.flags=lp.flags or LP.FLAG_NOT_FOCUSABLE
@@ -333,9 +360,22 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
         } else screenObserver.hide()
         ui.bind(state)
         ui.visibility=if(hiddenForFrame)View.INVISIBLE else View.VISIBLE
-        val discreet=state.sharing || state.confirm || state.control || state.answer.isNotEmpty() ||
-            !ui.input.text.isNullOrEmpty() || state.voiceActive
-        lp.flags=if(discreet)lp.flags or LP.FLAG_SECURE else lp.flags and LP.FLAG_SECURE.inv()
+        // Never remove protection from a surface still showing the previous panel.
+        // Only a committed, compact frame may be made visible to screen sharing.
+        val frame=++compactCommit
+        if(state.protectPanel(!ui.input.text.isNullOrEmpty()))lp.flags=lp.flags or LP.FLAG_SECURE
+        if(!state.open && !hiddenForFrame && (lp.flags and LP.FLAG_SECURE)!=0) {
+            if(!attached)lp.flags=lp.flags and LP.FLAG_SECURE.inv()
+            else if(ui.isHardwareAccelerated) {
+                ui.viewTreeObserver.registerFrameCommitCallback {
+                    if(frame==compactCommit && attached && !state.open && !hiddenForFrame) {
+                        lp.flags=lp.flags and LP.FLAG_SECURE.inv()
+                        place()
+                    }
+                }
+                ui.invalidate()
+            }
+        }
         // An IME key can arrive as ACTION_OUTSIDE. Keep typing in the focused panel.
         val watchOutside = state.open && (lp.flags and LP.FLAG_NOT_FOCUSABLE) != 0
         lp.flags=if(watchOutside)lp.flags or LP.FLAG_WATCH_OUTSIDE_TOUCH else lp.flags and LP.FLAG_WATCH_OUTSIDE_TOUCH.inv()
@@ -416,7 +456,8 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
         if(!state.control){generation++;job?.cancel();job=null}
         silence();chat.clear();MobileScreenShare.stop()
         hiddenForFrame=false
-        set(state.copy(sharing=false,answer="",marked=null,working=state.control,status="",confirm=false))
+        set(state.copy(sharing=false,answer="",marked=null,working=state.control,status="",confirm=false,
+            rawStatus=false,statusKind=DockStatusKind.NONE))
     }
     private fun restoreQuestion(text:String,revision:Long) {
         if(canRestoreDockQuestion(revision,inputRevision,ui.input.text)){
@@ -582,7 +623,8 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
                     set(state.copy(listening=false,status=reason,rawStatus=false,statusKind=DockStatusKind.NONE))
                     if (controlling && reason.isNotBlank()) message(reason)
                 }
-            },sponsored=relay)
+            },sponsored=relay,
+            awaitingReply = { state.awaitingSpokenReply(spokenJob) && available() })
         conversation=live
         set(state.copy(listening=true,speaking=false,rawStatus=false,statusKind=DockStatusKind.NONE,status=if(controlling)
             "正在听补充指令，说「停止」接回" else "说完即发送问题与当前画面，点波形结束"))

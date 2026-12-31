@@ -17,6 +17,8 @@ rust/sol-builder/target/
 
 # Secrets, signing keystores & sealed private key vaults (NEVER commit!)
 *.jks
+*.p12
+*.pfx
 *.keystore
 sol-models.properties
 .env
@@ -42,8 +44,14 @@ rust/target/
 rust/target-linux-musl/
 rust/dist/
 **/vault_blob_sealed.rs
-# Codex mobile frontend upstream archives & build caches
-codex-mobile/upstream/
+# Keep only the snapshots checked by scripts/solnext-codex-source.sh.
+/codex-mobile/upstream/*
+!/codex-mobile/upstream/README.md
+!/codex-mobile/upstream/cc-switch-4.0.55.tar.gz
+!/codex-mobile/upstream/codex-web-7045904.tar.gz
+!/codex-mobile/upstream/openai-codex-0.181.0-alpha.15.tar.gz
+
+# Codex mobile frontend build caches
 codex-mobile/node_modules/
 codex-mobile/dist/
 app/src/main/assets/codex-mobile/desktop.zip

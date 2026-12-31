@@ -18,8 +18,9 @@ class MyDotSkydiveWireTest {
         suppressCloudFallback = true,
     )
 
-    @Test fun exactByokAliasIsScopedToUniversalSkydiveAndRetainsTransportGuards() {
-        assertTrue(runCatching { MyDotWire.endpoint(alias) }.isFailure)
+    @Test fun exactByokAliasWorksInDotAndUniversalSkydiveAndRetainsTransportGuards() {
+        assertEquals(MyDotWire.endpointForSkydive(alias), MyDotWire.endpoint(alias))
+        assertEquals("/v1/responses", MyDotWire.endpoint(alias.copy(protocol = Gateway.PROTO_AUTO_RESPONSES)).encodedPath)
         assertEquals("/v1/chat/completions", MyDotWire.endpointForSkydive(alias).encodedPath)
         for (invalid in listOf(
             alias.copy(isBuiltInCharity = true), alias.copy(apiKey = ""),
@@ -27,7 +28,10 @@ class MyDotSkydiveWireTest {
             alias.copy(baseUrl = "https://user:key@models.example.invalid/v1"),
             alias.copy(baseUrl = "http://127.0.0.1:11434/v1", allowKeylessLocal = true),
             alias.copy(baseUrl = "http://models.example.invalid", allowKeylessLocal = true, apiKey = ""),
-        )) assertTrue(runCatching { MyDotWire.endpointForSkydive(invalid) }.isFailure)
+        )) {
+            assertTrue(runCatching { MyDotWire.endpointForSkydive(invalid) }.isFailure)
+            assertTrue(runCatching { MyDotWire.endpoint(invalid) }.isFailure)
+        }
     }
 
     @Test fun unsupportedImageEnvelopesKeepOnlyTheRetryCategory() {

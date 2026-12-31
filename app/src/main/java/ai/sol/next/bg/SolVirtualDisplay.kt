@@ -427,6 +427,8 @@ class SolVirtualDisplay(
     private var lastSecureProbeResult: Boolean = false
 
     // Monotonic Frame-Liveness & Anti-Freeze Telemetry
+    // Keep pixels on the display that owns them, never on a reusable numeric display ID.
+    internal val observationFrames = ObservationFrames<Bitmap> { if (!it.isRecycled) it.recycle() }
     private val _frameEpoch = AtomicLong(0L)
     val frameEpoch: Long get() = _frameEpoch.get()
     /** Called under frameLock. Never block, access pixels or dispatch an action here. */
@@ -514,7 +516,9 @@ class SolVirtualDisplay(
         quietWindowMs: Long = SkydiveFrameGrid.FASTEST_QUIET_WINDOW_MS,
         maxWaitMs: Long = SkydiveFrameGrid.FASTEST_MAX_WAIT_MS,
         windowSigProvider: (() -> String)? = null,
+        expectedTransition: (() -> Boolean)? = null,
         controlsChanged: (() -> Boolean)? = null,
+        sequenceBeforeDispatch: Long? = null,
     ): SkydiveFrameGrid.SettleResult {
         boostPreview(maxOf(1_600L, maxWaitMs + 800L))
         return SkydiveFrameGrid.awaitSettle(
@@ -527,7 +531,9 @@ class SolVirtualDisplay(
             frameSequence = frameSequence,
             snapshotProvider = ::captureLumaBaseline,
             windowSigProvider = windowSigProvider,
+            expectedTransition = expectedTransition,
             controlsChanged = controlsChanged,
+            sequenceBeforeDispatch = sequenceBeforeDispatch,
             requestImmediateFrame = ::requestImmediateFrame,
             isDestroyed = { destroyed || removedBySystem.get() },
             nowMs = { SystemClock.uptimeMillis() },
@@ -566,6 +572,7 @@ class SolVirtualDisplay(
     @Volatile private var launchFence: VirtualLaunchFrames? = null
     private val pendingQueuedFrames = AtomicInteger(0)
     private val immediateFrames = VirtualFrameRequests(::dispatchImmediateFrame)
+    private val frameDrains: VirtualFrameDrains
     private val multiTouchSeq = AtomicLong(0L)
     private val pointerVisualSequence = AtomicLong(0L)
 
@@ -708,6 +715,7 @@ class SolVirtualDisplay(
     /** No Binder calls under frameLock. Don't erase a first frame delivered during startApp. */
     private fun markLaunchAwaitingFirstFrame(launch: VirtualLaunchFrames, plainAppLaunch: Boolean = false) = synchronized(frameLock) {
         if (destroyed || launch.startedMs < lastAppLaunchAtMs) return@synchronized
+        observationFrames.clear()
         lastAppLaunchAtMs = launch.startedMs
         val cur = _displayState.value
         if (!launch.needsFrame(cur == DisplayContentState.ACTIVE && hasNonBlackFrame, lastCopiedProducer)) {
@@ -859,6 +867,7 @@ class SolVirtualDisplay(
             _liveFrames.value = null
         }
         _displayState.value = newState
+        observationFrames.clear()
         _frameSeq.value = _frameSeq.value + 1L
     }
 
@@ -1236,6 +1245,7 @@ class SolVirtualDisplay(
             thread.start()
             Handler(thread.looper)
         }
+        frameDrains = VirtualFrameDrains(handler::post, ::drainFrameOnHandler)
         if (!BuildConfig.SOL_CODEX_MOBILE) {
             runCatching { ai.sol.next.os.SolAdpfEngine.registerHotThread(thread.threadId) }
         }
@@ -1819,69 +1829,35 @@ class SolVirtualDisplay(
         if (!destroyed) immediateFrames.request()
     }
 
-    private fun dispatchImmediateFrame(done: () -> Unit) {
-        if (destroyed) return done()
-        val postDrain: () -> Unit = {
-            var posted = false
-            try {
-                if (!destroyed) posted = handler.post {
-                    try {
-                        if (destroyed) return@post
-                        handler.removeCallbacks(processRunnable)
-                        scheduled = false
-                        val now = SystemClock.uptimeMillis()
-                        lastProcessedAtMs = now
-                        nextDueUptimeMs = now
-                        acquireAndPublishLatest()
-                    } finally {
-                        done()
-                    }
-                }
-            } finally {
-                if (!posted) done()
-            }
-        }
-        val tee = gpuTee
+    private fun drainFrameOnHandler(): Boolean {
+        if (destroyed || removedBySystem.get()) return false
+        handler.removeCallbacks(processRunnable)
+        scheduled = false
+        val now = SystemClock.uptimeMillis()
+        lastProcessedAtMs = now
+        nextDueUptimeMs = now
+        acquireAndPublishLatest()
+        return !destroyed && !removedBySystem.get()
+    }
+
+    private fun requestFrameDrain(tee: SolGpuVirtualDisplayTee?, done: (Boolean) -> Unit) {
+        if (destroyed || removedBySystem.get()) return done(false)
         if (tee != null) {
-            tee.requestImmediateAiBlit(onDone = postDrain)
+            tee.requestImmediateAiBlit { frameDrains.request(done) }
         } else {
-            postDrain()
+            frameDrains.request(done)
         }
     }
 
-    /** Synchronously drains and processes the latest ImageReader frame on the handler thread without blocking Main. */
+    private fun dispatchImmediateFrame(done: () -> Unit) {
+        requestFrameDrain(gpuTee) { done() }
+    }
+
+    /** Completion confirms a drain only. The caller still verifies the frame and its epoch. */
     suspend fun requestImmediateFrameAndAwait(timeoutMs: Long = 160L): Boolean {
         if (destroyed || removedBySystem.get()) return false
         val done = CompletableDeferred<Boolean>()
-        val postDrain: () -> Unit = {
-            if (destroyed || removedBySystem.get()) {
-                done.complete(false)
-            } else {
-                val posted = handler.post {
-                    try {
-                        if (!destroyed) {
-                            handler.removeCallbacks(processRunnable)
-                            scheduled = false
-                            val now = SystemClock.uptimeMillis()
-                            lastProcessedAtMs = now
-                            nextDueUptimeMs = now
-                            acquireAndPublishLatest()
-                        }
-                        done.complete(!destroyed)
-                    } catch (_: Throwable) {
-                        done.complete(false)
-                    }
-                }
-                if (!posted) done.complete(false)
-            }
-            Unit
-        }
-        val tee = gpuTee
-        if (tee != null) {
-            tee.requestImmediateAiBlit(onDone = postDrain)
-        } else {
-            postDrain()
-        }
+        requestFrameDrain(gpuTee) { done.complete(it) }
         return withTimeoutOrNull(timeoutMs.coerceIn(30L, 600L)) { done.await() } == true
     }
 
@@ -3003,27 +2979,7 @@ class SolVirtualDisplay(
                 val canBlockWait = curLooper != thread.looper && curLooper != Looper.getMainLooper()
                 if (frameMissingOrStale && canBlockWait) {
                     val latch = CountDownLatch(1)
-                    tee.requestImmediateAiBlit {
-                        if (destroyed || removedBySystem.get()) {
-                            latch.countDown()
-                        } else {
-                            val posted = handler.post {
-                                try {
-                                    if (!destroyed) {
-                                        handler.removeCallbacks(processRunnable)
-                                        scheduled = false
-                                        val now = SystemClock.uptimeMillis()
-                                        lastProcessedAtMs = now
-                                        nextDueUptimeMs = now
-                                        acquireAndPublishLatest()
-                                    }
-                                } finally {
-                                    latch.countDown()
-                                }
-                            }
-                            if (!posted) latch.countDown()
-                        }
-                    }
+                    requestFrameDrain(tee) { latch.countDown() }
                     runCatching { latch.await(80L, TimeUnit.MILLISECONDS) }
                 } else {
                     tee.requestImmediateAiBlit()
@@ -3189,6 +3145,10 @@ class SolVirtualDisplay(
      * cancellation-aware timed path for every CLI coordinate source. */
     internal fun cliTapOnce(
         x: Int, y: Int, normalized: Boolean, width: Int, height: Int, claim: () -> Boolean,
+    ): CliSingleInput = cliTapInside(x, y, normalized, width, height, null, claim)
+
+    internal fun cliTapInside(
+        x: Int, y: Int, normalized: Boolean, width: Int, height: Int, bounds: SolTapSnap.Box?, claim: () -> Boolean,
     ): CliSingleInput {
         if (displayId <= 0 || destroyed || removedBySystem.get() || isSecureProtected) return CliSingleInput.BLOCKED
         val vp = currentViewport(forceShellPoll = true)
@@ -3198,6 +3158,8 @@ class SolVirtualDisplay(
         val py = if (normalized) normToPx(y, height) else y
         if (px !in 0 until width || py !in 0 until height) return CliSingleInput.BLOCKED
         val corrected = inputMap(vp, VirtualInputProfile.Kind.TAP)?.pixels(px, py)
+        if (bounds != null && (!bounds.contains(px, py) ||
+                !bounds.contains(corrected?.first ?: px, corrected?.second ?: py))) return CliSingleInput.BLOCKED
         val tapDurationMs = if (BuildConfig.SOL_CODEX_MOBILE) SKYDIVE_CLI_TAP_DURATION_MS else 28L
         val packet = CliSingleInput.tapPacket(vp.rotation, width, height, corrected?.first ?: px, corrected?.second ?: py, tapDurationMs)
             ?: return CliSingleInput.BLOCKED
@@ -3846,6 +3808,7 @@ class SolVirtualDisplay(
         settleMs: Long = 0L,
         canStart: (() -> Boolean)? = null,
         stillOwned: (() -> Boolean)? = null,
+        evenIntervals: Boolean = false,
     ): Boolean {
         if (destroyed || removedBySystem.get() || points.size !in 2..SolTouchTimeline.MAX_POINTS ||
             points.any { it.first !in 0..999 || it.second !in 0..999 })return false
@@ -3853,7 +3816,8 @@ class SolVirtualDisplay(
         val pixels=points.map { (x,y)->normToPx(x,vp.inputWidth) to normToPx(y,vp.inputHeight) }
         val effectiveSettle = if (settleMs == 0L && durationMs >= 160L && points.size + (if (holdMs > 0L) 1 else 0) < SolTouchTimeline.MAX_POINTS) 18L else settleMs
         val settle = if (stillOwned == null) effectiveSettle else minOf(effectiveSettle, (1200L - holdMs - durationMs).coerceAtLeast(0))
-        return sendDrag(vp,pixels,holdMs,durationMs,settle,canStart = canStart,stillOwned = stillOwned)
+        return sendDrag(vp,pixels,holdMs,durationMs,settle,canStart = canStart,stillOwned = stillOwned,
+            evenIntervals = evenIntervals)
     }
 
     // Timed helpers interpolate the original, pixel-accurate anchor points. Older helpers
@@ -3864,8 +3828,9 @@ class SolVirtualDisplay(
         alreadyMarked: Boolean = false,
         canStart: (() -> Boolean)? = null,
         stillOwned: (() -> Boolean)? = null,
+        evenIntervals: Boolean = false,
     ):Boolean {
-        val anchors=DragPath.plan(pixels,hold,move,settle) ?: return false
+        val anchors=DragPath.plan(pixels,hold,move,settle,evenIntervals) ?: return false
         if(destroyed || removedBySystem.get() || vp!=liveInputViewport() ||
             pixels.any { (x,y)->x !in 0 until vp.inputWidth || y !in 0 until vp.inputHeight })return false
         if (!alreadyMarked) notifyActivityInteraction()
@@ -4004,6 +3969,24 @@ class SolVirtualDisplay(
         val px2 = fracToPx(x2Frac, vp.inputWidth)
         val py2 = fracToPx(y2Frac, vp.inputHeight)
         return sendDrag(vp,listOf(px1 to py1,px2 to py2),holdMs,moveMs,settleMs)
+    }
+
+    /** Single, interruptible selection gesture. Never fall back to an unguarded replay. */
+    internal fun selectionGesture(
+        segment: IntArray, width: Int, height: Int, hold: Long, current: () -> Boolean,
+    ): CliSingleInput {
+        if (!timedInputAvailable || !guardedInputAvailable || displayId <= 0 || destroyed || removedBySystem.get() ||
+            isSecureProtected || segment.size != 4 || segment.any { it !in 0..999 } ||
+            segment[0] != segment[2] || (if (hold == 0L) segment[1] <= segment[3]
+            else hold !in 620..1200 || segment[1] != segment[3])) return CliSingleInput.BLOCKED
+        val vp = currentViewport(forceShellPoll = true)
+        if (vp.inputWidth != width || vp.inputHeight != height) return CliSingleInput.BLOCKED
+        val x = normToPx(segment[0], width)
+        val path = listOf(x to normToPx(segment[1], height), x to normToPx(segment[3], height))
+        return CliSingleInput.send(current) {
+            sendDrag(vp, path, 0L, if (hold > 0) hold else 150L, if (hold > 0) 0L else 70L,
+                canStart = current, stillOwned = current)
+        }
     }
 
     internal fun injectCliScrollDrag(
@@ -4282,6 +4265,7 @@ class SolVirtualDisplay(
     fun destroy() {
         val shouldDestroy = synchronized(surfaceSwitchLock) {
             if (!destroyStarted.compareAndSet(false, true)) return
+            observationFrames.clear()
             shuttingDownForTeeRelease = true
             directSurfaceRef = null
             _directGpuActive.value = false
@@ -4347,6 +4331,7 @@ class SolVirtualDisplay(
         lastAliveResult = false
         runCatching { gpuTee?.release() }
         runCatching { displayManager?.unregisterDisplayListener(displayListener) }
+        frameDrains.close()
         handler.removeCallbacksAndMessages(null)
         val cleanup = Runnable {
             synchronized(readerLock) {

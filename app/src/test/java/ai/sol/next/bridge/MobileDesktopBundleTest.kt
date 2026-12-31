@@ -162,4 +162,27 @@ class MobileDesktopBundleTest {
         assertTrue(File(bundle.ensure(), ".ready").isFile)
         assertEquals("draft", note.readText())
     }
+
+    @Test fun upgradeDoesNotBlockOnOldCacheAndNextStartCanFinishCleanup() = runBlocking {
+        val old = File(base, "a".repeat(64)).apply { mkdir() }
+        File(old, "web.pack").writeText("old renderer")
+        val account = File(base, "workspace").apply { mkdir() }
+        val draft = File(account, "draft").apply { writeText("my draft") }
+        java.nio.file.Files.createSymbolicLink(File(old, "link").toPath(), account.toPath())
+        val bytes = payload()
+        val hash = hash(bytes)
+        val bundle = MobileDesktopBundle(base, hash, bytes.size.toLong()) { bytes.inputStream() }
+        bundle.prunePreviousVersions()
+        assertTrue(old.isDirectory)
+        val dir = bundle.ensure()
+        assertTrue(old.isDirectory)
+        assertTrue(File(dir, ".ready").isFile)
+
+        val resumed = MobileDesktopBundle(base, hash, bytes.size.toLong()) { error("must reuse") }
+        assertEquals(dir, resumed.ensure())
+        resumed.prunePreviousVersions()
+        assertFalse(old.exists())
+        assertEquals("my draft", draft.readText())
+        assertEquals(dir, resumed.ensure())
+    }
 }

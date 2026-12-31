@@ -26,7 +26,8 @@ internal class ChatAttachments(
     var prioritizeLatest = false
     var hasCurrentToolMedia = false
     private var remaining = if (managed) 660_000 else 8 * 1024 * 1024
-    private var imageSlots = if (managed) 6 else 16
+    private val capacity = if (managed) 6 else 16
+    private var imageSlots = capacity
     private var documents = 0
     private var characters = 64_000
 
@@ -125,6 +126,34 @@ internal class ChatAttachments(
             val id=model.lowercase(Locale.ROOT)
             return id.contains("deepseek") && id.contains("flash") && !id.contains("v3")
         }
+    }
+
+    // A rolling one-image eviction changes the start of a cached multimodal
+    // prompt on every subsequent step. Retire old live frames in groups.
+    // Only the image expires. convert() retains its text and tool pairing.
+    fun expiredLiveFrames(
+        outputs: List<Pair<Int, JsonElement>>, messages: List<JsonObject>,
+    ): Set<Int> {
+        if (!toolImages || outputs.size < capacity) return emptySet()
+        val live = ArrayList<Int>()
+        for ((index, value) in outputs) {
+            val name = messages[index].str("name")?.removePrefix("mcp__sol_bridge__")
+            if (name != "sol_vscreen_skydive" && name != "sol_vscreen_exec" && name != "sol_vscreen_step") continue
+            val blocks = parts(value)
+            if (blocks.count { it.str("type") in images } != 1 ||
+                blocks.any { it.str("type") in media && it.str("type") !in images }) continue
+            if (blocks.any { part ->
+                val text = part.str("text") ?: part.str("input_text") ?: part.str("output_text")
+                text != null && "VIRTUAL_SCREEN frame=" in text && "image=attached" in text
+            }) live += index
+        }
+        if (live.size < capacity) return emptySet()
+        // 4..15 current frames on a direct route, 2..5 on the smaller
+        // managed route. Existing byte and upload limits still take priority.
+        val keep = if (managed) 2 else 4
+        val stride = capacity - keep
+        val expire = ((live.size - keep) / stride) * stride
+        return live.take(expire).toHashSet()
     }
 
     fun convert(role: String, content: JsonElement?, history: Boolean, linkedTool: Boolean = true): JsonElement? {

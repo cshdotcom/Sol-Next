@@ -2,6 +2,7 @@ package ai.sol.next.canvas
 
 import ai.sol.next.bg.SolDisplayGeometry
 import ai.sol.next.bg.SolVirtualDisplay.DisplayContentState
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -11,6 +12,36 @@ import org.junit.Test
 import kotlin.math.abs
 
 class SolPipLayoutAndPhysicsTest {
+    @Test fun repeatedStationarySamplesDoNotInvalidateTheTouchOverlay() {
+        val state = SolMultiTouchFeedbackState()
+        val anchor = Offset(10f, 8f)
+        state.onFingerDown(0, anchor)
+        val start = state.revision
+        repeat(144) { state.onFingerMove(0, anchor) }
+        assertEquals(start, state.revision)
+        state.onFingerMove(0, Offset(10.1f, 8f))
+        assertEquals(start + 1L, state.revision)
+        assertEquals(Offset(10.1f, 8f), state.activeFingers.getValue(0).pos)
+        assertEquals(1, state.activeFingers.getValue(0).trail.size)
+        state.onFingerMove(0, Offset(15f, 8f))
+        assertEquals(2, state.activeFingers.getValue(0).trail.size)
+    }
+
+    @Test
+    fun nearSquareInputKeepsItsBottomRightTargetWhenTheKeyboardResizesTheCard() {
+        for ((w, h) in listOf(389f to 862f, 389f to 297f, 360f to 400f)) {
+            val fit = SolPipSizing.computeContentFitRect(720f, 800f, w, h)
+            val touch = requireNotNull(SolPipSizing.mapViewportTouchToFraction(
+                fit.offsetX + fit.drawnW * .93f, fit.offsetY + fit.drawnH * .96f, 720f, 800f, w, h, true))
+            assertEquals(.93f, touch.first, .00001f)
+            assertEquals(.96f, touch.second, .00001f)
+            if (fit.offsetY > 1f) assertNull(SolPipSizing.mapViewportTouchToFraction(
+                w / 2, h - 1f, 720f, 800f, w, h, true))
+            if (fit.offsetX > 1f) assertNull(SolPipSizing.mapViewportTouchToFraction(
+                w - 1f, h / 2, 720f, 800f, w, h, true))
+        }
+    }
+
     @Test
     fun narrowWindowsKeepBackAndHandoffOutsideTheScrollingActions() {
         for (width in listOf(188f, 212f, 284f, 344f, 480f)) {

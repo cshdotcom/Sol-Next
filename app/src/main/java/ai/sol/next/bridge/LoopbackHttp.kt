@@ -7,6 +7,7 @@ import java.io.EOFException
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import okio.Buffer
 
 /** One request per socket. Never dispatch a valid JSON prefix of an incomplete HTTP body. */
@@ -20,14 +21,18 @@ internal object LoopbackHttp {
 
     // Share across sessions. Charge in KiB before allocating. Small requests have
     // their own allowance so large attachments cannot starve control traffic.
-    internal class BodyBudget(private val capacityKiB: Int) {
-        private val slots = Semaphore(capacityKiB)
+    internal class BodyBudget(private val capacityKiB: Int, private val waitMs: Long = 0L) {
+        private val slots = Semaphore(capacityKiB, true)
         inner class Lease : java.io.Closeable {
             private var held = 0
             fun reserve(bytes: Int) {
                 val needed = ((bytes - 64 * 1024).coerceAtLeast(0) + 1023) / 1024
                 if (needed <= held) return
-                if (!slots.tryAcquire(needed - held)) throw Failure(429)
+                // Only the first reservation can wait. Waiting while holding partial
+                // chunked bodies would deadlock concurrent requests growing together.
+                if (needed > capacityKiB || !slots.tryAcquire(
+                        needed - held, if (held == 0) waitMs else 0L, TimeUnit.MILLISECONDS,
+                    )) throw Failure(429)
                 held = needed
             }
             override fun close() {
@@ -37,11 +42,19 @@ internal object LoopbackHttp {
         }
     }
     private val incoming = BodyBudget((Runtime.getRuntime().maxMemory() / (16 * 1024))
-        .coerceIn(16L * 1024, 64L * 1024).toInt())
+        .coerceIn(16L * 1024, 64L * 1024).toInt(), waitMs = 4_000L)
     fun lease() = incoming.Lease()
 
     fun read(input: BufferedInputStream, lease: BodyBudget.Lease? = null,
              authorize: (Map<String, String>) -> Boolean): Request? {
+        val head = readHead(input, authorize) ?: return null
+        return readBody(input, head, lease)
+    }
+
+    // Keep queued requests on their sockets. Only the eventual handler acquires a
+    // body lease. Authentication and framing checks still precede all body reads.
+    class Head(val method: String, val path: String, val bytes: Int?)
+    fun readHead(input: BufferedInputStream, authorize: (Map<String, String>) -> Boolean): Head? {
         val start = input.line(MAX_HEADERS, allowEmptySocket = true) ?: return null
         val parts = start.split(' ', limit = 3)
         if (parts.size != 3 || !isToken(parts[0]) || !parts[1].startsWith('/') ||
@@ -50,23 +63,29 @@ internal object LoopbackHttp {
         if (!authorize(headers)) throw Failure(401)
         val length = headers["content-length"]
         val transfer = headers["transfer-encoding"]
+        val bytes = when {
+            transfer != null -> {
+                if (length != null || !transfer.equals("chunked", true) || parts[2] != "HTTP/1.1") throw Failure(400)
+                null
+            }
+            length != null -> size(length, 10, MAX_BODY)
+            else -> 0
+        }
+        return Head(parts[0], parts[1], bytes)
+    }
+
+    fun readBody(input: BufferedInputStream, head: Head, lease: BodyBudget.Lease?): Request {
         val body = try {
-            when {
-                transfer != null -> {
-                    if (length != null || !transfer.equals("chunked", true) || parts[2] != "HTTP/1.1") throw Failure(400)
-                    input.chunks(lease)
-                }
-                length != null -> {
-                    val count = size(length, 10, MAX_BODY)
-                    lease?.reserve(count)
-                    ByteArray(count).also { DataInputStream(input).readFully(it) }
-                }
-                else -> ByteArray(0)
+            val count = head.bytes
+            if (count == null) input.chunks(lease)
+            else {
+                lease?.reserve(count)
+                ByteArray(count).also { DataInputStream(input).readFully(it) }
             }
         } catch (_: EOFException) {
             throw Failure(400)
         }
-        return Request(parts[0], parts[1], body)
+        return Request(head.method, head.path, body)
     }
 
     private fun isToken(s: String) = s.isNotEmpty() && s.all {

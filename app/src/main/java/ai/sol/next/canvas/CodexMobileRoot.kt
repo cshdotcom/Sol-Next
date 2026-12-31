@@ -11,6 +11,7 @@ import ai.sol.next.i18n.SolZeroBlindspotLocalizer
 import ai.sol.next.i18n.solTr
 import ai.sol.next.auth.SolAccountAuthManager
 import ai.sol.next.auth.SolModelServiceClient
+import ai.sol.next.bg.MobileScreenOwner
 import ai.sol.next.settings.SolSettingsStore
 import ai.sol.next.bridge.CodexMobileHost
 import ai.sol.next.bridge.MobileCodexBrowser
@@ -116,17 +117,23 @@ internal fun isWebTouchInComposerZone(touchY: Float, viewHeight: Int, space: Com
     }
 }
 
-// Read moving preview coordinates in their own restart scope, outside the editor.
+// Moving WebView geometry is only read by the preview's layout. The parent needs
+// visibility transitions, not the IME trajectory or each line added to the draft.
+internal class ChatPreviewBounds(bounds: State<ComposerSpace>) {
+    val available by derivedStateOf(structuralEqualityPolicy()) { bounds.value.available }
+    val area by derivedStateOf(structuralEqualityPolicy()) { bounds.value.chatPreviewSpace() }
+}
+
 @Composable
 private fun ChatPreviewAtComposer(
     app: SolNextApp, screens: List<MobileScreen>, preferred: String?, bounds: State<ComposerSpace>, visible: Boolean,
     owner: String?, chatPath: String,
+    cliBusy: Boolean, voiceActive: Boolean,
     revealEvent: Pair<Long, String>? = null,
 ) {
-    val preview by remember(bounds) {
-        derivedStateOf(structuralEqualityPolicy()) { bounds.value.chatPreviewSpace() }
-    }
-    MobileChatPreview(app, screens, preferred, preview, visible, owner, chatPath, revealEvent)
+    val preview = remember(bounds) { ChatPreviewBounds(bounds) }
+    MobileChatPreview(app, screens, preferred, preview, visible, owner, chatPath, revealEvent,
+        cliBusy = cliBusy, voiceActive = voiceActive)
 }
 
 /** A private, origin-bound channel. Only the top-level, local document receives a port. */
@@ -136,6 +143,25 @@ internal class PhonePort(private val target: CodexMobileHost.Endpoint, val recei
     private var lastState: String? = null
     var acknowledged by mutableStateOf(false)
         private set
+    // Replies are scoped to this exact WebMessagePort. A late reply must never
+    // trigger a reconnect, commit a second change, or overwrite another draft.
+    private var switchReply: Pair<String,CompletableDeferred<JSONObject>>? = null
+    suspend fun exchange(data: JSONObject, token: String, timeoutMs: Long): JSONObject? {
+        if (!acknowledged || port == null || switchReply != null) return null
+        val reply = CompletableDeferred<JSONObject>()
+        switchReply = token to reply
+        return try {
+            post(data.put("token",token))
+            withTimeoutOrNull(timeoutMs) { reply.await() }
+        } finally {
+            if (switchReply?.second === reply) {
+                switchReply = null
+                if (data.optString("type") == "model-switch" && !reply.isCompleted) {
+                    post(JSONObject().put("type","model-switch-cancel").put("token",token))
+                }
+            }
+        }
+    }
     fun attach(view:WebView) {
         close()
         val ports=view.createWebMessageChannel()
@@ -150,6 +176,11 @@ internal class PhonePort(private val target: CodexMobileHost.Endpoint, val recei
                 if (request.optString("type")=="ready") {
                     lastState = null
                     acknowledged=true
+                }
+                if (request.optBoolean("automatic") || request.optString("type") == "model-switched") {
+                    val pending = switchReply ?: return
+                    if (request.optString("token") == pending.first) pending.second.complete(request)
+                    return
                 }
                 receive(request)
             }
@@ -173,6 +204,8 @@ internal class PhonePort(private val target: CodexMobileHost.Endpoint, val recei
         }
     }
     fun close() {
+        switchReply?.second?.cancel()
+        switchReply = null
         runCatching { port?.close() }
         port=null
         lastState=null
@@ -240,6 +273,23 @@ private class PhoneModelNotice(
 private fun Modifier.workspaceImeInsets(): Modifier =
     if (android.os.Build.VERSION.SDK_INT >= 30) windowInsetsPadding(WindowInsets.imeAnimationTarget)
     else imePadding()
+
+// Chromium can request the keyboard while submitting a voice draft even
+// after the host WebView has lost focus. A real touch in the editor restores
+// that focus on ACTION_DOWN. Never hide the keyboard from a focused editor.
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DismissUnfocusedVoiceIme(view: WebView?, speech: CodexConversationVoice) {
+    if (view == null || !speech.active || speech.phase == CodexConversationVoice.Phase.DESKTOP) return
+    val keyboard = LocalSoftwareKeyboardController.current
+    val showing = WindowInsets.isImeVisible
+    LaunchedEffect(view, showing) {
+        if (showing && speech.active && view.isAttachedToWindow && !view.hasFocus()) {
+            SolImeFocusHelper.cancelPendingIme(view)
+            keyboard?.hide()
+        }
+    }
+}
 
 @Composable
 internal fun CodexMobileRoot(
@@ -331,7 +381,8 @@ internal fun CodexMobileRoot(
     val universalSkydiveSlotId by remember {
         ai.sol.next.skydive.SolUniversalSkydiveService.state.map { it.activeSlotId }.distinctUntilChanged()
     }.collectAsState(initial = ai.sol.next.skydive.SolUniversalSkydiveService.state.value.activeSlotId)
-    val activeSkydiveSlotId = officialSkydiveSlotId ?: universalSkydiveSlotId
+    val activeSkydiveSlotId = officialSkydiveSlotId?.takeIf { officialSkydiveActive }
+        ?: universalSkydiveSlotId?.takeIf { universalSkydiveActive }
     val skydiveRevealEvent by app.vscreenPool.skydiveRevealEvent.collectAsState()
     val quotes by CodexVoiceHandoffs.pending.collectAsState()
     var desktopLayout by remember(owner) { mutableStateOf(false) }
@@ -391,7 +442,12 @@ internal fun CodexMobileRoot(
         if (owner != null && routeChange != CodexMobileHost.RouteChange.NONE) app.computerUseShare.stop(owner)
     }
     val applyRoute = routeChange != CodexMobileHost.RouteChange.NONE
-    var editingDraftForReconnect by remember(routeChange, native) { mutableStateOf(false) }
+    var switchRetry by remember(owner) { mutableIntStateOf(0) }
+    var switchReason by remember(owner,routeChange,native) { mutableStateOf("") }
+    val pendingModelMessage = solTr("正在切换模型，草稿已保留，尚未发送。", "Switching models. Your draft has not been sent.")
+    val missingModelMessage = solTr("请先在模型设置中选择可用模型。草稿已保留。", "Choose an available model in settings. Your draft is safe.")
+    val attachmentsMessage = solTr("请先处理草稿中的附件，再应用模型设置。", "Resolve your draft attachments to apply these settings.")
+    val draftLengthMessage = solTr("草稿过长，请先保存或缩短草稿。", "Save or shorten your draft before switching.")
     var epoch by remember { mutableIntStateOf(0) }
     var endpoint by remember { mutableStateOf<CodexMobileHost.Endpoint?>(null) }
     var failedRenderer by remember { mutableStateOf<CodexMobileHost.Endpoint?>(null) }
@@ -409,21 +465,30 @@ internal fun CodexMobileRoot(
     val cardBounds = remember { taskCardBounds(bounds) }
     var tasks by remember { mutableStateOf(false) }
     val screens = rememberMobileScreens(app)
-    var preferredSlot by rememberSaveable { mutableStateOf<String?>(null) }
+    var preferredSlot by rememberSaveable(owner, chatPath) { mutableStateOf<String?>(null) }
     val sharingScreen by app.computerUseShare.state.collectAsState()
-    val livePreview = voiceActive || sharingScreen != null
-    val preview = showChatPreview(screens, chatPath, tasks, livePreview)
-    var expanded by rememberSaveable { mutableStateOf(true) }
-    LaunchedEffect(voiceActive, activeSkydiveSlotId, skydiveRevealEvent) {
-        val targetSlot = skydiveRevealEvent?.second
-            ?: activeSkydiveSlotId
-            ?: if (voiceActive) app.vscreenPool.snapshot.value.slots.firstOrNull { it.backendMode == "shell_vd" }?.id else null
-        if (targetSlot != null) {
-            preferredSlot = targetSlot
-            if (voiceActive) {
-                expanded = true
-            }
+    val conversationRevision by app.vscreenPool.conversationRevision.collectAsState()
+    val conversation = remember(owner, chatPath) {
+        val thread = mobileShareThread(chatPath)
+        if (owner != null && thread != null) MobileScreenOwner(owner, thread) else null
+    }
+    val sharedSlot = sharingScreen?.takeIf {
+        owner != null && it.belongsTo(owner, mobileShareThread(chatPath))
+    }?.slot?.id
+    val chatPreview = remember(app, screens, conversation, conversationRevision, preferredSlot,
+        activeSkydiveSlotId, sharedSlot, skydiveRevealEvent) {
+        val snapshot = app.vscreenPool.snapshot.value
+        conversationPreview(screens, conversation?.let(app.vscreenPool::preferredConversationSlot),
+            preferredSlot, activeSkydiveSlotId, sharedSlot, skydiveRevealEvent,
+            slotForDisplay = { id -> snapshot.slots.firstOrNull { it.displayId == id }?.id }) {
+            app.vscreenPool.availableToConversation(it, conversation)
         }
+    }
+    val livePreview = voiceActive || sharedSlot != null
+    val preview = showChatPreview(chatPreview.screens, chatPath, tasks, livePreview)
+    var expanded by rememberSaveable { mutableStateOf(true) }
+    LaunchedEffect(voiceActive, activeSkydiveSlotId) {
+        if (voiceActive) expanded = true
     }
     var action by remember { mutableStateOf("运行") }
     var targetToken by remember { mutableStateOf("") }
@@ -989,8 +1054,9 @@ internal fun CodexMobileRoot(
     }
     fun update() {
         channel?.post(JSONObject().put("type","state").put("task",tasks).put("running",running)
-            .put("reconnectRequired", routeChange == CodexMobileHost.RouteChange.REQUIRED)
-            .put("preview",showChatPreview(screens, chatPath, tasks, livePreview)).put("modelOffer",modelOffer)
+            .put("reconnectRequired", applyRoute || leftClient)
+            .put("preview",showChatPreview(chatPreview.screens, chatPath, tasks, livePreview)).put("modelOffer",modelOffer)
+            .put("chatVoiceId",speech.conversationId)
             .put("chatVoice",speech.active && speech.phase != CodexConversationVoice.Phase.DESKTOP).put("chatPhase",speech.phase.name)
             .put("replyAnimation",replyAnimation).put("voiceActive",voiceActive)
             .put("systemDark",dark).put("action",action).put("target",targetToken).put("model",endpoint?.model.orEmpty()).put("expanded",expanded))
@@ -1044,7 +1110,6 @@ internal fun CodexMobileRoot(
                     .put("type", "restore")
                     .put("path", targetPath)
                     .put("draft", entry.text)
-                    .put("text", entry.text)
                     .put("rev", entry.revision)
                     .put("truncated", entry.truncated)
                     .put("present", true),
@@ -1059,7 +1124,6 @@ internal fun CodexMobileRoot(
                     .put("type", "restore")
                     .put("path", targetPath)
                     .put("draft", fallbackText)
-                    .put("text", fallbackText)
                     .put("rev", rev)
                     .put("truncated", fallbackTruncated)
                     .put("present", fallbackPresent),
@@ -1138,7 +1202,8 @@ internal fun CodexMobileRoot(
             }
             "chat-voice-toggle" -> {
                 when {
-                    speech.active && speech.phase != CodexConversationVoice.Phase.DESKTOP -> speech.stop()
+                    // A second start from a lagging WebView is not a stop.
+                    speech.active && speech.phase != CodexConversationVoice.Phase.DESKTOP -> Unit
                     chatPath.isBlank() || chatPath != event.optString("path") ->
                         Toast.makeText(app, voiceWrongChat, Toast.LENGTH_SHORT).show()
                     !canSpeak || event.optBoolean("blocked") ->
@@ -1150,7 +1215,8 @@ internal fun CodexMobileRoot(
                 }
             }
             "official-voice-ended", "official-voice-mic" -> speech.desktopEvent(event)
-            "chat-voice-end" -> speech.stop()
+            "chat-voice-end" -> if (speech.conversationId.isNotEmpty() &&
+                speech.conversationId == event.optString("id")) speech.stop()
             "chat-voice-result", "chat-voice-bound", "chat-voice-steered" -> speech.receive(event, chatPath)
             "replyAnimation" -> if (owner != null && account === app.auth.account.value && event.opt("enabled") is Boolean) {
                 val choice = event.optBoolean("enabled")
@@ -1183,21 +1249,21 @@ internal fun CodexMobileRoot(
                 val text = if (event.has("draft")) event.optString("draft") else event.optString("text")
                 recordPathDraft(event.optString("path"), text, rev = rev, truncated = truncated)
             }
-            "reconnect-blocked" -> if (visible) {
-                // Keep editing available while the old composer is blocked from sending.
-                if (routeChange == CodexMobileHost.RouteChange.REQUIRED) editingDraftForReconnect = true
-                else routeChange = CodexMobileHost.RouteChange.NONE
+            "reconnect-required" -> if (visible) {
+                val reason = when (switchReason) {
+                    "missing" -> missingModelMessage
+                    "attachment" -> attachmentsMessage
+                    "long-draft" -> draftLengthMessage
+                    else -> pendingModelMessage
+                }
+                Toast.makeText(context, reason, Toast.LENGTH_SHORT).show()
+                switchRetry++
             }
-            "reconnect-required" -> editingDraftForReconnect = false
             "reconnect" -> if(visible && request==null) {
                 val rev = event.optLong("rev", 0L)
                 if(recordPathDraft(event.optString("path"), event.optString("draft"), rev = rev, truncated = false)) {
-                    if (mobileService.state.value.busy) {
-                        interactive = false
-                        channel = null
-                        web = null
-                        epoch++
-                    } else reconnectHost()
+                    if (!mobileService.state.value.busy) reconnectHost()
+                    else Toast.makeText(context,busyReconnectHint,Toast.LENGTH_SHORT).show()
                 }
             }
             "layout" -> {
@@ -1414,6 +1480,74 @@ internal fun CodexMobileRoot(
             }
         }
     }
+    // Wait for the old turn to settle. A settings change is never a reason to
+    // cancel a task, accept an approval, send a draft or replay an old action.
+    LaunchedEffect(owner, endpoint, channel, connected, routeChange, leftClient, visible, chatPath,
+        interactive, mobileServiceState.busy, request, running, voiceActive, speech.active, tasks,
+        scheduleConsent, lifecycle.value, switchRetry) {
+        val target = endpoint ?: return@LaunchedEffect
+        val port = channel ?: return@LaunchedEffect
+        val path = mobileChatPath(chatPath)
+        if (!applyRoute || path.isEmpty() || leftClient || owner == null || !visible || !interactive ||
+            mobileServiceState.busy || request != null || scheduleConsent != null ||
+            running || tasks || voiceActive || speech.active || !port.acknowledged ||
+            lifecycle.value != Lifecycle.State.RESUMED) return@LaunchedEffect
+        fun current(): Boolean {
+            val live = mobileService.state.value
+            return channel === port && port.acknowledged && endpoint === target && live.endpoint === target &&
+                !live.busy && live.owner == owner && app.auth.account.value === account &&
+                lifecycle.value == Lifecycle.State.RESUMED && path == mobileChatPath(chatPath) &&
+                !leftClient && !running && !speech.active && request == null && scheduleConsent == null
+        }
+        suspend fun readyDraft(): Boolean {
+            var wait = 180L
+            while (current()) {
+                val response = port.exchange(JSONObject().put("type","reconnect")
+                    .put("automatic",true).put("settings",true), java.util.UUID.randomUUID().toString(), 1800)
+                if (!current()) return false
+                if (response?.optString("type") == "reconnect") {
+                    if (path.isEmpty() || response.optString("path") != path ||
+                        !response.has("draft") || response.optLong("rev") <= 0L) return false
+                    return recordPathDraft(path,response.optString("draft"),response.optLong("rev"),false)
+                }
+                if (response == null || response.optString("type") != "reconnect-blocked") return false
+                switchReason = response.optString("reason")
+                delay(wait)
+                wait = (wait * 2).coerceAtMost(2200L)
+            }
+            return false
+        }
+        if (!current()) return@LaunchedEffect
+        update()
+        val usable = withContext(Dispatchers.IO) { app.workbenchRuntime.resolveDesktopRoute() != null }
+        if (!usable) {
+            switchReason = "missing"
+            return@LaunchedEffect
+        }
+        val slug = withContext(Dispatchers.IO) { CodexMobileHost.tryHotSwitch(app, target) }
+        if (!current()) return@LaunchedEffect
+        val id = target.pendingSwitchId
+        if (slug != null && id != null) {
+            val response = port.exchange(JSONObject().put("type","model-switch").put("slug",slug)
+                .put("effort",target.pendingEffort).put("path",path), id, 4500)
+            if (!current()) return@LaunchedEffect
+            if (response?.optString("type") == "model-switched" && response.optBoolean("ok") &&
+                response.optString("slug") == slug && response.optString("path") == path &&
+                withContext(Dispatchers.IO) { CodexMobileHost.commitHotSwitch(app, target, slug, id) }) {
+                if (current()) {
+                    switchReason = ""
+                    routeChange = CodexMobileHost.RouteChange.NONE
+                }
+                return@LaunchedEffect
+            }
+        }
+        // Process-bound login, unsupported catalog change or picker refusal.
+        // Check the current editor again after IO. Never use a stale snapshot.
+        if (current() && readyDraft() && current() && mobileService.reconnect(owner)) {
+            switchReason = ""
+            notice = "正在应用模型设置"
+        }
+    }
     val noVoiceContextHint = solTr("暂无可同步的语音记录", "No voice context to sync yet")
     LaunchedEffect(webDark) { onThemeChanged(webDark) }
     LaunchedEffect(owner, channel, connected) {
@@ -1426,7 +1560,7 @@ internal fun CodexMobileRoot(
             client.post(JSONObject().put("type", "desktop-action").put("name", if (wide) "desktop" else "phone"))
         }
     }
-    LaunchedEffect(connected,channel,routeChange,tasks,action,expanded,running,visible,targetToken,dark,preview,modelOffer,replyAnimation,voiceActive,speech.phase) { update() }
+    LaunchedEffect(connected,channel,routeChange,leftClient,tasks,action,expanded,running,visible,targetToken,dark,preview,modelOffer,replyAnimation,voiceActive,speech.phase) { update() }
     val packAutoEligible = owner != null && account != null && interactive && failure == null &&
         lifecycle.value == Lifecycle.State.RESUMED && !mobileServiceState.busy
     LaunchedEffect(owner, packAutoEligible) {
@@ -1508,6 +1642,9 @@ internal fun CodexMobileRoot(
     // do not mount another navigation row or move the editor.
     MobileChatFrame(app, palette, bg, showAccessibility = visible && !desktopLayout,
         showStops = visible && (!tasks || !hasSpace || failure != null), permissionTick = permissionTick,
+        receiptOwner = owner,
+        receiptThread = if (visible && interactive && !covered && !tasks && failure == null && !applyRoute)
+            mobileShareThread(chatPath) else null,
         onReviewPermissions = { blur(); permissionPage = MobilePermissionPage.SETTINGS }) {
         // Keep the document mounted. A full-screen native panel owns its IME insets.
         val viewport = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
@@ -1650,12 +1787,18 @@ internal fun CodexMobileRoot(
             }
         }
         if (preview) {
-            ChatPreviewAtComposer(app, screens, preferredSlot, bounds,
-                visible = visible && interactive && endpoint != null && failure == null && !applyRoute,
-                owner = owner, chatPath = chatPath,
-                revealEvent = skydiveRevealEvent)
+            key(owner, chatPath) {
+                ChatPreviewAtComposer(app, chatPreview.screens, chatPreview.preferred, bounds,
+                    visible = visible && interactive && endpoint != null && failure == null && !applyRoute,
+                    owner = owner, chatPath = chatPath,
+                    cliBusy = mobileServiceState.busy, voiceActive = voiceActive,
+                    revealEvent = chatPreview.reveal)
+            }
         }
-        if (speech.active && allowSpeech) ConversationVoiceBar(speech, webDark)
+        if (speech.active && allowSpeech) {
+            DismissUnfocusedVoiceIme(web, speech)
+            ConversationVoiceBar(speech, webDark)
+        }
         if (voiceActive && visible && interactive && failure == null) {
             SkydiveLiveStatusOverlay(
                 app = app,
@@ -1665,9 +1808,9 @@ internal fun CodexMobileRoot(
                 red = palette.red,
                 dark = webDark,
                 onRevealScreen = {
-                    val activeSlot = activeSkydiveSlotId
-                        ?: app.vscreenPool.snapshot.value.slots.firstOrNull { it.backendMode == "shell_vd" }?.id
-                    if (activeSlot != null) {
+                    val activeSlot = activeSkydiveSlotId ?: chatPreview.preferred
+                        ?: chatPreview.screens.firstNotNullOfOrNull { it.slotId }
+                    if (activeSlot != null && app.vscreenPool.availableToConversation(activeSlot, conversation)) {
                         preferredSlot = activeSlot
                         app.vscreenPool.ensureSlotVisibleForSkydive(activeSlot)
                         expanded = true
@@ -1712,31 +1855,6 @@ internal fun CodexMobileRoot(
                 dismissButton = { TextButton(onClick = { explainOverlay = false }) {
                     Text(solTr("取消", "Cancel"), color = palette.ink2)
                 } },
-            )
-        }
-        if (applyRoute && !editingDraftForReconnect && visible && !mobileServiceState.busy && request == null) {
-            val required = routeChange == CodexMobileHost.RouteChange.REQUIRED
-            AlertDialog(
-                onDismissRequest = { if (!required) routeChange = CodexMobileHost.RouteChange.NONE },
-                title = { Text(solTr("模型设置已更改", "Model settings changed")) },
-                text = {
-                    Text(if (required) solTr(
-                        "请重新连接后再发送，避免使用上一次的账号或模型。会话和文字草稿会保留。",
-                        "Reconnect before sending to avoid using the previous account or model. Your chat and draft will be kept.",
-                    ) else solTr("重新连接后使用新设置。当前会话和文字草稿会保留。", "Reconnect to apply the changes. Your chat and draft will be kept."))
-                },
-                confirmButton = { TextButton(onClick = {
-                    val client = channel
-                    if (client?.acknowledged == true) client.post(JSONObject().put("type","reconnect").put("settings", true))
-                    else reconnectHost()
-                }) { Text(solTr("重新连接", "Reconnect")) } },
-                dismissButton = {
-                    if (required) TextButton(onClick = { onOpenNative("models") }) {
-                        Text(solTr("返回模型设置", "Model settings"))
-                    } else TextButton(onClick = { routeChange = CodexMobileHost.RouteChange.NONE }) {
-                        Text(solTr("稍后", "Later"))
-                    }
-                },
             )
         }
         if (owner != null && visible && interactive && failure == null && !applyRoute && !tasks &&
@@ -2215,17 +2333,16 @@ internal fun PhoneBrowser(
             }
             setDownloadListener { url,_,_,_,_ -> if (current === this) export(Uri.parse(url)) }
             setOnTouchListener { view, event ->
-                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                    // Preemptively snap WindowManager top-focus to Display 0 BEFORE ACTION_UP so
-                    // Chromium's showSoftInput is never silently dropped onto a HIDE-IME VirtualDisplay.
+                if (event.actionMasked == MotionEvent.ACTION_DOWN &&
+                    isWebTouchInComposerZone(event.y, view.height, composerBounds.value)) {
+                    // Only prefetch display focus for the composer. Search, dialogs and
+                    // other fields still request it from their DOM composer-focus event.
                     if (app.bgHelper.connected.value) {
                         SolImeFocusHelper.snapDisplay0TopFocusAsync(app, throttleMs = 80L)
                     }
-                    if (!view.hasFocus() && isWebTouchInComposerZone(event.y, view.height, composerBounds.value)) {
-                        view.isFocusable = true
-                        view.isFocusableInTouchMode = true
-                        view.requestFocus()
-                    }
+                    // The avatar iframe can cover this region. Wait for DOM hit testing
+                    // before requesting WebView focus, or Android will open the IME
+                    // over a drag and resize the document under the pointer.
                 }
                 false
             }

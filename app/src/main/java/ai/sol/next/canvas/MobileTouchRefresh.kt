@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -39,6 +40,42 @@ internal class MobileRefreshPolicy(private val capHz: Float) {
     }
 }
 
+/** Main-thread coordinator. A vendor can report a burst of display changes while a
+ * supportedModes lookup is already running. Read the newest mode once after that
+ * lookup instead of cancelling and dispatching another Binder call for each event. */
+internal class MobileModeReads(
+    private val scope: CoroutineScope,
+    private val read: suspend (Int) -> Float,
+    private val publish: (Int, Float) -> Unit,
+) {
+    private var current: Int? = null
+    private var worker: Job? = null
+    private var dirty = false
+
+    fun request(id: Int) {
+        if (current == id && worker?.isActive == true) {
+            dirty = true
+            return
+        }
+        worker?.cancel()
+        current = id
+        worker = scope.launch {
+            do {
+                dirty = false
+                val hz = read(id)
+                ensureActive()
+                if (!dirty) publish(id, hz)
+            } while (dirty)
+        }
+    }
+
+    fun cancel() {
+        worker?.cancel()
+        worker = null
+        current = null
+    }
+}
+
 /** One instance per STARTED lifetime. No frame callback, polling or display lookup on touch. */
 internal class MobileTouchRefresh(
     private val activity: Activity, private val main: Handler, capHz: Float, private val holdMs: Long,
@@ -48,7 +85,12 @@ internal class MobileTouchRefresh(
     private val power = activity.getSystemService(PowerManager::class.java)
     private val displays = activity.getSystemService(DisplayManager::class.java)
     private var displayId: Int? = null
-    private var displayJob: Job? = null
+    private val modes = MobileModeReads(scope, ::readMode) { id, hz ->
+        if (displayId == id && policy.displayHz != hz) {
+            policy.displayHz = hz
+            updateWindow()
+        }
+    }
     private var saverJob: Job? = null
     private var closed = false
     private var listensToPower = false
@@ -71,7 +113,7 @@ internal class MobileTouchRefresh(
         override fun onDisplayChanged(id: Int) {
             // Ignore all virtual displays. Our own refresh hint may also cause this callback:
             // never clear and reapply a rate just because the active refresh rate changed.
-            if (!closed && id == displayId) loadModes(id)
+            if (!closed && id == displayId) modes.request(id)
         }
         override fun onDisplayAdded(id: Int) {
             if (!closed && displayId == null) refreshDisplay()
@@ -79,7 +121,7 @@ internal class MobileTouchRefresh(
         override fun onDisplayRemoved(id: Int) {
             if (!closed && id == displayId) {
                 displayId = null
-                displayJob?.cancel()
+                modes.cancel()
                 policy.displayHz = 0f
                 updateWindow()
             }
@@ -135,39 +177,29 @@ internal class MobileTouchRefresh(
         }.getOrNull()
         if (displayId != id) {
             displayId = id
-            displayJob?.cancel()
+            modes.cancel()
             policy.displayHz = 0f
             updateWindow()
         }
-        if (id != null) loadModes(id)
+        if (id != null) modes.request(id)
     }
 
-    private fun loadModes(id: Int) {
-        val manager = displays ?: return
-        displayJob?.cancel()
-        displayJob = scope.launch {
-            val hz = withContext(Dispatchers.IO) {
-                runCatching {
-                    val display = manager.getDisplay(id) ?: return@runCatching 0f
-                    val current = display.mode
-                    display.supportedModes.maxOfOrNull { mode ->
-                        policy.candidate(current.physicalWidth, current.physicalHeight,
-                            mode.physicalWidth, mode.physicalHeight, mode.refreshRate)
-                    } ?: 0f
-                }.getOrDefault(0f)
-            }
-            if (displayId == id && policy.displayHz != hz) {
-                policy.displayHz = hz
-                updateWindow()
-            }
-        }
+    private suspend fun readMode(id: Int) = withContext(Dispatchers.IO) {
+        runCatching {
+            val display = displays?.getDisplay(id) ?: return@runCatching 0f
+            val current = display.mode
+            display.supportedModes.maxOfOrNull { mode ->
+                policy.candidate(current.physicalWidth, current.physicalHeight,
+                    mode.physicalWidth, mode.physicalHeight, mode.refreshRate)
+            } ?: 0f
+        }.getOrDefault(0f)
     }
 
     fun onTouch(action: Int) {
         when (action) {
             MotionEvent.ACTION_DOWN -> {
-                main.removeCallbacks(release)
-                if (!policy.gesture) {
+                if (policy.gesture) main.removeCallbacks(release)
+                else {
                     policy.gesture = true
                     // Let the original pointer reach the WebView before changing window hints.
                     main.post(apply)

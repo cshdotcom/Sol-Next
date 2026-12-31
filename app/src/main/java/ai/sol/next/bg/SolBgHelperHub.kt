@@ -249,7 +249,11 @@ class SolBgHelperHub(context: Context) {
             return reject("RemoteIdentityMismatch")
         }
 
-        if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE && ids.getOrNull(2) != ai.sol.next.BuildConfig.VERSION_CODE) {
+        // A self-build can retain the same version while changing the Binder contract.
+        // Reject the old helper before rotating the nonce or publishing a false online state.
+        if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE &&
+            !CliSingleInput.supports(ids, ai.sol.next.BuildConfig.VERSION_CODE, CliSingleInput.FRESH_UI_TREE)
+        ) {
             return reject("StaleHelper")
         }
         // Do not publish a transient or already-dead Binder as an online helper.

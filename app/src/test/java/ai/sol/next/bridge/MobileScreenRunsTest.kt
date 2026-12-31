@@ -49,6 +49,20 @@ class MobileScreenRunsTest {
             "request_id=$id state=$state turn=$turn verified=$verified"))
     }
 
+    @Test fun matchingGoalsNeverAttachASecondChatToAnActiveRequest() = runTest {
+        val f = Fixture(backgroundScope)
+        f.runs.dispatch(SESSION, "check", "original", 0, thread = "chat-a") { assign, _ -> assign("task-a") }
+        testScheduler.runCurrent()
+        for (id in listOf("original", "different")) {
+            val reply = f.runs.dispatch(SESSION, "check", id, 0, thread = "chat-b") { _, _ -> fail("duplicate") }
+            assertFalse(reply.first)
+            assertFalse(reply.second.contains("original"))
+            assertFalse(reply.second.contains("task-a"))
+        }
+        val same = f.runs.dispatch(SESSION, "check", "retry", 0, thread = "chat-a") { _, _ -> fail("replay") }
+        assertTrue(same.second.contains("request_id=original"))
+    }
+
     @Test fun aBoundWorkerCanOutliveYearsOfCliDisconnectsWithFiniteWaits() = runTest {
         val f = Fixture(backgroundScope)
         val day = 86_400_000L

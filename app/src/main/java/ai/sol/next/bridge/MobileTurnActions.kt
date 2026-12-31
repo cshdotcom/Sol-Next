@@ -29,6 +29,10 @@ internal class MobileTurnActions(val secret: String = UUID.randomUUID().toString
 
     inner class Lease internal constructor(private val key: String) : AutoCloseable {
         val job = SupervisorJob()
+        // Only an explicit, terminal turn/interrupt may defer the downstream FIN.
+        // A steer, logout or host teardown must not delay a genuine transport error.
+        val userInterrupted: Boolean
+            get() = job.isCancelled && synchronized(lock) { stopped[key] == true }
         override fun close() {
             synchronized(lock) {
                 active[key]?.let { jobs ->

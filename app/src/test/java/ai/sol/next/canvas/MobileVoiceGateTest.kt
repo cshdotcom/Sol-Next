@@ -80,6 +80,84 @@ class MobileVoiceGateTest {
         assertArrayEquals(tone(420), g.audio().copyOfRange(126 * 640, 127 * 640))
     }
 
+    @Test fun oneSampleSpikeDoesNotRestartThePauseAndCapturedAudioIsUnchanged() {
+        val spike = frame { if (it == 30) -32768 else 10 }
+        for (before in listOf(5, 11, 16, 21, 24)) {
+            val g = MobileVoiceGate()
+            feed(g, 20, tone())
+            feed(g, before, zero)
+            assertFalse(g.accept(spike))
+            // Preserve 520 ms after speech and at least 200 ms after an isolated spike.
+            val after = maxOf(26 - before - 1, 10)
+            feed(g, after - 1, zero)
+            assertTrue(g.accept(zero))
+            val audio = g.audio()
+            assertEquals((20 + before + 1 + 5) * 640, audio.size)
+            assertArrayEquals(spike, audio.copyOfRange((20 + before) * 640, (21 + before) * 640))
+        }
+    }
+
+    @Test fun quietContinuationOrAmbiguousClicksKeepTheEntireWindow() {
+        val spike = frame { if (it == 157) 22_000 else 0 }
+        for (candidate in listOf(
+            frame { if (it in 157..158) 22_000 else 0 },
+            frame { if (it == 157) 22_000 else 82 }, // audible residual under the click
+            tone(365, 180),
+        )) {
+            val g = MobileVoiceGate()
+            feed(g, 24, tone())
+            feed(g, 11, zero)
+            assertFalse(g.accept(candidate))
+            feed(g, 25, zero)
+            assertTrue(g.accept(zero))
+        }
+        for (next in listOf(tone(390, 180), spike)) {
+            val g = MobileVoiceGate()
+            feed(g, 18, tone())
+            feed(g, 11, zero)
+            assertFalse(g.accept(spike))
+            feed(g, 13, zero)
+            assertFalse(g.accept(next)) // new syllable after a 500 ms mid-sentence pause
+            feed(g, 25, zero)
+            assertTrue(g.accept(zero))
+            assertArrayEquals(next, g.audio().copyOfRange(43 * 640, 44 * 640))
+        }
+    }
+
+    @Test fun onlyNearPurePowerLineHumCanReplaceSilence() {
+        fun signal(hz: Int, mixed: Boolean, j: Int) = frame {
+            val phase = 2.0 * PI * (j * 320 + it) / 16000
+            (760 * sin(hz * phase) + if (mixed) 150 * sin(180 * phase) else 0.0).toInt()
+        }
+        for (hz in listOf(49, 50, 51, 59, 60, 61, 70, 85, 125)) {
+            for (mixed in listOf(false, true)) {
+                val g = MobileVoiceGate()
+                feed(g, 15, tone())
+                val end = (1..38).firstOrNull { g.accept(signal(hz, mixed, it)) }
+                assertEquals("hz=$hz mixed=$mixed", if (!mixed && hz in listOf(50, 60)) 26 else 38, end)
+            }
+        }
+        val g = MobileVoiceGate()
+        feed(g, 15, tone())
+        repeat(25) { assertFalse(g.accept(signal(50, false, it))) }
+        feed(g, 10, tone(2500, 180))
+        feed(g, 25, zero)
+        assertTrue(g.accept(zero))
+        assertEquals((15 + 25 + 10 + 5) * 640, g.audio().size)
+    }
+
+    @Test fun seededInterruptAndCustomEndpointsKeepTheirExplicitTiming() {
+        for (ms in listOf(340, 520, 720)) {
+            val g = MobileVoiceGate(silenceMs = ms)
+            if (ms == 520) g.seedPreRoll(List(3) { tone() })
+            feed(g, 10, tone())
+            feed(g, 6, zero)
+            assertFalse(g.accept(frame { if (it == 157) 28_000 else 0 }))
+            feed(g, ms / 20 - 1, zero)
+            assertTrue(g.accept(zero))
+        }
+    }
+
     @Test fun fanAfterVoiceEndsOnTheFirstFullFramePast750ms() {
         val g = MobileVoiceGate()
         feed(g, 15, zero)

@@ -236,12 +236,173 @@ export const compactTextSource = String.raw`function compactSettledText(entry, t
   return {...entry, parts:[{...part, segments}], segmentKeys};
 }`;
 
+// Chromium on Android can omit keydown, and ProseMirror skips keyCode 13 on
+// Android even with a hardware keyboard. Use the editor's own command chain
+// once, including suggestions, custom shortcuts and multiline preferences.
+// Serialized into the pinned renderer. No synthetic DOM dispatch or button click.
+// Keep the serialized bytes stable across Node packaging and Bun self-builds.
+export const androidComposerKeys = String.raw`function androidComposerKeys(beforeInput, trackKey) {
+  function handle(view, event, key) {
+    if (!event.isTrusted || event.defaultPrevented || !event.cancelable || event.isComposing ||
+        view.composing || !view.editable || !view.dom.hasAttribute("data-codex-composer") ||
+        !view.hasFocus()) return false;
+    view.domObserver?.forceFlush();
+    if (!view.someProp("handleKeyDown",fn=>fn(view,key))) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+  return {
+    keydown(view,event) {
+      if (trackKey(event)) return true;
+      return event.key==="Enter" && event.keyCode!==229 && handle(view,event,event);
+    },
+    beforeinput(view,event) {
+      if ((event.inputType==="insertParagraph" || event.inputType==="insertLineBreak" ||
+           (event.inputType==="insertText" && event.data==="\n")) &&
+          handle(view,event,new KeyboardEvent("keydown",{key:"Enter",code:"Enter",keyCode:13,cancelable:true}))) return true;
+      return beforeInput(view,event);
+    },
+  };
+}`;
+
+// Both the live activity row and restored banner use this system-error span.
+// Leave the reconnecting stream-error component, links, conversation record,
+// recovery actions and original guided-diagnostics message unchanged.
+// Keep Chinese literals byte-identical when building with Node and repacking
+// with Bun, whose tagged raw template can escape non-ASCII text.
+export const mobileSystemError = `function mobileSystemError(jsx, className, parts, content, useState) {
+  const i18n = globalThis.__codexMobileI18n;
+  const raw = typeof content === "string" ? content.trim() : "";
+  const body = raw.replace(/^stream disconnected before completion\\s*:\\s*/i, "")
+    .replace(/,\\s*url:\\s*https?:\\/\\/\\S+$/i, "");
+  const http = /^(?:(?:unexpected status|HTTP(?:\\/[\\d.]+)?(?: status)?|status(?: code)?|error|模型服务返回 HTTP)\\s*[:=]?\\s*)?([45]\\d{2})(?!\\d)(?=[\\s:：,。]|$)/i.exec(body);
+  const status = Number(http?.[1]) || 0;
+  const reason = http ? body.slice(http[0].length).trim()
+    .replace(/^(?:[a-z -]{1,56})?[:：]\\s*/i, "") : body;
+  // Keep the original message entirely out of the collapsed DOM. Render it
+  // on demand as plain text, without following links or sending a report.
+  function Original() {
+    const [open, setOpen] = useState(false);
+    return jsx("span", {className:"codex-phone-original", children:[
+      jsx("button", {type:"button", "aria-expanded":open,
+        onClick:event=>{event.stopPropagation();setOpen(!open)},
+        children:i18n?.errorLabel?.(open?"hide":"show") || (open?"Hide original error":"Show original error")}, "toggle"),
+      open ? jsx("span", {dir:"auto", children:content}, "text") : null
+    ]});
+  }
+  function present(kind, resume=false, label=i18n?.errorLabel?.(kind)) {
+    return jsx("span", {className,
+      "data-codex-phone-problem":kind,
+      "data-codex-phone-status":status || undefined,
+      "data-codex-phone-interrupted":resume ? "" : undefined,
+      children:label ? [label, jsx(Original, {}, "original")] : parts
+    });
+  }
+  const native = () => jsx("span", {className, children:parts});
+  // Preserve explicit cancellation, tool receipts and purpose-built actions.
+  // An HTTP wrapper must never turn them into a generic retry suggestion.
+  if (!raw || /^(?:reconnecting\\b|quoted:)/i.test(raw)) return native();
+  if (/\\b(?:cancelled|canceled|aborted|turn_ended|stopped by user)\\b|已停止|已取消|用户中止/i.test(reason))
+    return present("stopped", false, undefined);
+  // Only exact local diagnostics have a known delivery state.
+  const detail = [
+    [["工具调用在结束标记前中断，本批工具未交给 CLI 执行。请核对之前的任务进度后继续。", "模型返回的工具名称、顺序或参数不完整，本批工具未交给 CLI 执行。请核对之前的进度后继续。"], "本次操作指令没有收全，这批操作未执行。请先核对之前的进度。", "These instructions were incomplete. No actions in this batch ran. Check earlier progress first."],
+    [["等待模型超时。请先核对进度，再从上次完成处继续。", "等待模型回复超时。请核对任务进度，未自动重发。", "等待模型继续返回内容超时。已保留收到的文字，请核对任务进度。未自动重发。"], "等待回复超时。请核对进度，再继续未完成的部分。", "The reply timed out. Check progress before resuming unfinished work."],
+    [["已达到本次输出上限。请核对已写入的内容，再分段继续。", "模型达到输出上限，回复尚未完成。请核对当前进度后分段继续。"], "本次回复达到长度上限。请核对已完成的部分，再分段继续。", "The reply reached its length limit. Check progress, then continue in shorter parts."],
+    [["内置模型未返回完整用量信息，无法确认本轮结束。请核对任务进度，未自动重发。"], "未收到完整用量信息，无法确认回复已结束。请先核对进度。", "Usage details were incomplete. Check progress before continuing."],
+  ].find(([reasons]) => reasons.includes(reason));
+  if (detail) {
+    const label = globalThis.__codexMobileI18n?.t?.(detail[1]) || detail[2];
+    return present(detail[1].startsWith("等待回复") ? "timeout" : "interrupted", true, label);
+  }
+  if (/^stream closed before response\\.completed\\.?$/i.test(reason) || [
+    "本次回复已中断，请核对当前进度后继续。",
+    "回复传输中断。请核对文件或屏幕进度，再继续任务。",
+    "模型未返回有效的结束标记。请核对任务进度，未自动重发。",
+    "模型连接在结束标记前中断。请核对任务进度，未自动重发。",
+    "模型回复在结束标记前中断。请核对已收到的内容后继续，未自动重发。",
+    "模型服务连接中断。请先核对任务进度，本次请求未自动重发。",
+    "模型响应未完成，请先核对任务状态。",
+    "内置模型服务未能完成本次回复。请核对已完成的操作，稍后从上次进度继续，未自动重发。",
+  ].includes(reason)) {
+    const interrupted = globalThis.__codexMobileI18n?.t?.("回复中断，部分操作可能已执行。请先核对进度，再决定是否继续。")
+      || "The reply was interrupted. Some actions may have run. Check your progress before continuing.";
+    return present("interrupted", true, interrupted);
+  }
+  if (/\\b(?:tools?|mcp|shell|command|function_call)\\b|工具|命令|未交给 CLI/i.test(reason))
+    return present("tool", false, undefined);
+  // Only the terminal system-error branch reaches here. Keep actionable
+  // gateway guidance, including delivery state and setup instructions.
+  const hint = /(?:尚未发出|尚未发送|无需个人充值|请重新登录|在模型服务中重新确认|请缩小当前附件|请核对当前附件和工具格式)/.test(reason)
+    && !/(?:https?:|[<>{}\\n]|api[_ -]?key|bearer )/i.test(reason) && reason.length <= 150 ? reason : undefined;
+  const text = reason.slice(0,2048);
+  if (status === 401 || /\\b(?:unauthorized|unauthenticated|authentication[_ ](?:failed|error)|login_required|invalid[_ ]api[_ ]key|incorrect api key|token expired)\\b|登录已失效|身份验证失败|密钥无效/i.test(text)) return present("auth", false, hint);
+  if (status === 402 || /\\b(?:insufficient[_ ](?:balance|credits?|quota|funds)|payment required|quota[_ ]exceeded|billing_hard_limit_reached)\\b|(?:余额|额度|配额)(?:不足|已用尽|耗尽)/i.test(text)) return present("quota");
+  if (status === 403 || /\\b(?:forbidden|access denied|model_authorization|permission_denied_error)\\b|无权使用|模型授权或服务条件/i.test(text)) return present("access", false, hint);
+  if (status === 429 || /\\b(?:too many requests|rate[_ -]?limit(?:ed| exceeded|_exceeded|_error)?)\\b|请求频率或并发限制|触发限流/i.test(text)) return present("limit", false, hint);
+  if (status === 413 || /\\b(?:context_length_exceeded|maximum context length|payload too large)\\b/i.test(text)) return present("size", false, hint);
+  if (status === 404 || /\\bmodel[_ ]not[_ ]found\\b/i.test(text)) return present("model");
+  if (status === 408 || status === 504 || /\\b(?:timeout|timed out|etimedout|deadline exceeded|sockettimeoutexception)\\b|请求超时|响应超时/i.test(text))
+    return present("timeout", true, i18n?.t?.("等待回复超时。请核对进度，再继续未完成的部分。") || "The reply timed out. Check progress before resuming unfinished work.");
+  if (status >= 500) return present("service", !hint && [500,502,503].includes(status), hint);
+  if (status) return present("request", false, hint);
+  if (/\\b(?:ENOSPC|no space left on device|disk full)\\b|存储空间不足/i.test(text)) return present("storage");
+  if (/\\b(?:EACCES|EPERM|permission denied|operation not permitted)\\b|本地权限不足/i.test(text)) return present("permission");
+  if (/\\b(?:ENOENT|ENOMEM|EPIPE|out of memory|app[- ]server|local runtime|failed to spawn)\\b|本地服务|本机服务|运行时启动失败/i.test(text)) return present("local");
+  if (/\\b(?:ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|unknownhostexception|network(?:error| is unreachable| error| request failed)|failed to fetch|failed to connect|connection (?:closed|reset|refused)|dns error|error sending request)\\b|网络异常|连接失败/i.test(text)) return present("network", true);
+  if (/^stream disconnected before completion\\s*:/i.test(raw) || /^(?:error\\b|failed\\b|unexpected\\b|unknown\\b|internal\\b|invalid\\b|[a-z0-9_.]+(?:error|exception)\\b|[a-z]+_\\w+|[{\\[]|错误[:：]|请求失败[:：])/i.test(raw)
+      || /https?:\\/\\/(?:localhost|127\\.0\\.0\\.1)|\\n\\s+at \\w+/i.test(raw)) return present("unknown");
+  return native();
+}`;
+
+// Patch only the danger alert for one verified, unsent virtual-screen
+// operation. The renderer still owns its raw-output action and error state.
+export const mobileStaleTool = `function mobileStaleTool(jsx, item) {
+  const result = item.result, text = result?.error;
+  if (item.type !== "mcp-tool-call" || item.invocation?.server !== "sol_bridge" ||
+      item.invocation.tool !== "sol_vscreen_skydive" || result?.type !== "error" ||
+      result.kind !== "tool" || typeof text !== "string") return text;
+  // A later step might already have had side effects. Do not infer delivery
+  // state from a tree node, a substring, a protocol error or a longer batch.
+  const matches = /^(?:do_steps stopped at step 1\\/1:\\r?\\n1\\. \\[(?:tap|double_tap|long_press)\\] FAIL: )?STALE_SCREEN: no input sent\\. Recheck the current send control and draft\\.(?:\\s*$|\\r?\\n\\s*(?:VIRTUAL_SCREEN frame=\\d+|--- UI Tree(?: \\+ OCR Fusion)? \\())/.test(text);
+  if (!matches) return text;
+  const label = globalThis.__codexMobileI18n?.errorLabel?.("staleSend")
+    || "This step was blocked. No input was sent. Check the send button and draft.";
+  return jsx("details", {className:"codex-phone-tool-details", children:[
+    jsx("summary", {children:label}, "summary"),
+    jsx("div", {dir:"auto", children:text}, "original")
+  ]});
+}`;
+
 // Use the desktop's Codex-only presentation on Android. Never dispatch a
 // navigation command, change the user's global detail setting, or rewrite
 // conversation records. Keep the native unsupported-account fallback and
 // capability checks on every tool. A saved sidebar hint from an old /c/ page
 // must not override the current presentation or change the thread's route.
 const codexPresentation = [
+  // With animation off the native reader returns the incoming text directly.
+  // Listening to its own buffer would schedule a second synchronous render for
+  // each chunk. Keep both hooks, layout updates and cleanup for live toggles.
+  // External buffers and active readers keep their original subscriptions.
+  ['s=n("DYLt");function u(){return!0}n.d(t,{},{r:function(e)',
+   's=n("DYLt");const idleSubscribe=()=>()=>{};function u(){return!0}n.d(t,{},{r:function(e)'],
+  ['I=(0,i.useSyncExternalStore)(l.$,l.Z,u),E=g&&!b&&I',
+   'idle=null==f&&(!g||b),I=(0,i.useSyncExternalStore)(idle?idleSubscribe:l.$,idle?u:l.Z,u),E=g&&!b&&I'],
+  ['T=f??C,w=(0,i.useSyncExternalStore)(T.subscribe,T.getSnapshot,T.getSnapshot)',
+   'T=f??C,w=(0,i.useSyncExternalStore)(idle?idleSubscribe:T.subscribe,idle?u:T.getSnapshot,T.getSnapshot)'],
+  ['l[24]!==f.result.error?(t=(0,r.jsx)("div",{className:"max-h-48 overflow-auto text-size-chat whitespace-pre-wrap",children:f.result.error}),l[24]=f.result.error,l[25]=t',
+   'l[24]!==f?(t=(0,r.jsx)("div",{className:"max-h-48 overflow-auto text-size-chat whitespace-pre-wrap",children:('+mobileStaleTool+')(r.jsx,f)}),l[24]=f,l[25]=t'],
+  ['t=(0,r.jsx)("span",{className:n,children:e}),M[80]=n,M[81]=e,M[82]=t',
+   't=('+mobileSystemError+')(r.jsx,n,e,H.content,h.useState),M[80]=n,M[81]=e,M[82]=t'],
+  // Coarse pointers normally force a newline even when the setting says Enter
+  // sends. Only lift that override in the chat composer and its startup input.
+  ['r=!1===tn||eQ();return r||"enter"!==tk',
+   'r=!1===tn||eQ()&&!tj.dom.hasAttribute("data-codex-composer");return r||"enter"!==tk'],
+  ['return(navigator.platform.startsWith("Win")||!window.matchMedia("(pointer: coarse)").matches)&&("enter"===r||',
+   'return/*mobile-pending-enter*/("enter"===r||'],
+  ['beforeinput:eL.f,keydown:(e,t)=>tS.handleKeyEvent(t),mousedown:',
+   '...('+androidComposerKeys+')(eL.f,t=>tS.handleKeyEvent(t)),mousedown:'],
   ['return f.E(i.status,"allowed","loading","error")?"preference":"everyday"',
    'return f.E(i.status,"allowed","loading","error")?/*mobile-codex-only*/"coding":"everyday"'],
   ['return null==e?null:t(a.F(e.conversationId)?d:p,e.key)?"work":null',
@@ -333,7 +494,227 @@ export function patchMentionStyles(css) {
   return result;
 }
 
+// Use the mounted local composer's own picker. No DOM clicks, model aliases,
+// transport credentials or synthetic submissions are involved.
+export function useMobileModelPicker(React, scope, host, thread, queued, settings, selection, picker) {
+  const ref = React.useRef(null);
+  const seen = React.useRef(null);
+  const session = () => globalThis.__solredTransport?.socket ?? globalThis.document;
+  const home = scope?.kind === "new" && thread == null &&
+    (scope.entrypoint == null || scope.entrypoint === "home") && !scope.remoteExecutionHostId;
+  const path = thread == null ? "/" : "/thread/" + thread;
+  const draft = scope?.homeDraftKey ?? scope?.draftThreadLocationId;
+  React.useLayoutEffect(() => {
+    if (!home) seen.current = null;
+    if (host !== "local" || scope?.placement === "side" ||
+        (!home && (scope?.kind !== "local" || thread == null))) return;
+    const registry = globalThis.__codexMobilePickers ??= new Set();
+    const owner = session();
+    ref.current = {path, draft, owner, seen, queued, settings, selection, picker};
+    registry.add(ref);
+    // The desktop can restore its old draft default on every new chat. Keep
+    // the confirmed choice in this renderer only, never in account storage.
+    const choice = registry.home;
+    if (home && choice && choice.owner === owner && choice.profile === settings.profile &&
+        (seen.current?.choice !== choice || seen.current.draft !== draft)) {
+      const current = () => registry.home === choice && session() === owner &&
+        globalThis.location?.pathname === "/" && registry.has(ref) &&
+        ref.current?.path === "/" && ref.current.draft === draft && !ref.current.queued &&
+        ref.current.settings.profile === choice.profile && !ref.current.settings.isLoading &&
+        !ref.current.picker.isLoading && !ref.current.picker.isModelLocked && !ref.current.picker.isAeon &&
+        [...registry].filter(r => r.current?.path === "/").length === 1;
+      if (current()) {
+        // Mark before invoking the picker, which can render again synchronously.
+        seen.current = {choice, draft};
+        if (settings.model !== choice.slug || settings.reasoningEffort !== choice.effort) {
+          const declined = () => { if (current()) console.warn("Mobile home model selection was declined"); };
+          void selection.selectComposerModelAndReasoningEffort(
+            choice.slug, choice.effort, () => {}, {current, persistAsDefault:false}
+          ).then(ok => { if (!ok) declined(); }, declined);
+        }
+      }
+    }
+    globalThis.__codexApplyMobileModel ??= async (slug, effort, path, isCurrent) => {
+      const matching = () => [...registry].filter(r => r.current?.path === path);
+      const entries = matching();
+      if (entries.length !== 1 || typeof slug !== "string" || !slug.trim() ||
+          !["none","minimal","low","medium","high","xhigh"].includes(effort)) return false;
+      const item = entries[0];
+      const {owner, draft, settings: {profile}} = item.current;
+      const request = {slug, effort, owner, profile};
+      const valid = () => registry.request === request && isCurrent() && session() === owner &&
+        globalThis.location?.pathname === path && item.current?.path === path && item.current.owner === owner &&
+        item.current.draft === draft && item.current.settings.profile === profile &&
+        !item.current.queued && !item.current.picker.isModelLocked &&
+        !item.current.picker.isAeon && registry.has(item) && matching().length === 1;
+      const applied = () => valid() && !item.current.settings.isLoading &&
+        item.current.settings.model === slug && item.current.picker.selectedModelId === slug &&
+        item.current.settings.reasoningEffort === effort;
+      try {
+        registry.request = request;
+        if (!valid() || item.current.settings.isLoading || item.current.picker.isLoading) return false;
+        registry.home = null;
+        // Thread settings and new-chat defaults are separate desktop writes.
+        // The normal picker can opt out of persisting the default for an
+        // existing thread. Apply the explicit settings choice to both.
+        if (!applied()) {
+          const result = await item.current.selection.selectComposerModelAndReasoningEffort(
+            slug, effort, () => {}, {current:valid, persistAsDefault:false});
+          if (!result || !valid()) return false;
+        }
+        if (!await item.current.selection.setDefaultModelAndReasoningEffort(slug, effort, {current:valid}))
+          return false;
+        // A write acknowledgement may precede the render of the selected model.
+        for (let frame=0; frame<32 && valid(); frame++) {
+          if (applied()) {
+            registry.home = request;
+            if (path === "/") item.current.seen.current = {choice:request, draft};
+            return true;
+          }
+          await new Promise(resolve => requestAnimationFrame(resolve));
+        }
+        return false;
+      } catch { return false; }
+    };
+    return () => { registry.delete(ref); ref.current = null; };
+  });
+  // Invoked only by the desktop's own manual picker, before its async write.
+  return () => {
+    const registry = globalThis.__codexMobilePickers;
+    if (registry?.has(ref) && ref.current?.owner === session() &&
+        ref.current.path === path && ref.current.draft === draft && globalThis.location?.pathname === path)
+      registry.home = registry.request = null;
+  };
+}
+const pickerCall = 'nd=(0,e$.O)({conversationId:t,executionHostId:tV,modelSelection:ni}),';
+
+const pickerFile = "122011.3c9ec7e5cd.js";
+export function patchMobileModelPicker(source) {
+  const start = pickerCall + "__mobilePicker=(function useMobileModelPicker(";
+  const end = ")(y,tL,tV,t,no,nr,ni,nd),";
+  const manual = ":na(os(e),n,i,o)";
+  const guarded = ":(__mobilePicker(),na(os(e),n,i,o))";
+  // APK inputs may already contain the previous, single-use picker hook.
+  if (source.includes(start)) {
+    const pos = source.indexOf(start), finish = source.indexOf(end, pos);
+    if (finish < 0 || source.lastIndexOf(start) !== pos) throw Error("Incompatible mobile picker");
+    source = source.slice(0, pos) + pickerCall + source.slice(finish + end.length);
+  }
+  if (source.split(pickerCall).length !== 2 || source.includes("__mobilePicker=") ||
+      !(source.includes(guarded) || source.split(manual).length === 2))
+    throw Error("Incompatible desktop picker");
+  return source.replace(pickerCall, () => pickerCall + `__mobilePicker=(${useMobileModelPicker.toString()}${end}`)
+    .replace(manual, guarded);
+}
+
+// Keep the native risk copy, link and both dismissal actions together. Only
+// short phone viewports start collapsed. An explicit expansion survives further
+// IME frames. Never write a permission, suppression or acknowledgement state.
+export function mobileAccessNotice(jsx, icon, title, notice, locale) {
+  const risk = /^zh(?:-|$)/i.test(locale) ? "可直接改文件、联网执行命令，有数据丢失风险"
+    : /^en(?:-|$)/i.test(locale) ? "Files and commands need no approval. Data may be lost." : null;
+  let observer;
+  function mount(node) {
+    observer?.disconnect();
+    if (!node) return;
+    const root = node.ownerDocument.documentElement;
+    let compact;
+    const sync = () => {
+      const next = root.hasAttribute("data-codex-short-screen") && !root.hasAttribute("data-phone-wide");
+      if (compact === next) return;
+      compact = next;
+      node.toggleAttribute("data-compact", compact);
+      node.open = !compact || node.contains(node.ownerDocument.activeElement);
+    };
+    observer = new MutationObserver(sync);
+    observer.observe(root, {attributes:true, attributeFilter:["data-codex-short-screen","data-phone-wide"]});
+    sync();
+  }
+  return jsx("details", {
+    "data-codex-access-notice":"", open:true, ref:mount,
+    children:[
+      jsx("summary", {key:"summary",children:[
+        icon, jsx("span", {key:"text", children:[title.props.children,
+          risk && jsx("span", {key:"risk", "data-codex-risk":"", children:risk})]}),
+      ]}),
+      notice,
+    ],
+  });
+}
+
+const noticeFile = "647747.79f6dafb28.js";
+const nativeNotice = '(0,o.jsx)(d.w,{variant:"beacon",ariaLive:"polite",role:"status",leadingVisual:t,title:n,description:h,primaryAction:v,dismissAction:b})';
+export function patchMobileAccessNotice(source) {
+  const start = "/*phone-access*/(";
+  const end = "/*end-phone-access*/";
+  const wrapped = start + mobileAccessNotice.toString() + ")(o.jsx,t,n," + nativeNotice + ",S.locale)" + end;
+  if (!source.includes('id:"composer.fullAccessWarning.title"') || source.split(nativeNotice).length !== 2)
+    throw Error("Unexpected full access notice");
+  if (source.includes(start)) {
+    const i = source.indexOf(start), j = source.indexOf(end, i);
+    if (j < 0 || source.lastIndexOf(start) !== i || !source.slice(i,j).includes(nativeNotice))
+      throw Error("Incompatible phone access notice");
+    return source.slice(0,i) + wrapped + source.slice(j+end.length);
+  }
+  return source.replace(nativeNotice, () => wrapped);
+}
+
+// Build 49173 distinguishes startup from later refreshes via the first
+// diagnostic marker. Keep the initial POST and delta repair, but skip the
+// 500/2000 ms retry waits while the renderer is waiting for Statsig.
+// This path covers both desktop archives and previously built APKs.
+export function patchStatsigStartup(source) {
+  const request = 'this._post({sdkKey:e,urlConfig:this._initializeUrlConfig,data:n,retries:2,isStatsigEncodable:!0,priority:r,_diagnosticsMarkers:s},a)';
+  const startup = request.replace('retries:2', 'retries:"initialize"===s?.[0]?.syncType?0:2');
+  // The desktop storage adapter subclasses StatsigEvaluationsDataAdapter.
+  // Unlike the default adapter it normally gets no markers. Propagate the
+  // existing startup markers only, without modifying the wire payload.
+  const options = '_getDataOptions(e,t){return this._usesDefaultDataAdapter?Object.assign(Object.assign({},e),{_diagnosticsMarkers:t}):e}';
+  const marked = options.replace('this._usesDefaultDataAdapter?', 'this._usesDefaultDataAdapter||"initialize"===t?.[0]?.syncType?');
+  if (!source.includes('this._updateUserAsyncImpl(this._user,e,"initialize")') ||
+      !source.includes('_markInitOverallStart:(e,t)=>{e.push(o({syncType:t},r,"overall"))}'))
+    throw Error("Unexpected Statsig initialization");
+  for (const [before, after] of [[options, marked], [request, startup]]) {
+    const count = source.split(before).length - 1 + (source.split(after).length - 1);
+    if (count !== 1) throw Error("Unexpected Statsig initialization");
+    source = source.replace(before, after);
+  }
+  return source;
+}
+
+// Radix opens on pointerdown, before the drawer can distinguish a tap from
+// a swipe. Use the dropdown's own deferred click path for touch in the phone
+// drawer. A scroll produces no click, and mobile.js consumes swipe clicks.
+export function patchDrawerTouchMenus(source) {
+  const touch = '(("touch"===e.pointerType||"touch"===e.nativeEvent?.pointerType||e.nativeEvent?.sourceCapabilities?.firesTouchEvents)&&e.currentTarget?.closest?.("[data-codex-mobile-drawer]"))';
+  const down = 'B=e=>{!eW||e.defaultPrevented||0!==e.button||e.ctrlKey||(tr(),e.preventDefault())}';
+  const click = 'V=e=>{if(eW&&!J&&!e.defaultPrevented&&0===e.button&&!e.ctrlKey&&0!==e.detail){let e=!tn||e5.current;ta(e),e&&e1.current?.focus({preventScroll:!0})}}';
+  for (const [before, after] of [
+    [down, down.replace('!eW||', '!(eW||' + touch + ')||')],
+    [click, click.replace('if(eW&&', 'if((eW||' + touch + ')&&')],
+  ]) {
+    const count = source.split(before).length - 1 + (source.split(after).length - 1);
+    if (count !== 1) throw Error("Unexpected drawer menu trigger");
+    source = source.replace(before, after);
+  }
+  return source;
+}
+
+// Sidebar menus with a custom renderDropdown (project/chat options) mount
+// Radix directly. They bypass the hover dropdown above and only provide
+// onPointerDownCapture. Delay just the unhandled touch trigger until click.
+export function patchDirectDrawerMenus(source) {
+  const before = 'onPointerDown:r.m(e.onPointerDown,e=>{!i&&0===e.button&&!1===e.ctrlKey&&(s.onOpenToggle(),s.open||e.preventDefault())}),onKeyDown:r.m(e.onKeyDown,';
+  const touch = 'e=>("touch"===e.pointerType||"touch"===e.nativeEvent?.pointerType||e.nativeEvent?.sourceCapabilities?.firesTouchEvents)&&e.currentTarget?.closest?.("[data-codex-mobile-drawer]")';
+  const after = 'onPointerDown:r.m(e.onPointerDown,t=>{!i&&0===t.button&&!t.ctrlKey&&(e.onPointerDown||!(' + touch + ')(t))&&(s.onOpenToggle(),s.open||t.preventDefault())}),' +
+    'onClick:e.onPointerDown?e.onClick:r.m(e.onClick,t=>{!i&&0===t.button&&!t.ctrlKey&&t.detail>0&&(' + touch + ')(t)&&s.onOpenToggle()}),onKeyDown:r.m(e.onKeyDown,';
+  if (source.split(before).length + source.split(after).length !== 3)
+    throw Error("Unexpected direct drawer menu trigger");
+  return source.replace(before, after);
+}
+
 const rendererPatches = desktop => new Map([
+  ...(desktop === currentDesktop ? [[pickerFile, []], [noticeFile, []]] : []),
   [mentionStyles, []],
   [desktop.prefetch, []],
   [desktop.chat, []],
@@ -414,8 +795,12 @@ export function patchRenderer(runtime) {
     const block=data.subarray(start,start+length);
     let source=(codec===2?zlib.brotliDecompressSync(block):codec===1?zlib.gunzipSync(block):block).toString();
     const original = source;
+    if (file === pickerFile) source = patchMobileModelPicker(source);
+    if (file === noticeFile) source = patchMobileAccessNotice(source);
     if (file === mentionStyles) source = patchMentionStyles(source);
     if (file === desktop.prefetch) source = patchOnDemand(file, source, desktop);
+    if (desktop === currentDesktop && file === desktop.events)
+      source = patchDirectDrawerMenus(patchDrawerTouchMenus(patchStatsigStartup(source)));
     if (file === desktop.chat) source = patchReplyAnimation(source, desktop);
     if (file === "451501.83ee92752d.js") {
       source = upgradeIntlStore(source);

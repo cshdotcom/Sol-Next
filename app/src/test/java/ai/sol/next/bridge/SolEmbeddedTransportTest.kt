@@ -56,6 +56,170 @@ class SolEmbeddedTransportTest {
         return out.toString("UTF-8").substringAfter("\r\n\r\n")
     }
 
+    private fun completePrefix(tools: String, wire: String): String {
+        val terminal = completed + "\n\n"
+        val body = screenWire(tools, wire + terminal)
+        assertTrue(body.endsWith(terminal))
+        return body.removeSuffix(terminal)
+    }
+
+    private val completed = """data: {"type":"response.completed","response":{"id":"resp_42","status":"completed","output":[]}}"""
+    private val delta = """data: {"type":"response.output_text.delta","delta":"part 中文"}""" + "\n\n"
+
+    private fun nativeBody(input: InputStream, out: ByteArrayOutputStream, tools: String = ""): String {
+        var posts = 0
+        val handled = SolEmbeddedAgentRuntime.forwardNativeResponse(out, request = screenRequest(tools)) {
+            posts++
+            response(200, input.source().buffer().asResponseBody("text/event-stream".toMediaType()))
+                .newBuilder().header("Content-Type", "text/event-stream").build()
+        }
+        assertTrue(handled)
+        assertEquals(1, posts)
+        val wire = out.toString("UTF-8")
+        assertTrue(wire.startsWith("HTTP/1.1 200 "))
+        assertFalse("HTTP/1.1" in wire.substringAfter("\r\n\r\n"))
+        return wire.substringAfter("\r\n\r\n")
+    }
+
+    @Test fun cleanEofOnlyDelimitsRealUpstreamTerminalsWithOrWithoutTools() {
+        for (tools in listOf("", stepGroup)) for (end in listOf("", "\r", "\n", "\r\n", "\n\n")) {
+            val actual = nativeBody((delta + completed + end).byteInputStream(), ByteArrayOutputStream(), tools)
+            assertEquals(delta + completed, actual.trimEnd())
+            assertTrue("missing event delimiter", actual.endsWith("\n\n") || actual.endsWith("\r\n\r\n"))
+        }
+    }
+
+    @Test fun lostNativeCompletionIsExplicitAndCannotReissueWork() {
+        for (tools in listOf("", stepGroup)) for (tail in listOf(
+            "", "data: [DONE]\n\n", "data: {\"type\":\"response.completed\"",
+            """data: {"type":"response.completed","response":{"id":"resp_42","status":"failed"}}""",
+            """data: {"type":"response.output_item.done","item":{"type":"function_call","arguments":"{}"}}""",
+            """data: {"type":"response.output_text.delta","delta":"response.completed"}""" + "\n\n"
+        )) {
+            val actual = nativeBody((delta + tail).byteInputStream(), ByteArrayOutputStream(), tools)
+            assertTrue(actual.startsWith(delta))
+            assertFalse("\"type\":\"response.completed\"" in actual)
+            assertFalse("function_call" in actual)
+            assertTrue("missing response.failed", actual.endsWith("\n\n"))
+            val events = actual.lineSequence().filter { it.startsWith("data: ") }
+                .map { Json.parseToJsonElement(it.removePrefix("data: ")).jsonObject }.toList()
+            assertEquals(1, events.count { it["type"] == JsonPrimitive("response.failed") })
+            assertEquals(JsonPrimitive("failed"), events.last()["response"]?.jsonObject?.get("status"))
+        }
+    }
+
+    @Test fun responseTerminalStopsUpstreamReadsAndPreservesOriginalFailure() {
+        for (last in listOf(completed,
+            """data: {"type":"response.failed","response":{"id":"resp_42","status":"failed","error":{"code":"declined","message":"no"}}}""",
+            """data: {"type":"response.incomplete","response":{"id":"resp_42","status":"incomplete"}}""")) {
+            val wire = delta + last + "\n\n"
+            val input = object : InputStream() {
+                val bytes = wire.byteInputStream()
+                override fun read(b: ByteArray, off: Int, len: Int) =
+                    bytes.read(b, off, 1).also { assertTrue("waited past terminal", it > 0) }
+                override fun read(): Int = error("bulk only")
+            }
+            assertEquals(wire, nativeBody(input, ByteArrayOutputStream()))
+        }
+    }
+
+    @Test fun interruptedNativeStreamNeverPromotesAnUnframedTailOrExposesTheCause() {
+        val stream = object : InputStream() {
+            val bytes = (delta + completed).byteInputStream()
+            override fun read(b: ByteArray, off: Int, len: Int): Int =
+                bytes.read(b, off, len).takeIf { it >= 0 } ?: throw IOException("private upstream failure")
+            override fun read(): Int = error("bulk only")
+        }
+        val actual = nativeBody(stream, ByteArrayOutputStream())
+        assertTrue(actual.startsWith(delta))
+        assertTrue("response.failed" in actual)
+        assertFalse("response.completed" in actual || "private" in actual)
+    }
+
+    @Test fun mismatchedIdsStatusAndErrorCannotCompleteANativeResponse() {
+        val created = """data: {"type":"response.created","response":{"id":"resp_42","status":"in_progress"}}""" + "\n\n"
+        for (tail in listOf(completed.replace("resp_42", "resp_other"),
+            completed.replace("\"status\":\"completed\"", "\"status\":\"incomplete\""),
+            completed.replace("\"output\":[]", "\"error\":{\"code\":\"no\"}"),
+            completed.replace("\"output\":[]", "\"incomplete_details\":{\"reason\":\"length\"}"),
+            "event: response.failed\n$completed", "data: [DONE]", "data: {\"type\":\"response.completed\"}")) {
+            val body = nativeBody((created + tail + "\n\n").byteInputStream(), ByteArrayOutputStream())
+            assertTrue(body.startsWith(created))
+            assertFalse("response.completed" in body)
+            val failure = Json.parseToJsonElement(body.substringAfterLast("data: ")).jsonObject
+            assertEquals(JsonPrimitive("response.failed"), failure["type"])
+            assertEquals(JsonPrimitive("resp_42"), failure["response"]?.jsonObject?.get("id"))
+        }
+    }
+
+    private fun jsonReply(payload: String, type: String?, request: JsonObject = screenRequest("")): String {
+        val out = ByteArrayOutputStream()
+        var posts = 0
+        assertTrue(SolEmbeddedAgentRuntime.forwardNativeResponse(out, request = request) {
+            posts++
+            response(200, payload.toResponseBody()).newBuilder().apply {
+                if (type != null) header("Content-Type", type)
+            }.build()
+        })
+        assertEquals(1, posts)
+        return out.toString("UTF-8")
+    }
+
+    @Test fun fullJsonIsTranslatedOnlyForClientsThatRequestedAStream() {
+        val message = """{"type":"message","role":"assistant","id":"msg_1","content":[{"type":"output_text","text":"完成🌟"}]}"""
+        val payload = """{"object":"response","id":"resp_42","status":"completed","output":[$message],"usage":{"input_tokens":1,"output_tokens":3,"total_tokens":4}}"""
+        for (type in listOf("application/json", "text/plain", "text/event-stream", null)) {
+            for (body in listOf(payload, """{"type":"response.completed","response":$payload}""")) {
+                val wire = jsonReply("\uFEFF \n$body", type)
+                assertTrue("Content-Type: text/event-stream" in wire)
+                val data = wire.lineSequence().filter { it.startsWith("data: ") }
+                    .map { Json.parseToJsonElement(it.removePrefix("data: ")).jsonObject }.toList()
+                assertEquals(JsonPrimitive("response.created"), data.first()["type"])
+                assertEquals(Json.parseToJsonElement(message),
+                    data.single { it["type"] == JsonPrimitive("response.output_item.done") }["item"])
+                assertEquals(JsonPrimitive("response.completed"), data.last()["type"])
+                assertEquals(Json.parseToJsonElement(payload), data.last()["response"])
+                assertEquals(1, wire.lines().count { it == "event: response.completed" })
+            }
+        }
+        val raw = jsonReply(payload, "application/json", buildJsonObject { put("stream", false) })
+        assertTrue("Content-Type: application/json" in raw)
+        assertEquals(payload, raw.substringAfter("\r\n\r\n"))
+    }
+
+    @Test fun jsonToolsRequireDeclaredNamesAndAtomicValidationBeforeDispatch() {
+        fun doc(items: String) = """{"object":"response","id":"resp_42","status":"completed","output":[$items]}"""
+        val request = screenRequest(stepGroup)
+        val valid = jsonReply(doc(stepCall), "application/json", request)
+        assertTrue("event: response.completed" in valid)
+        assertTrue(""""namespace":"mcp__sol_bridge"""" in valid)
+        for (bad in listOf("", "not an event", doc(stepCall).dropLast(1), doc(stepCall) + "{}",
+                doc(stepCall).replace("completed", "incomplete"), doc(stepCall).replace("completed", "failed"),
+                doc(stepCall).replace("resp_42", ""), doc(stepCall).replace("sol_vscreen_step", "undeclared"),
+                doc(stepCall).replaceFirst("{", """{"error":{"message":"private"},"""), doc("$stepCall,$stepCall"),
+                doc("$stepCall,{}"), doc("""{"type":"computer_call","call_id":"x"}"""),
+                doc(stepCall.replace("""arguments":"{""", """arguments":"[""")))) {
+            val wire = jsonReply(bad, "application/json", request)
+            assertFalse(wire.startsWith("HTTP/1.1 200"))
+            assertFalse("response.completed" in wire || "private" in wire || "function_call" in wire)
+        }
+    }
+
+    @Test fun downstreamWriteFailureCannotTriggerAnotherWriteOrPost() {
+        var attempts = 0
+        val out = object : ByteArrayOutputStream() {
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                if (size() > 0) {
+                    attempts++
+                    throw IOException("downstream already gone")
+                }
+                super.write(b, off, len)
+            }
+        }
+        assertEquals("", nativeBody((delta + completed + "\n\n").byteInputStream(), out))
+        assertEquals(1, attempts)
+    }
+
     @Test fun nativeScreenNamesMatchTheAdvertisedToolAtEveryStage() {
         for (name in listOf("sol_vscreen_exec", "sol_vscreen_step", "sol_task_bridge", "sol_vscreen_observe")) {
             val group = stepGroup.replace("sol_vscreen_step", name)
@@ -63,7 +227,7 @@ class SolEmbeddedTransportTest {
                 val call = stepCall.replace("sol_vscreen_step", returned)
                 val wire = "event: response.output_item.added\r\ndata: {\"type\":\"response.output_item.added\",\r\ndata: \"item\":$call}\r\n\r\n" +
                     stepFrame.replace(stepCall, call) +
-                    "data: {\"type\":\"response.completed\",\"response\":{\"output\":[$call],\"usage\":{\"input_tokens\":7}}}\n\n"
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_42\",\"status\":\"completed\",\"output\":[$call],\"usage\":{\"input_tokens\":7}}}\n\n"
                 val events = screenWire(group, wire).lineSequence().filter { it.startsWith("data:") }
                     .map { Json.parseToJsonElement(it.substringAfter("data:")).jsonObject }.toList()
                 val expected = JsonObject(Json.parseToJsonElement(call).jsonObject +
@@ -76,20 +240,20 @@ class SolEmbeddedTransportTest {
                 assertEquals(JsonPrimitive(7), response.getValue("usage").jsonObject["input_tokens"])
             }
         }
-        assertEquals(stepFrame.replace("sol_vscreen_step", "mcp__sol_bridge__sol_vscreen_step"), screenWire(stepFlat, stepFrame))
+        assertEquals(stepFrame.replace("sol_vscreen_step", "mcp__sol_bridge__sol_vscreen_step"), completePrefix(stepFlat, stepFrame))
     }
 
     @Test fun nativeScreenNamesNeverGuessAcrossConflictingOrAbsentDeclarations() {
         val other = stepGroup.replace("mcp__sol_bridge", "mcp__external")
         for (tools in listOf("", stepLeaf, other, "$stepGroup,$other", "$stepGroup,$stepGroup",
             "$stepGroup,$stepFlat", "$stepGroup,$stepLeaf", "$stepGroup," + stepLeaf.replace("function", "custom"))) {
-            assertEquals(tools, stepFrame, screenWire(tools, stepFrame))
+            assertEquals(tools, stepFrame, completePrefix(tools, stepFrame))
         }
         for (wire in listOf(stepFrame.replace("sol_vscreen_step", "sol_vscreen_exec"),
             stepFrame.replace("sol_vscreen_step", "mcp__other__sol_vscreen_step"),
             stepFrame.replace("function_call", "message"), stepFrame.replace("function_call", "function_call\",\"namespace\":\"mcp__other"),
-            "event: response.output_text.delta\n$stepFrame", "data: [DONE]\n\n", "data: broken function_call\n\n")) {
-            assertEquals(wire, screenWire(stepGroup, wire))
+            "event: response.output_text.delta\n$stepFrame", "data: broken function_call\n\n")) {
+            assertEquals(wire, completePrefix(stepGroup, wire))
         }
     }
 
@@ -97,7 +261,10 @@ class SolEmbeddedTransportTest {
         val huge = stepFrame.replace("中文", "a".repeat(330_000))
         val prefix = ": heartbeat\r\n\r\n" + huge + "data: {\"type\":\"response.output_text.delta\",\"delta\":\"中文\"}\n\n"
         val tail = "data: incomplete"
-        assertEquals(prefix + screenWire(stepGroup, stepFrame) + tail, screenWire(stepGroup, prefix + stepFrame + tail))
+        val wire = screenWire(stepGroup, prefix + stepFrame + tail)
+        assertEquals(prefix + completePrefix(stepGroup, stepFrame), wire.substringBefore("event: response.failed"))
+        assertTrue("event: response.failed" in wire)
+        assertFalse(tail in wire)
     }
 
     @Test fun mislabeledNativeStreamPreservesTheFirstEventAndRestoresTheAdvertisedScreenTool() {
@@ -131,7 +298,9 @@ class SolEmbeddedTransportTest {
             response(200, stream.source().buffer().asResponseBody("text/event-stream".toMediaType()))
         })
         assertEquals(1, sends)
-        assertEquals(screenWire(stepGroup, stepFrame).replace("\n", "\r\n"), out.toString("UTF-8").substringAfter("\r\n\r\n"))
+        val wire = out.toString("UTF-8").substringAfter("\r\n\r\n")
+        assertEquals(completePrefix(stepGroup, stepFrame).replace("\n", "\r\n"), wire.substringBefore("event: response.failed"))
+        assertTrue("event: response.failed" in wire)
     }
 
     @Test fun partialSseCannotStartAnotherInferenceOrAppendAnErrorHeader() {
@@ -265,7 +434,7 @@ class SolEmbeddedTransportTest {
                 {"role":"user","content":[{"type":"input_image","image_url":"$dataUrl"}]}]}
         """).jsonObject
         val out = ByteArrayOutputStream()
-        val body = "data: {\"type\":\"response.completed\"}\n\n"
+        val body = completed + "\n\n"
         assertTrue(session.forward(req, route, out, true) { request ->
             assertEquals("/custom/v1/responses", request.url.encodedPath)
             assertEquals("text/event-stream", request.header("Accept"))

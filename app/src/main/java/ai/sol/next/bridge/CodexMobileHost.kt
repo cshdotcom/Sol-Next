@@ -14,21 +14,48 @@ import org.json.JSONArray
 internal object CodexMobileHost {
     internal fun ByteArray.toHex() = joinToString("") { "%02x".format(it.toInt() and 255) }
     class Endpoint(
-        val port: Int, val nonce: String, val model: String, val workspace: File,
+        val port: Int, val nonce: String, model: String, val workspace: File,
         internal val routeFingerprint: ByteArray,
         val codexHome: File = File(workspace.parentFile ?: workspace, ".codex"),
         internal val selectionFingerprint: ByteArray = byteArrayOf(),
+        internal val switch: MobileRouteSwitch? = null,
     ) {
+        private val originalModel = model
+        val model get() = switch?.applied?.model ?: originalModel
+        val pendingEffort get() = switch?.pendingEffort
+        val pendingSwitchId get() = switch?.pendingId
         val origin = "http://127.0.0.1:$port"
         val entry get() = "$origin/#session=$nonce"
     }
 
     enum class RouteChange { NONE, OPTIONAL, REQUIRED }
 
-    internal fun Endpoint.routeChange(selection: ByteArray, full: ByteArray): RouteChange = when {
-        !MessageDigest.isEqual(selectionFingerprint, selection) -> RouteChange.REQUIRED
-        !MessageDigest.isEqual(routeFingerprint, full) -> RouteChange.OPTIONAL
-        else -> RouteChange.NONE
+    internal fun Endpoint.routeChange(selection: ByteArray, full: ByteArray): RouteChange {
+        if (switch?.blocked == true) return RouteChange.REQUIRED
+        val applied = switch?.applied
+        return when {
+            !MessageDigest.isEqual(applied?.selection ?: selectionFingerprint, selection) -> RouteChange.REQUIRED
+            !MessageDigest.isEqual(applied?.full ?: routeFingerprint, full) -> RouteChange.OPTIONAL
+            else -> RouteChange.NONE
+        }
+    }
+
+    private fun current(app: SolNextApp, endpoint: Endpoint): Boolean {
+        val state = app.codexMobileService.state.value
+        val account = app.auth.account.value ?: return false
+        return state.endpoint === endpoint && !state.busy && state.owner == "${account.uid}@${account.loggedInAtMs}"
+    }
+
+    suspend fun tryHotSwitch(app: SolNextApp, endpoint: Endpoint): String? {
+        val gate = endpoint.switch ?: return null
+        if (!gate.awaitDrain { current(app, endpoint) }) return null
+        return runCatching { if (current(app, endpoint)) gate.prepare() else null }.getOrNull()
+    }
+
+    suspend fun commitHotSwitch(app: SolNextApp, endpoint: Endpoint, slug: String, switchId: String): Boolean {
+        val gate = endpoint.switch ?: return false
+        if (!gate.awaitDrain { gate.pendingId == switchId && current(app, endpoint) }) return false
+        return runCatching { current(app, endpoint) && gate.commit(slug, switchId) }.getOrDefault(false)
     }
 
     fun routeChange(app: SolNextApp, endpoint: Endpoint): RouteChange {
@@ -37,7 +64,7 @@ internal object CodexMobileHost {
         val signature = app.workbenchRuntime.desktopSignature(selected)
         val selection = SolEmbeddedAgentRuntime.webRouteFingerprint(
             uid, selected.routeSnapshot, "", selected.candidate.profileId,
-            if (OfficialCodex.mode(selected) != null) signature else "",
+            if (OfficialCodex.webMode(selected) != null) signature else "",
         )
         val full = SolEmbeddedAgentRuntime.webRouteFingerprint(
             uid, selected.routeSnapshot, selected.effort, selected.candidate.profileId, signature,
@@ -164,7 +191,7 @@ internal object CodexMobileHost {
                         }
                         if (port in 1..65535 && window) {
                             started.complete(Endpoint(port, nonce, session.model, session.cwd, session.routeFingerprint,
-                                session.codexHome, session.selectionFingerprint))
+                                session.codexHome, session.selectionFingerprint, session.switch))
                         }
                     }
                 }

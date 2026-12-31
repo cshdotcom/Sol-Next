@@ -265,6 +265,32 @@ class MobileScreenStepsTest {
         if (op == "finish") put("text", "12")
     }
 
+    @Test fun conflictingClickSelectorsExplainTheHandleAndNeverSpendTheFrame() = runTest {
+        val session = MobileScreenSteps("account", "req", "thread")
+        val seen = mutableListOf<Int?>()
+        val worker = launch(start = CoroutineStart.UNDISPATCHED) {
+            session.serve("#1 click OCR box=[365,100,501,200]", {}) {
+                seen += it.id
+                "Next" to null
+            }
+        }
+        try {
+            val wire = session.current("thread")!!
+            val invalid = JsonObject(command(wire) + mapOf("id" to JsonPrimitive(365), "text" to JsonPrimitive("private label")))
+            val denied = session.submit(invalid, "thread")
+            assertFalse(denied.first)
+            assertTrue("id=" in denied.second && "坐标" in denied.second && "text" in denied.second)
+            assertFalse("private label" in denied.second)
+            assertEquals(wire, session.current("thread"))
+            assertTrue(seen.isEmpty())
+            assertTrue(session.submit(command(wire), "thread").first)
+            assertEquals(listOf(1), seen)
+            assertFalse(session.submit(invalid, "thread").second.contains("坐标"))
+        } finally {
+            worker.cancelAndJoin()
+        }
+    }
+
     @Test fun controlObservationRequiresTheOriginalAccountRequestAndChat() = runTest {
         for (source in listOf("thread", null)) {
             val session = MobileScreenSteps("account", "req", source)

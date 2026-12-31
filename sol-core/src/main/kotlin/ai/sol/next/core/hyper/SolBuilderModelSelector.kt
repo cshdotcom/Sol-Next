@@ -135,14 +135,15 @@ object SolBuilderModelSelector {
         val usable = candidates.filter { c ->
             c.baseUrl.isNotBlank() &&
                 c.modelId.isNotBlank() &&
-                SolProviderGateway.isAllowedDeepSeekModel(c.modelId, c.baseUrl) &&
+                SolProviderGateway.isAllowedDeepSeekModel(c.modelId, c.baseUrl, c.isBuiltInCharity) &&
                 (c.apiKey.isNotBlank() || c.allowKeylessLocal)
         }
         if (usable.isEmpty()) return null
 
         val prefId = configuredBuilderProfileId.trim()
         if (prefId.isNotEmpty() && !prefId.equals("auto", ignoreCase = true)) {
-            if (candidates.any { it.profileId == prefId && !SolProviderGateway.isAllowedDeepSeekModel(it.modelId, it.baseUrl) }) return null
+            if (candidates.any { it.profileId == prefId &&
+                    !SolProviderGateway.isAllowedDeepSeekModel(it.modelId, it.baseUrl, it.isBuiltInCharity) }) return null
             val explicit = usable.firstOrNull { it.profileId == prefId }
             if (explicit != null) {
                 val eff = configuredBuilderEffort.trim().lowercase(Locale.ROOT).ifBlank { "max" }

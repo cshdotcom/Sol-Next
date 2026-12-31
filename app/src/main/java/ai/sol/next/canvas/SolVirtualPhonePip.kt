@@ -9,6 +9,8 @@ import ai.sol.next.SolNextApp
 import ai.sol.next.bg.SolDualDisplayDriver
 import ai.sol.next.bg.SolMultiVirtualScreenPool.PipPreview
 import ai.sol.next.bg.matchesTarget
+import ai.sol.next.bg.SharedFrameStream.Pace
+import ai.sol.next.bridge.MobileComputerUseShare
 import ai.sol.next.bg.SolVirtualDisplay
 import ai.sol.next.i18n.solTr
 import ai.sol.next.core.brain.SolDualMindTelemetry
@@ -640,6 +642,16 @@ internal fun VirtualPhoneOverlayContent(
             } else false
             // Forget the old TextureView, its painted frame and held pointers together on source changes.
             key(source?.frames, if (source == null) localScreenState.displayId else null) {
+                val gesture = remember { PipSlotGesture() }
+                val refreshScope = rememberCoroutineScope()
+                val touchRefresh = remember { PipTouchRefresh(refreshScope) }
+                val passiveMirror = chat?.session?.mirror == true
+                val takeoverHint = solTr("当前由 AI 控制，本次触控未发送。点「停止共享」后可手动接管。",
+                    "AI has control. Touch not sent. Choose Stop sharing to take control.")
+                val missedHint = solTr("本次触控未提交，正在刷新。请先核对当前画面。",
+                    "Touch not submitted. Refreshing. Check the screen first.")
+                val interruptedHint = solTr("触控已中断，未自动重试。请先核对操作结果。",
+                    "Touch interrupted. Check the result before trying again.")
                 FloatingVirtualPhonePip(
                     colors = c,
                     previewSource = source,
@@ -657,6 +669,7 @@ internal fun VirtualPhoneOverlayContent(
                     frames = frames,
                     displayContentState = vdContentState,
                     chatMode = chat != null,
+                    chatCorner = chat?.corner,
                     frameStatus = if (stalled) "暂无画面" else frameStatus,
                     active = active,
                     topApp = topApp,
@@ -665,16 +678,14 @@ internal fun VirtualPhoneOverlayContent(
                     slotNumber = slot?.index,
                     onNextScreen = chat?.next,
                     onShare = chat?.share,
-                    sharing = chat?.sharing == true,
-                    shareDetail = chat?.shareDetail.orEmpty(),
-                    videoFeed = chat?.feed,
+                    sharingSession = chat?.session,
                     expanded = expanded,
                     imeOpen = imeOpen,
                     isTaskRunning = isTaskRunning,
                     isHumanTakeover = isHumanTakeover,
                     isConcurrent = isConcurrent,
                     needsAttention = needsAttention,
-                    isTouchInteractive = isTouchInteractive && frameStatus == null && chat?.sharing != true,
+                    isTouchInteractive = isTouchInteractive && frameStatus == null && (chat?.sharing != true || passiveMirror),
                     canMoveToMain = canMoveToMain && chat?.sharing != true,
                     hasShellVd = hasShellVd,
                     isReadOnlyMirror = isReadOnlyMirror,
@@ -810,10 +821,27 @@ internal fun VirtualPhoneOverlayContent(
                     },
                     onMultiTouchFrame = { ids, xFracs, yFracs, states, count ->
                         if (slot != null) {
-                            // A DOWN may transfer control before Compose has observed the new epoch.
                             val current = pool.snapshot.value.slots.find { it.id == slot.id }
-                            if (current != null && current.isSamePipGesture(slot)) {
-                                pool.commitSlotMultiTouch(slot.id, ids, xFracs, yFracs, states, count, current)
+                            val held = gesture.canCancel(current)
+                            val result = gesture.offer(slot, current, chat?.session, app.computerUseShare.state.value, states,
+                                submit = { pool.commitSlotMultiTouch(slot.id, ids, xFracs, yFracs, states, count, it) },
+                                stopMirror = { app.computerUseShare.stop(it) },
+                            )
+                            when (result) {
+                                PipSlotGesture.Result.REJECTED, PipSlotGesture.Result.INTERRUPTED -> {
+                                    val interrupted = result == PipSlotGesture.Result.INTERRUPTED
+                                    if (held && current != null) pool.releaseSlotLiveTouch(slot.id, current)
+                                    emitToast(if (interrupted) interruptedHint else missedHint)
+                                    refresh()
+                                }
+                                PipSlotGesture.Result.QUEUED -> if (states.all { it == SOL_MULTI_TOUCH_UP }) {
+                                    val direct = source?.directActive?.value == true
+                                    touchRefresh.released({ frames.revision(direct) }) {
+                                        if (source?.content?.value == SolVirtualDisplay.DisplayContentState.ACTIVE &&
+                                            current != null && pool.snapshot.value.slots.any { it.isSamePipGesture(current) }) refresh()
+                                    }
+                                }
+                                PipSlotGesture.Result.DROPPED -> Unit
                             }
                         } else if (isTouchInteractive && hasShellVd && app.dualDriver.virtualPreviewSource.value === source) {
                             if (count > 0) autoTakeoverOnHumanTouch()
@@ -821,11 +849,15 @@ internal fun VirtualPhoneOverlayContent(
                         }
                     },
                     onReleaseLiveTouch = {
-                        if (slot != null) pool.releaseSlotLiveTouch(slot.id, slot)
-                        else app.dualDriver.releaseVirtualPhoneLiveTouch()
+                        if (slot != null) {
+                            val current = pool.snapshot.value.slots.find { it.id == slot.id }
+                            if (current != null && gesture.canCancel(current)) pool.releaseSlotLiveTouch(slot.id, current)
+                            gesture.clear()
+                        } else app.dualDriver.releaseVirtualPhoneLiveTouch()
                     },
                     onReadOnlyTapNotice = {
-                        emitToast("当前为免ADB只读镜像，连接无线调试后可直接触控后台虚拟屏")
+                        emitToast(if (chat?.sharing == true) takeoverHint
+                            else "当前为免ADB只读镜像，连接无线调试后可直接触控后台虚拟屏")
                     },
                     onAttachDirectSurface = { surf, w, h ->
                         if (slot != null) currentSlot() != null &&
@@ -904,6 +936,39 @@ private fun HiddenPipPill(
     }
 }
 
+// Collect telemetry only where the numbers are visible. Keep the slot controls,
+// composer's bounds and preview surface out of the 250 ms statistics update.
+@Composable
+private fun PipHeaderStatus(
+    session: MobileComputerUseShare.State?, label: String?, color: Color, modifier: Modifier,
+) {
+    val text = label ?: if (session != null) key(session) {
+        val mode = if (session.liveReactions) solTr("已共享至 CLI", "Shared with CLI")
+            else session.engine.collectAsState().value
+        val feed = session.feed
+        val rate = feed?.rate?.collectAsState()?.value
+        val cadence = when (rate?.pace) {
+            null, Pace.STARTING -> null
+            Pace.WAITING -> solTr("等待新帧", "Waiting for frames")
+            Pace.LOW_INPUT -> solTr("低频更新", "Low input") + " ${rate.fps} fps"
+            Pace.CAPTURE_SLOW -> solTr("采集慢", "Capture slow") + " ${rate.fps} fps"
+            Pace.THERMAL -> solTr("温控", "Thermal") + " ${rate.fps} fps"
+            Pace.LIVE -> {
+                val submitted = feed.submittedFps.collectAsState().value
+                if (submitted != null && submitted > 0) solTr("GPU 提交", "GPU submissions") + " $submitted fps"
+                else {
+                    val video = feed.videoFps.collectAsState().value
+                    if (video != null && video > 0) "H.264 · $video fps" else "${rate.fps} fps"
+                }
+            }
+        }
+        listOfNotNull(mode.takeIf { it.isNotBlank() }, cadence).joinToString(" · ")
+            .ifBlank { solTr("共享中", "Sharing") }
+    } else solTr("共享中", "Sharing")
+    Text(text = text, style = SolType.Micro.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+        color = color, maxLines = 1, modifier = modifier)
+}
+
 @Composable
 private fun FloatingVirtualPhonePip(
     colors: PipColors,
@@ -912,6 +977,7 @@ private fun FloatingVirtualPhonePip(
     frames: MobilePreviewFrames,
     displayContentState: SolVirtualDisplay.DisplayContentState,
     chatMode: Boolean,
+    chatCorner: androidx.compose.runtime.MutableState<SolPipPhysics.Corner>?,
     frameStatus: String?,
     active: Boolean,
     topApp: String,
@@ -919,9 +985,7 @@ private fun FloatingVirtualPhonePip(
     slotNumber: Int?,
     onNextScreen: (() -> Unit)?,
     onShare: (() -> Unit)?,
-    sharing: Boolean,
-    shareDetail: String,
-    videoFeed: ai.sol.next.bg.SharedFrameStream?,
+    sharingSession: MobileComputerUseShare.State?,
     expanded: Boolean,
     imeOpen: Boolean,
     isTaskRunning: Boolean,
@@ -971,6 +1035,7 @@ private fun FloatingVirtualPhonePip(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val sharing = sharingSession != null
     val mustClearFrame = !active || isSecureProtected ||
         (chatMode && displayContentState == SolVirtualDisplay.DisplayContentState.AWAITING_FIRST_FRAME) ||
         (previewSource != null && displayContentState == SolVirtualDisplay.DisplayContentState.STANDBY_EMPTY) ||
@@ -1167,16 +1232,15 @@ private fun FloatingVirtualPhonePip(
     val expandAction by rememberUpdatedState(onExpand)
 
     // Default resting anchor is strictly BottomEnd (73px above composer/mode bar); only changes on explicit user drag!
-    var corner by rememberSaveable { mutableStateOf(SolPipPhysics.DEFAULT_CORNER) }
-    var userPinnedCorner by rememberSaveable { mutableStateOf(false) }
+    val cornerState: androidx.compose.runtime.MutableState<SolPipPhysics.Corner> =
+        chatCorner ?: rememberSaveable { mutableStateOf(SolPipPhysics.DEFAULT_CORNER) }
     // Keep rapidly-changing drag/spring/position states UNREAD in composition (read ONLY in Layout Modifier.offset { ... }!)
     val freeState = remember { mutableStateOf<Offset?>(null) }
     val expandedManualPosState = remember { mutableStateOf<Offset?>(null) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
 
-    val activeCorner = if (userPinnedCorner) corner else SolPipPhysics.DEFAULT_CORNER
     val restingTargetPos = run {
-        val (cx, cy) = if (expanded) bounds.centeredPosition() else bounds.position(activeCorner)
+        val (cx, cy) = if (expanded) bounds.centeredPosition() else bounds.position(cornerState.value)
         Offset(cx, cy)
     }
     val posX = remember { Animatable(restingTargetPos.x) }
@@ -1206,10 +1270,7 @@ private fun FloatingVirtualPhonePip(
             settleJob = null
             freeState.value = null
             expandedManualPosState.value = null
-            corner = SolPipPhysics.DEFAULT_CORNER
-            userPinnedCorner = false
-        } else if (!userPinnedCorner) {
-            corner = SolPipPhysics.DEFAULT_CORNER
+            cornerState.value = SolPipPhysics.DEFAULT_CORNER
         }
     }
 
@@ -1228,9 +1289,6 @@ private fun FloatingVirtualPhonePip(
         settleJob?.cancel()
         settleJob = null
         freeState.value = null
-        if (!userPinnedCorner) {
-            corner = SolPipPhysics.DEFAULT_CORNER
-        }
         expandedManualPosState.value = expandedManualPosState.value?.let { pos ->
             val (cx, cy) = currentBounds.clamp(pos.x, pos.y)
             Offset(cx, cy)
@@ -1272,12 +1330,9 @@ private fun FloatingVirtualPhonePip(
         }
     }
 
-    fun springTo(targetCorner: SolPipPhysics.Corner, start: Offset, vx: Float, vy: Float, byUserDrag: Boolean) {
+    fun springTo(targetCorner: SolPipPhysics.Corner, start: Offset, vx: Float, vy: Float) {
         settleJob?.cancel()
-        corner = targetCorner
-        if (byUserDrag) {
-            userPinnedCorner = targetCorner != SolPipPhysics.DEFAULT_CORNER
-        }
+        cornerState.value = targetCorner
         if (motionOff) {
             val (tx, ty) = currentBounds.position(targetCorner)
             scope.launch {
@@ -1384,7 +1439,7 @@ private fun FloatingVirtualPhonePip(
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 val (ox, oy) = freeState.value?.let { currentBounds.clamp(it.x, it.y) }
-                                    ?: currentBounds.position(if (userPinnedCorner) corner else SolPipPhysics.DEFAULT_CORNER)
+                                    ?: currentBounds.position(cornerState.value)
                                 val origin = Offset(ox, oy)
                                 var total = Offset.Zero
                                 var dragging = false
@@ -1420,7 +1475,7 @@ private fun FloatingVirtualPhonePip(
                                     val v = tracker.calculateVelocity()
                                     val start = freeState.value ?: readCurrentVisualPos()
                                     val targetCorner = SolPipPhysics.snapCorner(start.x, start.y, v.x, v.y, currentBounds)
-                                    springTo(targetCorner, start, v.x, v.y, byUserDrag = true)
+                                    springTo(targetCorner, start, v.x, v.y)
                                 } else if (liftedCleanly && !multiTouch && !expandedNow) {
                                     settleJob?.cancel()
                                     expandAction()
@@ -1491,23 +1546,22 @@ private fun FloatingVirtualPhonePip(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text(
-                            text = when {
+                        PipHeaderStatus(
+                            session = sharingSession,
+                            label = when {
                                 isSecureProtected -> "安全保护"
                                 frameLabel != null -> frameLabel
                                 isReadOnlyMirror -> "只读镜像"
-                                sharing -> shareDetail.ifBlank { solTr("共享中", "Sharing") }
+                                sharing -> null
                                 isHumanTakeover -> if (isTaskRunning) "已暂停" else "手动"
                                 isTaskRunning -> "执行中"
                                 else -> "实时"
                             },
-                            style = SolType.Micro.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                             color = when {
                                 isSecureProtected || isReadOnlyMirror || isHumanTakeover || frameLabel != null -> colors.warn
                                 isTaskRunning -> colors.accent
                                 else -> colors.live
                             },
-                            maxLines = 1,
                             modifier = Modifier
                                 .clip(SolShapes.Pill)
                                 .background(
@@ -1584,7 +1638,7 @@ private fun FloatingVirtualPhonePip(
                                 expanded = expanded,
                                 isTouchInteractive = isTouchInteractive && frameLabel == null,
                                 sharing = sharing,
-                                videoFeed = videoFeed,
+                                videoFeed = sharingSession?.feed,
                                 hasShellVd = hasShellVd,
                                 isReadOnlyMirror = isReadOnlyMirror,
                                 useDirectGpuSurface = allowTexture && (!ai.sol.next.BuildConfig.SOL_CODEX_MOBILE || directAvailable),
@@ -1802,7 +1856,7 @@ private fun FloatingVirtualPhonePip(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (isTouchInteractive) PipIconButton(colors, SolIcons.Back, "返回", "sol-pip-back", onBack)
+                        if (isTouchInteractive && !sharing) PipIconButton(colors, SolIcons.Back, "返回", "sol-pip-back", onBack)
                         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                             if (sharing && onShare != null) {
                                 PipActionChip(colors, SolIcons.Spark, solTr("停止共享", "Stop sharing"), "sol-pip-chat-share-active", onShare, highlighted = true)
@@ -2090,9 +2144,11 @@ private fun PipLiveFrameViewport(
                 .onGloballyPositioned { personalTouch.layout = it }
                 .then(
                     when {
-                        // The model owns this display until Stop. Never interleave a
-                        // personal gesture with an already queued model action.
-                        expanded && sharing -> Modifier.pointerInput(Unit) { detectTapGestures {} }
+                        // A control lease requires an explicit stop. A passive mirror owns no
+                        // input and can yield on the original DOWN without replaying it.
+                        expanded && sharing && !useNativeMultiTouch -> Modifier.pointerInput(Unit) {
+                            detectTapGestures { readOnlyNoticeAction() }
+                        }
                         useNativeMultiTouch -> {
                             // Forward each native pointer sample, including simultaneous fingers.
                             Modifier.pointerInput(expanded, isTouchInteractive, hasShellVd, preview, personalTouch.key) {
@@ -2398,8 +2454,9 @@ private fun PipLiveFrameViewport(
                                 override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
                                     val surface = ownedSurface ?: return
                                     if (surface === directSurfaceRef && gpuDirectReady &&
-                                        surface.isValid && paintedSurface !== surface) {
-                                        paintedSurface = surface
+                                        surface.isValid) {
+                                        frames.directPainted()
+                                        if (paintedSurface !== surface) paintedSurface = surface
                                     }
                                 }
                             }
@@ -2675,6 +2732,8 @@ internal class SolMultiTouchFeedbackState {
             onFingerDown(slotId, pos)
             return
         }
+        // A MOVE batch also carries stationary fingers. This is visual state only.
+        if (finger.pos == pos) return
         finger.pos = pos
         val last = finger.trail.lastOrNull()
         if (last == null || hypot((pos.x - last.x).toDouble(), (pos.y - last.y).toDouble()) >= 4.0) {
@@ -2727,19 +2786,25 @@ internal fun SolCyanTouchFeedbackCanvas(
     val electricCyan = Color(0xFF00E5FF)
     val deepCyanHalo = Color(0x73003B46)
     val reusablePath = remember { Path() }
+    val density = LocalDensity.current
+    val halo = remember(density) { Stroke(width = with(density) { 3.2.dp.toPx() }) }
+    val ring = remember(density) { Stroke(width = with(density) { 2.5.dp.toPx() }) }
+    val core = remember(density) { Stroke(width = with(density) { 1.4.dp.toPx() }) }
+    val trail = remember(density) {
+        Stroke(width = with(density) { 4.dp.toPx() }, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    }
 
-    Canvas(modifier = modifier) {
+    // Keep moving fingers and fading ripples in their own display list. Don't redraw
+    // the frame underneath for each sample, or the trails for each incoming frame.
+    Canvas(modifier = modifier.graphicsLayer()) {
         // Subscribe strictly the Canvas draw phase to state.revision (zero parent recomposition!)
-        val rev = state.revision
-        if (rev < 0L) return@Canvas
+        state.revision
+        if (state.activeFingers.isEmpty() && state.ripples.isEmpty()) return@Canvas
         val nowMs = SystemClock.uptimeMillis()
 
         val haloRadius = 21.dp.toPx()
         val ringRadius = 18.dp.toPx()
         val coreRadius = 3.8.dp.toPx()
-        val haloStroke = 3.2.dp.toPx()
-        val ringStroke = 2.5.dp.toPx()
-        val trailStroke = 4.dp.toPx()
 
         for (finger in state.activeFingers.values) {
             if (finger.trail.size >= 2) {
@@ -2758,7 +2823,7 @@ internal fun SolCyanTouchFeedbackCanvas(
                 drawPath(
                     path = reusablePath,
                     color = electricCyan.copy(alpha = 0.56f),
-                    style = Stroke(width = trailStroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    style = trail,
                 )
             }
             val center = Offset(
@@ -2770,7 +2835,7 @@ internal fun SolCyanTouchFeedbackCanvas(
                 color = deepCyanHalo,
                 radius = haloRadius,
                 center = center,
-                style = Stroke(width = haloStroke),
+                style = halo,
             )
             // Soft electric-cyan fill
             drawCircle(
@@ -2783,7 +2848,7 @@ internal fun SolCyanTouchFeedbackCanvas(
                 color = electricCyan,
                 radius = ringRadius,
                 center = center,
-                style = Stroke(width = ringStroke),
+                style = ring,
             )
             // Pinpoint white center crosshair dot
             drawCircle(
@@ -2795,7 +2860,7 @@ internal fun SolCyanTouchFeedbackCanvas(
                 color = electricCyan,
                 radius = coreRadius,
                 center = center,
-                style = Stroke(width = 1.4.dp.toPx()),
+                style = core,
             )
         }
 

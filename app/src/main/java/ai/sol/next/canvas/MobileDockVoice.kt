@@ -69,7 +69,8 @@ internal class DockVoiceRoute private constructor(
 
         fun from(profile: ProviderProfile?): DockVoiceRoute? {
             val p = profile ?: return null
-            if (p.protocol.lowercase() !in setOf("auto", "openai", "openai_responses", "newapi", "sub2api")) return null
+            if (p.protocol.lowercase() !in ai.sol.next.core.net.SolProviderGateway.automaticModes &&
+                p.protocol.lowercase() !in setOf("openai", "openai_responses")) return null
             val model = p.voiceModel.trim()
             val name = model.lowercase()
             val voice = when {
@@ -95,9 +96,7 @@ internal class DockVoiceRoute private constructor(
         }
     }
 
-    fun unchanged(current: ProviderProfile?) = current != null && current.id == profile.id &&
-        current.baseUrl == profile.baseUrl && current.apiKey == profile.apiKey &&
-        current.voiceModel == profile.voiceModel && current.protocol == profile.protocol
+    fun unchanged(current: ProviderProfile?) = sameVoiceRoute(profile, current)
 
     private fun request(path: String, body: RequestBody): Request = Request.Builder()
         .url("$base/audio/$path")
@@ -121,8 +120,8 @@ internal class DockVoiceRoute private constructor(
     suspend fun transcribe(wav: ByteArray): String? = transcribeClip(wav).takeIf { it.isNotBlank() }
 
     /** Preserve a valid empty transcript so continuous capture can listen for another utterance. */
-    suspend fun transcribeClip(wav: ByteArray): String {
-        val raw = post(transcription(wav), 128 * 1024).toString(Charsets.UTF_8).trim()
+    suspend fun transcribeClip(wav: ByteArray, conversation: Boolean = false): String {
+        val raw = post(transcription(wav), 128 * 1024, conversation).toString(Charsets.UTF_8).trim()
         if (raw.isEmpty() || raw.startsWith('{') && !raw.endsWith('}')) throw java.io.EOFException()
         if (!raw.startsWith("{")) throw VoiceFailure(MobileDockVoice.ERROR_MODEL)
         val result = SolCloudAsrClient(http).parseTranscriptionText(raw) ?: throw VoiceFailure(MobileDockVoice.ERROR_MODEL)
@@ -151,7 +150,7 @@ internal class DockVoiceRoute private constructor(
 
     suspend fun synthesize(text: String) = post(speech(text), 8 * 1024 * 1024)
 
-    private suspend fun post(request: Request, limit: Int) = suspendCancellableCoroutine<ByteArray> { cont ->
+    private suspend fun post(request: Request, limit: Int, conversation: Boolean = false) = suspendCancellableCoroutine<ByteArray> { cont ->
         val call = http.newCall(request.singleVoiceUpload())
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -159,6 +158,7 @@ internal class DockVoiceRoute private constructor(
             override fun onResponse(call: Call, response: Response) {
                 val data = runCatching {
                     response.use {
+                        if (conversation && !it.isSuccessful) throw SpeechServiceError(it.code)
                         if (it.code == 502 || it.code == 503 || it.code == 504 || it.code == 408) throw IOException()
                         if (!it.isSuccessful) throw VoiceFailure(MobileDockVoice.ERROR_MODEL)
                         val source = it.body?.source() ?: throw VoiceFailure(MobileDockVoice.ERROR_MODEL)
@@ -375,7 +375,7 @@ internal class MobileDockVoice(
             app.realtimeVoicePrefs.state.value.useBuiltInFreeCloudVoice
         val useFreeCloudFallback = device && !useSenseVoice && freeCloudAllowed() && !SolFreeCloudVoice.isAsrCoolingDown()
         fun routeCurrent() = when {
-            relay != null -> turn.policy.permitsCloud() && voiceProfile() == profile &&
+            relay != null -> turn.policy.permitsCloud() && sameVoiceRoute(profile, voiceProfile()) &&
                 offerSponsoredSpeech(app.realtimeVoicePrefs.state.value, app.ccSwitch.state.value, profile)
             cloud != null -> cloud.recognizes && cloud.unchanged(voiceProfile())
             useFreeCloudFallback -> freeCloudAllowed()
@@ -676,7 +676,8 @@ internal class MobileDockVoice(
         turn.scope.launch { turn.policy.awaitChange(); finish(false) }
         if (text.isBlank() || !unlocked() || !turn.policy.current()) return finish(false)
         turn.onStop = { finish(false) }
-        val route = if (turn.policy.localOnly || sponsored != null) null else route()?.takeUnless { it.recognizes }
+        val profile = if (turn.policy.localOnly) null else voiceProfile()
+        val route = if (sponsored != null) null else DockVoiceRoute.from(profile)?.takeUnless { it.recognizes }
         fun speakLocally() {
             if (!turn.policy.current()) return finish(false)
             val language = ai.sol.next.i18n.SolI18n.resolveForContext(app, app.settings.appLanguage.value).toSpeechLocale()
@@ -689,36 +690,50 @@ internal class MobileDockVoice(
             reader.speak(text, language, ::finish)
         }
         if (turn.policy.localOnly || route == null && sponsored == null) return speakLocally()
+        // Called by player callbacks as well as the request coroutine. If the
+        // lock state or the active route cannot be read, do not start either.
+        fun allowed(): Boolean = try {
+            !turn.stop.get() && live(turn) && turn.policy.permitsCloud() &&
+                unlocked() && sameVoiceRoute(profile, voiceProfile()) &&
+                (sponsored == null || offerSponsoredSpeech(app.realtimeVoicePrefs.state.value, app.ccSwitch.state.value, profile))
+        } catch (_: RuntimeException) {
+            false
+        }
         turn.scope.launch {
             var startedPlayback = false
             val ok = try {
-                for (part in SpokenText.chunks(text.trim(), 800)) {
-                    if (part.isBlank()) continue
-                    if (!live(turn) || !unlocked() || route?.unchanged(voiceProfile()) == false) return@launch finish(false)
-                    val bytes = withContext(Dispatchers.IO) {
-                        if (!turn.policy.permitsCloud()) throw VoiceFailure(ERROR_SETTINGS)
-                        route?.synthesize(part) ?: checkNotNull(sponsored).read(part)
-                    }
-                    if (!live(turn) || !turn.policy.current() || !unlocked() || route?.unchanged(voiceProfile()) == false) return@launch finish(false)
-                    startedPlayback = true
-                    if (!play(turn, bytes)) return@launch finish(false)
-                }
-                true
+                MobileSpeechQueue.read(
+                    SpokenText.chunks(text.trim(), 800).filterNot { it.isBlank() },
+                    allowed = ::allowed,
+                    synthesize = { part ->
+                        withContext(Dispatchers.IO) {
+                            if (!allowed()) throw VoiceFailure(ERROR_SETTINGS)
+                            route?.synthesize(part) ?: checkNotNull(sponsored).read(part)
+                        }
+                    },
+                    play = { bytes, nearEnd ->
+                        startedPlayback = true
+                        play(turn, bytes, ::allowed, nearEnd)
+                    },
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 false
             }
             // Never repeat an already audible chunk after a network or playback failure.
-            if (!ok && !startedPlayback && sponsored != null && live(turn) && unlocked()) speakLocally()
+            if (!ok && !startedPlayback && sponsored != null && allowed()) speakLocally()
             else finish(ok)
         }
     }
 
-    private suspend fun play(turn: Turn, bytes: ByteArray): Boolean {
+    private suspend fun play(
+        turn: Turn, bytes: ByteArray, allowed: () -> Boolean, nearEnd: (() -> Unit)?,
+    ): Boolean {
         if (bytes.isEmpty()) return false
         val done = CompletableDeferred<Boolean>()
         val player = MediaPlayer()
+        var tail: Job? = null
         turn.player = player
         try {
             player.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -726,7 +741,24 @@ internal class MobileDockVoice(
             player.setOnCompletionListener { done.complete(true) }
             player.setOnErrorListener { _, _, _ -> done.complete(false); true }
             player.setOnPreparedListener {
-                if (live(turn) && turn.policy.current() && turn.player === it) runCatching { it.start() }.onFailure { done.complete(false) }
+                if (turn.player !== it || done.isCompleted || !allowed()) {
+                    done.complete(false)
+                    return@setOnPreparedListener
+                }
+                if (runCatching { it.start() }.isFailure) {
+                    done.complete(false)
+                    return@setOnPreparedListener
+                }
+                if (nearEnd == null) return@setOnPreparedListener
+                val duration = runCatching { it.duration }.getOrNull() ?: return@setOnPreparedListener
+                tail = turn.scope.launch {
+                    // Unknown, paused or stalled playback falls back to serial synthesis.
+                    val ready = MobileSpeechQueue.awaitTail(duration) {
+                        if (turn.player !== player || done.isCompleted) null
+                        else runCatching { if (player.isPlaying) player.currentPosition else null }.getOrNull()
+                    }
+                    if (ready) nearEnd()
+                }
             }
             player.setDataSource(object : MediaDataSource() {
                 override fun getSize() = bytes.size.toLong()
@@ -741,6 +773,7 @@ internal class MobileDockVoice(
             player.prepareAsync()
             return withTimeoutOrNull(360_000L) { done.await() } == true
         } finally {
+            tail?.cancel()
             if (turn.player === player) {
                 turn.player = null
                 player.release()

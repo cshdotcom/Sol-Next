@@ -124,10 +124,46 @@ internal object ModelSetupAdvisor {
                     (mode != "free" || id.endsWith(":free")) &&
                     (mode != "vision" || if (input.isEmpty()) Models.isKnownVisionModel(id) else "image" in input)
             }
-            .map { it to score(Models.normalizeBareModelId(it), mode) }
+            .map { it to (capabilityPriority(facts[it], mode) * 1_000_000 + score(Models.normalizeBareModelId(it), mode)) }
             .sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
             .map { it.first }
             .toList()
+    }
+
+    // Explicit capabilities outrank a marketing suffix on automatic setup.
+    // Missing metadata is "unknown", never a claim that tools are supported.
+    internal fun capabilityPriority(facts: Gateway.ModelMetadata?, mode: String): Int {
+        val tools = when (facts?.supportsTools) {
+            true -> 8
+            false -> -8
+            null -> 0
+        }
+        if (mode == "fast") return tools
+        val reasoning = if (facts?.supportsReasoning == true || !facts?.supportedLevels.isNullOrEmpty()) 2 else 0
+        val vision = if (mode != "quality" && "image" in facts?.inputModalities.orEmpty()) 1 else 0
+        return tools + reasoning + vision
+    }
+
+    /** Defaults for new cards only. Use the provider's spelling when it publishes a closed set. */
+    fun recommendedEffort(
+        baseUrl: String, modelId: String, metadata: List<Gateway.ModelMetadata>, preference: String = "balanced",
+    ): String {
+        val id = Gateway.catalogId(modelId, baseUrl)
+        val facts = metadata.firstOrNull { Gateway.catalogId(it.id, baseUrl) == id }
+        if (facts?.supportsReasoning == false || SolWebModelCatalog.isNonReasoningUtilityModel(id)) return "none"
+        val levels = facts?.supportedLevels.orEmpty()
+        val mode = extractPreference(preference)
+        if (levels.isNotEmpty()) {
+            val order = when (mode) {
+                "fast" -> listOf("low", "fast", "minimal", "lowest", "medium", "balanced", "high")
+                "quality" -> listOf("max", "xhigh", "ultra", "high", "deep", "medium", "low")
+                else -> listOf("high", "deep", "medium", "balanced", "xhigh", "low", "minimal")
+            }
+            return order.firstOrNull { it in levels }
+                ?: levels.firstOrNull { it !in setOf("off", "none", "disabled", "0") } ?: levels.first()
+        }
+        if (facts?.supportsReasoning != true && !SolWebModelCatalog.isKnownReasoningModel(id)) return "auto"
+        return if (mode == "fast") "low" else "high"
     }
 
     private fun score(id: String, mode: String): Int {

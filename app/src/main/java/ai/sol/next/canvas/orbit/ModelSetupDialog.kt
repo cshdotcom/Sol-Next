@@ -147,7 +147,7 @@ internal fun ModelSetupDialog(
                 if (!ready || stage != null || quick) return
                 val vendor = provider
                 val base = custom?.baseUrl ?: vendor?.baseUrl ?: return
-                var wire = custom?.protocol ?: vendor?.protocol ?: return
+                val requestedProtocol = custom?.protocol ?: vendor?.protocol ?: return
                 val label = vendor?.label ?: base.toHttpUrlOrNull()?.host ?: return
                 focus.clearFocus(force = true)
                 val guard = ModelSetupGuard(app)
@@ -161,34 +161,44 @@ internal fun ModelSetupDialog(
                 scope.launch {
                     fun current() = guard.current() &&
                         (reuse == null || store.state.value.profiles.any { it.id == reuse.id &&
-                            it.baseUrl == reuse.baseUrl && it.apiKey == reuse.apiKey && it.chatModel == reuse.chatModel })
+                            it.baseUrl == reuse.baseUrl && it.apiKey == reuse.apiKey && it.chatModel == reuse.chatModel &&
+                            it.protocol == reuse.protocol })
                     try {
+                        // Scope evidence to this credential and this run. A second recommendation
+                        // may have a different endpoint even when both share one gateway.
+                        var metadata = emptyList<Gateway.ModelMetadata>()
                         val answer = Flow.run(vendor, credential, pref, ::current, { stage = it },
                             fetch = { withContext(Dispatchers.IO) {
-                                Gateway.fetchGatewayModels(base, credential, wire)
-                            } },
+                                Gateway.fetchGatewayModels(base, credential, requestedProtocol)
+                            }.also { if (it.ok) metadata = it.modelMetadata } },
                             custom = custom,
                             check = { candidates ->
-                                if (vendor != null) ModelSetupProbe.check(vendor, credential, candidates, pref)
-                                else ModelSetupProbe.checkCustom(base, wire, credential, candidates, pref).also {
-                                    if (it.model != null && it.failure == null) wire = it.protocol ?: wire
-                                }
+                                val fact = Gateway.catalogMetadata(base, candidates.first(), metadata)
+                                if (vendor != null) ModelSetupProbe.check(vendor, credential, candidates, pref, fact)
+                                else ModelSetupProbe.checkCustom(base, requestedProtocol, credential, candidates, pref, ::current, fact)
                             },
-                            save = { model, catalog ->
+                            save = { model, catalog, wire ->
                                 withContext(Dispatchers.IO + NonCancellable) {
                                     if (!current()) return@withContext false
-                                    val match = before.firstOrNull { it.baseUrl.trimEnd('/') == base.trimEnd('/') &&
-                                        Gateway.normalizeProtocol(it.protocol) == wire && !it.builtInRelay &&
+                                    // Checking an existing automatic profile must not pin a single protocol
+                                    // or accidentally activate another profile with the same credentials.
+                                    val match = if (reuse != null && custom != null) {
+                                        if (reuse.chatModel != model || !store.isProfileConfigured(reuse) ||
+                                            !store.state.value.profiles.contains(reuse)) return@withContext false
+                                        reuse
+                                    } else before.firstOrNull { it.baseUrl.trimEnd('/') == base.trimEnd('/') &&
+                                        Gateway.automaticProtocol(it.baseUrl, it.protocol, model) ==
+                                            Gateway.automaticProtocol(base, wire, model) && !it.builtInRelay &&
                                         it.apiKey == credential && it.chatModel == model && store.isProfileConfigured(it) &&
                                         store.state.value.profiles.contains(it) }
-                                    val profile = if (match != null) store.activateProfile(match.id, "chat")
+                                    val profile = if (match != null) store.activateCheckedChat(match, catalog)
                                     else store.upsertProfile(
                                         id = null, name = label + " · " + model,
                                         kind = if (vendor == Provider.GOOGLE) "gemini" else vendor?.name?.lowercase() ?: "custom",
                                         category = "chat", baseUrl = base, protocol = wire,
                                         apiKey = credential, chatModel = model, activateFor = "chat",
                                         fetchedModels = catalog.models, modelMetadata = catalog.modelMetadata,
-                                        thinkingEffort = when (pref) { "fast" -> "low"; "quality" -> "high"; else -> "medium" },
+                                        thinkingEffort = ModelSetupAdvisor.recommendedEffort(base, model, catalog.modelMetadata, pref),
                                     )
                                     val ok = profile != null && store.lastPersistError.value.isNullOrBlank() &&
                                         store.state.value.activeChatProfileId == profile.id &&
@@ -276,8 +286,8 @@ internal fun ModelSetupDialog(
                                     color = palette.red, style = SolType.Caption)
                             }
                             else -> {
-                                Text(solTr("粘贴官方密钥，或直接粘贴第三方服务商发来的地址与密钥。我会选好协议和模型。",
-                                    "Paste an official API key or your provider’s URL and key. I’ll choose the protocol and model."),
+                                Text(solTr("粘贴官方密钥，或第三方服务商的地址与密钥。我会帮你选好模型并测试连接。",
+                                    "Paste an official API key or your provider’s URL and key. I’ll choose a model and test the connection."),
                                     color = palette.ink2, style = SolType.Body.copy(fontSize = 14.sp, lineHeight = 20.sp))
                                 if (reuse == null) {
                                     OutlinedTextField(value = pasted, onValueChange = {

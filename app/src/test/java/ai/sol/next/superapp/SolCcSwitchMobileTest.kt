@@ -33,7 +33,12 @@ class SolCcSwitchMobileTest {
         assertEquals("gemini-3-flash", refreshed.modelMetadata.first().id)
         assertEquals("", checked(profile, models.take(5)).chatModel)
         assertEquals("models/chosen", checked(profile.copy(chatModel = "models/chosen")).chatModel)
-        assertEquals(models.first(), checked(primary.copy(chatModel = "")).chatModel)
+        // A relay may report Google-style IDs verbatim. Preserve its namespace
+        // while keeping image/voice/embedding specialists out of an empty chat slot.
+        val custom = checked(primary.copy(chatModel = ""))
+        assertEquals("models/gemini-3-flash", custom.chatModel)
+        assertTrue(models.first() in custom.cachedModels)
+        assertEquals("", checked(primary.copy(chatModel = ""), models.take(5)).chatModel)
     }
 
     @Test fun selectedModelsBeyondCacheLimitKeepTheirReturnedMetadata() {
@@ -332,6 +337,21 @@ class SolCcSwitchMobileTest {
         val merged = SolCcSwitchStore.mergeMobileProfiles(state, legacyWithOldProtocol, "old1")
         assertEquals(1, merged.profiles.size)
         assertEquals(autoCard.id, merged.activeChatProfileId)
+    }
+
+    @Test fun legacyMirrorIdCollisionCannotActivateAnotherAccountOrBorrowItsCache() {
+        val existing = primary.copy(id = "settings_old", cachedModels = listOf("a"))
+        val state = CcSwitchState(profiles = listOf(existing))
+        val legacy = listOf(CustomModelProfile("old", "Other account", primary.baseUrl, primary.chatModel,
+            "different-key", protocol = "sub2api", cachedModels = listOf("b")))
+        val result = SolCcSwitchStore.mergeMobileProfiles(state, legacy, "old")
+        assertEquals(2, result.profiles.size)
+        assertEquals(existing, result.profiles.single { it.id == existing.id })
+        val active = result.profiles.single { it.id == result.activeChatProfileId }
+        assertEquals("different-key", active.apiKey)
+        assertEquals(listOf("b"), active.cachedModels)
+        assertEquals("sub2api", active.protocol)
+        assertEquals(result, SolCcSwitchStore.mergeMobileProfiles(result, legacy, "old"))
     }
 
     @Test fun allDefaultProfilesAndNewProfilesDefaultToAutoProtocol() {

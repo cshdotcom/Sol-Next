@@ -19,7 +19,7 @@
 node cc-switch/restore-source.mjs
 ```
 
-预设脚本固定使用默认还原目录。桌面旧版 4.0.55 的预设用于兼容原有选择。核验或重新生成预设前，将 [4.0.55 源码包](https://codeload.github.com/farion1231/cc-switch/tar.gz/82082b4c32a037206b04cfa071ebbde67ec785dd) 保存为 `codex-mobile/upstream/cc-switch-4.0.55.tar.gz`，SHA-256 为 `a8c84016e8268c487e22aeea311e52d6ad7aaa273c80a81e5420bf3c64a5beed`。脚本会先校验旧版文件。常规 Android 构建直接读取仓库里的预设。
+预设脚本固定使用默认还原目录。仓库已包含 [4.0.55 源码包](../codex-mobile/upstream/README.md)，用于兼容原有选择。核验或重新生成预设时，脚本会先校验 `codex-mobile/upstream/cc-switch-4.0.55.tar.gz` 的 SHA-256。常规 Android 构建直接读取仓库里的预设。
 
 用上游锁文件安装预设所需的依赖，包括 `smol-toml` 和 `zod`。首次安装可能需要网络。准备好依赖后可以离线核对预设及许可证。省略 `--check` 会重新写入这两个文件。
 

@@ -976,15 +976,16 @@ impl Decoder<'_> {
                 finish,
                 "stop" | "tool_calls" | "length" | "content_filter"
             ))?;
-            if finish == "length" {
-                // Reasoning can consume the whole output allowance. Preserve
-                // the terminal reason and verify usage, even without text.
-                // Never finalize a partial tool or flush its held-back suffix.
-                out[key]
-                    .as_object_mut()
-                    .ok_or_else(|| rejected())?
-                    .remove("tool_calls");
-                out["finish_reason"] = json!("length");
+            if matches!(finish, "length" | "content_filter") {
+                // Both interruptions can arrive before any visible text or
+                // mid-call. Preserve the reason and require normal accounting,
+                // but never complete a tool or expose a filtered final delta.
+                let message = out[key].as_object_mut().ok_or_else(|| rejected())?;
+                message.remove("tool_calls");
+                if finish == "content_filter" {
+                    message.remove("content");
+                }
+                out["finish_reason"] = Value::String(finish.to_owned());
             } else if self.calls.is_empty() {
                 valid(finish != "tool_calls" && !self.request.require_tool && self.has_text)?;
                 out["finish_reason"] = Value::String(finish.to_owned());
@@ -1025,10 +1026,19 @@ impl Decoder<'_> {
             bind_identity(&mut self.upstream_model, &raw["model"])?;
         }
         let choices = raw["choices"].as_array().ok_or_else(|| rejected())?;
-        let clean_choices = match choices.as_slice() {
-            [choice] => vec![self.choice(choice)?],
-            [] if self.request.stream && self.finished && !raw["usage"].is_null() => Vec::new(),
-            _ => return Err(rejected()),
+        let clean_choices = if self.finished {
+            valid(self.request.stream && !raw["usage"].is_null())?;
+            // Some gateways retain a single empty choice in the usage trailer.
+            // Exact equality forbids any additional data, even another finish.
+            if !choices.is_empty() {
+                valid(choices.as_slice() == [json!({"index":0,"delta":{},"finish_reason":null})])?;
+            }
+            Vec::new()
+        } else {
+            let [choice] = choices.as_slice() else {
+                return Err(rejected());
+            };
+            vec![self.choice(choice)?]
         };
         let kind = if self.request.stream {
             "chat.completion.chunk"
@@ -1042,8 +1052,8 @@ impl Decoder<'_> {
             let repeated = self.usage.is_some();
             event["usage"] = self.usage(&raw["usage"])?;
             // Some gateways repeat the final counts after the stop chunk.
-            // choice() rejects any further choice, so only validated empty
-            // usage trailers can reach here. Emit exactly one accounting record.
+            // Only validated empty usage trailers may follow the finish.
+            // Emit exactly one accounting record.
             if repeated {
                 return Ok(());
             }
@@ -2138,6 +2148,63 @@ mod tests {
     const STOP: &str = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
 
     #[tokio::test]
+    async fn only_exact_empty_usage_placeholders_are_normalized_after_finish() {
+        let stop = json!({"id":"private-raw-id","model":"private-raw-model",
+            "choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]});
+        let empty = json!({"index":0,"delta":{},"finish_reason":null});
+        let trailer = json!({"id":"private-raw-id","model":"private-raw-model",
+            "choices":[empty],"usage":{"prompt_tokens":9,"completion_tokens":5}});
+        let wire = |extra: &Value| {
+            format!("data: {stop}\n\ndata: {trailer}\n\ndata: {extra}\n\ndata: [DONE]\n\n")
+        };
+        let text = body(simulated(guarded(true), wire(&trailer).as_bytes()).unwrap()).await;
+        assert_eq!(text.matches("\"usage\":").count(), 1);
+        assert_eq!(text.matches("\"choices\":[]").count(), 1);
+        assert_eq!(text.matches("\"finish_reason\":").count(), 1);
+        assert!(text.ends_with("data: [DONE]\n\n"));
+        for (key, value) in [
+            ("id", json!("other")),
+            ("model", json!("other")),
+            ("usage", Value::Null),
+            ("usage", json!({"prompt_tokens":9,"completion_tokens":6})),
+            ("choices", json!([empty, empty])),
+            ("error", json!("private-raw-error")),
+        ] {
+            let mut bad = trailer.clone();
+            bad[key] = value;
+            assert_eq!(
+                simulated(ready(true), wire(&bad).as_bytes()).err(),
+                Some(FAILED)
+            );
+        }
+        for (key, value) in [
+            ("index", json!(1)),
+            ("delta", json!({"content":"extra"})),
+            ("delta", json!({"tool_calls":[{"index":0}]})),
+            ("finish_reason", json!("stop")),
+            ("message", json!({"content":"extra"})),
+            ("error", json!("private-raw-error")),
+        ] {
+            let mut bad = trailer.clone();
+            bad["choices"][0][key] = value;
+            assert_eq!(
+                simulated(ready(true), wire(&bad).as_bytes()).err(),
+                Some(FAILED)
+            );
+        }
+        let premature = format!("data: {trailer}\n\n{}", wire(&trailer));
+        assert_eq!(
+            simulated(ready(true), premature.as_bytes()).err(),
+            Some(FAILED)
+        );
+        let truncated = wire(&trailer).replace("data: [DONE]", "");
+        assert_eq!(
+            simulated(ready(true), truncated.as_bytes()).err(),
+            Some(TRUNCATED)
+        );
+    }
+
+    #[tokio::test]
     async fn repeated_final_usage_is_emitted_once_and_bound_to_one_response() {
         let counts = json!({"prompt_tokens":9,"completion_tokens":5,"total_tokens":14,
             "prompt_cache_hit_tokens":3,"prompt_cache_miss_tokens":6});
@@ -2455,6 +2522,52 @@ mod tests {
         assert_eq!(body["model"], "private-model");
         assert_eq!(body["stream_options"]["include_usage"], true);
         assert!(prepared.body.is_null());
+    }
+
+    #[tokio::test]
+    async fn content_filter_preserves_the_reason_without_releasing_text_or_completing_tools() {
+        let mut input = request(false);
+        input["tool_choice"] = json!("required");
+        for message in [
+            json!({"role":"assistant","content":null}),
+            json!({"content":"private-raw-blocked","tool_calls":[
+                {"function":{"name":"inspect","arguments":"{"}}]}),
+        ] {
+            let mut raw = reply();
+            raw["choices"][0] = json!({"message":message,"finish_reason":"content_filter"});
+            let prepared = prepare(input.clone(), PUBLIC, 120).unwrap();
+            let clean = body(simulated(prepared, raw.to_string().as_bytes()).unwrap()).await;
+            let event: Value = serde_json::from_str(&clean).unwrap();
+            assert_eq!(event["choices"][0]["finish_reason"], "content_filter");
+            assert!(event["choices"][0]["message"]["tool_calls"].is_null());
+            assert!(event["choices"][0]["message"]["content"].is_null());
+            assert_eq!(event["usage"]["total_tokens"], 14);
+        }
+        let partial = json!({"choices":[{"delta":{"tool_calls":[{"index":0,
+            "function":{"name":"inspect","arguments":"{"}}]}}]});
+        let end = STOP.replace("stop", "content_filter");
+        for prefix in [String::new(), format!("data: {partial}\n\n")] {
+            let wire = format!("{prefix}{end}{FINAL_USAGE}");
+            let Live { reply, settlement } =
+                simulated_stream(guarded(true), wire.as_bytes()).unwrap();
+            let bytes = to_bytes(reply.into_body(), 4096).await.unwrap();
+            let text = std::str::from_utf8(&bytes).unwrap();
+            assert!(text.contains(r#""finish_reason":"content_filter""#));
+            assert!(!text.contains(r#""finish_reason":"tool_calls""#));
+            assert!(text.ends_with("data: [DONE]\n\n"));
+            assert_eq!(settlement.await.unwrap().unwrap().output_tokens, 5);
+            let unmetered = format!("{prefix}{end}data: [DONE]\n\n");
+            assert_eq!(
+                simulated(ready(true), unmetered.as_bytes()).err(),
+                Some(FAILED)
+            );
+        }
+        let unknown =
+            format!("data: {partial}\n\n{end}{FINAL_USAGE}").replace("inspect", "unknown");
+        assert_eq!(
+            simulated(ready(true), unknown.as_bytes()).err(),
+            Some(FAILED)
+        );
     }
 
     #[tokio::test]

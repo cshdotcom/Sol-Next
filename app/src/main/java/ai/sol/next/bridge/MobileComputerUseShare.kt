@@ -298,6 +298,8 @@ internal class MobileComputerUseShare(private val app: SolNextApp) {
               continuous: Boolean = false, automatic: Preview? = null, current: () -> Boolean = { true },
               mirror: Boolean = false, history: LiveReactionTrail? = null): Boolean {
         if (mirror && (!liveReactions || automatic == null)) return false
+        val conversation = ai.sol.next.bg.MobileScreenOwner(owner, threadId)
+        if (!pool.availableToConversation(expected.id, conversation)) return false
         if (!foregroundOwner(owner) || !validThreadId(threadId) ||
             !ComputerUseObservation.eligible(expected)) return false
         if (liveReactions && nativeOnly || (liveImages || continuous) && !liveReactions) return false
@@ -308,7 +310,8 @@ internal class MobileComputerUseShare(private val app: SolNextApp) {
         val shell = app.bgHelper.currentShell() ?: return false
         val accessibility = SolOsAccessibilityService.instance ?: return false
         val connectionCurrent = {
-            app.bgHelper.connected.value && app.bgHelper.currentShell() === shell &&
+            pool.availableToConversation(expected.id, conversation) &&
+                app.bgHelper.connected.value && app.bgHelper.currentShell() === shell &&
                 SolOsAccessibilityService.instance === accessibility &&
                 !app.session.paused.value && app.session.pendingConfirmation.value == null
         }
@@ -318,7 +321,7 @@ internal class MobileComputerUseShare(private val app: SolNextApp) {
                     !automatic.accepts(owner, threadId, expected) || !current())) return false
             val live = pool.snapshot.value.slots.singleOrNull { it.id == expected.id } ?: return false
             if (!ComputerUseObservation.sameTarget(expected, live)) return false
-            val leased = if (mirror) live else pool.acquireComputerUse(expected) ?: return false
+            val leased = if (mirror) live else pool.acquireComputerUse(expected, conversation) ?: return false
             var feed: ai.sol.next.bg.SharedFrameStream? = null
             try {
                 if (!foregroundOwner(owner) || !connectionCurrent() || leased.appPkg != expected.appPkg ||

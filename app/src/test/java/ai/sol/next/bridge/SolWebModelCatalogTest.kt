@@ -556,6 +556,21 @@ class SolWebModelCatalogTest {
         assertEquals(listOf("none"), options(models[5].jsonObject))
     }
 
+    @Test fun deepSeekRoutesDoNotInheritFlashCapabilities() {
+        val model = "deepseek-r1:8b"
+        assertTrue(SolWebModelCatalog.isKnownReasoningModel(model))
+        assertFalse(SolWebModelCatalog.isKnownReasoningModel("deepseek-chat"))
+        assertEquals(JsonPrimitive(1_048_576), catalog("deepseek-flash", "high")["context_window"])
+        val custom = catalog(model, "high")
+        assertFalse(custom["context_window"] == JsonPrimitive(1_048_576))
+        assertFalse("image" in custom["input_modalities"].toString())
+        val info = SolProviderGateway.ModelMetadata(model, contextWindow = 32_768L,
+            supportsReasoning = false, inputModalities = listOf("text"))
+        val actual = providerEntry(info, "high", native = false)
+        assertEquals(JsonPrimitive(32_768L), actual["context_window"])
+        assertEquals(listOf("none"), options(actual))
+    }
+
     @Test fun freeformPatchIsOptedInForChatProfilesOnly() {
         val model = "deepseek-v4.1-flash-1214"
         val chat = catalog(model, "high")

@@ -17,6 +17,7 @@ import ai.sol.next.core.graph.SolDeepLinkCatalog
 import ai.sol.next.core.graph.SolSystemReadIntent
 import ai.sol.next.core.graph.SomElement
 import ai.sol.next.os.SolOsAccessibilityService
+import ai.sol.next.os.MainScreenClickGuard
 import ai.sol.next.os.GroundedClickSafety
 import ai.sol.next.os.SolSystemApiBridge
 import ai.sol.next.settings.SolSettingsStore
@@ -4891,6 +4892,7 @@ class SolDualDisplayDriver(
         cleanLabel: String,
         preInput: String,
         handleId: Int? = null,
+        expectedHandle: SolOsAccessibilityService.LiveElementHandle? = null,
     ): ai.sol.next.core.graph.SolActionContractVerifier.ContractOutcome {
         val preBubbles = a11y.snapshotRightSideBubbles(targetDisp)
         val (pkg, act, _) = a11y.readActivityAndHierarchyHash(targetDisp, bypassCache = true)
@@ -4912,9 +4914,13 @@ class SolDualDisplayDriver(
 
                 override suspend fun clickSendPrimary(): Boolean {
                     if (handleId != null) {
-                        val attempt = a11y.attemptGroundedHandleClick(targetDisp, handleId, longPress = false)
+                        val attempt = a11y.attemptGroundedHandleClick(targetDisp, handleId, longPress = false,
+                            expected = expectedHandle)
                         if (attempt != null) {
                             if (attempt.stale) return false
+                            // An ambiguous Binder reply consumes this dispatch.
+                            // Only the read-only receipt can establish success.
+                            if (attempt.method == MainScreenClickGuard.UNCERTAIN) return true
                             if (attempt.dispatched) return true
                             val px = attempt.centerPx
                             if (px != null) {
@@ -7136,7 +7142,15 @@ class SolDualDisplayDriver(
                             gameCanvasMode = isGameCanvas,
                             encodeImage = encodeImage,
                             displayId = displayId,
-                        )
+                        ).let { annotated ->
+                            if (cli == null || encodeImage) annotated
+                            else annotated.copy(augmentedElements = CliVisualTargets.refine(
+                                annotated.augmentedElements, bmp.width, bmp.height, argb = bmp::getPixel,
+                            ) { x, y ->
+                                val argb = bmp.getPixel(x, y)
+                                (((argb ushr 16) and 255) * 3 + ((argb ushr 8) and 255) * 6 + (argb and 255)) / 10
+                            })
+                        }
                     } finally {
                         cli?.timing?.let {
                             it.visual++
@@ -7384,12 +7398,15 @@ class SolDualDisplayDriver(
                             cleanLabel = peekLabel.ifBlank { text.orEmpty().ifBlank { "发送" } },
                             preInput = preInput,
                             handleId = id,
+                            expectedHandle = peeked,
                         )
                         if (vd != null) refreshTopPackageAsync(vd)
                         return@withContext ai.sol.next.core.agent.GroundedActionResult(
                             ok = sendOutcome.verified,
                             summary = sendOutcome.detail,
-                            method = "send_${sendOutcome.winningMethod.lowercase()}",
+                            method = if (targetDisp == Display.DEFAULT_DISPLAY && !sendOutcome.verified &&
+                                sendOutcome.detail == ai.sol.next.core.graph.SolActionContractVerifier.SEND_CONFIRMATION_PENDING)
+                                "accepted_pending_verification" else "send_${sendOutcome.winningMethod.lowercase()}",
                         )
                     }
                 }
@@ -7409,6 +7426,12 @@ class SolDualDisplayDriver(
                         }
                     } })
                 if (attempt != null) {
+                    if (attempt.method == MainScreenClickGuard.UNCERTAIN) {
+                        recordActionDispatched(vd)
+                        a11y.invalidateHierarchyHashCache()
+                        return@withContext GroundedActionResult(false, GroundedClickSafety.PENDING,
+                            method = "accepted_pending_verification")
+                    }
                     if (attempt.method == "cli_click_uncertain") return@withContext ai.sol.next.core.agent.GroundedActionResult(
                         false, "尚未核实点击结果，请读取当前画面。", method = attempt.method)
                     attempt.blockedReason?.let {reason->
@@ -7473,7 +7496,7 @@ class SolDualDisplayDriver(
                         // (classic WebView/Flutter/CustomView silent-true no-op ACTION_CLICK)!
                         val centerPx = attempt.centerPx
                         var escalatedPhysically = false
-                        if (!changed && !woke && centerPx != null &&
+                        if (targetDisp != Display.DEFAULT_DISPLAY && !changed && !woke && centerPx != null &&
                             GroundedClickSafety.shouldEscalateSilentClick(peekLabel, isToggle, longPress, changed) &&
                             sameScreen() && clickOrigin === source &&
                             a11y.liveGroundedCenter(targetDisp, id, peeked, centerPx) != null

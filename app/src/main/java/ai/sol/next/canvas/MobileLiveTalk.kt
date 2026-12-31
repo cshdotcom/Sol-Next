@@ -37,11 +37,13 @@ internal enum class MobileVoiceBackend {
     SYSTEM_SPEECH,
 }
 
-/** Waiting for a chat reply may renew the idle window. The session deadline never moves. */
+/** Bounded for dock/task sessions. The visible, user-started chat is instead
+ * tied to the foreground voice bar, current chat and a valid microphone grant. */
 internal class MobileVoiceTimeout(private val started: Long) {
     private var lastHeard = started
     fun activity(now: Long) { lastHeard = now }
-    fun expired(now: Long, awaitingReply: Boolean = false): Boolean {
+    fun expired(now: Long, awaitingReply: Boolean = false, foregroundChat: Boolean = false): Boolean {
+        if (foregroundChat) return false
         if (awaitingReply) activity(now)
         return now - lastHeard >= 60_000L || now - started >= 600_000L
     }
@@ -57,18 +59,54 @@ internal class MobileChatUtterances {
     fun current(stamp: Long?) = stamp == generation
 
     // MobileRealtimeWire delivers finals in capture order, including empty ones.
-    private val wire = ArrayDeque<Long>()
+    private class Entry(val stamp: Long, val capture: MobilePlaybackGuard.Capture?)
+    private val wire = ArrayDeque<Entry>()
     private var open = false
-    fun started(onset: Long = generation) { wire.addLast(onset); open = true }
+    fun started(onset: Long = generation, capture: MobilePlaybackGuard.Capture? = null) {
+        wire.addLast(Entry(onset, capture))
+        open = true
+    }
     fun ended() {
-        if (!open) wire.addLast(-1L) // No trustworthy onset for this utterance.
+        if (!open) wire.addLast(Entry(-1L, null)) // No trustworthy onset for this utterance.
         open = false
     }
-    fun latest() = wire.lastOrNull()
+    fun latest() = wire.lastOrNull()?.stamp
+    fun latestCapture() = wire.lastOrNull()?.capture
+    fun firstCapture() = wire.firstOrNull()?.capture
     fun completed(): Long? {
-        val stamp = wire.removeFirstOrNull()
+        val stamp = wire.removeFirstOrNull()?.stamp
         if (wire.isEmpty()) open = false
         return stamp
+    }
+}
+
+/** Only a recognition request can be retried. Never repeat a chat action.
+ * A temporary outage consumes just this clip. Do not upload queued corrections
+ * after their answer, or send an old clip when a rate limit expires. */
+internal class ConversationAsr(private val clock: () -> Long) {
+    private var throttledUntil = 0L
+
+    suspend fun recognize(current: () -> Boolean, upload: suspend () -> String): String? {
+        repeat(2) { attempt ->
+            currentCoroutineContext().ensureActive()
+            if (!current() || clock() < throttledUntil) return null
+            try {
+                return upload().takeIf { current() }
+            } catch (error: java.io.IOException) {
+                currentCoroutineContext().ensureActive()
+                if (error is javax.net.ssl.SSLException) throw error
+                if (error is SpeechServiceError) {
+                    when (error.status) {
+                        429 -> { throttledUntil = clock() + 5_000L; return null }
+                        413, 422 -> return null
+                        408, 500, 502, 503, 504 -> Unit
+                        else -> throw error
+                    }
+                }
+                if (attempt == 0 && current()) delay(160L)
+            }
+        }
+        return null
     }
 }
 
@@ -176,11 +214,12 @@ internal class MobileLiveTalk(
     private val account=app.auth.account.value?.let { it.uid to it.loggedInAtMs }
     private val power=app.getSystemService(PowerManager::class.java)
     private val keys=app.getSystemService(KeyguardManager::class.java)
-    private var playback=""
-    private var playing=false
-    private var echoUntil=0L
+    private val playback = MobilePlaybackGuard()
+    private val playing get() = playback.playing
     private lateinit var timeout: MobileVoiceTimeout
     private val chat = if (continuousChat && chatPath != null) MobileChatUtterances() else null
+    private val wireTurns = chat ?: MobileChatUtterances()
+    private fun captureOnset() = playback.capture(chat?.generation, now())
     fun finishChatTurn() { chat?.finishTurn() }
     private var lastText=""
     private var deliveredAt=0L
@@ -195,7 +234,7 @@ internal class MobileLiveTalk(
         app.auth.account.value?.let { it.uid to it.loggedInAtMs }==account &&
         app.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED &&
         power?.isInteractive==true && keys?.isKeyguardLocked==false &&
-        (if (chatPath != null) explicitConversationVoice(app) else app.ccSwitch.explicitModuleProfile("voice")) == profile
+        sameVoiceRoute(profile, if (chatPath != null) explicitConversationVoice(app) else app.ccSwitch.explicitModuleProfile("voice"))
 
     fun start() {
         if (closed) return
@@ -215,8 +254,7 @@ internal class MobileLiveTalk(
             while (isActive) {
                 delay(250)
                 if (!usable()) return@launch finish("已结束语音")
-                if (playing) timeout.activity(now())
-                if (timeout.expired(now(), chat != null && awaitingReply()))
+                if (timeout.expired(now(), playing || awaitingReply(), foregroundChat = chat != null))
                     return@launch finish("本次语音已结束，任务保留")
             }
         }
@@ -232,7 +270,7 @@ internal class MobileLiveTalk(
             inputProfile!=null && MobileRealtimeWire.supports(inputProfile) -> {
                 onInfo("正在连接实时语音…")
                 val socket=MobileRealtimeWire(transcriptionOnly = chatPath != null) { e ->
-                    val captured = chat?.generation
+                    val captured = if (e === Event.Started) captureOnset() else null
                     scope.launch { handle(e, captured) }
                 }
                 wire=socket
@@ -265,17 +303,22 @@ internal class MobileLiveTalk(
         onLevels(voiceBars.heights.toList())
     }
 
-    private fun handle(e:Event, captured: Long?) {
+    private fun handle(e:Event, captured: MobilePlaybackGuard.Capture?) {
         if (!usable()) return finish("")
         when(e) {
             Event.Ready -> ready.complete(Unit)
             Event.Started -> {
-                chat?.started(captured ?: -1L)
-                if (chat == null || chat.current(captured)) beginning()
+                wireTurns.started(captured?.generation ?: -1L, captured)
+                if (chat == null || chat.current(captured?.generation)) beginning()
             }
-            Event.Ended -> { chat?.ended(); recognizing() }
-            is Event.Partial -> if (chat == null || chat.current(chat.latest())) partial(e.text)
-            is Event.Final -> if (chat == null || chat.current(chat.completed())) deliver(e.text)
+            Event.Ended -> { wireTurns.ended(); recognizing() }
+            is Event.Partial -> if (chat == null || chat.current(wireTurns.latest()))
+                partial(e.text, wireTurns.latestCapture())
+            is Event.Final -> {
+                val onset = wireTurns.firstCapture()
+                val stamp = wireTurns.completed()
+                if (chat == null || chat.current(stamp)) deliver(e.text, onset)
+            }
             is Event.Answer -> if (chatPath == null && e.text.isNotBlank()) onAnswer(e.text.take(600))
             Event.Failure -> finish("实时语音已断开，任务保留")
         }
@@ -286,27 +329,29 @@ internal class MobileLiveTalk(
 
     private fun beginning() {
         if (!usable()) return
-        timeout.activity(now())
-        if (playing) interrupt()
+        // Pin a task's screen at acoustic onset. Only recognized speech
+        // may interrupt narration or switch a conversation out of READ.
+        if (!playing) timeout.activity(now())
         onBeginning()
     }
     private fun recognizing() {
-        if (!usable()) return
+        if (!usable() || playing) return
         timeout.activity(now())
         onInfo(if (chatPath != null && !continuousChat && wire == null) "正在识别，已暂停收音…" else "正在识别…")
     }
-    private fun partial(text:String) {
+    private fun partial(text:String, onset: MobilePlaybackGuard.Capture?) {
         if (!usable() || text.isBlank()) return
-        if ((playing || now()<echoUntil) && MobileVoiceRules.echo(text,playback)) return
+        if (playback.ignore(text, true, onset, now())) return
         timeout.activity(now())
         if (playing) interrupt()
         val snippet = text.take(100)
         if (onPartial != null) onPartial.invoke(snippet) else onInfo(snippet)
     }
-    private fun deliver(raw:String) {
+    private fun deliver(raw:String, onset: MobilePlaybackGuard.Capture?) {
         if (!usable()) return finish("")
         val text=raw.trim()
         val time=now()
+        if (playback.ignore(text, false, onset, time)) return
         if (text.isEmpty()) {
             timeout.activity(time)
             if (chatPath == null) onInfo("没听清，请再说一遍")
@@ -314,7 +359,6 @@ internal class MobileLiveTalk(
             return
         }
         if (time-deliveredAt<1200 && lastText==text) return
-        if ((playing || time<echoUntil) && MobileVoiceRules.echo(text,playback)) return
         interrupt()
         silentTurns=0
         timeout.activity(time)
@@ -341,16 +385,16 @@ internal class MobileLiveTalk(
         }
         if (!policy.current()) return finish(MobileDockVoice.SETTINGS_CHANGED)
         val speechLang = lang.speechLocaleTag
-        var onset = chat?.generation
+        var onset = captureOnset()
         recognizer.start(speechLang,offline,{ text ->
-            if (chat == null || chat.current(onset)) partial(text)
+            if (chat == null || chat.current(onset.generation)) partial(text, onset)
         },{ text, code ->
             watchdog?.cancel()
             emitBands(DoubleArray(SolVoiceSpectrum.BANDS))
             if (usable()) {
                 when {
-                    code==0 && !text.isNullOrBlank() -> if (chat == null || chat.current(onset)) deliver(text)
-                    chat != null && awaitingReply() &&
+                    code==0 && !text.isNullOrBlank() -> if (chat == null || chat.current(onset.generation)) deliver(text, onset)
+                    (chat != null || playing || awaitingReply()) &&
                         code in setOf(0, SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT) -> silentTurns=1
                     code in setOf(0, SpeechRecognizer.ERROR_NO_MATCH,SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
                         ++silentTurns<4 -> onInfo("正在听 · 点麦克风结束")
@@ -364,7 +408,7 @@ internal class MobileLiveTalk(
                 }
                 scope.launch { delay(if (silentTurns>0) 500L else 150L); phoneTurn() }
             } else finish("")
-        },{ onset = chat?.generation; beginning() }) { rmsDb ->
+        },{ onset = captureOnset(); beginning() }) { rmsDb ->
             emitBands(SolVoiceSpectrum.bandsFromRmsDb(rmsDb))
         }
     }
@@ -397,10 +441,13 @@ internal class MobileLiveTalk(
                 val clips = MobileVoiceClips(chatPath != null && !continuousChat, if (useSenseVoice || useFreeCloud) 2 else 1)
                 // One producer, one ordered consumer. The bounded clip channel also
                 // bounds the number of generation stamps, even during slow ASR.
-                val stamps = if (chat != null) java.util.concurrent.ConcurrentLinkedQueue<Long>() else null
+                val stamps = java.util.concurrent.ConcurrentLinkedQueue<MobilePlaybackGuard.Capture>()
                 fun deliverClip(text: String) {
-                    if (chat == null || chat.current(stamps?.poll())) deliver(text)
+                    val onset = stamps.poll() ?: return
+                    if (chat == null || chat.current(onset.generation)) deliver(text, onset)
                 }
+                val conversationAsr = if (chat != null) ConversationAsr(::now) else null
+                fun clipCurrent() = usable() && policy.permitsCloud() && chat?.current(stamps.peek()?.generation) == true
                 val captureJob = launch(Dispatchers.IO) {
                     try {
                         capture(socket, clips, stamps, rawPcm = useSenseVoice || useFreeCloud)
@@ -412,25 +459,32 @@ internal class MobileLiveTalk(
                     for (clip in clips.audio) {
                         if (!usable() || !policy.permitsCloud()) return@launch finish("")
                         timeout.activity(now())
-                        val text=withTimeoutOrNull(9_000L) { route.transcribeClip(clip) }
-                            ?: return@launch finish("语音模型未返回文字，任务保留")
-                        deliverClip(text)
-                        if (text.isBlank()) clips.missed()
+                        val text = withTimeoutOrNull(9_000L) {
+                            if (conversationAsr == null) route.transcribeClip(clip)
+                            else conversationAsr.recognize(::clipCurrent) { route.transcribeClip(clip, conversation = true) }
+                        }
+                        if (text == null && chat == null) return@launch finish("语音模型未返回文字，任务保留")
+                        if (!usable() || !policy.permitsCloud()) return@launch finish("")
+                        deliverClip(text.orEmpty())
+                        if (text.isNullOrBlank()) clips.missed()
                     }
                 } else if (useSponsor && sponsored != null) launch {
                     for (clip in clips.audio) {
                         if (!usable() || !policy.permitsCloud()) return@launch finish("")
                         timeout.activity(now())
-                        val text = try { sponsored.transcribe(clip) }
-                        catch (ex: CancellationException) { throw ex }
-                        catch (error: Exception) {
-                            if (error is SpeechServiceError && error.status == 401)
+                        val text = try {
+                            if (conversationAsr == null) sponsored.transcribe(clip)
+                            else withTimeoutOrNull(12_000L) {
+                                conversationAsr.recognize(::clipCurrent) { sponsored.transcribe(clip) }
+                            }
+                        } catch (ex: CancellationException) {
+                            throw ex
+                        } catch (error: Exception) {
+                            if (!usable() || !policy.permitsCloud()) return@launch finish("")
+                            if (error is SpeechServiceError && error.status in setOf(401, 403))
                                 return@launch finish("登录已过期，请重新登录后使用语音")
                             if (SolSenseVoiceModelManager.isReady(app)) {
-                                val engine = localEngine ?: senseVoice ?: SolSenseVoiceOnDeviceEngine(app).also { senseVoice = it }
-                                withContext(Dispatchers.Default) {
-                                    engine.transcribe(pcm16LeToShortArray(clip.copyOfRange(44,clip.size))).text.trim()
-                                }
+                                null // Transcribe the recorded clip locally below.
                             } else if (recognizer.localAvailable()) {
                                 // The recognizer owns its microphone. It cannot consume this recorded clip.
                                 onInfo("已切换到离线语音，请重新说一遍")
@@ -443,9 +497,16 @@ internal class MobileLiveTalk(
                                 else -> "语音连接中断，请检查网络后重试或切换本地语音"
                             })
                         }
-                        if (!usable()) return@launch finish("")
-                        deliverClip(text)
-                        if (text.isBlank()) clips.missed()
+                        if (!usable() || !policy.permitsCloud()) return@launch finish("")
+                        val transcript = if (text != null) text
+                        else if ((chat == null || clipCurrent()) && SolSenseVoiceModelManager.isReady(app)) {
+                            val engine = localEngine ?: senseVoice ?: SolSenseVoiceOnDeviceEngine(app).also { senseVoice = it }
+                            withContext(Dispatchers.Default) {
+                                engine.transcribe(pcm16LeToShortArray(clip.copyOfRange(44,clip.size))).text.trim()
+                            }
+                        } else ""
+                        deliverClip(transcript)
+                        if (transcript.isBlank()) clips.missed()
                     }
                 } else if (useFreeCloud) launch {
                     for (clip in clips.audio) {
@@ -479,7 +540,8 @@ internal class MobileLiveTalk(
                             captureJob.cancel()
                             break
                         } else {
-                            onInfo(MobileVoiceRules.endVoicePromptHint(activeLanguage(), offlineSenseVoice = false))
+                            stamps.poll()
+                            if (!playing) onInfo(MobileVoiceRules.endVoicePromptHint(activeLanguage(), offlineSenseVoice = false))
                         }
                     }
                 } else if (useSenseVoice) launch {
@@ -507,7 +569,8 @@ internal class MobileLiveTalk(
                             deliverClip(text)
                             if (text.isEmpty()) clips.missed()
                         } else {
-                            onInfo(MobileVoiceRules.endVoicePromptHint(activeLanguage(), offlineSenseVoice = true))
+                            stamps.poll()
+                            if (!playing) onInfo(MobileVoiceRules.endVoicePromptHint(activeLanguage(), offlineSenseVoice = true))
                         }
                     }
                 }
@@ -524,7 +587,7 @@ internal class MobileLiveTalk(
 
     @SuppressLint("MissingPermission")
     private suspend fun capture(socket:MobileRealtimeWire?, clips:MobileVoiceClips,
-                                stamps: java.util.concurrent.ConcurrentLinkedQueue<Long>?, rawPcm:Boolean = false) {
+                                stamps: java.util.concurrent.ConcurrentLinkedQueue<MobilePlaybackGuard.Capture>, rawPcm:Boolean = false) {
         val rate=if(socket==null) 16000 else 24000
         val size=AudioRecord.getMinBufferSize(rate,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT)
         check(size>0)
@@ -538,7 +601,7 @@ internal class MobileLiveTalk(
             check(recorder.recordingState==AudioRecord.RECORDSTATE_RECORDING)
             val bytes=ByteArray(rate/25) // 20 ms, PCM16
             var gate=MobileVoiceGate()
-            var onset: Long? = null
+            var onset: MobilePlaybackGuard.Capture? = null
             var offset=0
             var checked=0L
             var lastRead=now()
@@ -569,15 +632,15 @@ internal class MobileLiveTalk(
                 val hadVoice=gate.active
                 val done=gate.accept(bytes)
                 if (!hadVoice && gate.active) {
-                    val captured = chat?.generation
+                    val captured = captureOnset()
                     onset = captured
-                    scope.launch { if (chat == null || chat.current(captured)) beginning() }
+                    scope.launch { if (chat == null || chat.current(captured.generation)) beginning() }
                 }
                 if (done) {
                     if (gate.speechDetected) {
                         scope.launch { recognizing() }
                         val payload = if (rawPcm) gate.audio() else encodePcm16ToWav(gate.audio())
-                        stamps?.add(onset ?: -1L)
+                        stamps.add(onset ?: playback.capture(-1L, now()))
                         clips.submit(payload, pause = {
                             recorder.stop()
                             if (chatPath == null || continuousChat) scope.launch { if (usable()) onInfo("正在识别前面的指令，已暂停收音…") }
@@ -606,22 +669,17 @@ internal class MobileLiveTalk(
     fun speak(text:String, complete: ((Boolean) -> Unit)? = null) {
         if (!usable() || text.isBlank()) { complete?.invoke(false); return }
         interrupt()
-        playback=text.take(if (continuousChat) 3500 else 300)
-        playing=true
-        speaker.speak(playback) { ok ->
-            playing=false
-            echoUntil=now()+3_000
+        val message = text.take(if (continuousChat) 3500 else 300)
+        val token = playback.start(message, now())
+        speaker.speak(message) done@{ ok ->
+            if (!playback.complete(token, now())) return@done
             if (!ok && policy.localOnly && usable()) onInfo(MobileDockVoice.DOWNLOAD_TTS)
             if (usable()) complete?.invoke(ok)
         }
     }
 
     fun interrupt() {
-        if (playing) {
-            speaker.close()
-            playing=false
-            echoUntil=now()+4_000
-        }
+        if (playback.interrupt(now())) speaker.close()
     }
 
     fun close() {

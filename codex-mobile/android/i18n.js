@@ -38,6 +38,65 @@
     sk:"Paleta príkazov", sl:"Paleta ukazov", so:"Amarrada", sq:"Paleta e komandave",
     sr:"Палета команди", te:"కమాండ్ ప్యాలెట్",
   };
+  // Error wording and its user-initiated actions belong to the same locale.
+  // Keep these additions separate from the generated desktop catalogs.
+  const recoveryCopy = {
+    "zh-CN":["回复中断，部分操作可能已执行。请先核对进度，再决定是否继续。","填写接续草稿","诊断日志","继续核对上一次的执行结果，只做未完成的部分。"],
+    zh:["回覆中斷，部分操作可能已執行。請先核對進度，再決定是否繼續。","填入接續草稿","診斷記錄","請先核對上一次的執行結果，只做尚未完成的部分。"],
+    en:["The reply was interrupted. Some actions may have run. Check your progress before continuing.","Draft a follow-up","Diagnostics","Check the previous results and continue only the unfinished work."],
+    ja:["応答が途切れました。一部の操作は実行済みの可能性があります。続ける前に進捗を確認してください。","続きを下書きする","診断ログ","前回の結果を確認し、未完了の作業だけを続けてください。"],
+    ko:["응답이 중단되었습니다. 일부 작업이 실행되었을 수 있습니다. 계속하기 전에 진행 상황을 확인하세요.","후속 메시지 작성","진단 로그","이전 실행 결과를 확인하고 미완료 작업만 계속하세요."],
+    fr:["La réponse a été interrompue. Certaines actions ont pu être exécutées. Vérifiez la progression avant de continuer.","Préparer la suite","Diagnostic","Vérifie les résultats précédents et poursuis uniquement les tâches inachevées."],
+    de:["Die Antwort wurde unterbrochen. Einige Aktionen wurden möglicherweise ausgeführt. Prüfe den Fortschritt, bevor du fortfährst.","Folgenachricht entwerfen","Diagnose","Prüfe die bisherigen Ergebnisse und erledige nur die offenen Aufgaben."],
+    es:["La respuesta se interrumpió. Es posible que algunas acciones ya se hayan ejecutado. Revisa el progreso antes de continuar.","Preparar un borrador","Diagnóstico","Comprueba los resultados anteriores y continúa solo con las tareas pendientes."],
+    pt:["A resposta foi interrompida. Algumas ações podem ter sido executadas. Confira o progresso antes de continuar.","Preparar rascunho","Diagnóstico","Confira os resultados anteriores e continue apenas o trabalho pendente."],
+    it:["La risposta si è interrotta. Alcune azioni potrebbero essere già state eseguite. Verifica lo stato prima di continuare.","Prepara una bozza","Diagnostica","Controlla i risultati precedenti e continua solo le attività incomplete."],
+    ru:["Ответ прервался. Некоторые действия могли выполниться. Проверьте результат, прежде чем продолжать.","Подготовить черновик","Диагностика","Проверь предыдущие результаты и продолжи только незавершённую работу."],
+    ar:["انقطع الرد. ربما نُفّذت بعض الإجراءات. تحقّق من التقدم قبل المتابعة.","إعداد مسودة للمتابعة","سجل التشخيص","راجع النتائج السابقة وأكمل العمل المتبقي فقط."],
+    hi:["जवाब बीच में रुक गया। कुछ काम हो चुके हो सकते हैं। आगे बढ़ने से पहले प्रगति जाँचें।","अगले संदेश का मसौदा बनाएँ","डायग्नोस्टिक लॉग","पिछले नतीजे जाँचें और केवल अधूरा काम जारी रखें।"],
+    "hi-Latn":["Reply beech mein ruk gaya. Kuch kaam ho chuke ho sakte hain. Aage badhne se pehle progress dekhein.","Draft banayein","Diagnostic log","Pichhle nateeje dekhein aur sirf adhoora kaam poora karein."],
+    id:["Balasan terputus. Beberapa tindakan mungkin sudah dijalankan. Periksa progres sebelum melanjutkan.","Buat draf lanjutan","Diagnostik","Periksa hasil sebelumnya dan lanjutkan hanya pekerjaan yang belum selesai."],
+    vi:["Phản hồi bị gián đoạn. Một số thao tác có thể đã được thực hiện. Hãy kiểm tra tiến độ trước khi tiếp tục.","Soạn bản nháp","Nhật ký chẩn đoán","Kiểm tra kết quả trước đó và chỉ tiếp tục phần chưa hoàn thành."],
+  };
+  const interruptedDetails = {
+    "zh-CN":["本次操作指令没有收全，这批操作未执行。请先核对之前的进度。", "等待回复超时。请核对进度，再继续未完成的部分。", "本次回复达到长度上限。请核对已完成的部分，再分段继续。", "未收到完整用量信息，无法确认回复已结束。请先核对进度。"],
+    "zh":["本次操作指令未收齊，這批操作未執行。請先確認之前的進度。", "等待回覆逾時。請確認進度，再繼續未完成的部分。", "本次回覆達到長度上限。請先確認進度，再分段繼續。", "未收到完整用量資訊，無法確認回覆已結束。請先確認進度。"],
+    "en":["These instructions were incomplete. No actions in this batch ran. Check earlier progress first.", "The reply timed out. Check progress before resuming unfinished work.", "The reply reached its length limit. Check progress, then continue in shorter parts.", "Usage details were incomplete. Check progress before continuing."],
+    "ja":["指示が不完全だったため、今回の操作は実行されていません。前の進捗を確認してください。", "応答がタイムアウトしました。進捗を確認してから再開してください。", "返信が文字数の上限に達しました。進捗を確認し、分けて続けてください。", "使用量の情報が不完全です。進捗を確認してから再開してください。"],
+  };
+  for (const [tag, items] of Object.entries(recoveryCopy)) {
+    items.push(...(interruptedDetails[tag] || interruptedDetails.en));
+  }
+  // The renderer receives only renderer-owned terminal errors. Other locales
+  // use English for a missing entry, as with interruptedDetails above.
+  const problems = {
+    staleSend: ["已拦截本步操作，未发出输入。请核对发送按钮和草稿。","This step was blocked. No input was sent. Check the send button and draft.","已攔截本步操作，未發出輸入。請確認傳送按鈕及草稿。","この操作は停止され、入力は送信されませんでした。送信ボタンと下書きを確認してください。"],
+    show: ["查看错误原文","Show original error","查看錯誤原文","元のエラーを表示"],
+    hide: ["收起错误原文","Hide original error","收起錯誤原文","元のエラーを隠す"],
+    auth: ["身份验证失败。请检查登录状态或模型密钥。","Authentication failed. Check your sign-in or model API key.","身分驗證失敗。請檢查登入狀態或模型金鑰。","認証できません。ログイン状態かモデルの API キーを確認してください。"],
+    access: ["当前账号无权使用此服务。请检查模型授权或联系管理员。","Access denied. Check model permissions or contact your administrator.","目前的帳號無權使用此服務。請檢查模型授權或聯絡管理員。","このサービスの利用権限がありません。モデルの権限を確認するか、管理者にお問い合わせください。"],
+    quota: ["模型可用额度不足。请查看服务余额或切换模型。","Insufficient model quota. Check your balance or switch models.","模型可用額度不足。請查看服務餘額或切換模型。","モデルの利用枠が不足しています。残高を確認するか、モデルを切り替えてください。"],
+    limit: ["请求过于频繁。请稍等，核对进度后再继续。","Too many requests. Wait a moment and check progress before continuing.","請求過於頻繁。請稍候，確認進度後再繼續。","リクエストが多すぎます。少し待ってから進捗を確認してください。"],
+    service: ["模型服务暂时无法回复。请先核对进度，稍后继续或切换模型。","The model service is unavailable. Check progress, then resume later or switch models.","模型服務暫時無法回覆。請先確認進度，稍後繼續或切換模型。","モデルが応答できません。進捗を確認し、後で続けるかモデルを切り替えてください。"],
+    network: ["无法连接到模型服务。请检查网络和服务地址，核对进度后再继续。","Cannot reach the model service. Check your network, service URL and progress before continuing.","無法連線至模型服務。請檢查網路和服務位址，確認進度後再繼續。","モデルに接続できません。ネットワーク、接続先と進捗を確認してください。"],
+    model: ["模型或接口不可用。请检查模型名称和服务地址。","Model or endpoint unavailable. Check the model name and service URL.","模型或介面無法使用。請檢查模型名稱和服務位址。","モデルまたは API が使えません。モデル名と接続先を確認してください。"],
+    size: ["本次输入过长。请缩小附件或分段发送。","Input too large. Reduce attachment size or send shorter parts.","本次輸入過長。請縮小附件或分段傳送。","入力が大きすぎます。添付ファイルを小さくするか、分割して送信してください。"],
+    request: ["服务未接受本次请求。请检查输入、附件和模型设置。","The service rejected this request. Check your input, attachments and model settings.","服務未接受此次請求。請檢查輸入、附件及模型設定。","リクエストが拒否されました。入力内容、添付ファイルとモデル設定を確認してください。"],
+    storage: ["手机存储空间不足。请先清理空间，再核对任务进度。","Device storage is full. Free up space, then check task progress.","手機儲存空間不足。請先清理空間，再確認任務進度。","空き容量が不足しています。容量を確保し、進捗を確認してください。"],
+    permission: ["本机访问被拒绝。请检查应用和工作区权限。","Local access denied. Check app and workspace permissions.","本機存取遭拒。請檢查應用程式及工作區權限。","端末へのアクセスが拒否されました。アプリと作業領域の権限を確認してください。"],
+    local: ["手机上的任务服务遇到问题。请核对进度并查看诊断日志。","The local task service encountered a problem. Check progress and diagnostics.","手機上的任務服務發生問題。請確認進度並查看診斷記錄。","端末のタスク処理で問題が発生しました。進捗と診断ログを確認してください。"],
+    unknown: ["本次请求遇到问题。请核对进度，展开原文查看详情。","There was a problem with this request. Check progress and expand the original error for details.","此次請求發生問題。請確認進度，展開原文查看詳情。","リクエストに問題が発生しました。進捗を確認し、元のエラーを開いてください。"],
+  };
+  for (const [tag, values] of Object.entries(recoveryCopy)) {
+    const index = ({"zh-CN":0, zh:2, ja:3})[tag] ?? 1;
+    values.push(...Object.values(problems).map(row => row[index]));
+  }
+  const start = KEYS.length;
+  for (const key of recoveryCopy["zh-CN"]) KEY_INDEX.set(key, KEYS.push(key) - 1);
+  for (const [tag, items] of Object.entries(PACKS)) {
+    const copy = recoveryCopy[tag] || recoveryCopy[tag.split("-")[0]] || recoveryCopy.en;
+    for (const [i, value] of copy.entries()) items[start + i] = value;
+  }
   const paletteIndex = KEY_INDEX.get("命令面板");
   const terminalIndex = KEYS.push("手机终端") - 1;
   KEY_INDEX.set("手机终端", terminalIndex);
@@ -145,6 +204,7 @@
     locale: normalizeLocale,
     resolveSupported: resolveSupportedLocale,
     t,
+    errorLabel(kind, rawLocale) { return t(problems[kind]?.[0], rawLocale) },
     isHideSidebarLabel(label) {
       return SELECTORS.hideSidebar.has(normLabel(label));
     },

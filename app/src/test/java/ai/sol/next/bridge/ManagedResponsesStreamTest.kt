@@ -229,6 +229,65 @@ class ManagedResponsesStreamTest {
         assertNull(replayed(route, "a1"))
     }
 
+    @Test fun toolConstraintsRejectTheWholeStreamedBatchBeforePublishingOrCaching() {
+        val route = ToolReasoningCache().Route("owner", "https://relay.example.org/v1", "ordinary-model")
+        route.remember(listOf("a1"), JsonPrimitive("earlier"))
+        val text = chunk("""{"content":"首","reasoning_content":"private-value"}""")
+        val first = call(0, "a1", "inspect", "{}")
+        val other = "mcp__sol_bridge__sol_vscreen_step"
+        val pair = first + call(1, "a2", other, "{}")
+        val finish = chunk("{}", "tool_calls") + done
+        fun options(json: String) = JsonObject(chatRequest + Json.parseToJsonElement(json).jsonObject)
+        val disabled = options("""{"tool_choice":"none"}""")
+        val required = options("""{"tool_choice":"required"}""")
+        val serial = options("""{"parallel_tool_calls":false}""")
+        val inspect = options("""{"tool_choice":{"type":"function","name":"inspect"}}""")
+        val single = options("""{"tool_choice":{"type":"function","name":"$other"}}""")
+        for ((request, input) in listOf(
+            disabled to first + finish,
+            required to chunk("{}", "stop") + done,
+            serial to pair + finish,
+            inspect to pair + finish,
+            single to first + finish,
+        )) {
+            val wire = chat(text + input, route, request)
+            assertFailed(wire)
+            assertTrue("首" in wire)
+            assertEquals(JsonPrimitive("earlier"), replayed(route, "a1"))
+        }
+        for ((request, input) in listOf(
+            disabled to chunk("{}", "stop") + done,
+            required to pair + finish,
+            serial to first + finish,
+            inspect to first + finish,
+            single to call(0, "a1", other, "{}") + finish,
+            chatRequest to pair + finish,
+        )) assertTrue("response.completed" in chat(text + input, request = request))
+    }
+
+    @Test fun namedChoiceIsUnambiguousAcrossNamespacesAndHashedTools() {
+        val name = "render_" + "x".repeat(70)
+        fun parse(text: String) = Json.parseToJsonElement(text).jsonObject
+        val declared = parse("""{"tools":[
+            {"type":"namespace","name":"one","tools":[{"type":"function","name":"$name"}]},
+            {"type":"namespace","name":"two","tools":[{"type":"function","name":"$name"}]}
+        ]}""")
+        val named = parse("""{"type":"function","name":"$name","namespace":"two"}""")
+        val request = JsonObject(declared + ("tool_choice" to named))
+        val catalog = SolEmbeddedAgentRuntime.toolCatalog(request)
+        val selected = ChatToolConstraints.namedWire(named, catalog)
+        assertEquals("two", catalog.getValue(selected).group)
+        assertThrows(IllegalArgumentException::class.java) {
+            ChatToolConstraints.namedWire(JsonObject(named - "namespace"), catalog)
+        }
+        val finish = chunk("{}", "tool_calls") + done
+        val other = catalog.keys.single { it != selected }
+        assertFailed(chat(call(0, "a1", other, "{}") + finish, request = request))
+        val ok = chat(call(0, "a1", selected, "{}") + finish, request = request)
+        assertTrue("response.completed" in ok)
+        assertTrue(""""namespace":"two"""" in ok)
+    }
+
     @Test fun chatDisconnectOrInvalidBatchCannotReleaseToolsOrReplaceCachedReasoning() {
         val route = ToolReasoningCache().Route("owner", "https://relay.example.org/v1", "ordinary-model")
         route.remember(listOf("a1"), JsonPrimitive("earlier"))
@@ -611,6 +670,9 @@ class ManagedResponsesStreamTest {
         assertTrue(wire.contains("hello"))
         assertFalse(wire.contains("function_call"))
         assertFalse(wire.contains("response.completed"))
+        assertEquals(1, wire.split("event: response.failed").size - 1)
+        assertTrue("stream_context_changed" in wire)
+        assertFalse("private-source" in wire)
         assertFalse(delivery.claimError())
     }
 

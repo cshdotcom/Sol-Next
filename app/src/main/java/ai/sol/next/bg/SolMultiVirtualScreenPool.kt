@@ -221,7 +221,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         COMPARE_RACE("赛马比价", "🏆 赛马"),
     }
 
-    private class LiveSlot(
+    private inner class LiveSlot(
         val id: String,
         val index: Int,
         @Volatile var title: String,
@@ -254,11 +254,18 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         val logs: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList(),
     ) {
         val chatFrames = VirtualScreenFeed()
+        val conversation = MobileScreenLease {
+            chatFrames.clear()
+            _conversationRevision.value++
+        }
         val pause = VirtualTaskPause(humanTakeover)
         var humanTakeover: Boolean
             get() = pause.manual
             set(value) {
-                if (value) chatFrames.clear()
+                if (value) {
+                    chatFrames.clear()
+                    conversation.clear()
+                }
                 pause.manual = value
             }
         var controlEpoch = 0L
@@ -521,6 +528,8 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
 
     private val _snapshot = MutableStateFlow(PoolSnapshot(visible = false, activeCount = 0, slots = emptyList()))
     val snapshot: StateFlow<PoolSnapshot> = _snapshot.asStateFlow()
+    private val _conversationRevision = MutableStateFlow(0L)
+    internal val conversationRevision: StateFlow<Long> = _conversationRevision.asStateFlow()
 
     private val _crossScreenSummary = MutableStateFlow("")
     /** Synthesized cross-screen summary / comparison report (from COMPARE_RACE, PIPELINE, or 1-tap summary). */
@@ -717,10 +726,41 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
     fun slotSupportsDirectGpu(slotId: String): Boolean =
         slots[slotId]?.vd?.supportsDirectGpuSurface() == true
 
+    private fun currentScreenAccount() = app.auth.account.value?.let { "${it.uid}@${it.loggedInAtMs}" }
+
+    private fun LiveSlot.busyForLease() = job?.isCompleted == false || (humanTakeover && computerEpoch == controlEpoch) ||
+        chatFrames.active(android.os.SystemClock.uptimeMillis())
+
+    private fun LiveSlot.screenOwner() = conversation.current(android.os.SystemClock.elapsedRealtime(),
+        busyForLease(), currentScreenAccount())
+
+    private fun LiveSlot.available(owner: MobileScreenOwner?) = conversation.available(owner,
+        android.os.SystemClock.elapsedRealtime(), busyForLease(), currentScreenAccount())
+
+    private fun LiveSlot.bindOwner(owner: MobileScreenOwner?) = conversation.bind(owner,
+        android.os.SystemClock.elapsedRealtime(), busyForLease(), currentScreenAccount())
+
+    internal fun availableToConversation(slotId: String, owner: MobileScreenOwner?): Boolean =
+        synchronized(lock) { slots[slotId]?.available(owner) == true }
+
+    internal fun preferredConversationSlot(owner: MobileScreenOwner): String? = synchronized(lock) {
+        slots.values.filter { it.screenOwner() == owner }.maxByOrNull { it.conversation.lastUse }?.id
+    }
+
+    private fun LiveSlot.claimDirect(owner: MobileScreenOwner?): Pair<String, SolVirtualDisplay>? {
+        val display = vd ?: return null
+        if (!ownsSkydiveDisplay(id, display) || job?.isCompleted == false || !bindOwner(owner)) return null
+        return id to display
+    }
+
     /** Acquires an existing live virtual display slot (or creates one) for Skydive direct execution. */
-    internal fun ensureSkydiveSlot(requestedScreen: String = ""): Pair<String, SolVirtualDisplay>? {
+    internal fun ensureSkydiveSlot(requestedScreen: String = "", screenOwner: MobileScreenOwner? = null): Pair<String, SolVirtualDisplay>? {
         val existing: Pair<String, SolVirtualDisplay>? = synchronized(lock) {
             val req = requestedScreen.trim()
+            if (screenOwner != null && screenOwner.account != currentScreenAccount()) return null
+            if (req.isEmpty() && screenOwner != null) preferredConversationSlot(screenOwner)?.let {
+                return slots[it]?.claimDirect(screenOwner)
+            }
             val byReq = if (req.isNotEmpty()) {
                 val idx = req.toIntOrNull()
                 slots.values.firstOrNull { s ->
@@ -728,28 +768,34 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                         s.vd?.aliveCached == true && !s.humanTakeover && !s.vd!!.isSecureProtected
                 }
             } else null
-            if (req.isNotEmpty() && byReq == null) return null
-            val chosen = byReq ?: slots.values.firstOrNull { s ->
+            if (req.isNotEmpty()) return byReq?.claimDirect(screenOwner)
+            val chosen = slots.values.firstOrNull { s ->
                 s.vd?.aliveCached == true && !s.humanTakeover && !s.vd!!.isSecureProtected &&
-                    s.job?.isActive != true
+                    s.job?.isCompleted != false && s.available(screenOwner)
             }
-            val vd = chosen?.vd
-            if (chosen != null && vd != null) chosen.id to vd else null
+            chosen?.claimDirect(screenOwner)
         }
         if (existing != null) return existing
         val created = createStandbySlot(requireDisplay = true) ?: return null
         return synchronized(lock) {
-            val slot = slots[created.id]
-            val vd = slot?.vd?.takeIf { it.aliveCached }
-            if (slot != null && vd != null) slot.id to vd else null
+            slots[created.id]?.claimDirect(screenOwner)
         }
     }
 
-    internal fun observationSlot(screen: String): Pair<String, SolVirtualDisplay>? = synchronized(lock) {
+    internal fun observationSlot(screen: String, screenOwner: MobileScreenOwner? = null): Pair<String, SolVirtualDisplay>? = synchronized(lock) {
         val snapshot = _snapshot.value
-        val id = VirtualScreenFeed.select(screen, snapshot.focusedSlotId.takeIf { snapshot.visible },
+        val preferred = if (screen.isBlank()) screenOwner?.let { preferredConversationSlot(it) } else null
+        val id = preferred ?: VirtualScreenFeed.select(screen, snapshot.focusedSlotId.takeIf { snapshot.visible },
             slots.values.filter { it.vd != null }.map { it.id to it.index }) ?: return@synchronized null
-        existingSkydiveSlot(id)
+        slots[id]?.claimDirect(screenOwner)
+    }
+
+    internal fun openChatFeed(id: String, vd: SolVirtualDisplay, owner: MobileScreenOwner?,
+                              feedOwner: Any, operation: Boolean = false): Pair<VirtualScreenFeed, Long>? = synchronized(lock) {
+        val slot = slots[id] ?: return null
+        if (slot.job?.isCompleted == false || slot.screenOwner() != owner) return null
+        val feed = chatFeed(id, vd) ?: return null
+        feed to feed.open(feedOwner, android.os.SystemClock.uptimeMillis(), vd.frameEpoch, operation)
     }
 
     internal fun chatFeed(id: String, vd: SolVirtualDisplay): VirtualScreenFeed? = synchronized(lock) {
@@ -771,6 +817,17 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
     }
 
     /** Updates live slot status/app/log in the Virtual Screen Wall & PiP during Skydive execution. */
+    internal fun claimSkydiveLaunch(id: String, display: SolVirtualDisplay, pkg: String): Boolean = synchronized(lock) {
+        val slot = slots[id] ?: return false
+        if (pkg.isBlank() || !ownsSkydiveDisplay(id, display) || slot.job?.isCompleted == false) return false
+        if (slots.values.any { peer ->
+                peer !== slot && peer.appPkg == pkg && peer.vd?.aliveCached == true &&
+                    (peer.humanTakeover || peer.busyForLease() || peer.screenOwner() != null)
+            }) return false
+        slot.appPkg = pkg
+        true
+    }
+
     internal fun updateSkydiveSlotProgress(
         slotId: String,
         step: String,
@@ -1227,6 +1284,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
     private fun attachFrameCollectorLocked(slot: LiveSlot, vd: SolVirtualDisplay) {
         slot.frameJob?.cancel()
         slot.chatFrames.clear()
+        slot.conversation.clear()
         slot.wallCollectors = 0
         slot.previewEpoch++
         slot.cachedRotation = -1
@@ -1353,6 +1411,12 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
 
     init {
         activePoolInstance = this
+        // Revoke outstanding frame tickets on sign-out, even without another screen request.
+        scope.launch {
+            app.auth.account.collect {
+                synchronized(lock) { slots.values.forEach { slot -> slot.screenOwner() } }
+            }
+        }
         scope.launch {
             maintainVirtualPoolLease(
                 activeScreenCount,
@@ -1380,6 +1444,8 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                                 registerClosingVd(s.id, deadVd)
                                 deadVds += deadVd
                                 if (s.job?.isActive == true) s.displayBinding?.interrupt(SlotDisplayBinding.DISCONNECTED)
+                                s.conversation.clear()
+                                s.chatFrames.clear()
                                 s.vd = null
                                 s.wallCollectors = 0
                                 if (pipPreview?.id == s.id) pipPreview = null
@@ -1486,7 +1552,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         synchronized(lock) {
             val reclaimable = order.filter { id ->
                 val s = slots[id] ?: return@filter true
-                !s.humanTakeover && s.job?.isActive != true && s.status in RECLAIMABLE_STATUSES
+                !s.humanTakeover && s.job?.isCompleted != false && s.screenOwner() == null && s.status in RECLAIMABLE_STATUSES
             }
             val needed = (order.size + clean.size - MAX_SLOTS).coerceAtLeast(0)
             if (needed > reclaimable.size) {
@@ -1609,7 +1675,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             val reusableIds = synchronized(lock) {
                 order.filter { id ->
                     val s = slots[id] ?: return@filter false
-                    !s.humanTakeover && s.job?.isActive != true && s.status in RECLAIMABLE_STATUSES
+                    !s.humanTakeover && s.job?.isCompleted != false && s.screenOwner() == null && s.status in RECLAIMABLE_STATUSES
                 }
             }
             var taskCursor = 0
@@ -1867,7 +1933,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         return synchronized(lock) {
             val reusable=slots.values.count { slot ->
                 slot.vd?.aliveCached==true && !slot.humanTakeover && slot.job?.isCompleted!=false &&
-                    slot.status in RECLAIMABLE_STATUSES &&
+                    slot.screenOwner() == null && slot.status in RECLAIMABLE_STATUSES &&
                     (slot.worker?.group?.thread==owner || slot.worker==null && slot.appPkg.isBlank())
             }
             ((MAX_SLOTS-order.size).coerceAtLeast(0)+reusable).coerceIn(0,MAX_SLOTS)
@@ -2008,7 +2074,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         fun reuse(index:Int):Running? = synchronized(lock) {
             val wanted=targets.getOrNull(index).orEmpty()
             fun eligible(slot:LiveSlot)=(serialSlot==null || serialSlot==slot.id) && slot.vd?.aliveCached==true && !slot.humanTakeover &&
-                slot.job?.isCompleted!=false && slot.status in RECLAIMABLE_STATUSES && active.none { it.slot===slot }
+                slot.job?.isCompleted!=false && slot.screenOwner() == null && slot.status in RECLAIMABLE_STATUSES && active.none { it.slot===slot }
             val same=if(wanted.isBlank()) null else slots.values.firstOrNull {
                 eligible(it) && it.appPkg==wanted && it.worker?.group?.thread==scopeKey &&
                     (it.id in batchScreens || batchScreens.count { id -> slots.containsKey(id) } < limit)
@@ -2255,7 +2321,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         val canFit = synchronized(lock) {
             val reclaimable = order.count { id ->
                 val slot = slots[id] ?: return@count true
-                (shared==null || slot.worker?.group===shared) && !slot.humanTakeover && slot.job?.isActive != true && slot.status in RECLAIMABLE_STATUSES
+                (shared==null || slot.worker?.group===shared) && !slot.humanTakeover && slot.job?.isCompleted != false && slot.screenOwner() == null && slot.status in RECLAIMABLE_STATUSES
             }
             val needed = (order.size + clean.size - MAX_SLOTS).coerceAtLeast(0)
             needed <= reclaimable
@@ -2271,7 +2337,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         synchronized(lock) {
             val reclaimable = order.filter { id ->
                 val slot = slots[id] ?: return@filter true
-                (shared==null || slot.worker?.group===shared) && !slot.humanTakeover && slot.job?.isActive != true && slot.status in RECLAIMABLE_STATUSES
+                (shared==null || slot.worker?.group===shared) && !slot.humanTakeover && slot.job?.isCompleted != false && slot.screenOwner() == null && slot.status in RECLAIMABLE_STATUSES
             }
             val needed = (order.size + clean.size - MAX_SLOTS).coerceAtLeast(0)
             if (needed > reclaimable.size) {
@@ -2344,9 +2410,12 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
     fun setHumanTakeover(slotId: String, takeover: Boolean, expected: SlotView? = null): Pair<Boolean, String> =
         changeTakeover(slotId, takeover, expected, computer = false)
 
-    private fun changeTakeover(slotId: String, takeover: Boolean, expected: SlotView?, computer: Boolean): Pair<Boolean, String> {
+    private fun changeTakeover(slotId: String, takeover: Boolean, expected: SlotView?, computer: Boolean,
+                               screenOwner: MobileScreenOwner? = null): Pair<Boolean, String> {
         val (vdToWake, title) = synchronized(lock) {
             val slot = slots[slotId] ?: return false to "未找到虚拟屏 $slotId"
+            if (computer && (!slot.available(screenOwner) || slot.job?.isCompleted == false))
+                return false to "虚拟屏已由其他任务占用。"
             val before = if (expected != null || (!takeover && slot.humanTakeover)) slot.toView() else null
             if (expected != null && before?.matchesTarget(expected) != true) return false to "任务已变化，请重新确认"
             // A protected surface or a pending confirmation can appear after the chat
@@ -2377,6 +2446,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 slot.controlEpoch++
             slot.computerEpoch = if (computer) slot.controlEpoch else -1L
             slot.humanTakeover = takeover
+            if (computer && takeover) slot.bindOwner(screenOwner)
             if (takeover) {
                 slot.status = "human_takeover"
                 slot.lastStep = "人工接管中 · 可直接点滑、输入或返回"
@@ -2677,10 +2747,10 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
 
     /** Acquire an idle real display for a short Codex Computer Use session. The normal
      * virtual-screen worker path remains untouched. */
-    internal fun acquireComputerUse(expected: SlotView): SlotView? {
+    internal fun acquireComputerUse(expected: SlotView, screenOwner: MobileScreenOwner? = null): SlotView? {
         if (expected.backendMode != "shell_vd" || expected.displayId <= 0 ||
             expected.isSecureProtected || !expected.contentReady || !expected.idleForNewTask()) return null
-        val (ok, _) = changeTakeover(expected.id, true, expected, computer = true)
+        val (ok, _) = changeTakeover(expected.id, true, expected, computer = true, screenOwner = screenOwner)
         if (!ok) return null
         val leased = snapshotStates().singleOrNull { it.id == expected.id } ?: return null
         // Never release a later handoff if the human took back control during acquisition.
@@ -3398,6 +3468,10 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             if (shouldBlockAutomaticDispatch(request,
                     slots.values.asSequence().filter { it !== slot }.map { it.toView() }))
                 return null
+            val owner = request?.cli?.let { cli ->
+                cli.thread?.takeIf { it.isNotBlank() }?.let { MobileScreenOwner(cli.account, it) }
+            }
+            if (!slot.bindOwner(owner)) return null
             val old = slot.job
             val nextWorker = TeamWorker(teamMemory.group(parentBus), slotId, clean, mobileDispatch = bind != null, request = request)
             slot.travel = null
@@ -3424,6 +3498,8 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 nextWorker.finish(if (error is CancellationException) "cancelled" else "incomplete", "")
                 // Cancellation while joining the previous owner bypasses runSlotTask's cleanup.
                 val abandoned = synchronized(lock) {
+                    if (owner != null && slots[slotId] === slot && slot.job === created)
+                        slot.conversation.finish(owner, android.os.SystemClock.elapsedRealtime(), currentScreenAccount())
                     if (slots[slotId] !== slot || slot.job !== created || slot.lastExecutionStatus != "running") false
                     else {
                         slot.lastExecutionStatus = if (error is CancellationException) "cancelled" else "incomplete"
@@ -6302,6 +6378,8 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 app.dualDriver.syncDisplayGameVetoAsync(oldVd.displayId, false)
             }
         }
+        s?.conversation?.clear()
+        s?.chatFrames?.clear()
         return s?.vd.also { s?.vd = null }
     }
 

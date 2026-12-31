@@ -8,6 +8,7 @@ import java.io.IOException
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.*
@@ -22,6 +23,7 @@ class ModelSetupProbeTest {
     private suspend fun simulate(
         raw: String, code: Int = 200, provider: Provider = Provider.GOOGLE,
         options: List<String> = gems, goal: String = "fast",
+        modelMetadata: Gateway.ModelMetadata? = null,
         inspect: (Request, String) -> Unit = { _, _ -> },
     ): ModelSetupProbe.Result {
         var sent = 0
@@ -34,7 +36,7 @@ class ModelSetupProbeTest {
                 .code(code).message("test").body(raw.toResponseBody())
                 .header("Location", "https://untrusted.invalid/").build()
         }.build()
-        val result = ModelSetupProbe.probe(provider, key, options, goal, client)
+        val result = ModelSetupProbe.probe(provider, key, options, goal, client, modelMetadata)
         assertEquals(1, sent)
         val request = checkNotNull(recorded)
         assertTrue(request.url.isHttps)
@@ -117,6 +119,7 @@ class ModelSetupProbeTest {
     }
 
     private val relay = "https://relay.invalid:8443/prefix/v1"
+    private val chatFirst = "https://api.siliconflow.cn/v1"
     private val chatModel = "vendor/qwen-3:free"
     private val chatStream = """data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"2"},"finish_reason":"stop"}]}
 
@@ -134,17 +137,21 @@ data: {"type":"response.completed","response":{"status":"completed"}}
     private suspend fun custom(
         replies: List<Pair<Int, String>>, mode: String = Gateway.PROTO_AUTO,
         base: String = relay, model: String = chatModel,
+        current: () -> Boolean = { true },
+        modelMetadata: Gateway.ModelMetadata? = null,
         inspect: (List<Request>) -> Unit = {},
     ): ModelSetupProbe.Result {
         val sent = mutableListOf<Request>()
         val stub = ModelSetupProbe.client.newBuilder().addInterceptor { chain ->
             sent.add(chain.request())
             val (code, payload) = replies.getOrElse(sent.lastIndex) { 500 to "unexpected" }
+            val mime = if (payload.startsWith("{")) "application/json" else "text/plain"
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
-                .code(code).message("test").body(payload.toResponseBody())
+                .code(code).message("test").body(payload.toResponseBody(mime.toMediaType()))
+                .header("Content-Type", mime)
                 .header("Location", "https://third-party.invalid/").build()
         }.build()
-        val result = ModelSetupProbe.probeCustom(base, mode, key, listOf(model, "second"), "fast", stub)
+        val result = ModelSetupProbe.probeCustom(base, mode, key, listOf(model, "second"), "fast", stub, current, modelMetadata)
         assertEquals(replies.size, sent.size)
         sent.forEach { req ->
             assertTrue(checkNotNull(req.body).isOneShot())
@@ -155,8 +162,34 @@ data: {"type":"response.completed","response":{"status":"completed"}}
         return result
     }
 
+    @Test fun recommendationAndSelectedModelEachUseTheirOwnDeclaredWireOnTheFirstCall() = runBlocking {
+        val chat = Gateway.ModelMetadata(chatModel, advertisedWire = Gateway.PROTO_OPENAI)
+        val responses = Gateway.ModelMetadata("second", advertisedWire = Gateway.PROTO_OPENAI_RESPONSES)
+        val first = custom(listOf(200 to chatStream), Gateway.PROTO_NEWAPI, modelMetadata = chat) { sent ->
+            assertEquals("$relay/chat/completions", sent.single().url.toString())
+        }
+        assertEquals("second", first.model)
+        val next = custom(listOf(200 to responseStream), Gateway.PROTO_NEWAPI, model = "second", modelMetadata = responses) { sent ->
+            assertEquals("$relay/responses", sent.single().url.toString())
+        }
+        assertEquals("second", next.model)
+        custom(listOf(200 to responseStream), base = chatFirst, modelMetadata = responses.copy(id = chatModel)) { sent ->
+            assertEquals("$chatFirst/responses", sent.single().url.toString())
+        }
+        custom(listOf(200 to responseStream), model = "other", modelMetadata = chat) { sent ->
+            assertEquals("$relay/responses", sent.single().url.toString())
+        }
+        val reply = """{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"1"}]}]}"""
+        val router = simulate(reply, provider = Provider.OPENROUTER, options = listOf(chatModel),
+            modelMetadata = responses.copy(id = chatModel)) { sent, data ->
+            assertEquals(Provider.OPENROUTER.baseUrl + "/responses", sent.url.toString())
+            assertTrue("\"allow_fallbacks\":false" in data)
+        }
+        assertEquals(chatModel, router.model)
+    }
+
     @Test fun customChatAcceptsNativeStreamAndReturnsResolvedProtocol() = runBlocking {
-        val result = custom(listOf(200 to chatStream)) { requests ->
+        val result = custom(listOf(200 to chatStream), Gateway.PROTO_AUTO_CHAT) { requests ->
             assertEquals("$relay/chat/completions", requests.single().url.toString())
             assertEquals("Bearer $key", requests.single().header("Authorization"))
         }
@@ -165,16 +198,94 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 
     @Test fun autoNegotiatesOnlyOneRejectedPathWithoutLeavingTheOrigin() = runBlocking {
         for (miss in listOf(404 to """{"error":{"code":"route_not_found"}}""", 405 to "Method Not Allowed",
-            501 to "Not implemented", 404 to "Cannot POST /prefix/v1/chat/completions")) {
-            val result = custom(listOf(miss, 200 to responseStream)) { requests ->
-                assertEquals(listOf("$relay/chat/completions", "$relay/responses"), requests.map { it.url.toString() })
+            501 to "Not implemented", 404 to "Cannot POST /v1/chat/completions")) {
+            val result = custom(listOf(miss, 200 to responseStream), base = chatFirst) { requests ->
+                assertEquals(listOf("$chatFirst/chat/completions", "$chatFirst/responses"), requests.map { it.url.toString() })
                 assertTrue(requests.all { it.header("Authorization") == "Bearer $key" })
             }
             assertEquals(ModelSetupProbe.Result("second", protocol = Gateway.PROTO_OPENAI_RESPONSES), result)
         }
         val missing = 404 to "404 page not found"
         assertNull(custom(listOf(missing, missing)).model)
-        assertNull(custom(listOf(missing), Gateway.PROTO_OPENAI).model)
+        assertNull(custom(listOf(missing, missing), Gateway.PROTO_OPENAI).model)
+    }
+
+    private val relayModes = listOf(Gateway.PROTO_AUTO, Gateway.PROTO_NEWAPI, Gateway.PROTO_SUB2API,
+        Gateway.PROTO_OPENAI, Gateway.PROTO_OPENAI_RESPONSES, Gateway.PROTO_AUTO_RESPONSES)
+    private val rejected = """{"error":{"code":"unsupported_endpoint","message":"Responses API is not supported"}}"""
+
+    @Test fun relayChecksUseCodexRouteAndKeepTheModelAlias() = runBlocking {
+        for (mode in relayModes) {
+            val alias = "ywd/z-ai/glm-5.3-flash"
+            val result = custom(listOf(200 to responseStream), mode, model = alias) { sent ->
+                val req = sent.single()
+                assertEquals("$relay/responses", req.url.toString())
+                val body = Buffer().also { req.body!!.writeTo(it) }.readUtf8()
+                assertEquals(alias, Json.parseToJsonElement(body).jsonObject["model"]?.jsonPrimitive?.content)
+            }
+            assertEquals(Gateway.PROTO_OPENAI_RESPONSES, result.protocol)
+            // A full /responses URL is origin-specific. A different bare service gets no such hint.
+            if (mode == Gateway.PROTO_AUTO_RESPONSES) {
+                val explicit = custom(listOf(200 to responseStream), mode, chatFirst) { sent ->
+                    assertEquals("$chatFirst/responses", sent.single().url.toString())
+                }
+                assertEquals(Gateway.PROTO_OPENAI_RESPONSES, explicit.protocol)
+                continue
+            }
+            val chat = custom(listOf(200 to chatStream), mode, chatFirst) { sent ->
+                assertEquals("$chatFirst/chat/completions", sent.single().url.toString())
+            }
+            assertEquals(Gateway.PROTO_OPENAI, chat.protocol)
+            val native = custom(listOf(200 to text("2")), mode, "https://relay.invalid/prefix/v1beta",
+                "gemini-2.5-flash") { sent ->
+                assertEquals("/prefix/v1beta/models/gemini-2.5-flash:generateContent", sent.single().url.encodedPath)
+            }
+            assertEquals(Gateway.PROTO_GEMINI, native.protocol)
+        }
+    }
+
+    @Test fun relayNegotiatesOneExplicitlyMissingResponsesPathOnTheSameOrigin() = runBlocking {
+        for (mode in relayModes) {
+            for (status in listOf(404, 500, 502, 503)) {
+                val result = custom(listOf(status to rejected, 200 to chatStream), mode) { sent ->
+                    assertEquals(listOf("$relay/responses", "$relay/chat/completions"), sent.map { it.url.toString() })
+                    assertTrue(sent.all { it.header("Authorization") == "Bearer $key" })
+                }
+                assertEquals(ModelSetupProbe.Result("second", protocol = Gateway.PROTO_OPENAI), result)
+            }
+            assertNull(custom(listOf(500 to rejected, 500 to rejected), mode).model)
+        }
+    }
+
+    @Test fun relayNeverReplaysAmbiguousFailuresOrPartialResults() = runBlocking {
+        for (mode in relayModes) {
+            for (failure in listOf(500 to "high demand", 502 to "upstream unavailable", 503 to "busy",
+                500 to """{"error":{"code":"model_not_found"}}""",
+                500 to """{"usage":{},"error":{"code":"unsupported_endpoint"}}""",
+                401 to rejected, 429 to rejected, 200 to responseStream.substringBefore("event: response.completed"))) {
+                assertNull(custom(listOf(failure), mode).model)
+            }
+        }
+        assertNull(custom(listOf(500 to rejected), Gateway.PROTO_AUTO_CHAT).model)
+    }
+
+    @Test fun officialOpenAiNeverNegotiatesAnAlternatePathForRelayErrors() = runBlocking {
+        for (status in listOf(500, 502, 503)) {
+            val result = simulate(rejected, status, Provider.OPENAI, listOf("gpt-4.1-mini")) { req, _ ->
+                assertEquals(Provider.OPENAI.baseUrl + "/responses", req.url.toString())
+            }
+            assertEquals(Failure.NETWORK, result.failure)
+        }
+        for (mode in relayModes) {
+            assertEquals(Failure.INVALID, custom(emptyList(), mode, Provider.OPENAI.baseUrl).failure)
+        }
+    }
+
+    @Test fun staleConfigurationStopsNegotiationBeforeTheSecondPost() = runBlocking {
+        var checks = 0
+        val result = custom(listOf(500 to rejected), Gateway.PROTO_NEWAPI, current = { ++checks == 1 })
+        assertNull(result.model)
+        assertEquals(2, checks)
     }
 
     @Test fun rejectsDirtyEndpointsBeforeSendingAndNeverReplaysFailuresOrTruncation() = runBlocking {
@@ -226,7 +337,7 @@ data: {"type":"response.completed","response":{"status":"completed"}}
             }
             val base = "http://127.0.0.1:" + server.localPort + "/v1"
             for (ids in listOf(listOf("qa-fast-mini", "qa-plus-pro"), listOf("qa-plus-pro"))) {
-                val result = ModelSetupProbe.checkCustom(base, Gateway.PROTO_OPENAI, key, ids, "balanced")
+                val result = ModelSetupProbe.checkCustom(base, Gateway.PROTO_AUTO_CHAT, key, ids, "balanced")
                 assertEquals("qa-plus-pro", result.model)
                 assertNull(result.failure)
             }

@@ -6,3 +6,5 @@ paper/** linguist-documentation
 Dockerfile linguist-detectable=false
 *.kt linguist-detectable=true
 *.rs linguist-detectable=true
+codex-mobile/upstream/*.tar.gz binary
+app/Fairy-Stockfish-*.tgz binary

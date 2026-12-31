@@ -9,8 +9,68 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.test.runTest
 
 class SkydiveVoiceRecoveryPolicyTest {
+    @Test fun captureTimePlaybackSurvivesSlowAsrAndChangingNarration() {
+        val overlap = SkydiveVoiceRecoveryPolicy.Overlap(7)
+        overlap.observe("现在我来检查文件，打开目录。")
+        overlap.observe("现在我来检查文件，打开目录。查看最后一行。")
+        overlap.observe("")
+        assertTrue(overlap.echo("打开目录", "打开木录", ""))
+        assertTrue(overlap.echo("查看最后一行", "查看最后一行", "下一份文档"))
+        assertTrue(overlap.echo("无关原文", "检查文件", ""))
+        assertTrue(overlap.echo("下一份文档", "下一份文档", "下一份文档"))
+        assertFalse(overlap.echo("别动", "别动", ""))
+        assertFalse(overlap.echo("换成英文", "换成英文", "下一份文档"))
+        assertFalse(SkydiveVoiceRecoveryPolicy.Overlap(7).echo("打开目录", "打开目录", ""))
+    }
+
+    @Test fun awaitingEchoVerificationDoesNotCancelOrReleaseAnotherUtterance() {
+        val checks = SkydiveVoiceRecoveryPolicy.SpeakerChecks()
+        val first = SkydiveVoiceRecoveryPolicy.Overlap(4)
+        val second = SkydiveVoiceRecoveryPolicy.Overlap(4)
+        checks.hold(first)
+        checks.hold(first) // multiple system partials
+        checks.hold(second)
+        checks.release(first)
+        checks.release(first)
+        assertTrue(checks.waiting(4))
+        assertFalse(checks.waiting(5))
+        checks.release(second)
+        assertFalse(checks.waiting(4))
+    }
+
+    @Test fun actionsWakeOnlyWhenAllPendingSpeechHasCleared() = runTest {
+        val checks = SkydiveVoiceRecoveryPolicy.SpeakerChecks()
+        val a = SkydiveVoiceRecoveryPolicy.Overlap(8)
+        val b = SkydiveVoiceRecoveryPolicy.Overlap(8)
+        checks.hold(a)
+        checks.hold(b)
+        val ready = async(start = CoroutineStart.UNDISPATCHED) { checks.awaitQuiet(8) { true } }
+        checks.release(a)
+        testScheduler.runCurrent()
+        assertFalse(ready.isCompleted)
+        checks.release(b)
+        assertTrue(ready.await())
+        assertEquals(0L, testScheduler.currentTime)
+        checks.hold(a)
+        var valid = true
+        val stale = async(start = CoroutineStart.UNDISPATCHED) { checks.awaitQuiet(8) { valid } }
+        valid = false
+        checks.invalidate()
+        assertFalse(stale.await())
+        checks.hold(b)
+        val cancelled = async(start = CoroutineStart.UNDISPATCHED) { checks.awaitQuiet(8) { true } }
+        cancelled.cancelAndJoin()
+        assertTrue(cancelled.isCancelled)
+        assertFalse(checks.awaitQuiet(8) { true })
+        assertEquals(40_000L, testScheduler.currentTime)
+    }
+
     @Test fun transientZeroReadsRetryBeforeRecorderIsReopened() {
         assertEquals(
             SkydiveVoiceRecoveryPolicy.RecorderReadAction.RETRY,

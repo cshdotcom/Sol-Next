@@ -2126,3 +2126,32 @@ test("desktop command palette and mobile terminal are distinct in each locale", 
   expect(labels.t("命令面板", "en-US")).toBe("Command palette");
   expect(labels.t("手机终端", "zh-CN")).toBe("手机终端");
 });
+
+test("phone checkpoints fit the native frame and read the shared draft map just once per edit", () => {
+  const key = "solnext.pendingDrafts";
+  class Storage extends Map<string, string> {
+    reads = 0;
+    override get(name: string) {
+      if (name === key) this.reads++;
+      return super.get(name);
+    }
+  }
+  const sharedStorage = new Storage();
+  const path = "/thread/" + "a".repeat(160);
+  const h = createPhoneHarness({ initialLang: "zh-CN", initialPath: path, sharedStorage });
+  const other = { text: "甲".repeat(30_000), rev: 42 };
+  sharedStorage.set(key, JSON.stringify({ "/thread/b": other }));
+  for (const value of ["长".repeat(24_001), "\u0001".repeat(24_000), "继续", ""]) {
+    sharedStorage.reads = 0;
+    h.editor.innerText = value;
+    h.document.emit("focusout", { target: h.editor });
+    const frame = h.messages.filter(m => m.type === "checkpoint").at(-1);
+    expect(frame.path).toBe(path);
+    expect(sharedStorage.reads).toBe(1);
+    expect(frame.draft).toBe(value.length <= 24000 ? value : "");
+    expect(JSON.stringify(frame).length).toBeLessThanOrEqual(24_000 * 6 + 512);
+    const drafts = JSON.parse(sharedStorage.get(key)!);
+    expect(drafts["/thread/b"]).toEqual(other);
+    expect(drafts[path]?.text).toBe(value.length > 24000 ? value : undefined);
+  }
+});

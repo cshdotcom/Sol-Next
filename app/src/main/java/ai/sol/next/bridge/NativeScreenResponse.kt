@@ -1,12 +1,15 @@
 // Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
 package ai.sol.next.bridge
 
+import java.io.IOException
 import java.io.OutputStream
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okio.Buffer
 import okio.BufferedSource
 import okio.ByteString.Companion.encodeUtf8
@@ -19,6 +22,7 @@ internal class NativeScreenResponse private constructor(private val aliases: Map
         private const val GROUP = "mcp__sol_bridge"
         private const val ANDROID_GROUP = NativeComputerUseProtocol.ANDROID_GROUP
         private const val MAX_EVENT = 256L * 1024
+        private const val MAX_NATIVE_EVENT = 12L * 1024 * 1024
         private val functionCall = "function_call".encodeUtf8()
         private val escaped = "\\u".encodeUtf8()
         private val repairEvents = listOf("response.output_item.added", "response.output_item.done", "response.completed")
@@ -30,6 +34,8 @@ internal class NativeScreenResponse private constructor(private val aliases: Map
                 MobileFrameApproval.TOOL, MobileComputerUseShare.TOOL, "computer"),
             ANDROID_GROUP to setOf("computer", "status", "stop", "watch"),
         )
+
+        fun forStream(request: JsonObject) = forRequest(request) ?: NativeScreenResponse(emptyMap())
 
         fun forRequest(request: JsonObject): NativeScreenResponse? {
             val tools = request["tools"] as? JsonArray ?: return null
@@ -68,7 +74,7 @@ internal class NativeScreenResponse private constructor(private val aliases: Map
         private fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
     }
 
-    private fun repair(item: JsonObject): JsonObject {
+    internal fun repair(item: JsonObject): JsonObject {
         if (item.string("type") != "function_call" || (item["namespace"] ?: JsonNull) != JsonNull) return item
         val name = item.string("name") ?: return item
         val target = aliases[name] ?: return item
@@ -134,16 +140,152 @@ internal class NativeScreenResponse private constructor(private val aliases: Map
         }
     }
 
+    /** Stream completion is independent of tool declarations. A continuation must
+     * carry the same response id if an upstream response.created established one. */
+    private class Terminal(private val out: OutputStream) {
+        private var responseId: String? = null
+        private val reply = out as? LoopbackReply
+        private var registered = false
+
+        private fun register(socket: LoopbackReply) {
+            if (registered) return
+            // The caller has already flushed the HTTP header. Register only
+            // the SSE body so cancellation can discard unsent whole frames.
+            val id = responseId?.takeIf { safeId.matches(it) } ?: "resp_${java.util.UUID.randomUUID()}"
+            socket.startStream(ByteArray(0), id) {}
+            registered = true
+        }
+
+        fun stopIfCancelled(): Boolean {
+            val socket = reply ?: return false
+            val lease = socket.inference ?: return false
+            if (!lease.job.isCancelled) return false
+            // finishStream suppresses the failure only for an explicit interrupt.
+            register(socket)
+            socket.finishStream()
+            return true
+        }
+
+        fun write(frame: Buffer, end: Boolean): Boolean {
+            if (reply == null) {
+                frame.writeTo(out)
+                if (end) out.flush()
+            } else {
+                register(reply)
+                if (stopIfCancelled()) return false
+                try {
+                    reply.writeStreamEvent(frame, end)
+                } catch (e: IllegalStateException) {
+                    if (stopIfCancelled()) return false
+                    throw e
+                }
+            }
+            return true
+        }
+
+        enum class State { MORE, END, INVALID }
+
+        var completed = false
+            private set
+
+        fun inspect(frame: Buffer): State {
+            // Deltas (by far the common case) stay on the byte path.
+            if (markers.none { frame.indexOf(it) >= 0 }) return State.MORE
+            val raw = try {
+                frame.clone().readByteArray().decodeToString(throwOnInvalidSequence = true).removePrefix("\uFEFF")
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                return State.INVALID
+            }
+            val data = raw.lineSequence().filter { it.startsWith("data:") }
+                .joinToString("\n") { it.substring(5).removePrefix(" ") }
+            if (data.trim() == "[DONE]") return State.INVALID
+            val event = try { Json.parseToJsonElement(data) as? JsonObject }
+                catch (_: IllegalArgumentException) { null } ?: return State.MORE
+            val type = event.string("type")
+            if (type !in terminalTypes && type != "response.created") return State.MORE
+            // The CLI ignores the entire event on a top-level type mismatch.
+            // Never close on a terminal its ResponsesStreamEvent cannot decode.
+            if (stringFields.any { key ->
+                    (event[key] ?: JsonNull) != JsonNull && event.string(key) == null
+                } || indexFields.any { key ->
+                    val field = event[key] ?: return@any false
+                    field != JsonNull && (field !is JsonPrimitive || field.isString || field.content.toLongOrNull() == null)
+                }) return State.INVALID
+            if (raw.lineSequence().filter { it.startsWith("event:") }
+                    .map { it.substring(6).trim() }.any { it.isNotEmpty() && it != "message" && it != type })
+                return State.INVALID
+            if (type == "error" || type == "response.cancelled") return State.INVALID
+            val response = event["response"] as? JsonObject ?: return State.INVALID
+            val id = response.string("id")?.takeIf { it.isNotBlank() && it.length <= 512 }
+            if ((event["response_id"] ?: JsonNull) != JsonNull && event.string("response_id") != id)
+                return State.INVALID
+            if (responseId != null && id != null && id != responseId) return State.INVALID
+            if (type == "response.created") {
+                if (id != null) responseId = id
+                return State.MORE
+            }
+            if (type == "response.completed" && (id == null ||
+                    "status" in event && event.string("status") != "completed" ||
+                    "status" in response && response.string("status") != "completed" ||
+                    (event["error"] ?: JsonNull) != JsonNull || (response["error"] ?: JsonNull) != JsonNull ||
+                    (event["incomplete_details"] ?: JsonNull) != JsonNull ||
+                    (response["incomplete_details"] ?: JsonNull) != JsonNull)) return State.INVALID
+            completed = type == "response.completed"
+            return State.END
+        }
+
+        fun fail(timeout: Boolean = false) {
+            if (stopIfCancelled()) return
+            val code = if (timeout) "upstream_timeout" else "upstream_disconnected"
+            val message = if (timeout) "等待模型回复超时。" else "模型未返回有效的结束标记。"
+            val failure = buildJsonObject {
+                put("type", "response.failed")
+                put("response", buildJsonObject {
+                    responseId?.let { put("id", it) }
+                    put("status", "failed")
+                    put("error", buildJsonObject {
+                        put("code", code)
+                        put("message", message + "请核对任务进度，未自动重发。")
+                    })
+                })
+            }
+            write(Buffer().writeUtf8("event: response.failed\ndata: " + failure + "\n\n"), true)
+        }
+
+        companion object {
+            private val safeId = Regex("[A-Za-z0-9_.:-]{1,512}")
+            private val stringFields = listOf("item_id", "call_id", "delta", "text", "response_id")
+            private val indexFields = listOf("summary_index", "content_index")
+            private val terminalTypes = setOf("response.completed", "response.failed", "response.incomplete",
+                "response.cancelled", "error")
+            private val markers = (terminalTypes + listOf("response.created", "[DONE]", "\\u")).map { it.encodeUtf8() }
+        }
+    }
+
     /** Flush the first event immediately, then drain each read before waiting for more.
-     * Oversized frames bypass JSON parsing until the next blank line. */
-    fun forward(source: BufferedSource, out: OutputStream) {
+     * Namespace-only forwarding can bypass oversized events. Guarded streams
+     * retain at most one bounded frame until its blank line or clean EOF. */
+    fun forward(
+        source: BufferedSource, out: OutputStream, requireTerminal: Boolean = false,
+        onCompleted: (() -> Unit)? = null,
+    ) {
+        val terminal = if (requireTerminal) Terminal(out) else null
         val chunk = Buffer()
         val frame = Buffer()
         var bypass = false
         var lineBytes = 0L
         var afterCr = false
         var first = true
-        while (source.read(chunk, 8192L) > 0) {
+        while (true) {
+            if (terminal?.stopIfCancelled() == true) return
+            // Catch only upstream reads. A failed downstream write must leave immediately.
+            val countRead = try { source.read(chunk, 8192L) } catch (e: IOException) {
+                if (terminal == null) throw e
+                terminal.fail(e is java.net.SocketTimeoutException)
+                return
+            }
+            if (terminal?.stopIfCancelled() == true) return
+            if (countRead <= 0) break
             var dirty = false
             // A CR terminates a line without waiting for the next read. A split
             // optional LF belongs to that line even when it has already been sent.
@@ -166,24 +308,55 @@ internal class NativeScreenResponse private constructor(private val aliases: Map
                     }
                 }
                 frame.write(chunk, count)
-                if (frame.size > MAX_EVENT) bypass = true
+                // Do not expose the prefix of a pending tool frame: appending an
+                // error after a partial frame could itself dispatch that tool.
+                if (terminal != null && frame.size > MAX_NATIVE_EVENT) return terminal.fail()
+                if (frame.size > MAX_EVENT && terminal == null) bypass = true
                 if (!end && !bypass) continue
-                val mapped = if (bypass) null else replacement(frame)
-                if (mapped == null) frame.writeTo(out) else {
-                    out.write(mapped)
+                val state = terminal?.inspect(frame)
+                if (terminal?.stopIfCancelled() == true) return
+                if (state == Terminal.State.INVALID) return terminal.fail()
+                val mapped = if (bypass || frame.size > MAX_EVENT || aliases.isEmpty()) null else replacement(frame)
+                if (mapped != null) {
                     frame.clear()
+                    frame.write(mapped)
+                }
+                val last = state == Terminal.State.END
+                if (last && afterCr) frame.writeByte(10)
+                if (terminal == null) frame.writeTo(out)
+                else if (!terminal.write(frame, last)) return
+                else if (last) {
+                    if (terminal.completed) onCompleted?.invoke()
+                    return
                 }
                 if (end) bypass = false
                 if (first) {
+                    if (terminal?.stopIfCancelled() == true) return
                     out.flush()
                     first = false
                 } else dirty = true
             }
-            if (dirty) out.flush()
+            if (dirty) {
+                if (terminal?.stopIfCancelled() == true) return
+                out.flush()
+            }
         }
+        // Only clean EOF can repair a missing blank line, and only for an
+        // actual terminal event. Never infer completion from text, tools or [DONE].
+        if (terminal != null && terminal.inspect(frame) != Terminal.State.END) return terminal.fail()
         if (frame.size > 0) {
-            frame.writeTo(out)
-            out.flush()
+            val mapped = if (terminal != null && aliases.isNotEmpty() && frame.size <= MAX_EVENT) replacement(frame) else null
+            if (mapped != null) {
+                frame.clear()
+                frame.write(mapped)
+            }
+            if (terminal != null) {
+                if (terminal.write(frame.writeUtf8("\n\n"), true) && terminal.completed) onCompleted?.invoke()
+            }
+            else {
+                frame.writeTo(out)
+                out.flush()
+            }
         }
     }
 }

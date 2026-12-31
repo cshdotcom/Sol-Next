@@ -288,6 +288,11 @@ cmd_build_apk() {
     )
     if [[ -d "$SOURCE_DIR/build/codex-mobile/assets/codex-mobile" ]]; then
         gradle_args+=("-PsolCodexWebAssets=build/codex-mobile/assets")
+        # On a handset there is no desktop NDK host toolchain. Gradle verifies
+        # the installed APK's complete UCI bundle, or omits it for legacy builds.
+        if [[ "$(uname -m)" == aarch64 || "$(uname -s)" == Android ]]; then
+            gradle_args+=("-PsolBoardFromApk=${SOL_INSTALLED_APK:-}")
+        fi
     fi
     # Reuse prebuilt Rust JNI kernel, Codex CLI, and Termux runtime extracted from the installed APK
     # whenever cargo/NDK are not installed on the phone!

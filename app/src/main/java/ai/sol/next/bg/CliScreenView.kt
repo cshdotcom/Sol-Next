@@ -333,7 +333,15 @@ internal class CliScreenView(
         if (node.checkable) append(if (node.checked) " checked" else " unchecked")
         if (node.selected) append(" selected")
         if (node.fromOcr) append(" OCR")
-        append(' ').append(node.bounds.compactString())
+        // This tool accepts handles only. A second set of numbers next to
+        // a control can be mistaken for its ID. Keep exact geometry local.
+        if (node.enabled && (node.isInteractive || node.fromOcr)) append(" id=").append(node.id)
+        val bounds = node.bounds
+        if (bounds.isValid) {
+            append(" zone=")
+            append(when (bounds.centerY) { in 0..332 -> "top"; in 333..666 -> "middle"; else -> "bottom" })
+            append(when (bounds.centerX) { in 0..332 -> "-left"; in 333..666 -> "-center"; else -> "-right" })
+        }
         if (caption.isNotBlank() && anyText.isEmpty()) append(' ').append(JsonPrimitive(excerpt(caption, query)))
         else if (caption.isNotBlank()) {
             val hits = anyText.indices.filter { caption.contains(anyText[it], ignoreCase = true) }

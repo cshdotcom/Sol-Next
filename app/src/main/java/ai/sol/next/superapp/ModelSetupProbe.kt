@@ -4,6 +4,7 @@ package ai.sol.next.superapp
 import ai.sol.next.bridge.AiStudioInference
 import ai.sol.next.bridge.ManagedResponsesStream
 import ai.sol.next.bridge.MobileProviderStream
+import ai.sol.next.bridge.ResponsesRelayPolicy
 import ai.sol.next.core.net.SolProviderGateway as Gateway
 import ai.sol.next.superapp.ModelSetupAdvisor.Provider
 import java.io.ByteArrayOutputStream
@@ -40,39 +41,48 @@ internal object ModelSetupProbe {
             .callTimeout(18, TimeUnit.SECONDS).build()
     }
 
-    suspend fun check(provider: Provider, key: String, candidates: List<String>, preference: String): Result =
-        probe(provider, key, candidates, preference, client)
+    suspend fun check(
+        provider: Provider, key: String, candidates: List<String>, preference: String,
+        modelMetadata: Gateway.ModelMetadata? = null,
+    ): Result = probe(provider, key, candidates, preference, client, modelMetadata)
 
     suspend fun checkCustom(
         baseUrl: String, protocol: String, key: String, candidates: List<String>, preference: String,
-    ): Result = probeCustom(baseUrl, protocol, key, candidates, preference, client)
+        current: () -> Boolean = { true }, modelMetadata: Gateway.ModelMetadata? = null,
+    ): Result = probeCustom(baseUrl, protocol, key, candidates, preference, client, current, modelMetadata)
 
-    private val allowed = setOf(Gateway.PROTO_AUTO, Gateway.PROTO_OPENAI, Gateway.PROTO_OPENAI_RESPONSES,
-        Gateway.PROTO_GEMINI, Gateway.PROTO_ANTHROPIC)
+    private val automaticModes = Gateway.automaticModes
+    internal val customProtocols = automaticModes + setOf(Gateway.PROTO_OPENAI,
+        Gateway.PROTO_OPENAI_RESPONSES, Gateway.PROTO_GEMINI, Gateway.PROTO_ANTHROPIC)
 
     internal suspend fun probeCustom(
         baseUrl: String, protocol: String, key: String, candidates: List<String>, preference: String,
-        transport: Call.Factory,
+        transport: Call.Factory, current: () -> Boolean = { true }, modelMetadata: Gateway.ModelMetadata? = null,
     ): Result {
         // Validate the original value first. Normalization alone can silently strip query credentials.
-        if (protocol !in allowed || !CustomSetup.validBase(baseUrl) || key in baseUrl) return Result(failure = Failure.INVALID)
+        if (protocol !in customProtocols || !CustomSetup.validBase(baseUrl) || key in baseUrl) return Result(failure = Failure.INVALID)
         val base = Gateway.normalizeGatewayBaseUrl(baseUrl)
         val options = candidates.take(6).distinct()
         if (!CustomSetup.validBase(base) || !CustomSetup.validKey(key) || options.isEmpty() ||
             options.any { !CustomSetup.validModel(it) || key in it }) return Result(failure = Failure.INVALID)
-        val wire = Gateway.resolveWireProtocol(base, protocol, options.first())
+        // Use the same first request as ordinary CLI chat. Official providers have
+        // their own pinned request in probe() and cannot enter via validBase().
+        val mode = Gateway.automaticProtocol(baseUrl, protocol, options.first())
+        val automatic = mode in automaticModes
+        val wire = Gateway.resolveCodexWireProtocol(base, mode, options.first(), modelMetadata)
         if (wire == Gateway.PROTO_GEMINI && !id.matches(options.first().removePrefix("models/"))) {
             return Result(failure = Failure.INVALID)
         }
         val prompt = prompt(options, preference)
         suspend fun attempt(mode: String): Reply {
             currentCoroutineContext().ensureActive()
-            return send(request(base, mode, null, key, options.first(), prompt), transport)
+            if (!current()) return Reply(-1)
+            return send(request(base, mode, null, key, options.first(), prompt), transport,
+                checkResponsesPath = automatic && mode == Gateway.PROTO_OPENAI_RESPONSES)
         }
         var actual = wire
         var reply = attempt(actual)
-        if (protocol == Gateway.PROTO_AUTO && wire in setOf(Gateway.PROTO_OPENAI, Gateway.PROTO_OPENAI_RESPONSES) &&
-            reply.missingPath()) {
+        if (automatic && wire in setOf(Gateway.PROTO_OPENAI, Gateway.PROTO_OPENAI_RESPONSES) && reply.missingPath) {
             actual = if (wire == Gateway.PROTO_OPENAI) Gateway.PROTO_OPENAI_RESPONSES else Gateway.PROTO_OPENAI
             reply = attempt(actual)
         }
@@ -90,6 +100,7 @@ internal object ModelSetupProbe {
 
     internal suspend fun probe(
         provider: Provider, key: String, candidates: List<String>, preference: String, transport: Call.Factory,
+        modelMetadata: Gateway.ModelMetadata? = null,
     ): Result {
         val options = candidates.take(6).distinct()
         val pattern = if (provider == Provider.OPENROUTER) routerId else id
@@ -97,33 +108,20 @@ internal object ModelSetupProbe {
             options.any { it.length > 180 || !pattern.matches(it) || ".." in it || key in it }) {
             return Result(failure = Failure.INVALID)
         }
-        val req = request(provider.baseUrl, provider.protocol, provider, key, options.first(), prompt(options, preference))
-        return decode(provider.protocol, options, send(req, transport))
+        val model = options.first()
+        val base = provider.baseUrl
+        val wire = if ((provider == Provider.OPENROUTER || provider == Provider.DEEPSEEK) &&
+            modelMetadata != null && modelMetadata.id == model &&
+            (modelMetadata.advertisedWire == Gateway.PROTO_OPENAI || modelMetadata.advertisedWire == Gateway.PROTO_OPENAI_RESPONSES)) {
+            Gateway.resolveCodexWireProtocol(base, Gateway.PROTO_AUTO, model, modelMetadata)
+        } else provider.protocol
+        val req = request(base, wire, provider, key, model, prompt(options, preference))
+        return decode(wire, options, send(req, transport))
     }
 
-    private class Reply(val code: Int, val raw: String = "") {
-        // A model, quota or permission rejection can also be a 404. Negotiate
-        // only after an unambiguous routing error, never after a partial answer.
-        fun missingPath(): Boolean {
-            if (code !in setOf(404, 405, 501)) return false
-            val body = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
-            if (body != null && body.keys.any { it in setOf("choices", "output", "usage", "response", "candidates") }) return false
-            val error = body?.get("error") as? JsonObject ?: body
-            val kind = (error?.str("code") ?: error?.str("type"))?.lowercase()
-            if (kind in setOf("endpoint_not_found", "route_not_found", "unsupported_endpoint")) return true
-            if (kind != null && kind !in setOf("not_found", "method_not_allowed", "not_implemented", code.toString())) return false
-            val message = (error?.str("message") ?: error?.str("detail") ?: raw).trim().lowercase()
-            return when (code) {
-                405 -> message in setOf("", "method not allowed", "405 method not allowed")
-                501 -> message in setOf("", "not implemented", "501 not implemented")
-                else -> message in setOf("404 page not found", "endpoint not found", "route not found") ||
-                    (body?.keys == setOf("detail") && message == "not found") ||
-                    Regex("""(?:cannot post|unknown endpoint|unsupported endpoint|no route for|route not found):? (?:post )?/(?:[a-z0-9._-]+/)*(?:chat/completions|responses)/?""").matches(message)
-            }
-        }
-    }
+    private class Reply(val code: Int, val raw: String = "", val missingPath: Boolean = false)
 
-    private suspend fun send(request: Request, transport: Call.Factory): Reply {
+    private suspend fun send(request: Request, transport: Call.Factory, checkResponsesPath: Boolean = false): Reply {
         return suspendCancellableCoroutine { cont ->
             val call = transport.newCall(request)
             cont.invokeOnCancellation { call.cancel() }
@@ -136,8 +134,15 @@ internal object ModelSetupProbe {
                     val result = try {
                         response.use {
                             if (!cont.isActive) return
+                            if (checkResponsesPath && ResponsesRelayPolicy.rejectedPath(it))
+                                return@use Reply(it.code, missingPath = true)
                             val body = it.peekBody(MAX_RESPONSE + 1)
-                            if (body.contentLength() > MAX_RESPONSE) Reply(-1) else Reply(it.code, body.string())
+                            if (body.contentLength() > MAX_RESPONSE) Reply(-1) else {
+                                val raw = body.string()
+                                Reply(it.code, raw, ResponsesRelayPolicy.canNegotiate(it) &&
+                                    ResponsesRelayPolicy.missingPath(it.code, raw,
+                                        chat = request.url.encodedPath.endsWith("/chat/completions")))
+                            }
                         }
                     } catch (_: IOException) {
                         Reply(0)
@@ -173,6 +178,7 @@ internal object ModelSetupProbe {
         val bytes = buildJsonObject {
             if (protocol != Gateway.PROTO_GEMINI) put("model", model)
             if (stream) put("stream", true)
+            if (provider == Provider.OPENROUTER) putJsonObject("provider") { put("allow_fallbacks", false) }
             when (protocol) {
                 Gateway.PROTO_GEMINI -> {
                     putJsonArray("contents") {
@@ -199,7 +205,6 @@ internal object ModelSetupProbe {
                     putJsonArray("messages") { addJsonObject { put("role", "user"); put("content", prompt) } }
                     put("max_tokens", if (provider == Provider.OPENROUTER || stream) 128 else 16)
                     if (provider == Provider.DEEPSEEK) putJsonObject("thinking") { put("type", "disabled") }
-                    if (provider == Provider.OPENROUTER) putJsonObject("provider") { put("allow_fallbacks", false) }
                 }
             }
         }.toString().encodeToByteArray()

@@ -36,6 +36,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal fun PoolSnapshot.blocksPhoneControl() = activeCount > 0 ||
     slots.any { it.taskActive || it.humanTakeover || it.status == "running" }
 
+// An allocated, idle virtual display can stay warm after a task. Only its
+// running work or a human handoff competes with the physical screen lease.
+internal fun phoneControlBusy(live:Boolean, pending:Boolean, paused:Boolean, manual:Boolean) =
+    live || pending || paused || manual
+
 /** The engine detects mid-plan corrections by list growth. Never evict or reuse prior entries. */
 internal class MobileScreenDirections {
     @Volatile private var messages = emptyList<String>()
@@ -119,9 +124,10 @@ internal class MobileScreenControl(private val app: SolNextApp) {
 
         fun steer(text: String): Boolean = ownsScreen() && result.get() == null && directions.append(text)
 
-        private fun occupied() = app.session.liveTurn.value?.active == true ||
-            app.session.pendingConfirmation.value != null || app.session.paused.value ||
-            app.session.virtualDisplayActive.value || app.vscreenPool.snapshot.value.blocksPhoneControl()
+        private fun occupied() = phoneControlBusy(
+            app.session.liveTurn.value?.active == true, app.session.pendingConfirmation.value != null,
+            app.session.paused.value, app.session.humanTakeover.value,
+        ) || app.vscreenPool.snapshot.value.blocksPhoneControl()
 
         override fun claimed(runId: Long): Boolean {
             if (!id.compareAndSet(0L, runId)) return false
@@ -134,8 +140,7 @@ internal class MobileScreenControl(private val app: SolNextApp) {
             if (stopped.get()) return mobileControlResult("cancelled", null)
             val account = app.auth.account.value ?: return "请先登录 codex go。"
             service = SolOsAccessibilityService.instance ?: return "请先开启无障碍辅助服务。"
-            if (occupied() || app.screenTakeover.currentTakeoverRunId() != 0L ||
-                app.dualDriver.hasShellVirtualDisplay() || app.localVirtualScreen.activeIndependentDisplayId() > 0) {
+            if (occupied() || app.screenTakeover.currentTakeoverRunId() != 0L) {
                 return "已有任务或虚拟屏正在使用，未接管当前屏幕。"
             }
             initialPackage = service.foregroundPackageOnDefaultDisplay().orEmpty()
@@ -148,13 +153,15 @@ internal class MobileScreenControl(private val app: SolNextApp) {
             }
             val watcher = owner.launch(start = CoroutineStart.UNDISPATCHED) {
                 combine(
-                    app.session.liveTurn.map { it?.active == true }.distinctUntilChanged(),
-                    app.session.virtualDisplayActive,
+                    combine(app.session.liveTurn, app.session.pendingConfirmation,
+                        app.session.paused, app.session.humanTakeover) { turn, pending, paused, manual ->
+                        phoneControlBusy(turn?.active == true, pending != null, paused, manual)
+                    }.distinctUntilChanged(),
                     app.vscreenPool.snapshot.map { it.blocksPhoneControl() }.distinctUntilChanged(),
                     app.auth.account,
                     SolOsAccessibilityService.connected,
-                ) { live, virtual, pooled, signedIn, connected ->
-                    live || virtual || pooled || !connected || signedIn?.uid != account.uid ||
+                ) { occupied, pooled, signedIn, connected ->
+                    occupied || pooled || !connected || signedIn?.uid != account.uid ||
                         signedIn?.loggedInAtMs != account.loggedInAtMs
                 }.first { it }
                 interruption.set("有其他任务启动、账号变化或无障碍连接中断，已停止接管。")

@@ -27,9 +27,10 @@ class ComputerUseTransportTest {
         vararg responses: Pair<Int,String>,
         model: String = "gpt-test",
         strict: Boolean = false,
+        protocol: String = "openai_responses",
         current: () -> Boolean = { true },
     ): String {
-        val route = SolMeshClient.PrimaryRouteSnapshot("https://example.invalid/v1", "", model, "openai_responses")
+        val route = SolMeshClient.PrimaryRouteSnapshot("https://example.invalid/v1", "", model, protocol)
         val out = ByteArrayOutputStream()
         val session = SolEmbeddedAgentRuntime.ResponsesSession(route)
         assertTrue(session.forward(request, route, out, false, nativeComputerCall = {
@@ -40,7 +41,7 @@ class ComputerUseTransportTest {
             val (status, body) = responses[sent.size]
             sent += obj(Buffer().also { http.body!!.writeTo(it) }.readUtf8())
             Response.Builder().request(http).protocol(Protocol.HTTP_1_1).code(status)
-                .message("test").header("Content-Type", "text/event-stream")
+                .message("test").header("Content-Type", if (status == 200) "text/event-stream" else "application/json")
                 .body(body.toResponseBody()).build()
         })
         return out.toString("UTF-8")
@@ -49,6 +50,21 @@ class ComputerUseTransportTest {
     @Test fun strictRejectionCannotFallBackToMcp() {
         val wire = exchange(400 to "unsupported tool computer", strict = true)
         assertTrue(wire.startsWith("HTTP/1.1 400"))
+        assertEquals(0, actions)
+        assertEquals(1, sent.size)
+    }
+
+    @Test fun missingRelayPathAfterComputerInputDoesNotReplayTheOperation() {
+        val reject = """{"error":{"code":"unsupported_endpoint","message":"Responses API is not supported"}}"""
+        val wire = exchange(200 to event(call), 502 to reject, protocol = "newapi")
+        assertTrue(wire.contains("未自动重试"))
+        assertEquals(1, actions)
+        assertEquals(2, sent.size)
+    }
+
+    @Test fun strictComputerDoesNotNegotiateChatOnRelayFailure() {
+        val wire = exchange(500 to """{"error":{"code":"unsupported_endpoint"}}""", protocol = "newapi", strict = true)
+        assertTrue(wire.startsWith("HTTP/1.1 500"))
         assertEquals(0, actions)
         assertEquals(1, sent.size)
     }

@@ -7,7 +7,8 @@ import kotlin.math.roundToInt
 /** Every original vertex is mandatory. Interpolate between vertices, never across a corner. */
 internal object DragPath {
     data class Stroke(val xs:IntArray,val ys:IntArray,val times:LongArray)
-    fun plan(points:List<Pair<Int,Int>>,hold:Long,move:Long,settle:Long):Stroke? {
+    fun plan(points:List<Pair<Int,Int>>,hold:Long,move:Long,settle:Long,
+             evenIntervals:Boolean = false):Stroke? {
         if(points.size !in 2..1024 || hold !in 0..12000L || settle !in 0..12000L ||
             move !in 1..12000L || hold+move+settle>12000L)return null
         val path=ArrayList<Pair<Int,Int>>(points.size)
@@ -18,13 +19,23 @@ internal object DragPath {
         }
         val segments=path.lastIndex
         if(segments>move)return null
-        val distance=DoubleArray(path.size)
-        for(i in 1..segments) {
-            val a=path[i-1]
-            val b=path[i]
-            distance[i]=distance[i-1]+hypot(b.first.toDouble()-a.first,b.second.toDouble()-a.second)
+        // A sampled ease-out path already encodes speed in the distance between
+        // adjacent points. Distance-weighted timing would undo that deceleration.
+        val distance = if (evenIntervals) null else DoubleArray(path.size).also { d ->
+            for (i in 1..segments) {
+                val a = path[i-1]
+                val b = path[i]
+                d[i] = d[i-1] + hypot(b.first.toDouble()-a.first, b.second.toDouble()-a.second)
+            }
         }
-        val n=path.size+(if(hold>0)1 else 0)+(if(settle>0)1 else 0)
+        // Some widgets estimate fling velocity from MOVE events only. A long
+        // gap between the final movement and UP can leave a stale velocity.
+        val tail = when {
+            settle <= 0 -> 0
+            evenIntervals -> minOf(8, settle.toInt())
+            else -> 1
+        }
+        val n=path.size+(if(hold>0)1 else 0)+tail
         if(n>1024)return null
         val xs=IntArray(n)
         val ys=IntArray(n)
@@ -38,11 +49,12 @@ internal object DragPath {
         if(hold>0)add(0,0)
         add(0,hold)
         for(i in 1 until segments) {
-            val at=(move*distance[i]/distance.last()).roundToLong()
+            val at = if (distance == null) (move*i + segments/2)/segments
+                else (move*distance[i]/distance.last()).roundToLong()
             add(i,(hold+at).coerceIn(times[index-1]+1,hold+move-(segments-i)))
         }
         add(segments,hold+move)
-        if(settle>0)add(segments,hold+move+settle)
+        for (i in 1..tail) add(segments, hold + move + settle * i / tail)
         return Stroke(xs,ys,times)
     }
     fun interpolate(stroke:Stroke):Stroke {

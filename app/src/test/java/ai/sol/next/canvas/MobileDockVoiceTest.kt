@@ -167,4 +167,58 @@ class MobileDockVoiceTest {
             assertEquals(4, server.requestCount)
         }
     }
+
+    @Test fun foregroundAsrRecoversByClipAndNeverRetriesLoginErrorsOrOldTurns() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val route = checkNotNull(DockVoiceRoute.from(profile.copy(baseUrl = server.url("/v1").toString())))
+            val wav = encodePcm16ToWav(ByteArray(160))
+            val turns = MobileChatUtterances()
+            var time = 100L
+            val asr = ConversationAsr { time }
+            suspend fun recognize(changeTurn: Boolean = false): String? {
+                val stamp = turns.generation
+                return asr.recognize({ turns.current(stamp) }) {
+                    try { route.transcribeClip(wav, conversation = true) }
+                    finally { if (changeTurn) turns.finishTurn() }
+                }
+            }
+            fun reply() = MockResponse().setBody("""{"text":"下一句"}""")
+            server.enqueue(reply())
+            assertEquals("下一句", recognize())
+            turns.finishTurn()
+            server.enqueue(MockResponse().setResponseCode(503))
+            server.enqueue(reply())
+            assertEquals("下一句", recognize())
+            assertEquals(3, server.requestCount)
+            server.enqueue(MockResponse().setResponseCode(502))
+            server.enqueue(MockResponse().setResponseCode(504))
+            assertNull(recognize())
+            server.enqueue(reply())
+            assertEquals("下一句", recognize())
+            assertEquals(6, server.requestCount)
+            server.enqueue(MockResponse().setResponseCode(503))
+            assertNull(recognize(true))
+            assertEquals(7, server.requestCount)
+            server.enqueue(MockResponse().setResponseCode(429))
+            assertNull(recognize())
+            time += 4000L
+            assertNull(recognize())
+            assertEquals(8, server.requestCount)
+            time += 1000L
+            server.enqueue(MockResponse().setResponseCode(401))
+            assertEquals(401, (runCatching { recognize() }.exceptionOrNull() as SpeechServiceError).status)
+            assertEquals(9, server.requestCount)
+        }
+    }
+
+    @Test fun relayDoesNotRetryCancelledStaleOrEmptySpeech() = runBlocking<Unit> {
+        val asr = ConversationAsr { 0L }
+        var count = 0
+        assertEquals("", asr.recognize({ true }) { count++; "" })
+        assertNull(asr.recognize({ false }) { count++; "late" })
+        assertTrue(runCatching {
+            asr.recognize({ true }) { count++; throw kotlinx.coroutines.CancellationException("end") }
+        }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(2, count)
+    }
 }

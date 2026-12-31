@@ -516,7 +516,8 @@ internal fun SolGuidedServicesSheet(
                                                             baseUrl = p.baseUrl,
                                                             modelId = p.modelId,
                                                             apiKey = p.apiKey,
-                                                            explicitProtocol = SolProviderGateway.PROTO_OPENAI,
+                                                            explicitProtocol = p.modelProtocol(),
+                                                            modelMetadata = p.probeMetadata(),
                                                         )
                                                         busyServiceId = null
                                                         statusBanner = ok to msg
@@ -786,6 +787,7 @@ internal fun SolGuidedServicesSheet(
                                                         }
                                                         val cleanToken = tokenInput.trim()
                                                         val modelToUse = selectedModel.ifBlank { spec.defaultModel }
+                                                        val mode = SolProviderGateway.automaticProtocol(resolvedBase, modelId = modelToUse)
                                                         busyServiceId = spec.id
                                                         statusBanner = true to "正在实时校验 ${spec.name} 连通性与令牌…"
                                                         scope.launch {
@@ -793,7 +795,7 @@ internal fun SolGuidedServicesSheet(
                                                                 baseUrl = resolvedBase,
                                                                 modelId = modelToUse,
                                                                 apiKey = cleanToken,
-                                                                explicitProtocol = SolProviderGateway.PROTO_OPENAI,
+                                                                explicitProtocol = mode,
                                                             )
                                                             if (!probeOk) {
                                                                 busyServiceId = null
@@ -816,7 +818,7 @@ internal fun SolGuidedServicesSheet(
                                                                         effort = existing.effort,
                                                                         authMode = "api_key",
                                                                         subscriptionProvider = spec.id,
-                                                                        protocol = SolProviderGateway.PROTO_OPENAI,
+                                                                        protocol = mode,
                                                                         cachedModels = spec.quickModels,
                                                                         activateNow = true,
                                                                     ) ?: existing
@@ -830,7 +832,7 @@ internal fun SolGuidedServicesSheet(
                                                                         activateNow = true,
                                                                         authMode = "api_key",
                                                                         subscriptionProvider = spec.id,
-                                                                        protocol = SolProviderGateway.PROTO_OPENAI,
+                                                                        protocol = mode,
                                                                         cachedModels = spec.quickModels,
                                                                     )
                                                                 }
@@ -841,7 +843,7 @@ internal fun SolGuidedServicesSheet(
                                                                     kind = if (spec.id == "cloudflare_workers_ai") "cloudflare" else "groq",
                                                                     category = "all",
                                                                     baseUrl = resolvedBase,
-                                                                    protocol = SolProviderGateway.PROTO_OPENAI,
+                                                                    protocol = mode,
                                                                     apiKey = cleanToken,
                                                                     chatModel = modelToUse,
                                                                     imageModel = null,

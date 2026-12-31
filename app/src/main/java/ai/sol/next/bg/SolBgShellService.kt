@@ -220,6 +220,7 @@ class SolBgShellService(
     private val wakeLeases = DisplayWakeLeases()
     private var shellPartialWakeLockToken: IBinder? = null
     private val legacyFocusSnapLock = Any()
+    private val displayFocusRecovery = DisplayFocusRecovery()
     // A process death or lost Binder reply cannot suppress Display-0 recovery indefinitely.
     private data class SkydiveInputGuard(val untilMs: Long, val taskId: Int?, val imeVisible: Boolean)
     private val skydiveInputUntil = ConcurrentHashMap<Int, SkydiveInputGuard>()
@@ -720,7 +721,11 @@ class SolBgShellService(
     }
 
     override fun destroyAll() {
-        skydiveInputUntil.clear()
+        synchronized(legacyFocusSnapLock) {
+            displayFocusRecovery.cancel()
+            lastDisplay0UserInputRequestAtMs = 0L
+            skydiveInputUntil.clear()
+        }
         wechatUsers.clear()
         liveTouchSessions.keys.toList().forEach(::stopLiveTouch)
         directTouchSessions.keys.toList().forEach(::releaseTouchFrame)
@@ -2460,7 +2465,7 @@ class SolBgShellService(
     override fun ping(): Boolean = true
 
     override fun identity(): IntArray = intArrayOf(Process.myUid(), Process.myPid(), ai.sol.next.BuildConfig.VERSION_CODE,
-        CliSingleInput.FOCUSED_TEXT or CliSingleInput.BACK_ONCE or CliSingleInput.TAP_ONCE)
+        CliSingleInput.HELPER_FEATURES)
 
     override fun runShellCommand(command: String): String {
         val clean = command.trim()
@@ -2602,8 +2607,11 @@ class SolBgShellService(
             return handleVerifiedSelfOtaInstall(clean.removePrefix(INTERNAL_SELF_OTA_INSTALL_CMD_PREFIX))
         }
         if (clean == INTERNAL_FOCUS_DISPLAY0_CMD) {
-            lastDisplay0UserInputRequestAtMs = SystemClock.uptimeMillis()
-            val ok = restoreDisplay0TopFocusNow(settleMs = 0L)
+            val ok = synchronized(legacyFocusSnapLock) {
+                val now = SystemClock.uptimeMillis()
+                lastDisplay0UserInputRequestAtMs = now
+                displayFocusRecovery.request(now, skydiveInputActive()) && restoreDisplay0TopFocusNow()
+            }
             return if (ok) "OK:1" else "OK:0"
         }
         if (clean.startsWith(INTERNAL_FOCUS_DISPLAY0_IF_SAFE_CMD_PREFIX)) {
@@ -2668,6 +2676,9 @@ class SolBgShellService(
     override fun dumpUiTreeTsv(displayId: Int, width: Int, height: Int): String =
         if (permitsInput(displayId)) shellUiTree.dumpUiTreeTsv(displayId, width, height) else ""
 
+    override fun dumpFreshUiTreeTsv(displayId: Int, width: Int, height: Int): String =
+        if (displayId > 0 && permitsInput(displayId)) shellUiTree.dumpUiTreeTsv(displayId, width, height, fresh = true) else ""
+
     override fun isUiAutomationReady(): Boolean = shellUiTree.isReady()
 
     override fun readFocusedInputText(displayId: Int): String? =
@@ -2683,10 +2694,22 @@ class SolBgShellService(
             return 1
         }
         if (actionType == SolShellUiTree.ACTION_INPUT_END) {
-            val guard = skydiveInputUntil.remove(displayId) ?: return 0
-            if (ownDisplay(displayId) && !timedOwners.containsKey(displayId) && liveTouchSessions[displayId]?.running != true &&
+            val guard = skydiveInputUntil[displayId] ?: return 0
+            val canRestore = ownDisplay(displayId) && !timedOwners.containsKey(displayId) && liveTouchSessions[displayId]?.running != true &&
                 directTouchSessions[displayId]?.let { synchronized(it.lock) { it.active.isNotEmpty() } } != true
-            ) {
+            // Don't drop the guard of a newer begin while checking active touch sessions.
+            val restored = synchronized(legacyFocusSnapLock) {
+                if (skydiveInputUntil[displayId] !== guard) return 0
+                skydiveInputUntil.remove(displayId)
+                canRestore && displayFocusRecovery.take(SystemClock.uptimeMillis(), skydiveInputActive()) &&
+                    restoreDisplay0TopFocusNow()
+            }
+            if (canRestore) {
+                if (restored) {
+                    if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU)
+                        setIsolatedHideImePolicy(displayId, allowShellFallback = false, retryForDisplayReady = false)
+                    return 1
+                }
                 val (task, ime) = captureLegacyDisplay0FocusGuard()
                 restoreDefaultDisplayFocusIfLegacy(displayId, task ?: guard.taskId, ime || guard.imeVisible, settleMs = 0L)
             }
@@ -3368,20 +3391,19 @@ class SolBgShellService(
         if (!shouldRestoreDisplay0TopFocusOnOwnFocusDisplay(Build.VERSION.SDK_INT, displayId, flags) &&
             !userGrace
         ) return
-        restoreDisplay0TopFocusNow(settleMs = settleMs)
-        if (userGrace) {
-            runCatching {
-                antiFreezeScheduler.schedule(
-                    {
-                        if (ownDisplay(displayId) && isDisplay0UserInputGraceActive()) {
-                            restoreDisplay0TopFocusNow(settleMs = 0L)
-                        }
-                    },
-                    90L,
-                    TimeUnit.MILLISECONDS,
-                )
-            }
-        }
+        val restored = restoreDisplay0TopFocusNow(settleMs = settleMs)
+        if (!userGrace || !restored) return
+        val ticket = synchronized(legacyFocusSnapLock) { displayFocusRecovery.schedule() } ?: return
+        runCatching {
+            antiFreezeScheduler.schedule({
+                val alive = ownDisplay(displayId)
+                synchronized(legacyFocusSnapLock) {
+                    if (displayFocusRecovery.consume(ticket) && alive && isDisplay0UserInputGraceActive()) {
+                        restoreDisplay0TopFocusNow()
+                    }
+                }
+            }, 90L, TimeUnit.MILLISECONDS)
+        }.onFailure { synchronized(legacyFocusSnapLock) { displayFocusRecovery.consume(ticket) } }
     }
 
     /**
@@ -3420,14 +3442,13 @@ class SolBgShellService(
     private fun restoreDisplay0TopFocusNow(settleMs: Long = 0L): Boolean {
         val tm = taskManager
         val wm = cachedWindowManagerService
-        val d0Tid = topTaskId(Display.DEFAULT_DISPLAY)?.takeIf { it > 0 }
         if (tm == null && wm == null) return false
         return synchronized(legacyFocusSnapLock) {
             fun snapOnce(): Boolean {
                 if (skydiveInputActive()) return false
                 var restored = false
-                if (tm != null && d0Tid != null) {
-                    val liveTid = topTaskId(Display.DEFAULT_DISPLAY)?.takeIf { it > 0 } ?: d0Tid
+                val liveTid = if (tm != null) topTaskId(Display.DEFAULT_DISPLAY)?.takeIf { it > 0 } else null
+                if (tm != null && liveTid != null) {
                     restored = cachedSetFocusedRootTaskMethod?.let { m ->
                         runCatching {
                             m.invoke(tm, liveTid)
@@ -3455,7 +3476,7 @@ class SolBgShellService(
                 return restored
             }
             val ok = snapOnce()
-            if (settleMs > 0L) {
+            if (ok && settleMs > 0L) {
                 SystemClock.sleep(settleMs.coerceAtMost(60L))
                 snapOnce()
             }

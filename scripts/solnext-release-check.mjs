@@ -360,7 +360,7 @@ async function checkElf(apk, abi, name) {
     header.readUInt16LE(18) === machine[abi], "Missing or invalid ELF: " + path);
 }
 
-async function mobileResources(role, apk) {
+export async function mobileResources(role, apk) {
   const list = run("unzip", ["-l", apk], role + ": cannot list APK");
   const entries = new Map(Array.from(list.matchAll(/^\s*(\d+)\s+\S+\s+\S+\s+(\S+)$/gm), m => [m[2], Number(m[1])]));
   for (const name of ["solnext-models/cc-switch-presets.json", "solnext-models/models.json",

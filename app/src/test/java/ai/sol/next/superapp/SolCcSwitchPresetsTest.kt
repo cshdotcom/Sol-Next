@@ -17,6 +17,8 @@ class SolCcSwitchPresetsTest {
         assertEquals(rows.size, rows.distinctBy { Triple(it.baseUrl, it.protocol, it.model) }.size)
         assertEquals(setOf("anthropic", "openai", "openai_responses", "gemini"), rows.map { it.protocol }.toSet())
         assertTrue(rows.any { it.baseUrl == "https://api.deepseek.com/v1" && it.model == "deepseek-flash" && it.protocol == "openai" })
+        assertTrue(rows.any { it.baseUrl == "https://api.deepseek.com/anthropic/v1" && it.model == "deepseek-v4-pro" && it.protocol == "anthropic" })
+        assertTrue(rows.any { it.model == "deepseek-ai/DeepSeek-V4.1-Flash-1017:baseten" })
         for (p in rows) {
             val uri = URI(p.baseUrl)
             assertTrue(p.name.isNotBlank() && p.kind.isNotBlank() && p.model.isNotBlank())

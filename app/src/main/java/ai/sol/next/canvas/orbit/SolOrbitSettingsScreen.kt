@@ -2911,7 +2911,8 @@ internal fun OrbitSettingsModelSheet(
                                                     baseUrl = p.baseUrl,
                                                     modelId = p.modelId,
                                                     apiKey = p.apiKey,
-                                                    protocol = p.protocol,
+                                                    protocol = p.modelProtocol(),
+                                                    modelMetadata = p.probeMetadata(),
                                                 )
                                                 probeMessages[p.id] = res
                                                 probingIds[p.id] = false
@@ -3320,7 +3321,7 @@ internal fun OrbitSettingsModelSheet(
                             kind = existingCc.kind,
                             category = existingCc.category,
                             baseUrl = existingCc.baseUrl,
-                            protocol = existingCc.protocol,
+                            protocol = target.modelProtocol(newModel),
                             apiKey = existingCc.apiKey,
                             chatModel = newModel,
                             imageModel = existingCc.imageModel,

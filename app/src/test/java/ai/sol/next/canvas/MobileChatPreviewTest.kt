@@ -3,13 +3,51 @@ package ai.sol.next.canvas
 
 import ai.sol.next.bg.SolMultiVirtualScreenPool.PoolSnapshot
 import ai.sol.next.bg.SolMultiVirtualScreenPool.SlotView
+import ai.sol.next.bridge.MobileComputerUseShare
 import ai.sol.next.canvas.orbit.allowOverviewFrame
 import ai.sol.next.canvas.orbit.overviewStatus
 import ai.sol.next.canvas.orbit.overviewTitle
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshots.SnapshotStateObserver
 import org.junit.Assert.*
 import org.junit.Test
 
 class MobileChatPreviewTest {
+    @Test fun verticalDraftMotionInvalidatesOnlyThePreviewAreaWhileAvailabilityIsStable() {
+        val geometry = mutableStateOf(ComposerSpace.measured(0f, 1f, .1f, .75f, true))
+        val preview = ChatPreviewBounds(geometry)
+        val observer = SnapshotStateObserver { it() }
+        var visibilityChanges = 0
+        var areaChanges = 0
+        val changes: (String) -> Unit = { if (it == "mount") visibilityChanges++ else areaChanges++ }
+        fun observe() {
+            observer.observeReads("mount", changes) { preview.available }
+            observer.observeReads("area", changes) { preview.area }
+        }
+        observer.start()
+        try {
+            observe()
+            repeat(120) { idx ->
+                geometry.value = geometry.value.copy(bottom = .74f - idx * .002f)
+                Snapshot.sendApplyNotifications()
+                observe()
+            }
+            assertEquals(0, visibilityChanges)
+            assertEquals(120, areaChanges)
+            geometry.value = geometry.value.copy(left = .1f, right = .9f)
+            Snapshot.sendApplyNotifications()
+            assertEquals(120, areaChanges)
+            geometry.value = geometry.value.copy(available = false)
+            Snapshot.sendApplyNotifications()
+            assertEquals(1, visibilityChanges)
+            assertFalse(preview.available)
+        } finally {
+            observer.stop()
+            observer.clear()
+        }
+    }
+
     @Test fun dragDeduplicatesExactSourcesWithinOneBatchOnly() {
         val a = "content://photos/1/same.jpg"
         val b = "content://photos/2/same.jpg"
@@ -228,6 +266,71 @@ class MobileChatPreviewTest {
         assertEquals("待核验", typing.copy(status = "incomplete").overviewStatus())
         assertEquals("打开地图", typing.overviewTitle())
         assertEquals("sample.maps", typing.copy(task = "虚拟屏 #1 待命").overviewTitle())
+    }
+
+    @Test fun passiveMirrorYieldsToThisDownAndNeverReplaysAClick() {
+        val idle = slot.copy(status = "idle", frameWidth = 720, frameHeight = 800, inputWidth = 720, inputHeight = 800)
+        val mirror = MobileComputerUseShare.State("account", "chat", idle, mirror = true) { true }
+        val manual = idle.copy(status = "human_takeover", humanTakeover = true, controlEpoch = 10)
+        val gesture = PipSlotGesture()
+        val calls = mutableListOf<String>()
+        assertEquals(PipSlotGesture.Result.QUEUED, gesture.offer(idle, idle, mirror, mirror,
+            intArrayOf(SOL_MULTI_TOUCH_DOWN), { calls.add("down") }, { calls.add("stop") }))
+        // UP can arrive before Compose catches up with the new owner.
+        assertTrue(gesture.canCancel(manual))
+        assertEquals(PipSlotGesture.Result.QUEUED, gesture.offer(idle, manual, mirror, null,
+            intArrayOf(SOL_MULTI_TOUCH_UP), { calls.add("up") }, { fail() }))
+        assertFalse(gesture.canCancel(manual))
+        assertEquals(listOf("down", "stop", "up"), calls)
+    }
+
+    @Test fun computerOwnerReplacementOrRejectedDownCannotGenerateLaterInput() {
+        val idle = slot.copy(status = "idle")
+        val mirror = MobileComputerUseShare.State("account", "chat", idle, mirror = true) { true }
+        val replacement = MobileComputerUseShare.State("account", "chat", idle, mirror = true) { true }
+        val control = MobileComputerUseShare.State("account", "chat", idle) { true }
+        for ((seen, current) in listOf(mirror to replacement, mirror to null, control to control,
+            null to control, mirror to mirror)) {
+            val gesture = PipSlotGesture()
+            var attempts = 0
+            fun offer(state: Int) = gesture.offer(idle, idle, seen, current, intArrayOf(state),
+                { attempts++; false }, { fail("never revoke another lease") })
+            assertEquals(PipSlotGesture.Result.REJECTED, offer(SOL_MULTI_TOUCH_DOWN))
+            assertEquals(PipSlotGesture.Result.DROPPED, offer(SOL_MULTI_TOUCH_MOVE))
+            assertEquals(PipSlotGesture.Result.DROPPED, offer(SOL_MULTI_TOUCH_UP))
+            assertEquals(if (seen === mirror && current === mirror) 1 else 0, attempts)
+            // A new physical contact still works.
+            assertEquals(PipSlotGesture.Result.QUEUED, gesture.offer(idle, idle, null, null,
+                intArrayOf(SOL_MULTI_TOUCH_DOWN), { true }, { fail() }))
+        }
+    }
+
+    @Test fun staleViewsAndOrphanedMovesCannotAcquireAController() {
+        for (shown in listOf(slot.copy(isSecureProtected = true), slot.copy(contentReady = false),
+            slot.copy(controlEpoch = 8), slot.copy(frameWidth = 720))) {
+            assertEquals(PipSlotGesture.Result.REJECTED, PipSlotGesture().offer(shown, slot, null, null,
+                intArrayOf(SOL_MULTI_TOUCH_DOWN), { error("stale frame") }, { fail() }))
+        }
+        for (state in listOf(SOL_MULTI_TOUCH_MOVE, SOL_MULTI_TOUCH_UP, SOL_MULTI_TOUCH_CANCEL)) {
+            assertEquals(PipSlotGesture.Result.REJECTED, PipSlotGesture().offer(slot, slot, null, null,
+                intArrayOf(state), { error("missing DOWN") }, { fail() }))
+        }
+    }
+
+    @Test fun updatedCallbacksNeverRedirectAnUpIntoANewTaskOrGeometry() {
+        val manual = slot.copy(status = "human_takeover", humanTakeover = true, controlEpoch = 10)
+        for (next in listOf(manual.copy(inputWidth = 322), manual.copy(frameHeight = 799),
+            manual.copy(appPkg = "new.app"), manual.copy(previewEpoch = 15), manual.copy(controlEpoch = 12),
+            manual.copy(task = "new task"), manual.copy(isSecureProtected = true), slot)) {
+            val gesture = PipSlotGesture()
+            assertEquals(PipSlotGesture.Result.QUEUED, gesture.offer(slot, slot, null, null,
+                intArrayOf(SOL_MULTI_TOUCH_DOWN), { true }, { fail() }))
+            val sameLease = next.humanTakeover && next.controlEpoch == manual.controlEpoch &&
+                next.previewEpoch == manual.previewEpoch
+            assertEquals(sameLease, gesture.canCancel(next))
+            assertEquals(PipSlotGesture.Result.INTERRUPTED, gesture.offer(next, next, null, null,
+                intArrayOf(SOL_MULTI_TOUCH_UP), { error("never redirect") }, { fail() }))
+        }
     }
 
     @Test fun protectedContentTaskChangesAndDisplayReplacementCancelOldTouches() {

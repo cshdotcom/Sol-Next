@@ -6,6 +6,10 @@
 package ai.sol.next.skydive
 
 import ai.sol.next.auth.ModelServiceUnavailable
+import ai.sol.next.canvas.MobileVoiceRules
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal object SkydiveVoiceRecoveryPolicy {
     enum class VisionRetry { STOP, SAME_REQUEST, WITHOUT_IMAGE }
@@ -66,4 +70,56 @@ internal object SkydiveVoiceRecoveryPolicy {
     }
 
     fun postTtsEchoFilterMs(headsetActive: Boolean): Long = if (headsetActive) 0L else 1_800L
+
+    // ASR may finish well after the acoustic tail or during the next narration.
+    // Keep two immutable string references per bounded clip, never audio or a log.
+    class Overlap(val captureId: Long) {
+        private var first = ""
+        private var last = ""
+        val heardPlayback: Boolean get() = first.isNotEmpty()
+
+        fun observe(playback: String) {
+            if (playback.isEmpty()) return
+            if (first.isEmpty()) first = playback
+            last = playback
+        }
+
+        fun echo(raw: String, corrected: String, current: String): Boolean {
+            fun matches(text: String) = text.isNotEmpty() && (MobileVoiceRules.echo(raw, text) ||
+                (raw != corrected && MobileVoiceRules.echo(corrected, text)))
+            return matches(first) || (last !== first && matches(last)) ||
+                (current !== first && current !== last && matches(current))
+        }
+    }
+
+    // A loud speaker candidate pauses new input without cancelling a task on
+    // microphone energy alone. A previous clip must not clear a later one.
+    class SpeakerChecks {
+        private val pending = mutableSetOf<Overlap>()
+        @Synchronized fun hold(clip: Overlap) { pending.add(clip) }
+        private val revision = MutableStateFlow(0L)
+        @Synchronized fun release(clip: Overlap) {
+            if (pending.remove(clip)) revision.value++
+        }
+        @Synchronized fun invalidate() {
+            pending.clear()
+            revision.value++
+        }
+        @Synchronized fun waiting(captureId: Long) = pending.any { it.captureId == captureId }
+
+        // Read the revision before checking pending so a release between
+        // the check and the subscription cannot be missed.
+        suspend fun awaitQuiet(captureId: Long, current: () -> Boolean): Boolean {
+            if (!waiting(captureId)) return current()
+            return withTimeoutOrNull(40_000L) {
+                while (true) {
+                    val seen = revision.value
+                    if (!current()) return@withTimeoutOrNull false
+                    if (!waiting(captureId)) break
+                    revision.first { it != seen }
+                }
+                current()
+            } == true
+        }
+    }
 }

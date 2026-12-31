@@ -17,6 +17,18 @@ class CliScreenViewTest {
         UiSnapshot(1, displayId = 7, pkg = "app.example", elements = nodes.toList()), false, UiElement::label,
     )
 
+    @Test fun handleOnlyToolKeepsGeometryLocalAndLabelsTheSelectableId() {
+        for (ocr in listOf(false, true)) {
+            val control = button.copy(fromOcr = ocr)
+            val data = view(control).render(emptyList(), false, null, "")
+            assertTrue("id=7 " in data.body && "zone=top-left" in data.body)
+            assertFalse("100,50" in data.body || "250,120" in data.body)
+            assertTrue(data.shown.elements.single() == control)
+            val disabled = view(control.copy(enabled = false)).render(emptyList(), false, null, "")
+            assertFalse("id=7 " in disabled.body)
+        }
+    }
+
     @Test fun alternativeWitnessesPrecedeDuplicatesAndRespectTheSameState() {
         val repetitive = (1..130).map { button.copy(id = it) }
         val other = title.copy(id = 131, label = "资料".repeat(70) + "暂无结果")

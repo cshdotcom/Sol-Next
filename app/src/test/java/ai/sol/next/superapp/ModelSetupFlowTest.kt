@@ -23,7 +23,11 @@ class ModelSetupFlowTest {
                 if (tested.size == 1) ModelSetupProbe.Result(it[1])
                 else if (allowed) ModelSetupProbe.Result(it.single())
                 else ModelSetupProbe.Result(failure = ModelSetupProbe.Failure.MODEL)
-            }, { model, _ -> saved += model; true })
+            }, { model, _, protocol ->
+                assertEquals(google.protocol, protocol)
+                saved += model
+                true
+            })
             assertEquals(2, tested.size)
             assertNull(result.issue)
             assertEquals(tested[if (allowed) 1 else 0], saved.single())
@@ -51,7 +55,7 @@ class ModelSetupFlowTest {
                         same = false
                         ModelSetupProbe.Result(options.first())
                     } else ModelSetupProbe.Result(failure = ModelSetupProbe.Failure.QUOTA)
-                }, { _, _ -> error("unsafe save") })
+                }, { _, _, _ -> error("unsafe save") })
             assertEquals(problem, result.issue)
             assertEquals(if (problem in setOf(Setup.Issue.CHANGED, Setup.Issue.QUOTA)) 1 else 0, requests)
         }
@@ -75,7 +79,7 @@ class ModelSetupFlowTest {
         val saved = checkNotNull(Setup.savedCustom(profile))
         assertEquals(profile.baseUrl, saved.baseUrl)
         assertEquals(profile.chatModel, saved.model)
-        assertEquals(profile.protocol, saved.protocol)
+        assertEquals(Gateway.PROTO_AUTO, saved.protocol)
         assertTrue(profile.apiKey == saved.key)
         assertFalse(saved.toString().contains(profile.apiKey))
         assertNull(Setup.savedProvider(profile))
@@ -89,6 +93,52 @@ class ModelSetupFlowTest {
             profile.copy(id = "managed:codex-go"), profile.copy(id = "relay_sol_deepseek_trial"),
             profile.copy(id = "relay_newapi"), profile.copy(id = "relay_sub2api"), profile.copy(builtInRelay = true),
         )) assertNull(Setup.savedCustom(bad))
+    }
+
+    @Test fun relayHealthCheckAcceptsOnlyTheUsersOwnProfile() {
+        for (mode in listOf(Gateway.PROTO_NEWAPI, Gateway.PROTO_SUB2API)) {
+            val p = SolCcSwitchStore.ProviderProfile(
+                id = "user-config", name = "Relay", kind = "custom", baseUrl = "https://relay.test/team/v1",
+                apiKey = "fixture-credential", chatModel = "ywd/z-ai/glm-5.3-flash", protocol = mode,
+            )
+            val saved = checkNotNull(Setup.savedCustom(p))
+            assertEquals(mode, saved.protocol)
+            assertEquals(p.chatModel, saved.model)
+            assertEquals(p.baseUrl, saved.baseUrl)
+            for (reserved in listOf("relay_newapi", "relay_sub2api", "managed:relay", "builtin_relay")) {
+                assertNull(Setup.savedCustom(p.copy(id = reserved)))
+            }
+            assertNull(Setup.savedCustom(p.copy(builtInRelay = true)))
+            assertNull(Setup.savedCustom(p.copy(baseUrl = google.baseUrl)))
+            assertNull(Setup.savedCustom(p.copy(apiKey = "sk-proj-" + p.apiKey)))
+        }
+    }
+
+    @Test fun recommendationsRemainAdaptiveEvenWhenAnOldWireWasSaved() = runBlocking {
+        for (mode in listOf(Gateway.PROTO_AUTO, Gateway.PROTO_NEWAPI, Gateway.PROTO_SUB2API, Gateway.PROTO_OPENAI)) {
+            for (verified in listOf(true, false)) {
+                val draft = CustomSetup.Draft("https://relay.test/team/v1", mode, "test-only-key", "", "fast")
+                val models = listOf("group/fast-mini", "group/pro")
+                val calls = mutableListOf<String>()
+                val result = Setup.run(null, draft.key, draft.preference, { true }, {},
+                    { Gateway.ModelsFetchResult(true, models) },
+                    { choices ->
+                        calls += choices.first()
+                        when {
+                            choices.size == 2 -> ModelSetupProbe.Result(choices[1], protocol = Gateway.PROTO_OPENAI_RESPONSES)
+                            verified -> ModelSetupProbe.Result(choices.single(), protocol = Gateway.PROTO_OPENAI)
+                            else -> ModelSetupProbe.Result(failure = ModelSetupProbe.Failure.MODEL)
+                        }
+                    }, { model, _, protocol ->
+                        assertEquals(models[if (verified) 1 else 0], model)
+                        val expected = if (mode == Gateway.PROTO_OPENAI) Gateway.PROTO_AUTO else mode
+                        assertEquals(expected, protocol)
+                        true
+                    }, draft)
+                assertNull(result.issue)
+                assertEquals(models, calls)
+            }
+        }
     }
 
     @Test fun diagnosisChecksTheExactSavedModelOnlyOnce() = runBlocking {
@@ -153,7 +203,7 @@ class ModelSetupFlowTest {
                 assertEquals(listOf("demo-vision-v2"), choices)
                 tested++
                 ModelSetupProbe.Result(choices.single(), protocol = Gateway.PROTO_OPENAI)
-            }, { model, _ -> model == "demo-vision-v2" }, draft)
+            }, { model, _, protocol -> model == "demo-vision-v2" && protocol == Gateway.PROTO_AUTO_CHAT }, draft)
         assertNull(result.issue)
         assertEquals(1, tested)
     }

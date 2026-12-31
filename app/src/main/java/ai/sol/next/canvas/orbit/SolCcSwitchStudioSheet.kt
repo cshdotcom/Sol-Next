@@ -3604,7 +3604,7 @@ private fun CcSwitchProviderCard(
                 }
                 Surface(shape = CircleShape, color = ed.segmentTrack) {
                     Text(
-                        text = protocolLabel(pv.protocol),
+                        text = providerBadge(pv.kind, pv.protocol),
                         style = SolType.Micro.copy(fontSize = 10.sp),
                         color = palette.ink3,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -3765,7 +3765,7 @@ private fun CompactUtilityPill(
     }
 }
 
-private fun ccOrigin(value: String): String? {
+internal fun ccOrigin(value: String): String? {
     val url = SolProviderGateway.normalizeGatewayBaseUrl(value).toHttpUrlOrNull() ?: return null
     if (url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null) return null
     return "${url.scheme}://${url.host}:${url.port}"
@@ -3782,11 +3782,7 @@ private fun displayCcEndpoint(value: String): String {
 }
 
 @Composable
-private fun protocolLabel(value: String): String = when (SolProviderGateway.normalizeProtocol(value)) {
-    SolProviderGateway.PROTO_OPENAI_RESPONSES -> "Responses"
-    SolProviderGateway.PROTO_OPENAI -> "Chat Completions"
-    SolProviderGateway.PROTO_ANTHROPIC -> "Anthropic"
-    SolProviderGateway.PROTO_GEMINI -> "Gemini"
+private fun providerBadge(kind: String, hint: String): String = when (providerHint(kind, hint)) {
     SolProviderGateway.PROTO_SUB2API -> "Sub2API"
     SolProviderGateway.PROTO_NEWAPI -> "New API"
     else -> solTr("自动识别", "Auto")
@@ -3835,75 +3831,6 @@ private fun CcEndpointOptions(
     }
 }
 
-@Composable
-private fun CcProtocolPicker(
-    value: String, baseUrl: String, chatModel: String,
-    palette: OrbitPalette, ed: OrbitEditorialPalette, onChange: (String) -> Unit,
-) {
-    val normalized = SolProviderGateway.normalizeProtocol(value)
-    var expanded by remember { mutableStateOf(false) }
-    val auto = normalized == SolProviderGateway.PROTO_AUTO
-    val effectiveProtocol = SolProviderGateway.resolveCodexWireProtocol(baseUrl, normalized, chatModel)
-    val protocolTitle = if (auto) {
-        solTr("自动识别 · ", "Auto · ") + SolProviderGateway.protocolDisplayLabel(effectiveProtocol)
-    } else {
-        protocolLabel(normalized)
-    }
-    val protocolDetail = if (auto) {
-        solTr(
-            "根据服务地址和模型自动选择 ${SolProviderGateway.protocolDisplayLabel(effectiveProtocol)} 协议。",
-            "Infers ${SolProviderGateway.protocolDisplayLabel(effectiveProtocol)} from the endpoint and model.",
-        )
-    } else {
-        solTr(
-            "使用此配置指定的协议。更换服务时可恢复自动识别。",
-            "Uses the selected protocol. You can switch back to automatic detection.",
-        )
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                solTr("上游协议", "Provider protocol"),
-                style = SolType.Body.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                color = palette.ink,
-            )
-            Surface(
-                onClick = { expanded = !expanded },
-                shape = RoundedCornerShape(12.dp),
-                color = ed.obsidianBg,
-            ) {
-                Text(
-                    protocolTitle + if (expanded) " ▴" else " ▾",
-                    color = ed.obsidianFg,
-                    style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                )
-            }
-        }
-        if (expanded) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(SolProviderGateway.PROTO_AUTO, SolProviderGateway.PROTO_OPENAI_RESPONSES,
-                    SolProviderGateway.PROTO_OPENAI, SolProviderGateway.PROTO_ANTHROPIC,
-                    SolProviderGateway.PROTO_GEMINI, SolProviderGateway.PROTO_NEWAPI,
-                    SolProviderGateway.PROTO_SUB2API).forEach { option ->
-                    CompactUtilityPill(protocolLabel(option), ed.segmentTrack, palette.ink) {
-                        if (option != normalized) onChange(option)
-                        expanded = false
-                    }
-                }
-            }
-        }
-        Text(
-            protocolDetail,
-            style = SolType.Micro.copy(fontSize = 12.sp),
-            color = palette.ink2,
-        )
-    }
-}
-
 private data class CcSwitchEditorPreset(
     val label: String,
     val kind: String,
@@ -3935,9 +3862,7 @@ private fun CcSwitchProfileEditorOverlay(
     var baseUrl by remember(existing?.id) { mutableStateOf(existing?.baseUrl?.let(::displayCcEndpoint).orEmpty()) }
     var endpointDraft by remember(existing?.id) { mutableStateOf(existing?.endpoints.orEmpty().joinToString("\n")) }
     var inQueue by remember(existing?.id) { mutableStateOf(existing?.inFailoverQueue ?: false) }
-    var protocol by remember(existing?.id) {
-        mutableStateOf(SolProviderGateway.normalizeProtocol(existing?.protocol))
-    }
+    var protocolHint by remember(existing?.id) { mutableStateOf(existing?.protocol) }
     var apiKey by remember(existing?.id) { mutableStateOf("") }
     var chatModel by remember(existing?.id) { mutableStateOf(existing?.chatModel ?: "") }
     val commonThinkingEfforts = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max")
@@ -3947,6 +3872,7 @@ private fun CcSwitchProfileEditorOverlay(
             ?: existing?.thinkingEffort
             ?: ai.sol.next.settings.defaultChatEffort
     }
+    var effortChosen by remember(existing?.id) { mutableStateOf(existing != null) }
     var thinkingEffort by remember(existing?.id) {
         mutableStateOf(initialThinkingEffort)
     }
@@ -4014,6 +3940,8 @@ private fun CcSwitchProfileEditorOverlay(
     var catalogLoaded by remember(existing?.id) { mutableStateOf(false) }
     val primarySlot = if (purpose.isEmpty() || purpose == "all") "chat" else purpose
     val modelId = SolProviderGateway.catalogId(modelFor(primarySlot), baseUrl)
+    val needsModel = modelId.isBlank() && (purpose.isNotBlank() || !existing?.chatModel.isNullOrBlank() ||
+        listOf(agentModel, visionModel, voiceModel, imageModel, videoModel).all { it.isBlank() })
     val selectedModelMetadata = fetchedModelMetadata.firstOrNull { it.id == modelId }
     val reportedEfforts = selectedModelMetadata?.supportedLevels.orEmpty()
     val effectiveEffort = selectedModelMetadata?.preferredEffort(thinkingEffort) ?: thinkingEffort
@@ -4032,9 +3960,13 @@ private fun CcSwitchProfileEditorOverlay(
     fun resolvedKey() = SolSettingsStore.normalizeApiKey(apiKey).ifBlank {
         if (selectedPreset == null && oldOrigin != null && ccOrigin(baseUrl) == oldOrigin) existing?.apiKey.orEmpty() else ""
     }
+    fun currentProtocol() = SolProviderGateway.automaticProtocol(
+        baseUrl, providerHint(kind, protocolHint), modelFor(primarySlot),
+    )
     fun changeEndpoint(next: String, preset: CcSwitchEditorPreset? = null) {
         if (ccOrigin(baseUrl) != ccOrigin(next)) apiKey = ""
-        if (baseUrl != next && preset == null) protocol = SolProviderGateway.PROTO_AUTO
+        // A new service inherits neither the previous provider’s endpoint nor its credential format.
+        if (baseUrl != next || preset != null) protocolHint = preset?.protocol
         baseUrl = next
         selectedPreset = preset
         fetchedModels = emptyList()
@@ -4049,6 +3981,34 @@ private fun CcSwitchProfileEditorOverlay(
         saveErrorMsg = null
     }
 
+    // A request from an old editor state must not overwrite a model, purpose or credential typed later.
+    val revision by androidx.compose.runtime.rememberUpdatedState(
+        remember(existing, name, kind, baseUrl, apiKey, protocolHint, purpose, selectedPreset, endpointDraft,
+            inQueue, chatModel, agentModel, visionModel, voiceModel, imageModel, videoModel,
+            thinkingEffort, customThinkingEffort, effortChosen) { Any() },
+    )
+    fun catalogError(detail: String): String {
+        val code = Regex("HTTP ([0-9]{3})").find(detail)?.groupValues?.get(1)?.toIntOrNull()
+        return when (code) {
+            401, 403 -> message("无权读取模型目录，请核对密钥和项目权限。", "Check your key and project permissions.")
+            404, 405 -> message("接口未提供模型目录，请核对地址或手填模型 ID。", "Check the endpoint or enter the model ID manually.")
+            429 -> message("请求受限，请检查配额或稍后重试。", "Check quota or try again later.")
+            in 500..599 -> message("模型服务暂不可用，请稍后重试。", "Provider unavailable. Try again later.")
+            else -> message("未能获取模型，请检查网络、接口地址或手填模型 ID。", "Check the connection and endpoint or enter a model ID manually.")
+        } + (code?.let { " (HTTP $it)" } ?: "")
+    }
+    suspend fun loadCatalog(url: String, key: String, mode: String): SolProviderGateway.ModelsFetchResult =
+        withContext(Dispatchers.IO) {
+            runCatching { SolProviderGateway.fetchGatewayModels(url, key, mode) }.getOrElse {
+                SolProviderGateway.ModelsFetchResult(false, message = "Unable to load models")
+            }
+        }
+    fun applyCatalog(result: SolProviderGateway.ModelsFetchResult) {
+        if (!result.catalogReceived) return
+        fetchedModels = result.models
+        fetchedModelMetadata = result.modelMetadata
+        catalogLoaded = true
+    }
     var presetQuery by remember { mutableStateOf("") }
     var official by remember { mutableStateOf(emptyList<CcSwitchEditorPreset>()) }
     LaunchedEffect(app) {
@@ -4088,14 +4048,14 @@ private fun CcSwitchProfileEditorOverlay(
         CcSwitchEditorPreset("标准中转", "newapi", "", SolProviderGateway.PROTO_AUTO, "deepseek-flash"),
         CcSwitchEditorPreset("聚合中转", "sub2api", "", SolProviderGateway.PROTO_AUTO, "claude-sonnet-4-6"),
         CcSwitchEditorPreset("OpenAI", "openai", "https://api.openai.com/v1", SolProviderGateway.PROTO_AUTO, "gpt-4o-mini"),
-        CcSwitchEditorPreset("Gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta/openai", SolProviderGateway.PROTO_AUTO, "gemini-2.5-flash"),
+        CcSwitchEditorPreset("Gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta", SolProviderGateway.PROTO_AUTO, "gemini-2.5-flash"),
         CcSwitchEditorPreset("通义万相", "qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", SolProviderGateway.PROTO_AUTO, "qwen-plus"),
         CcSwitchEditorPreset("火山 Coding Plan", "volc_coding", "https://ark.cn-beijing.volces.com/api/coding/v3", SolProviderGateway.PROTO_AUTO, "ark-code-latest"),
         CcSwitchEditorPreset("火山 Agent Plan", "volc_agent", "https://ark.cn-beijing.volces.com/api/plan/v3", SolProviderGateway.PROTO_AUTO, "doubao-seed-2.1-pro"),
         CcSwitchEditorPreset("火山即梦", "doubao", "https://ark.cn-beijing.volces.com/api/v3", SolProviderGateway.PROTO_AUTO, "doubao-1-5-pro-32k-250115"),
         CcSwitchEditorPreset("硅基流动", "siliconflow", "https://api.siliconflow.cn/v1", SolProviderGateway.PROTO_AUTO, "deepseek-ai/DeepSeek-V3"),
         CcSwitchEditorPreset("智谱清言", "zhipu", "https://open.bigmodel.cn/api/paas/v4", SolProviderGateway.PROTO_AUTO, "glm-4.5-flash"),
-        CcSwitchEditorPreset("DeepSeek V4.1 Flash", "deepseek", "https://api.deepseek.com/v1", SolProviderGateway.PROTO_AUTO, "deepseek-flash"),
+        CcSwitchEditorPreset("DeepSeek", "deepseek", "https://api.deepseek.com/v1", SolProviderGateway.PROTO_AUTO, "deepseek-flash"),
         CcSwitchEditorPreset("Anthropic", "anthropic", "https://api.anthropic.com/v1", SolProviderGateway.PROTO_AUTO, "claude-sonnet-4-6"),
         CcSwitchEditorPreset("本机模型服务", "ollama", "http://127.0.0.1:11434/v1", SolProviderGateway.PROTO_AUTO, "qwen3:8b"),
     ) + official).distinctBy { preset ->
@@ -4104,7 +4064,7 @@ private fun CcSwitchProfileEditorOverlay(
     val filteredPresets = remember(presets, presetQuery) {
         val query = presetQuery.trim()
         presets.filter { p ->
-            query.isBlank() || (listOf(p.label, p.kind, p.url, p.protocol, p.defaultChatModel) +
+            query.isBlank() || (listOf(p.label, p.kind, p.url, p.defaultChatModel) +
                 p.searchAliases + p.modelAliases + p.sourceClients).any { it.contains(query, ignoreCase = true) }
         }
     }
@@ -4197,7 +4157,7 @@ private fun CcSwitchProfileEditorOverlay(
                 LazyRow(state = presetScroll, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(filteredPresets.size) { index ->
                         val preset = filteredPresets[index]
-                        val sel = selectedPreset == preset && baseUrl == preset.url && protocol == preset.protocol
+                        val sel = selectedPreset == preset && baseUrl == preset.url
                         Surface(
                             onClick = {
                                 if (sel) return@Surface
@@ -4250,7 +4210,7 @@ private fun CcSwitchProfileEditorOverlay(
                         }
                     }
                 }
-                selectedPreset?.takeIf { it.url == baseUrl && it.protocol == protocol }?.let { preset ->
+                selectedPreset?.takeIf { it.url == baseUrl }?.let { preset ->
                     Text(solTr("已选择", "Selected") + " · " + preset.label,
                         style = SolType.Micro, color = palette.ink2)
                 }
@@ -4262,20 +4222,10 @@ private fun CcSwitchProfileEditorOverlay(
                     onEdit = { endpointDraft = it; saveErrorMsg = null },
                     onQueue = { inQueue = it },
                     onSelect = { next, rest ->
-                        val selectedProtocol = protocol
                         changeEndpoint(next)
-                        protocol = selectedProtocol
                         endpointDraft = rest
                     },
                 )
-                CcProtocolPicker(protocol, baseUrl, chatModel, palette, ed) { next ->
-                    protocol = next
-                    fetchedModels = emptyList()
-                    fetchedModelMetadata = emptyList()
-                    catalogLoaded = false
-                    fetchStatusMsg = null
-                    saveErrorMsg = null
-                }
                 StudioLabeledField(
                     label = when {
                         keyNeedsReplacement -> keyWarning
@@ -4294,12 +4244,12 @@ private fun CcSwitchProfileEditorOverlay(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.weight(1f)) {
                         StudioLabeledField(primaryLabel + solTr("模型", " model"), modelFor(primarySlot),
-                            { setModel(primarySlot, it); saveErrorMsg = null }, solTr("输入模型 ID", "Enter model ID"),
+                            { setModel(primarySlot, it); saveErrorMsg = null }, solTr("留空自动选择", "Auto-select if blank"),
                             palette = palette, hairline = hairline)
                     }
                     Surface(
                         onClick = {
-                            if (fetchingModels) return@Surface
+                            if (fetchingModels || savingProfile) return@Surface
                             val cleanBase = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
                             if (!validCcEndpoint(cleanBase)) {
                                 fetchStatusMsg = false to message("请先填写有效的接口地址。", "Enter a valid endpoint first.")
@@ -4314,41 +4264,19 @@ private fun CcSwitchProfileEditorOverlay(
                                 fetchStatusMsg = false to keyWarning
                                 return@Surface
                             }
-                            val fetchProtocol = protocol
+                            val fetchProtocol = currentProtocol()
+                            val start = revision
+                            fetchingModels = true
+                            fetchStatusMsg = null
                             scope.launch {
-                                fetchingModels = true
-                                fetchStatusMsg = null
-                                val res = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        SolProviderGateway.fetchGatewayModels(
-                                            baseUrl = cleanBase,
-                                            apiKey = fetchKey,
-                                            protocol = fetchProtocol,
-                                        )
-                                    }.getOrElse {
-                                        SolProviderGateway.ModelsFetchResult(false, message = message("无法获取模型", "Unable to load models"))
-                                    }
-                                }
+                                val res = loadCatalog(cleanBase, fetchKey, fetchProtocol)
                                 fetchingModels = false
-                                if (cleanBase != SolProviderGateway.normalizeGatewayBaseUrl(baseUrl) ||
-                                    fetchProtocol != protocol || fetchKey != resolvedKey()) return@launch
-                                if (res.catalogReceived) {
-                                    fetchedModels = res.models
-                                    fetchedModelMetadata = res.modelMetadata
-                                    catalogLoaded = true
-                                }
-                                if (res.ok && res.models.isNotEmpty()) {
-                                    fetchStatusMsg = true to (message("请选择模型", "Choose a model") + " · ${res.models.size}")
-                                } else {
-                                    val code = Regex("HTTP ([0-9]{3})").find(res.message)?.groupValues?.get(1)?.toIntOrNull()
-                                    fetchStatusMsg = false to when (code) {
-                                        401, 403 -> message("无权读取模型目录，请核对密钥和项目权限。", "Check your key and project permissions.")
-                                        404, 405 -> message("接口未提供模型目录，请核对地址或手填模型 ID。", "Check the endpoint or enter the model ID manually.")
-                                        429 -> message("请求受限，请检查配额或稍后重试。", "Check quota or try again later.")
-                                        in 500..599 -> message("模型服务暂不可用，请稍后重试。", "Provider unavailable. Try again later.")
-                                        else -> message("未能获取模型，请检查网络、接口地址或手填模型 ID。", "Check the connection and endpoint or enter a model ID manually.")
-                                    } + (code?.let { " (HTTP $it)" } ?: "")
-                                }
+                                if (start !== revision || cleanBase != SolProviderGateway.normalizeGatewayBaseUrl(baseUrl) ||
+                                    fetchProtocol != currentProtocol() || fetchKey != resolvedKey()) return@launch
+                                applyCatalog(res)
+                                fetchStatusMsg = if (res.ok && res.models.isNotEmpty()) {
+                                    true to (message("已获取模型", "Models loaded") + " · ${res.models.size}")
+                                } else false to catalogError(res.message)
                             }
                         },
                         shape = RoundedCornerShape(12.dp),
@@ -4455,7 +4383,7 @@ private fun CcSwitchProfileEditorOverlay(
                                 else -> level
                             }
                             Surface(
-                                onClick = { thinkingEffort = level; customThinkingEffort = ""; saveErrorMsg = null },
+                                onClick = { thinkingEffort = level; customThinkingEffort = ""; effortChosen = true; saveErrorMsg = null },
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (customThinkingEffort.isBlank() && effectiveEffort == level) ed.obsidianBg else ed.segmentTrack,
                             ) {
@@ -4485,7 +4413,7 @@ private fun CcSwitchProfileEditorOverlay(
                         StudioLabeledField(
                             label = solTr("上游自定义等级（可选）", "Provider-specific value (optional)"),
                             value = customThinkingEffort,
-                            onValueChange = { customThinkingEffort = it.take(64); saveErrorMsg = null },
+                            onValueChange = { customThinkingEffort = it.take(64); effortChosen = true; saveErrorMsg = null },
                             placeholder = "reasoning level",
                             palette = palette,
                             hairline = hairline,
@@ -4555,7 +4483,7 @@ private fun CcSwitchProfileEditorOverlay(
                             return@Surface
                         }
                         if (catalogLoaded && modelId.isNotEmpty() && !SolProviderGateway.selectableModel(modelId, cleanUrl, fetchedModels)) {
-                            saveErrorMsg = message("此目录不包含所选的 DeepSeek V4.1 Flash 模型，请重新获取模型。", "The selected DeepSeek V4.1 Flash model is unavailable. Reload the list.")
+                            saveErrorMsg = message("请从最新目录中选择可用模型，或重新获取模型。", "Choose a model from the current list or reload it.")
                             return@Surface
                         }
                         val submittedThinkingEffort = if (selectedModelMetadata?.supportsReasoning == false) "none"
@@ -4567,11 +4495,6 @@ private fun CcSwitchProfileEditorOverlay(
                             )
                             return@Surface
                         }
-                        if (modelFor(purpose).isBlank() && (purpose.isNotBlank() || !existing?.chatModel.isNullOrBlank() ||
-                            listOf(agentModel, visionModel, voiceModel, imageModel, videoModel).all { it.isBlank() })) {
-                            saveErrorMsg = message("请填写模型 ID", "Enter a model ID") + " (" + primaryLabel + ")"
-                            return@Surface
-                        }
                         if (customThinkingEffort.isNotBlank() && reportedEfforts.isNotEmpty() &&
                             selectedModelMetadata?.matchEffort(submittedThinkingEffort) == null) {
                             saveErrorMsg = message("自定义等级不在服务商目录中，请选择支持的等级。", "Choose a reasoning level supported by the provider.")
@@ -4579,27 +4502,67 @@ private fun CcSwitchProfileEditorOverlay(
                         }
                         saveErrorMsg = null
                         savingProfile = true
-                        val submitName = name.ifBlank { kind.uppercase() }
+                        val submitPurpose = purpose
+                        val existingId = existing?.id
                         val submitKind = kind
                         val submitCategory = when {
                             purpose == "all" || (purpose == "chat" && existing != null && existing.category != "chat") -> "all"
                             else -> existing?.category ?: purpose.ifBlank { "all" }
                         }
-                        val submitProtocol = protocol
-                        val submitChat = chatModel.trim()
-                        val requestedEffort = ai.sol.next.settings.normalizeModelThinkingLevel(submittedThinkingEffort)
-                        val submitThinkingEffort = selectedModelMetadata?.matchEffort(submittedThinkingEffort)
-                            ?: selectedModelMetadata?.preferredEffort(requestedEffort) ?: requestedEffort
-                        val submitAgent = agentModel.trim()
-                        val submitVision = visionModel.trim()
-                        val submitVoice = voiceModel.trim()
-                        val submitCatalog = fetchedModels.takeIf { catalogLoaded || selectedPreset != null }
-                        val submitMetadata = fetchedModelMetadata.takeIf { catalogLoaded || selectedPreset != null }
-                        val submitImage = imageModel.trim()
-                        val submitVideo = videoModel.trim()
-                        val submitPurpose = purpose
-                        val existingId = existing?.id
+                        val start = revision
+                        val guard = if (needsModel) ModelSetupGuard(app) else null
+                        val initialMode = currentProtocol()
                         scope.launch {
+                            // Only an explicit save can fetch the catalog. Do not probe on keystrokes
+                            // or send chat messages to discover a model.
+                            if (needsModel) {
+                                val result = if (catalogLoaded) null else loadCatalog(cleanUrl, preservedKey, initialMode)
+                                val options = result?.models ?: fetchedModels
+                                val metadata = result?.modelMetadata ?: fetchedModelMetadata
+                                val recommendation = withContext(Dispatchers.Default) {
+                                    ModelCatalogChoice.choose(cleanUrl, primarySlot, options, metadata)
+                                }
+                                if (start !== revision || !checkNotNull(guard).current() ||
+                                    cleanUrl != SolProviderGateway.normalizeGatewayBaseUrl(baseUrl) ||
+                                    initialMode != currentProtocol() || purpose != submitPurpose ||
+                                    modelFor(primarySlot).isNotBlank() || preservedKey != resolvedKey()) {
+                                    savingProfile = false
+                                    saveErrorMsg = message("配置已更改，请重新保存。", "Settings changed. Save again.")
+                                    return@launch
+                                }
+                                if (result != null) applyCatalog(result)
+                                if (result?.ok == false || recommendation == null || preservedKey.isNotEmpty() && preservedKey in recommendation) {
+                                    savingProfile = false
+                                    saveErrorMsg = if (result?.ok == false) catalogError(result.message) else
+                                        message("没有匹配此用途的模型，请核对目录或填写模型 ID。", "No matching model. Check the list or enter a model ID.")
+                                    return@launch
+                                }
+                                setModel(primarySlot, recommendation)
+                            }
+                            val selectedId = SolProviderGateway.catalogId(modelFor(primarySlot), cleanUrl)
+                            val facts = fetchedModelMetadata.firstOrNull { it.id == selectedId }
+                            if (customThinkingEffort.isNotBlank() && !facts?.supportedLevels.isNullOrEmpty() &&
+                                facts?.matchEffort(submittedThinkingEffort) == null) {
+                                savingProfile = false
+                                saveErrorMsg = message("请选择该模型支持的思考等级。", "Choose a thinking level supported by this model.")
+                                return@launch
+                            }
+                            val submitName = name.ifBlank { cleanUrl.toHttpUrlOrNull()?.host ?: kind.uppercase() }
+                            val submitProtocol = currentProtocol()
+                            val submitChat = chatModel.trim()
+                            val requestedEffort = ai.sol.next.settings.normalizeModelThinkingLevel(submittedThinkingEffort)
+                            val submitThinkingEffort = if (needsModel && !effortChosen) {
+                                ai.sol.next.superapp.ModelSetupAdvisor.recommendedEffort(cleanUrl, selectedId, fetchedModelMetadata)
+                            } else {
+                                facts?.matchEffort(submittedThinkingEffort) ?: facts?.preferredEffort(requestedEffort) ?: requestedEffort
+                            }
+                            val submitAgent = agentModel.trim()
+                            val submitVision = visionModel.trim()
+                            val submitVoice = voiceModel.trim()
+                            val submitCatalog = fetchedModels.takeIf { catalogLoaded || selectedPreset != null }
+                            val submitMetadata = fetchedModelMetadata.takeIf { catalogLoaded || selectedPreset != null }
+                            val submitImage = imageModel.trim()
+                            val submitVideo = videoModel.trim()
                             val previousService = app.activeManagedModel()
                             val (saved, persistErr) = withContext(Dispatchers.IO) {
                                 val upserted = app.ccSwitch.upsertProfile(
@@ -4662,7 +4625,7 @@ private fun CcSwitchProfileEditorOverlay(
                             } else if (submitPurpose.isBlank() && usableProfileCount(app.ccSwitch.state.value) >= 2) {
                                 message("已保存，未指定的专项按用途自动匹配", "Saved. Unassigned tasks use automatic matching.")
                             } else savedMessage
-                            onSaved(effectiveMsg)
+                            onSaved(if (needsModel) "$effectiveMsg · $selectedId" else effectiveMsg)
                         }
                     },
                     shape = RoundedCornerShape(16.dp),
@@ -4672,7 +4635,9 @@ private fun CcSwitchProfileEditorOverlay(
                     Box(Modifier.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
                         Text(
                             text = when {
+                                savingProfile && needsModel -> solTr("正在匹配模型…", "Finding a model…")
                                 savingProfile -> solTr("保存中…", "Saving…")
+                                needsModel -> solTr("自动配置并保存", "Auto-select and save")
                                 purpose.isBlank() -> solTr("保存配置", "Save profile")
                                 else -> solTr("保存并用于", "Save for") + " · " + selectedLabel
                             },

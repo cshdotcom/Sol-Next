@@ -556,6 +556,34 @@ html[data-phone-client] #codex-web-workspace-root-dialog button.bg-token-foregro
     min-height:0;
   }
 }
+.codex-phone-tool-details > summary {
+  cursor:pointer;
+  min-height:40px;
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+.codex-phone-tool-details > div {
+  margin-block-start:8px;
+  overflow-wrap:anywhere;
+  user-select:text;
+}
+.codex-phone-original {display:block;min-width:0}
+.codex-phone-original > button {
+  color:inherit;
+  font-size:.9em;
+  min-height:40px;
+  text-decoration:underline;
+  text-underline-offset:3px;
+}
+.codex-phone-original > span {
+  display:block;
+  max-height:32dvh;
+  overflow:auto;
+  overflow-wrap:anywhere;
+  white-space:pre-wrap;
+  font-size:.9em;
+  user-select:text;
+}
 .codex-phone-recovery {
   display:block;
   margin-top:10px;

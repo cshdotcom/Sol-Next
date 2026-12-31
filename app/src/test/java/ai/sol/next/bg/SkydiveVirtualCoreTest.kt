@@ -24,6 +24,65 @@ import java.nio.ByteBuffer
 
 class SkydiveVirtualCoreTest {
 
+    @Test fun expiredScreenOrNewObservationCannotGrantSecondInput() {
+        val guard = SkydiveVirtualCore.SingleOrderGuard()
+        val feed = VirtualScreenFeed()
+        val owner = Triple(Any(), "thread", "model")
+        val ticket = feed.open(owner, 100, 9, operation = true)
+        assertFalse(guard.blocked(owner, "turn", "open_app"))
+        assertTrue(guard.claim(owner, "turn"))
+        feed.finish(ticket, 200)
+        assertFalse(feed.valid(ticket, 16_000))
+        assertNotEquals(ticket, feed.open(owner, 16_001, 10))
+        assertFalse(guard.blocked(owner, "turn", "read_screen"))
+        feed.clear()
+        val modelChange = owner.copy(third = "other")
+        VirtualScreenFeed().open(modelChange, 17_000, 1)
+        for (op in SkydiveScreenGuard.guardedOps + listOf("open_app", "open_url", "run_sequence",
+            "do_steps", "collect", "moba_training", "future_input")) {
+            assertTrue(op, guard.blocked(modelChange, "turn", op))
+        }
+        assertFalse(guard.claim(modelChange, "turn"))
+    }
+
+    @Test fun countedBatchesRequireTheExactNextReceiptAndRejectReplay() {
+        val guard = SkydiveVirtualCore.SingleOrderGuard()
+        val owner = Triple(Any(), "t", "firstModel")
+        assertTrue(guard.sequenceAllowed(owner, "A", false, "s1", "s1"))
+        assertFalse(guard.sequenceAllowed(owner, "A", true, "s1", "s1"))
+        assertTrue(guard.claim(owner, "A"))
+        assertFalse(guard.sequenceAllowed(owner, "A", false, null, "s1"))
+        assertFalse(guard.sequenceAllowed(owner, "A", true, "s2", "s1"))
+        assertFalse(guard.sequenceAllowed(owner, "A", true, "s2", ""))
+        assertTrue(guard.sequenceAllowed(owner, "A", true, "s2", "s2"))
+        assertFalse(guard.sequenceAllowed(owner, "A", true, "s3", "s2"))
+        assertFalse(guard.sequenceAllowed(owner.copy(third = "other"), "A", false, null, "s2"))
+        assertFalse(guard.sequenceAllowed(owner, "B", true, "s2", "s2"))
+        assertTrue(guard.sequenceAllowed(owner, "B", false, null, "s2"))
+    }
+
+    @Test fun newOrdersAndOtherThreadsAreIndependentWithoutRearmingAnOlderOrder() {
+        val guard = SkydiveVirtualCore.SingleOrderGuard()
+        val owner = Triple(Any(), "thread", "model")
+        assertFalse(guard.claim(owner, null))
+        assertFalse(guard.claim(owner, " "))
+        assertTrue(guard.claim(owner, "first"))
+        // A cancellation immediately after dispatch must not permit a retry.
+        assertFalse(guard.claim(owner, "first"))
+        assertTrue(guard.claim(owner.copy(second = "parallel"), "first"))
+        assertTrue(guard.claim(owner.copy(first = Any()), "first"))
+        for (i in 0..128) {
+            assertFalse(guard.blocked(owner, "next-$i", "tap"))
+            assertTrue(guard.claim(owner, "next-$i"))
+        }
+        assertTrue(guard.blocked(owner, "first", "open_app"))
+        assertFalse(guard.claim(owner, "first"))
+        for (read in listOf("read_screen", "list_apps", "screenshot", "zoom", "find", "wait_for", "annotate_screen")) {
+            assertFalse(guard.blocked(owner, "first", read))
+        }
+        assertFalse(guard.blocked(owner, "new", "tap"))
+    }
+
     @Test
     fun sampleRgbaBufferHandlesAdrenoMaliRowPaddingAndDetectsDiffs() {
         val w = 32

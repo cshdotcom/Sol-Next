@@ -28,6 +28,92 @@ class NativeScreenResponseTest {
         Json.parseToJsonElement("""{"tools":[${group(android, "computer")}]}""").jsonObject
     ))
 
+    @Test fun onlyExplicitInterruptSuppressesFailureWhenLeaseEndsDuringRead() {
+        for (kind in listOf("interrupt", "steer", "shutdown")) for (lost in listOf(false, true)) {
+            val actions = MobileTurnActions()
+            val lease = actions.claim("thread", "turn")
+            val out = ByteArrayOutputStream()
+            val socket = object : java.net.Socket() {
+                override fun getOutputStream() = out
+            }
+            val reply = LoopbackReply(socket, "".byteInputStream().buffered())
+            reply.inference = lease
+            val created = """data: {"type":"response.created","response":{"id":"resp_A"}}""" + "\n\n"
+            val event = """data: {"type":"response.completed","response":{"id":"resp_A"}}""" + "\n\n"
+            val source = object : Source {
+                var reads = 0
+                override fun timeout() = Timeout.NONE
+                override fun close() = Unit
+                override fun read(sink: Buffer, byteCount: Long): Long {
+                    if (++reads == 1) return Buffer().writeUtf8(created).read(sink, byteCount)
+                    check(reads == 2)
+                    if (kind == "shutdown") actions.close()
+                    else actions.receive("SOL_ACTION $kind ${actions.key("thread", "turn")}")
+                    if (lost) throw java.io.IOException("private transport error")
+                    return Buffer().writeUtf8(event).read(sink, byteCount)
+                }
+            }
+            lease.use { forwarder().forward(source.buffer(), reply, requireTerminal = true) }
+            reply.finishStream()
+            val wire = out.toString("UTF-8")
+            assertTrue(wire.startsWith(created))
+            if (kind == "interrupt") assertEquals(created, wire)
+            else assertEquals(created + ManagedResponsesStream.contextChanged("resp_A").decodeToString(), wire)
+        }
+    }
+
+    @Test fun leaseCancelledBeforeFirstFrameCannotPublishSuccess() {
+        val out = ByteArrayOutputStream()
+        val socket = object : java.net.Socket() {
+            override fun getOutputStream() = out
+        }
+        val reply = LoopbackReply(socket, "".byteInputStream().buffered())
+        val lease = MobileTurnActions().claim("thread", "turn")
+        reply.inference = lease
+        val event = """data: {"type":"response.completed","response":{"id":"resp_A"}}""" + "\n\n"
+        val source = object : Source {
+            override fun timeout() = Timeout.NONE
+            override fun close() = Unit
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                lease.job.cancel()
+                return Buffer().writeUtf8(event).read(sink, byteCount)
+            }
+        }
+        lease.use {
+            forwarder().forward(source.buffer(), reply, requireTerminal = true)
+            reply.flush()
+            val wire = out.toString("UTF-8")
+            assertTrue("stream_context_changed" in wire)
+            assertFalse("response.completed" in wire)
+        }
+    }
+
+    @Test fun malformedTerminalEnvelopeCannotHideFailureOrEndAsSuccessful() {
+        for (tail in listOf("\"delta\":{}", "\"text\":[]", "\"item_id\":1", "\"call_id\":false",
+                "\"summary_index\":0.5", "\"content_index\":\"0\"", "\"content_index\":9223372036854775808",
+                "\"response_id\":\"resp_B\"", "\"status\":\"failed\"", "\"incomplete_details\":{}")) {
+            for (end in listOf("", "\n\n")) {
+                val out = ByteArrayOutputStream()
+                val invalid = """data: {"type":"response.completed","response":{"id":"resp_A"},$tail}"""
+                forwarder().forward(Buffer().writeUtf8(invalid + end), out, requireTerminal = true)
+                val wire = out.toString("UTF-8")
+                assertTrue("response.failed" in wire)
+                assertFalse("response.completed" in wire)
+            }
+        }
+    }
+
+    @Test fun validTerminalWithNullableEnvelopeFlushesOnceOnSocket() {
+        val out = ByteArrayOutputStream()
+        val reply = LoopbackReply(object : java.net.Socket() {
+            override fun getOutputStream() = out
+        }, "".byteInputStream().buffered())
+        val event = """data: {"type":"response.completed","response":{"id":"a"},"response_id":"a","text":null,"delta":null,"summary_index":0,"content_index":1}"""
+        forwarder().forward(Buffer().writeUtf8(event), reply, requireTerminal = true)
+        reply.finishStream()
+        assertEquals(event + "\n\n", out.toString("UTF-8"))
+    }
+
     @Test fun firstEventIsImmediateAndBufferedBurstDrainsBeforePartialRead() {
         for (eol in listOf("\n", "\r\n", "\r")) {
             val first = ": ping$eol$eol"

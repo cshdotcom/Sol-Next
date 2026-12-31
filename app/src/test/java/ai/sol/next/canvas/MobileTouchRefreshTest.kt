@@ -4,8 +4,51 @@ package ai.sol.next.canvas
 import android.os.PowerManager
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 
 class MobileTouchRefreshTest {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun repeatedModeCallbacksDuringAReadOnlyScheduleOneFreshLookup() = runTest {
+        var reads = 0
+        val first = CompletableDeferred<Float>()
+        val choices = mutableListOf<Float>()
+        val modes = MobileModeReads(this, {
+            if (++reads == 1) first.await() else 120f
+        }) { _, hz -> choices.add(hz) }
+        modes.request(1)
+        runCurrent()
+        repeat(120) { modes.request(1); runCurrent() }
+        assertEquals(1, reads)
+        first.complete(144f)
+        runCurrent()
+        assertEquals(2, reads)
+        assertEquals(listOf(120f), choices)
+        modes.request(1)
+        runCurrent()
+        assertEquals(3, reads)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun movingOrRemovingTheDisplayInvalidatesTheInFlightReadAndPendingRefresh() = runTest {
+        val gate = CompletableDeferred<Float>()
+        val published = mutableListOf<Int>()
+        val modes = MobileModeReads(this, { if (it == 2) 90f else gate.await() }) { id, _ -> published.add(id) }
+        modes.request(1)
+        runCurrent()
+        modes.request(1)
+        modes.request(2)
+        runCurrent()
+        modes.request(3)
+        runCurrent()
+        modes.request(3)
+        modes.cancel()
+        gate.complete(144f)
+        runCurrent()
+        assertEquals(listOf(2), published)
+    }
+
     @Test fun sharingHoldsTheNativeRateAcrossTouchReleaseButNotPowerSavingOrHeat() {
         val policy = MobileRefreshPolicy(144f)
         policy.displayHz = policy.candidate(1080, 2400, 1080, 2400, 144.00002f)

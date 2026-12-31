@@ -16,7 +16,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.conflate
@@ -45,6 +48,23 @@ internal suspend fun retryMissingChatPreview(waiting: () -> Boolean, refresh: ()
     return waiting()
 }
 
+/** A stale image can still have valid dimensions. Request pixels only, never replay input. */
+internal class PipTouchRefresh(private val scope: CoroutineScope) {
+    private var wake: Job? = null
+
+    fun released(revision: () -> Long, refresh: () -> Unit) {
+        wake?.cancel()
+        val atRelease = revision()
+        wake = scope.launch {
+            for (delayMs in longArrayOf(100L, 320L)) {
+                delay(delayMs)
+                if (revision() != atRelease) break
+                refresh()
+            }
+        }
+    }
+}
+
 /** The layout observes dimensions only. A new frame of the same size only invalidates draw. */
 internal class MobilePreviewUpdates {
     var dimensions by mutableStateOf(IntSize.Zero)
@@ -70,6 +90,10 @@ internal suspend fun <T> StateFlow<T>.collectPreviewUpdates(present: (T) -> Unit
 internal class MobilePreviewFrames(private val source: StateFlow<Bitmap?>) {
     private val updates = MobilePreviewUpdates()
     val dimensions get() = updates.dimensions
+    // Both callbacks are on Main. Only the visible path can acknowledge a fresh frame.
+    private var directRevision = 0L
+    fun directPainted() { directRevision++ }
+    fun revision(direct: Boolean) = if (direct) directRevision else updates.revision.toLong()
 
     init { publish(source.value) }
 

@@ -7,6 +7,7 @@ package ai.sol.next.canvas.orbit
 
 import ai.sol.next.SolNextApp
 import ai.sol.next.auth.SolSubscriptionOAuthManager
+import ai.sol.next.bridge.ResponsesRelayPolicy
 import ai.sol.next.canvas.v8.SolOrbitLogoMark
 import ai.sol.next.core.net.SolProviderGateway
 import ai.sol.next.core.net.SolSharedHttp
@@ -437,6 +438,22 @@ internal fun OrbitModelDropdownMenu(
     }
 }
 
+/** New API and Sub2API describe provider families, not a fixed transport. */
+internal fun providerHint(kind: String?, saved: String?): String {
+    val hint = SolProviderGateway.normalizeProtocol(saved)
+    if (hint == SolProviderGateway.PROTO_AUTO_CHAT || hint == SolProviderGateway.PROTO_AUTO_RESPONSES) return hint
+    val family = SolProviderGateway.normalizeProtocol(kind)
+    return if (family == SolProviderGateway.PROTO_SUB2API || family == SolProviderGateway.PROTO_NEWAPI) family else hint
+}
+
+internal fun SolSettingsStore.CustomModelProfile.modelProtocol(model: String = modelId): String =
+    if (authMode == "subscription_oauth") protocol
+    else SolProviderGateway.automaticProtocol(baseUrl, protocol, model)
+
+internal fun SolSettingsStore.CustomModelProfile.probeMetadata(): SolProviderGateway.ModelMetadata? =
+    if (authMode == "subscription_oauth") null
+    else SolProviderGateway.catalogMetadata(baseUrl, modelId, modelMetadata)
+
 internal fun profileBadgeLabel(profile: SolSettingsStore.CustomModelProfile): String {
     if (profile.authMode == "subscription_oauth") return "订阅"
     return when (SolProviderGateway.normalizeProtocol(profile.protocol)) {
@@ -444,7 +461,6 @@ internal fun profileBadgeLabel(profile: SolSettingsStore.CustomModelProfile): St
         SolProviderGateway.PROTO_NEWAPI -> "标准中转"
         SolProviderGateway.PROTO_ANTHROPIC -> "Claude"
         SolProviderGateway.PROTO_GEMINI -> "Gemini"
-        SolProviderGateway.PROTO_OPENAI_RESPONSES -> "Responses"
         else -> "API"
     }
 }
@@ -707,7 +723,7 @@ private fun OrbitEffortOptionRow(
 
 /**
  * Instant Model-Name-Only Switcher Dialog (`只换模型名`):
- * Preserves the provider's Base URL, API Key, and Protocol completely while swapping only `modelId`.
+ * Keeps the provider and credentials while resolving the transport for the selected model.
  * Supports searching cached/preset models AND 1-tap live `/v1/models` refresh for Sub2API / New API.
  */
 @Composable
@@ -802,7 +818,7 @@ internal fun OrbitQuickModelIdDialog(
                                 val res = fetchGatewayModelsSafely(
                                     baseUrl = profile.baseUrl,
                                     apiKey = profile.apiKey,
-                                    protocol = profile.protocol,
+                                    protocol = profile.modelProtocol(),
                                 )
                                 fetching = false
                                 fetchMsg = res.message
@@ -879,7 +895,7 @@ internal fun OrbitQuickModelIdDialog(
 /**
  * Mature Sol Next Native Model & Provider Studio Bottom Sheet:
  * 1. **中转与 API (`Sub2API` / `New API` / `DeepSeek` / `OpenAI` / `Claude` / `Ollama`)**:
- *    - Preset selector + Wire protocol chips (`自动` / `Sub2API` / `New API` / `OpenAI` / `Responses` / `Claude`)
+ *    - Provider presets with automatic endpoint detection
  *    - Live `/v1/models` catalog discovery with searchable chips (supports model-name-only editing!)
  *    - Live connectivity test + latency ms + New API / Sub2API quota balance lookup
  * 2. **一键导入 (`Deep-Link` Deep-Link / JSON)**:
@@ -948,21 +964,18 @@ internal fun OrbitAddCustomModelDialog(
     var baseUrl by remember(editingProfile?.id) {
         mutableStateOf(editingProfile?.baseUrl?.ifBlank { "https://api.deepseek.com/v1" } ?: "https://api.deepseek.com/v1")
     }
-    var modelId by remember(editingProfile?.id) {
-        mutableStateOf(
-            SolProviderGateway.enforceDeepSeekV41Flash(
-                editingProfile?.modelId?.ifBlank { SolProviderGateway.DEEPSEEK_V41_FLASH_MODEL }
-                    ?: SolProviderGateway.DEEPSEEK_V41_FLASH_MODEL,
-                editingProfile?.baseUrl.orEmpty(),
-            ),
-        )
-    }
+    var modelId by remember(editingProfile?.id) { mutableStateOf(editingProfile?.modelId.orEmpty()) }
     var apiKey by remember(editingProfile?.id) { mutableStateOf(editingProfile?.apiKey.orEmpty()) }
     var subAccountId by remember(editingProfile?.id) {
         mutableStateOf(extractCloudflareAccountId(editingProfile?.baseUrl.orEmpty()))
     }
-    var protocol by remember(editingProfile?.id) {
-        mutableStateOf(SolProviderGateway.normalizeProtocol(editingProfile?.protocol))
+    var protocolHint by remember(editingProfile?.id) { mutableStateOf(editingProfile?.protocol) }
+    fun currentProtocol() = SolProviderGateway.automaticProtocol(baseUrl, protocolHint, modelId)
+    val protocol = remember(baseUrl, protocolHint, modelId) { currentProtocol() }
+    fun changeService(next: String, hint: String?) {
+        if (baseUrl != next && ccOrigin(baseUrl) != ccOrigin(next)) apiKey = ""
+        baseUrl = next
+        protocolHint = hint
     }
     var selectedPresetId by remember(editingProfile?.id) {
         mutableStateOf(
@@ -980,10 +993,12 @@ internal fun OrbitAddCustomModelDialog(
     }
     val commonEfforts = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max")
     val discoveredModels = fetchedCatalog ?: editingProfile?.takeIf {
-        it.baseUrl == baseUrl && it.apiKey == apiKey && it.protocol == protocol
+        it.baseUrl == baseUrl && it.apiKey == apiKey &&
+            SolProviderGateway.automaticProtocol(it.baseUrl, it.protocol, it.modelId) == protocol
     }?.cachedModels.orEmpty()
     val discoveredModelMetadata = fetchedModelMetadata ?: editingProfile?.takeIf {
-        it.baseUrl == baseUrl && it.apiKey == apiKey && it.protocol == protocol
+        it.baseUrl == baseUrl && it.apiKey == apiKey &&
+            SolProviderGateway.automaticProtocol(it.baseUrl, it.protocol, it.modelId) == protocol
     }?.modelMetadata.orEmpty()
     val catalogId = SolProviderGateway.catalogId(modelId, baseUrl)
     val selectedModelMetadata = discoveredModelMetadata.firstOrNull { it.id == catalogId }
@@ -996,6 +1011,7 @@ internal fun OrbitAddCustomModelDialog(
     var modelSearch by remember(baseUrl, apiKey, protocol) { mutableStateOf("") }
     var importRaw by remember { mutableStateOf("") }
     var showSecret by remember { mutableStateOf(false) }
+    var effortChosen by remember(editingProfile?.id) { mutableStateOf(editingProfile != null) }
     var effort by remember(editingProfile?.id) { mutableStateOf(editingProfile?.effort ?: ai.sol.next.settings.defaultChatEffort) }
     val effectiveEffort = selectedModelMetadata?.preferredEffort(effort) ?: effort
     var customThinkingLevel by remember(editingProfile?.id) {
@@ -1020,6 +1036,50 @@ internal fun OrbitAddCustomModelDialog(
         )
         val q = modelSearch.trim()
         if (q.isEmpty()) merged.take(30) else merged.filter { it.contains(q, ignoreCase = true) }.take(30)
+    }
+
+    val revision by androidx.compose.runtime.rememberUpdatedState(
+        remember(editingProfile, displayName, modeTab, baseUrl, protocolHint, apiKey, modelId, effort,
+            effortChosen, customThinkingLevel, selectedSub, subAccountId) { Any() },
+    )
+    // The legacy settings sheet uses the same catalog-only selection as the primary editor.
+    suspend fun selectedChatModel(url: String, credential: String, subscription: Boolean): String? {
+        val explicit = modelId.trim().ifBlank { if (subscription) selectedSub.defaultModel else "" }
+        if (explicit.isNotBlank()) {
+            if (SolProviderGateway.selectableModel(explicit, url, if (subscription) null else fetchedCatalog)) return explicit
+            errorMsg = "请从最新目录中选择可用模型，或重新获取模型。"
+            return null
+        }
+        if (subscription || ccOrigin(url) == null ||
+            (!url.startsWith("https://", true) && !ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(url))) {
+            errorMsg = "请检查服务地址或填写模型 ID。"
+            return null
+        }
+        val guard = solApp?.let { ModelSetupGuard(it) }
+        val start = revision
+        fetchingModels = true
+        return try {
+            val result = if (fetchedCatalog == null) fetchGatewayModelsSafely(url, credential, currentProtocol()) else null
+            val ids = result?.models ?: fetchedCatalog.orEmpty()
+            val metadata = result?.modelMetadata ?: fetchedModelMetadata.orEmpty()
+            val choice = withContext(Dispatchers.Default) { ModelCatalogChoice.choose(url, "chat", ids, metadata) }
+            if (start !== revision || guard?.current() == false || modelId.isNotBlank() ||
+                SolProviderGateway.normalizeGatewayBaseUrl(baseUrl) != url ||
+                SolSettingsStore.normalizeApiKey(apiKey) != credential) return null
+            if (result?.catalogReceived == true) {
+                fetchedCatalog = result.models
+                fetchedModelMetadata = result.modelMetadata
+            }
+            if (result?.ok == false || choice == null || credential.isNotEmpty() && credential in choice) {
+                errorMsg = "未找到可用对话模型，请核对服务地址、密钥或填写模型 ID。"
+                return null
+            }
+            modelId = choice
+            if (!effortChosen) effort = ai.sol.next.superapp.ModelSetupAdvisor.recommendedEffort(url, choice, metadata)
+            choice
+        } finally {
+            fetchingModels = false
+        }
     }
 
     fun resolveSubscriptionUrl(): String {
@@ -1130,7 +1190,7 @@ internal fun OrbitAddCustomModelDialog(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = ai.sol.next.i18n.SolLabels.show("兼容标准中转网关导出的深度导入链接或 JSON 配置，粘贴后自动识别接口地址、密钥、协议与默认模型。"),
+                            text = ai.sol.next.i18n.SolLabels.show("粘贴导入链接或 JSON 配置，自动识别接口地址、密钥与默认模型。"),
                             style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
                             color = palette.ink,
                         )
@@ -1164,13 +1224,13 @@ internal fun OrbitAddCustomModelDialog(
                                         errorMsg = "未能识别该配置，请确认粘贴的是完整的 ccswitch:// 链接或 JSON 对象"
                                     } else {
                                         displayName = parsed.displayName
-                                        if (parsed.baseUrl.isNotBlank()) baseUrl = parsed.baseUrl
+                                        changeService(parsed.baseUrl.ifBlank { baseUrl }, parsed.protocol)
                                         if (parsed.apiKey.isNotBlank()) apiKey = parsed.apiKey
-                                        if (parsed.modelId.isNotBlank()) modelId = parsed.modelId
-                                        protocol = SolProviderGateway.PROTO_AUTO
+                                        modelId = parsed.modelId
+                                        selectedPresetId = matchProviderPreset(baseUrl, currentProtocol(), displayName, modelId)?.id
                                         errorMsg = null
                                         testResultOk = true
-                                        testResultMsg = "✓ 已解析配置「${parsed.displayName}」（自动识别协议），核对后可测试或直接保存"
+                                        testResultMsg = "✓ 已解析配置「${parsed.displayName}」，核对后可测试或直接保存"
                                         modeTab = "api_key"
                                     }
                                 },
@@ -1209,9 +1269,9 @@ internal fun OrbitAddCustomModelDialog(
                                 onClick = {
                                     selectedSub = spec
                                     displayName = trMsg(spec.name, spec.nameEn)
-                                    baseUrl = spec.baseUrl
+                                    changeService(spec.baseUrl, spec.protocol)
                                     modelId = SolProviderGateway.enforceDeepSeekV41Flash(spec.defaultModel, spec.baseUrl)
-                                    protocol = SolProviderGateway.PROTO_AUTO
+                                    selectedPresetId = matchProviderPreset(baseUrl, currentProtocol(), displayName, modelId)?.id
                                     errorMsg = null
                                     testResultMsg = null
                                 },
@@ -1566,7 +1626,7 @@ internal fun OrbitAddCustomModelDialog(
                 }
 
                 else -> {
-                    // Card 1: Provider Preset & Wire Protocol Selector (single-row rails, zero dense pill walls!)
+                    // Card 1: Provider presets
                     Sol3DSpatialCard(
                         shape = RoundedCornerShape(22.dp),
                         containerColor = palette.surface,
@@ -1594,9 +1654,8 @@ internal fun OrbitAddCustomModelDialog(
                                         onClick = {
                                             selectedPresetId = preset.id
                                             displayName = preset.label
-                                            baseUrl = preset.defaultBaseUrl
+                                            changeService(preset.defaultBaseUrl, preset.protocol)
                                             modelId = preset.defaultModel
-                                            protocol = SolProviderGateway.PROTO_AUTO
                                             modelSearch = ""
                                             errorMsg = null
                                             testResultMsg = null
@@ -1643,41 +1702,6 @@ internal fun OrbitAddCustomModelDialog(
                                 )
                             }
 
-                            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    solTr("接口协议", "Protocol"),
-                                    style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
-                                    color = palette.ink2,
-                                )
-                                Surface(
-                                    shape = SolShapes.Pill,
-                                    color = palette.blueContainer,
-                                    border = BorderStroke(0.75.dp, palette.blue),
-                                ) {
-                                    Text(
-                                        text = solTr("自动识别", "Auto"),
-                                        style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                                        color = palette.onBlueContainer,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                    )
-                                }
-                                Text(
-                                    text = solTr("自动兼容 Responses / Chat / Claude / Gemini", "Auto-detects Responses / Chat / Claude / Gemini"),
-                                    style = SolType.Micro.copy(fontSize = 11.5.sp),
-                                    color = palette.ink3,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
                         }
                     }
 
@@ -1703,9 +1727,13 @@ internal fun OrbitAddCustomModelDialog(
                             OutlinedTextField(
                                 value = baseUrl,
                                 onValueChange = { nextUrl ->
-                                    baseUrl = nextUrl
-                                    selectedPresetId = matchProviderPreset(nextUrl, protocol, displayName, modelId)?.id
+                                    val family = providerHint(selectedPresetId, null)
+                                    if (ccOrigin(nextUrl) != ccOrigin(baseUrl) && modelId == activePreset?.defaultModel) modelId = ""
+                                    changeService(nextUrl, family)
+                                    selectedPresetId = matchProviderPreset(nextUrl, currentProtocol(), displayName, modelId)?.id
                                     errorMsg = null
+                                    testResultMsg = null
+                                    fetchModelsMsg = null
                                 },
                                 label = { Text(solTr("API Base URL（自动补全 /v1）", "API Base URL")) },
                                 placeholder = { Text("https://your-gateway.com/v1") },
@@ -1737,7 +1765,7 @@ internal fun OrbitAddCustomModelDialog(
                                 OutlinedTextField(
                                     value = modelId,
                                     onValueChange = { modelId = it; errorMsg = null },
-                                    label = { Text(solTr("模型名字 (Model ID)", "Model ID")) },
+                                    label = { Text(solTr("模型 ID（留空自动选择）", "Model ID (optional)")) },
                                     singleLine = true,
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.weight(1f),
@@ -1758,7 +1786,7 @@ internal fun OrbitAddCustomModelDialog(
                                             val res = fetchGatewayModelsSafely(cleanUrl, cleanKey, requestProtocol)
                                             fetchingModels = false
                                             if (SolProviderGateway.normalizeGatewayBaseUrl(baseUrl) != cleanUrl ||
-                                                SolSettingsStore.normalizeApiKey(apiKey) != cleanKey || protocol != requestProtocol) {
+                                                SolSettingsStore.normalizeApiKey(apiKey) != cleanKey || currentProtocol() != requestProtocol) {
                                                 fetchModelsMsg = null
                                                 return@launch
                                             }
@@ -1766,7 +1794,14 @@ internal fun OrbitAddCustomModelDialog(
                                             if (res.catalogReceived) {
                                                 fetchedCatalog = res.models
                                                 fetchedModelMetadata = res.modelMetadata
-                                                if (modelId.isBlank() && res.models.isNotEmpty()) modelId = res.models.first()
+                                                if (modelId.isBlank() && res.ok) {
+                                                    val choice = ModelCatalogChoice.choose(cleanUrl, "chat", res.models, res.modelMetadata)
+                                                    if (choice != null && (cleanKey.isEmpty() || cleanKey !in choice)) {
+                                                        modelId = choice
+                                                        if (!effortChosen) effort = ai.sol.next.superapp.ModelSetupAdvisor
+                                                            .recommendedEffort(cleanUrl, choice, res.modelMetadata)
+                                                    }
+                                                }
                                             }
                                         }
                                     },
@@ -1870,7 +1905,7 @@ internal fun OrbitAddCustomModelDialog(
                             }
                             FilterChip(
                                 selected = customThinkingLevel.isBlank() && effectiveEffort == level,
-                                onClick = { effort = level; customThinkingLevel = "" },
+                                onClick = { effort = level; customThinkingLevel = ""; effortChosen = true },
                                 label = { Text(label, fontSize = 11.5.sp, maxLines = 1, softWrap = false) },
                             )
                         }
@@ -1891,7 +1926,7 @@ internal fun OrbitAddCustomModelDialog(
                     } else {
                         OutlinedTextField(
                             value = customThinkingLevel,
-                            onValueChange = { customThinkingLevel = it.take(64) },
+                            onValueChange = { customThinkingLevel = it.take(64); effortChosen = true },
                             label = { Text(solTr("上游自定义等级（可选）", "Provider-specific value (optional)")) },
                             placeholder = { Text("reasoning level") },
                             singleLine = true,
@@ -1932,15 +1967,6 @@ internal fun OrbitAddCustomModelDialog(
                                 return@OutlinedButton
                             }
                             val cleanUrl = SolProviderGateway.normalizeGatewayBaseUrl(rawUrl)
-                            val effectiveProtocol = if (isSub) selectedSub.protocol else protocol
-                            val cleanModel = modelId.trim().ifBlank {
-                                if (isSub) selectedSub.defaultModel else SolSettingsStore.defaultModelForBaseUrl(cleanUrl)
-                            }
-                            if (fetchingModels || !SolProviderGateway.selectableModel(cleanModel, cleanUrl, if (isSub) null else fetchedCatalog)) {
-                                testResultOk = false
-                                testResultMsg = "请确认模型目录。DeepSeek 仅支持可用的 V4.1 Flash"
-                                return@OutlinedButton
-                            }
                             val isLocal = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(cleanUrl)
                             if (cleanUrl.isBlank()) {
                                 testResultOk = false
@@ -1952,39 +1978,28 @@ internal fun OrbitAddCustomModelDialog(
                                 testResultMsg = if (isSub) "请先粘贴订阅授权令牌后再测试" else "请先填写 API Key 后再测试"
                                 return@OutlinedButton
                             }
+                            if (testingConn || fetchingModels) return@OutlinedButton
                             errorMsg = null
-                            testingConn = true
                             testResultOk = null
                             testResultMsg = null
                             scope.launch {
-                                val (connRes, balanceRes) = coroutineScope {
-                                    val c = async {
-                                        probeCustomModelConnectivity(
-                                            baseUrl = cleanUrl,
-                                            modelId = cleanModel,
-                                            apiKey = cleanKey,
-                                            explicitProtocol = effectiveProtocol,
-                                        )
-                                    }
-                                    val b = async(Dispatchers.IO) {
-                                        if (cleanKey.isNotBlank() && !isLocal) {
-                                            probeGatewayBalanceSafely(cleanUrl, cleanKey)
-                                        } else {
-                                            SolProviderGateway.BalanceProbeResult(available = false, summary = "")
-                                        }
-                                    }
-                                    c.await() to b.await()
-                                }
+                                val cleanModel = selectedChatModel(cleanUrl, cleanKey, isSub) ?: return@launch
+                                val mode = if (isSub) selectedSub.protocol else currentProtocol()
+                                testingConn = true
+                                val fact = if (isSub) null else SolProviderGateway.catalogMetadata(
+                                    cleanUrl, cleanModel, fetchedModelMetadata ?: discoveredModelMetadata,
+                                )
+                                val result = probeProfileConnectivityAndBalance(cleanUrl, cleanModel, cleanKey, mode, fact)
                                 testingConn = false
-                                testResultOk = connRes.first
-                                testResultMsg = if (balanceRes.available && balanceRes.summary.isNotBlank()) {
-                                    "${connRes.second} · ${balanceRes.summary}"
-                                } else {
-                                    connRes.second
-                                }
+                                if (SolSettingsStore.normalizeApiKey(apiKey) != cleanKey ||
+                                    (modeTab == "subscription") != isSub || modelId.trim().ifBlank { selectedSub.defaultModel } != cleanModel ||
+                                    SolProviderGateway.normalizeGatewayBaseUrl(if (isSub) resolveSubscriptionUrl() else baseUrl) != cleanUrl)
+                                    return@launch
+                                testResultOk = result.first
+                                testResultMsg = result.second
                             }
                         },
-                        enabled = !testingConn,
+                        enabled = !testingConn && !fetchingModels,
                         shape = SolShapes.Pill,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier.testTag("orbit-custom-model-test-btn"),
@@ -2056,16 +2071,6 @@ internal fun OrbitAddCustomModelDialog(
                                 return@Sol3DFloatingPill
                             }
                             val cleanUrl = SolProviderGateway.normalizeGatewayBaseUrl(rawUrl)
-                            val effectiveProtocol = if (isSub) selectedSub.protocol else protocol
-                            val rawModel = modelId.trim().ifBlank {
-                                if (isSub) selectedSub.defaultModel
-                                else SolSettingsStore.defaultModelForBaseUrl(cleanUrl)
-                            }
-                            if (fetchingModels || !SolProviderGateway.selectableModel(rawModel, cleanUrl, if (isSub) null else fetchedCatalog)) {
-                                errorMsg = "请确认模型目录。DeepSeek 仅支持可用的 V4.1 Flash"
-                                return@Sol3DFloatingPill
-                            }
-                            val cleanModel = SolProviderGateway.enforceDeepSeekV41Flash(rawModel, cleanUrl)
                             if (cleanUrl.isBlank()) {
                                 errorMsg = "请填写 API Base URL"
                                 return@Sol3DFloatingPill
@@ -2075,35 +2080,43 @@ internal fun OrbitAddCustomModelDialog(
                                 errorMsg = if (isSub) "请粘贴订阅授权令牌，或先点击上方一键网页登录" else "请填写 API Key（本机或局域网私有推理服务可留空）"
                                 return@Sol3DFloatingPill
                             }
-                            val requestedThinkingLevel = if (selectedModelMetadata?.supportsReasoning == false) "none"
-                                else customThinkingLevel.trim().ifBlank { effort }
-                            if (SolProviderGateway.validEffort(requestedThinkingLevel) == null) {
-                                errorMsg = trMsg(
-                                    "思考等级只能包含字母、数字、点、下划线或连字符",
-                                    "Use only letters, digits, dots, underscores, or hyphens for the thinking level.",
+                            if (fetchingModels || testingConn) return@Sol3DFloatingPill
+                            errorMsg = null
+                            scope.launch {
+                                val cleanModel = selectedChatModel(cleanUrl, cleanKey, isSub) ?: return@launch
+                                val metadata = if (isSub) emptyList() else fetchedModelMetadata ?: discoveredModelMetadata
+                                val facts = metadata.firstOrNull { it.id == SolProviderGateway.catalogId(cleanModel, cleanUrl) }
+                                val effectiveProtocol = if (isSub) selectedSub.protocol else currentProtocol()
+                                val requestedThinkingLevel = if (facts?.supportsReasoning == false) "none"
+                                    else customThinkingLevel.trim().ifBlank { effort }
+                                if (SolProviderGateway.validEffort(requestedThinkingLevel) == null) {
+                                    errorMsg = trMsg(
+                                        "思考等级只能包含字母、数字、点、下划线或连字符",
+                                        "Use only letters, digits, dots, underscores, or hyphens for the thinking level.",
+                                    )
+                                    return@launch
+                                }
+                                val normalizedThinkingLevel = ai.sol.next.settings.normalizeModelThinkingLevel(requestedThinkingLevel)
+                                val matched = facts?.matchEffort(requestedThinkingLevel)
+                                if (customThinkingLevel.isNotBlank() && !facts?.supportedLevels.isNullOrEmpty() && matched == null) {
+                                    errorMsg = trMsg("自定义等级不在服务商目录中，请选择支持的等级。", "Choose a reasoning level supported by the provider.")
+                                    return@launch
+                                }
+                                val cleanThinkingLevel = matched ?: facts?.preferredEffort(normalizedThinkingLevel)
+                                    ?: normalizedThinkingLevel
+                                onSave(
+                                    displayName.trim().ifBlank { if (isSub) trMsg(selectedSub.name, selectedSub.nameEn) else cleanModel.ifBlank { trMsg("自定义模型", "Custom Model") } },
+                                    cleanUrl,
+                                    cleanModel,
+                                    cleanKey,
+                                    cleanThinkingLevel,
+                                    if (isSub) "subscription_oauth" else "api_key",
+                                    if (isSub) selectedSub.id else "",
+                                    effectiveProtocol,
+                                    fetchedCatalog ?: discoveredModels,
+                                    metadata,
                                 )
-                                return@Sol3DFloatingPill
                             }
-                            val normalizedThinkingLevel = ai.sol.next.settings.normalizeModelThinkingLevel(requestedThinkingLevel)
-                            val matched = selectedModelMetadata?.matchEffort(requestedThinkingLevel)
-                            if (customThinkingLevel.isNotBlank() && reportedEfforts.isNotEmpty() && matched == null) {
-                                errorMsg = trMsg("自定义等级不在服务商目录中，请选择支持的等级。", "Choose a reasoning level supported by the provider.")
-                                return@Sol3DFloatingPill
-                            }
-                            val cleanThinkingLevel = matched ?: selectedModelMetadata?.preferredEffort(normalizedThinkingLevel)
-                                ?: normalizedThinkingLevel
-                            onSave(
-                                displayName.trim().ifBlank { if (isSub) trMsg(selectedSub.name, selectedSub.nameEn) else cleanModel.ifBlank { trMsg("自定义模型", "Custom Model") } },
-                                cleanUrl,
-                                cleanModel,
-                                cleanKey,
-                                cleanThinkingLevel,
-                                if (isSub) "subscription_oauth" else "api_key",
-                                if (isSub) selectedSub.id else "",
-                                effectiveProtocol,
-                                discoveredModels,
-                                if (isSub) emptyList() else discoveredModelMetadata,
-                            )
                         },
                         containerColor = palette.blue,
                         contentColor = palette.onBlue,
@@ -2115,7 +2128,12 @@ internal fun OrbitAddCustomModelDialog(
                             .testTag("orbit-custom-model-save-btn"),
                     ) {
                         Text(
-                            text = if (isEditing) solTr("保存修改并启用", "Save & Activate") else solTr("保存并切换", "Save & Switch"),
+                            text = when {
+                                fetchingModels -> solTr("正在获取模型…", "Loading models…")
+                                modeTab == "api_key" && modelId.isBlank() -> solTr("自动配置并启用", "Set up and activate")
+                                isEditing -> solTr("保存修改并启用", "Save & Activate")
+                                else -> solTr("保存并切换", "Save & Switch")
+                            },
                             style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                         )
                     }
@@ -2190,6 +2208,7 @@ internal suspend fun probeProfileConnectivityAndBalance(
     modelId: String,
     apiKey: String,
     protocol: String = SolProviderGateway.PROTO_AUTO,
+    modelMetadata: SolProviderGateway.ModelMetadata? = null,
 ): Pair<Boolean, String> = coroutineScope {
     val cleanUrl = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
     val cleanKey = SolSettingsStore.normalizeApiKey(apiKey)
@@ -2197,7 +2216,7 @@ internal suspend fun probeProfileConnectivityAndBalance(
     if (cleanUrl.isBlank()) return@coroutineScope false to "请先填写 API Base URL"
     if (cleanKey.isBlank() && !isLocal) return@coroutineScope false to "请先填写 API Key 或订阅令牌"
     val cleanModel = modelId.trim().ifBlank { SolSettingsStore.defaultModelForBaseUrl(cleanUrl) }
-    val c = async { probeCustomModelConnectivity(cleanUrl, cleanModel, cleanKey, protocol) }
+    val c = async { probeCustomModelConnectivity(baseUrl, cleanModel, cleanKey, protocol, modelMetadata) }
     val b = async(Dispatchers.IO) {
         if (cleanKey.isNotBlank() && !isLocal) probeGatewayBalanceSafely(cleanUrl, cleanKey)
         else SolProviderGateway.BalanceProbeResult(false)
@@ -2214,6 +2233,22 @@ internal suspend fun probeProfileConnectivityAndBalance(
     connRes.first to combined
 }
 
+/** Match ordinary Codex chat. Never infer a second authentication scheme from a model name. */
+internal fun modelProbeWires(
+    base: String, mode: String, model: String, modelMetadata: SolProviderGateway.ModelMetadata? = null,
+): List<String> {
+    val primary = SolProviderGateway.resolveCodexWireProtocol(base, mode, model, modelMetadata)
+    val host = SolProviderGateway.normalizeGatewayBaseUrl(base).toHttpUrlOrNull()?.host
+    if (mode !in SolProviderGateway.automaticModes || host == "api.openai.com" ||
+        host == "generativelanguage.googleapis.com") return listOf(primary)
+    val alternate = when (primary) {
+        SolProviderGateway.PROTO_OPENAI_RESPONSES -> SolProviderGateway.PROTO_OPENAI
+        SolProviderGateway.PROTO_OPENAI -> SolProviderGateway.PROTO_OPENAI_RESPONSES
+        else -> return listOf(primary)
+    }
+    return listOf(primary, alternate)
+}
+
 /**
  * Executes a lightweight real round-trip probe against OpenAI Chat (with automatic
  * `max_completion_tokens` handling & 1-shot HTTP 400 retry for reasoning/GPT-5 models),
@@ -2225,31 +2260,18 @@ internal suspend fun probeCustomModelConnectivity(
     modelId: String,
     apiKey: String,
     explicitProtocol: String = SolProviderGateway.PROTO_AUTO,
+    modelMetadata: SolProviderGateway.ModelMetadata? = null,
 ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
     if (!SolProviderGateway.isAllowedDeepSeekModel(modelId, baseUrl)) {
-        return@withContext false to "DeepSeek 仅支持 V4.1 Flash，未发送测试请求"
+        return@withContext false to "模型 ID 无效，未发送测试请求"
     }
     if (isPlaceholderOrTemplateUrl(baseUrl)) {
         return@withContext false to "API Base URL 仍是占位示例地址，请替换为真实地址后再测试"
     }
-    val primaryWire = SolProviderGateway.resolveWireProtocol(baseUrl, explicitProtocol, modelId)
-    val base = baseUrl.trim().trimEnd('/')
+    val base = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
     val cleanModel = modelId.trim()
     val lowerModel = cleanModel.lowercase()
-    val candidateWires = buildList {
-        add(primaryWire)
-        if (SolProviderGateway.normalizeProtocol(explicitProtocol) in setOf(
-                SolProviderGateway.PROTO_AUTO,
-                SolProviderGateway.PROTO_NEWAPI,
-                SolProviderGateway.PROTO_SUB2API,
-            )
-        ) {
-            if (lowerModel.contains("claude")) add(SolProviderGateway.PROTO_ANTHROPIC)
-            if (lowerModel.contains("gemini")) add(SolProviderGateway.PROTO_GEMINI)
-            add(SolProviderGateway.PROTO_OPENAI_RESPONSES)
-            add(SolProviderGateway.PROTO_OPENAI)
-        }
-    }.distinct()
+    val candidateWires = modelProbeWires(baseUrl, explicitProtocol, cleanModel, modelMetadata)
     val preferMaxCompletionTokens = lowerModel.startsWith("o1") ||
         lowerModel.startsWith("o3") ||
         lowerModel.startsWith("o4") ||
@@ -2354,6 +2376,7 @@ internal suspend fun probeCustomModelConnectivity(
     val t0 = System.nanoTime()
     runCatching {
         val client = SolSharedHttp.newBuilder()
+            .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
             .connectTimeout(8, TimeUnit.SECONDS)
             .writeTimeout(8, TimeUnit.SECONDS)
             .readTimeout(14, TimeUnit.SECONDS)
@@ -2361,46 +2384,27 @@ internal suspend fun probeCustomModelConnectivity(
 
         var statusCode = 0
         var respBody = ""
-        var firstStatusCode: Int? = null
-        var firstRespBody = ""
         for (wire in candidateWires) {
             val (endpoint, initialPayload) = endpointAndPayload(wire)
-            val parsedUrl = endpoint.toHttpUrlOrNull() ?: continue
-            var curStatus: Int
-            var curBody: String
-            client.newCall(buildRequest(wire, parsedUrl, initialPayload)).execute().use { resp ->
-                curStatus = resp.code
-                curBody = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
-            }
-
-            // 1-shot retry on HTTP 400 for OpenAI Chat when upstream rejects `max_tokens` vs `max_completion_tokens`
-            val isOpenAiChat = wire != SolProviderGateway.PROTO_GEMINI &&
-                wire != SolProviderGateway.PROTO_ANTHROPIC &&
-                wire != SolProviderGateway.PROTO_OPENAI_RESPONSES
-            if (isOpenAiChat && curStatus == 400 && (
-                    curBody.contains("max_tokens", ignoreCase = true) ||
-                        curBody.contains("max_completion_tokens", ignoreCase = true) ||
-                        curBody.contains("unsupported", ignoreCase = true)
-                    )
-            ) {
-                val retryPayload = buildOpenAiChatPayload(!preferMaxCompletionTokens)
-                client.newCall(buildRequest(wire, parsedUrl, retryPayload)).execute().use { resp2 ->
-                    curStatus = resp2.code
-                    curBody = runCatching { resp2.body?.string().orEmpty() }.getOrDefault("")
+            val parsedUrl = endpoint.toHttpUrlOrNull() ?: break
+            var payload = initialPayload
+            var tryAlternate = false
+            while (true) {
+                val retryTokenLimit = client.newCall(buildRequest(wire, parsedUrl, payload)).execute().use { response ->
+                    statusCode = response.code
+                    val body = response.peekBody(32_769L)
+                    respBody = body.string()
+                    val canRetry = ResponsesRelayPolicy.canNegotiate(response) && body.contentLength() <= 32_768L
+                    tryAlternate = canRetry && (ResponsesRelayPolicy.rejectedPath(response) ||
+                        ResponsesRelayPolicy.missingPath(statusCode, respBody, chat = wire == SolProviderGateway.PROTO_OPENAI))
+                    canRetry && !tryAlternate && statusCode == 400 && wire == SolProviderGateway.PROTO_OPENAI &&
+                        payload == initialPayload && (respBody.contains("max_tokens", true) ||
+                        respBody.contains("max_completion_tokens", true))
                 }
+                if (!retryTokenLimit) break
+                payload = buildOpenAiChatPayload(!preferMaxCompletionTokens)
             }
-
-            if (firstStatusCode == null) {
-                firstStatusCode = curStatus
-                firstRespBody = curBody
-            }
-            if (curStatus !in setOf(404, 405, 501)) {
-                statusCode = curStatus
-                respBody = curBody
-                break
-            }
-            statusCode = firstStatusCode
-            respBody = firstRespBody
+            if (!tryAlternate) break
         }
 
         val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
@@ -2409,7 +2413,7 @@ internal suspend fun probeCustomModelConnectivity(
         when {
             statusCode in 200..299 -> true to "✓ 连接成功 · ${ms} ms（$cleanModel）"
             statusCode == 401 || statusCode == 403 -> false to "鉴权未通过 (HTTP $statusCode)${detailSuffix.ifBlank { "：请检查密钥或令牌" }}"
-            statusCode == 404 -> false to "接口或模型不存在 (HTTP 404)${detailSuffix.ifBlank { "：请检查 Base URL、协议与 Model ID" }}"
+            statusCode == 404 -> false to "接口或模型不存在 (HTTP 404)${detailSuffix.ifBlank { "：请检查接口地址与模型 ID" }}"
             statusCode == 429 -> false to "已连通但触发限流或余额不足 (HTTP 429 · ${ms} ms)$detailSuffix"
             else -> false to "服务返回异常状态 (HTTP $statusCode · ${ms} ms)$detailSuffix"
         }

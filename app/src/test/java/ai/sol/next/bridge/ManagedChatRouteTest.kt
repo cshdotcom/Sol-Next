@@ -68,8 +68,9 @@ class ManagedChatRouteTest {
         assertFalse(route.allowKeylessLocal)
         assertFalse(SolEmbeddedAgentRuntime.shouldTryNativeResponsesPassThrough(route))
         assertEquals("deepseek-v4.1-flash-1214", route.model)
-        assertTrue(SolProviderGateway.isAllowedDeepSeekModel(route.model))
-        assertFalse(SolProviderGateway.isAllowedDeepSeekModel("deepseek-v4-pro"))
+        assertTrue(SolProviderGateway.isDeepSeekV41Flash(route.model))
+        assertFalse(SolProviderGateway.isAllowedDeepSeekModel("deepseek-v4-pro", isBuiltInCharity = true))
+        assertTrue(SolProviderGateway.isAllowedDeepSeekModel("deepseek-v4-pro"))
         assertEquals(Service.chatUrl.toString(), route.baseUrl + "/chat/completions")
     }
 

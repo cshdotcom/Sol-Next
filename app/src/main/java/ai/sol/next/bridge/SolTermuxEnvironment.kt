@@ -453,7 +453,8 @@ class SolTermuxEnvironment(
                 appendLine("- Real Python 3.12 (`python3` + `pip`) with OpenSSL, SQLite3, zlib/bz2/lzma, asyncio, ctypes, `http.server`, and writable `site-packages` (`pip install` for pure-Python packages works offline/online).")
             }
             if (caps.hasBunNode) {
-                appendLine("- Real Bun / Node.js / TypeScript runtime (`bun`, `node`, `npm`, `npx`, `bunx`) with native `.ts`/`.tsx` execution, built-in `bun:sqlite`, HTTP/WebSocket servers, bundler, and test runner.")
+                appendLine("- Bun with Node.js compatibility and TypeScript (`bun`, `node`, `npm`, `npx`, `bunx`) with native `.ts`/`.tsx` execution, built-in `bun:sqlite`, HTTP/WebSocket servers, bundler, and test runner.")
+                appendLine("- Bundled node runs on Bun. Check process.versions.bun for compatibility. On failure inspect the first error and exit code, isolate the cause, and rerun after a relevant change. Preserve test assertions.")
             }
             if (caps.hasGit) {
                 appendLine("- Real Git (`git init/status/diff/log/commit/branch/apply/clone/fetch`) with HTTPS CA trust & Android DNS proxy pre-configured.")

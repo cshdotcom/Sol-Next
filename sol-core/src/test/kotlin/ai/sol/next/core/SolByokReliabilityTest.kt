@@ -29,7 +29,7 @@ class SolByokReliabilityTest {
         @Volatile var model: String = ""
     }
 
-    private fun publicEditionMesh(cfg: LiveConfig) = SolMeshClient(
+    private fun publicEditionMesh(cfg: LiveConfig, builtIn: Boolean = false) = SolMeshClient(
         routerBaseUrl = "",
         routerToken = "",
         lanEngineUrl = "",
@@ -42,6 +42,7 @@ class SolByokReliabilityTest {
         primaryBaseUrlProvider = { if (cfg.key.isNotBlank()) cfg.base else "https://api.deepseek.com/v1" },
         primaryApiKeyProvider = { cfg.key },
         primaryModelProvider = { cfg.model.ifBlank { SolMeshClient.DEFAULT_MODEL } },
+        isUsingBuiltInDeepSeekKeyProvider = { builtIn },
     )
 
     private fun okJson(text: String) = MockResponse()
@@ -82,13 +83,16 @@ class SolByokReliabilityTest {
             val mesh = publicEditionMesh(cfg)
             assertFalse(mesh.hasUsableChatEndpoint())
 
-            // User pastes a key in Settings -> DeepSeek models strictly enforce V4.1 Flash (`deepseek-flash`).
+            // The selected ID, including the provider namespace or local tag, must reach the wire.
             cfg.key = "sk-user-first-key-0000000000"
             cfg.base = srv.url("/v1").toString().trimEnd('/')
-            cfg.model = "deepseek-chat"
-            assertFalse(mesh.hasUsableChatEndpoint())
-            assertTrue(runCatching { mesh.quickChat("sys", "blocked") }.exceptionOrNull() is SolMeshClient.ModelPolicyException)
-            assertEquals(0, srv.requestCount)
+            for (id in listOf("deepseek-chat", "deepseek-reasoner", "deepseek-r1:8b", "org/DeepSeek-V3:free")) {
+                cfg.model = id
+                assertTrue(mesh.hasUsableChatEndpoint())
+                assertEquals("收到", mesh.quickChat("sys", "test $id"))
+                assertTrue(bodies.last().contains("\"model\":\"$id\""))
+            }
+            assertEquals(4, srv.requestCount)
             cfg.model = "deepseek-flash"
             assertTrue(mesh.hasUsableChatEndpoint())
             assertEquals("收到", mesh.quickChat("sys", "你好呀"))
@@ -105,6 +109,27 @@ class SolByokReliabilityTest {
             assertFalse(bodies.last().contains("reasoning_effort"))
         } finally {
             srv.shutdown()
+        }
+    }
+
+    @Test
+    fun builtInKeyCannotBeUsedToSendACustomDeepSeekRequest() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(okJson("unexpected"))
+        server.start()
+        try {
+            val config = LiveConfig().apply {
+                base = server.url("/v1").toString().trimEnd('/')
+                key = "test"
+                model = "deepseek-v4-pro"
+            }
+            val mesh = publicEditionMesh(config, builtIn = true)
+            assertFalse(mesh.hasUsableChatEndpoint())
+            val failure = runCatching { mesh.quickChat("sys", "test") }.exceptionOrNull()
+            assertTrue(failure is SolMeshClient.ModelPolicyException)
+            assertEquals(0, server.requestCount)
+        } finally {
+            server.shutdown()
         }
     }
 

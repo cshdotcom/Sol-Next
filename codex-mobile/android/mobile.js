@@ -75,7 +75,7 @@
   let preview = null;
   let syncPending = false;
   let viewportPending = false;
-  let lastHeight, lastWidth, lastTop, lastIme;
+  let lastHeight, lastWidth, lastTop, lastIme, lastShort;
   let reliableVh = false, lastHeightCss;
   const homeSelector = "[data-home-feed-composer] [data-codex-composer-root]";
   // Markdown animation is optional. The transcript also owns non-animated
@@ -101,6 +101,7 @@
   // No simulated keystrokes, closing tabs, submit buttons, or permission actions.
   function closeDrawer() {
     if (!drawer?.panel.isConnected) return false;
+    if (drawer.swipe.closing) return true;
     const target = hideSidebar();
     if (!target) return false;
     target.click();
@@ -122,6 +123,7 @@
 
   function closePreview() {
     if (!preview?.panel.isConnected) return false;
+    if (preview.swipe.closing) return true;
     const target = hidePreview();
     if (target) {
       target.click();
@@ -195,6 +197,11 @@
     }
     if (top !== lastTop) root.style.setProperty("--codex-visible-top", top + "px");
     if (ime !== lastIme) root.toggleAttribute("data-codex-ime", ime);
+    // With resizes-content the layout viewport shrinks too. Relying on the
+    // IME height difference alone therefore misses the most common keyboard.
+    const short = compact.matches && height <= 540;
+    if (short !== lastShort) root.toggleAttribute("data-codex-short-screen", short);
+    lastShort = short;
     lastHeight = height;
     lastWidth = width;
     lastTop = top;
@@ -260,20 +267,45 @@
     const flag = direction < 0 ? "data-codex-dragging" : "data-codex-right-dragging";
     let gesture = null;
     let paint = 0;
+    let closing = 0;
     let ignoreClickUntil = 0;
-    function reset() {
+    function settle(close = false) {
+      const dragging = gesture?.locked;
+      gesture = null;
       if (paint) cancelAnimationFrame(paint);
       paint = 0;
-      gesture = null;
-      panel.style.removeProperty(prop);
-      panel.removeAttribute(flag);
-      shade.style.removeProperty("opacity");
+      if (dragging) {
+        panel.removeAttribute(flag);
+        shade.removeAttribute("data-codex-shade-dragging");
+      }
+      if (close) {
+        // Keep moving out until the native toggle is reconciled. Never reset
+        // to x=0 for a frame or toggle twice while React is removing the pane.
+        panel.style.setProperty(prop, direction * 100 + "%");
+        shade.style.opacity = "0";
+        // Restore only the visual state if the renderer declined to close.
+        closing = setTimeout(() => settle(), 450);
+      } else if (dragging || closing) {
+        if (closing) clearTimeout(closing);
+        closing = 0;
+        panel.style.removeProperty(prop);
+        shade.style.removeProperty("opacity");
+      }
+    }
+    function cancel(e) {
+      if (!gesture || (e.pointerId != null && e.pointerId !== gesture.id)) return;
+      // A child can lose implicit capture when the handle acquires it.
+      if (e.type === "lostpointercapture" && e.target !== handle) return;
+      settle();
     }
     function down(e) {
-      reset();
+      if (closing) return;
+      if (gesture) settle();
+      if (e.isPrimary) ignoreClickUntil = 0;
       if (
         e.pointerType === "mouse" ||
         !e.isPrimary ||
+        e.button !== 0 ||
         e.target.closest(
           'input,textarea,[contenteditable="true"],[role="slider"],video,audio,pre,[data-codex-right-close],[data-codex-close]',
         )
@@ -288,32 +320,50 @@
         speed: 0,
         offset: 0,
         locked: false,
-        width: Math.max(1, panel.getBoundingClientRect().width),
+        width: 0,
       };
     }
-    function move(e) {
+    function track(e, releasing) {
       const g = gesture;
       if (!g || g.id !== e.pointerId) return;
       const dx = direction * (e.clientX - g.x);
       const dy = Math.abs(e.clientY - g.y);
       if (!g.locked) {
-        if (dy > 10 && dy > Math.abs(dx)) {
-          reset();
+        if (Math.max(Math.abs(dx), dy) < 10) {
+          if (releasing) settle();
           return;
         }
-        if (dx < 10 || dx < dy * 1.35) return;
+        // Commit to the first clear direction. A scroll or a reverse swipe
+        // cannot turn into a dismissal when the finger curves on release.
+        if (dx < 10 || dx < dy * 1.35) return settle();
+        // Taps and vertical scrolls need neither layout reads nor style writes.
+        g.width = panel.getBoundingClientRect().width;
+        if (!(g.width > 0)) return settle();
         g.locked = true;
-        panel.setAttribute(flag, "");
-        try {
-          handle.setPointerCapture(e.pointerId);
-        } catch {}
+        if (!releasing) {
+          panel.setAttribute(flag, "");
+          shade.setAttribute("data-codex-shade-dragging", "");
+          try {
+            handle.setPointerCapture(e.pointerId);
+          } catch {}
+        }
       }
-      if (e.cancelable) e.preventDefault();
-      const dt = e.timeStamp - g.lastTime;
-      if (dt > 0) g.speed = (direction * (e.clientX - g.lastX)) / dt;
-      g.lastX = e.clientX;
-      g.lastTime = e.timeStamp;
+      if (e.clientX !== g.lastX) {
+        const dt = e.timeStamp - g.lastTime;
+        g.speed = dt > 0 ? direction * (e.clientX - g.lastX) / dt : 0;
+        g.lastX = e.clientX;
+        g.lastTime = e.timeStamp;
+      }
       g.offset = Math.min(g.width, Math.max(0, dx));
+      if (releasing) {
+        ignoreClickUntil = performance.now() + 320;
+        const shouldDismiss = dx >= dy * 1.35 &&
+          (g.offset > Math.min(88, g.width * 0.25) ||
+            (g.offset > 28 && g.speed > 0.47 && e.timeStamp - g.lastTime < 100));
+        const accepted = shouldDismiss && panel.isConnected && !hasTopLayer() && dismiss();
+        if (gesture === g) settle(accepted);
+        return;
+      }
       if (!paint)
         paint = requestAnimationFrame(() => {
           paint = 0;
@@ -322,17 +372,8 @@
           shade.style.opacity = String(1 - g.offset / g.width);
         });
     }
-    function up(e) {
-      const g = gesture;
-      if (!g || g.id !== e.pointerId) return;
-      if (g.locked) ignoreClickUntil = performance.now() + 320;
-      const shouldDismiss =
-        g.locked &&
-        (g.offset > Math.min(88, g.width * 0.25) ||
-          (g.offset > 28 && g.speed > 0.47 && e.timeStamp - g.lastTime < 100));
-      reset();
-      if (shouldDismiss && !hasTopLayer()) dismiss();
-    }
+    const move = e => track(e, false);
+    const up = e => track(e, true);
     function ignoreSwipeClick(e) {
       if (e.isTrusted && e.detail && performance.now() < ignoreClickUntil) {
         ignoreClickUntil = 0;
@@ -340,21 +381,27 @@
         e.stopImmediatePropagation();
       }
     }
-    handle.addEventListener("pointerdown", down, { passive: true });
-    handle.addEventListener("pointermove", move, { passive: false });
-    handle.addEventListener("pointerup", up, { passive: true });
-    handle.addEventListener("pointercancel", reset);
+    // A nested row can stop propagation for its own menu or reorder gesture.
+    // Observe in capture without preventing native scrolling or ordinary taps.
+    const watch = { capture: true, passive: true };
+    handle.addEventListener("pointerdown", down, watch);
+    handle.addEventListener("pointermove", move, watch);
+    handle.addEventListener("pointerup", up, watch);
+    handle.addEventListener("pointercancel", cancel, watch);
+    handle.addEventListener("lostpointercapture", cancel, watch);
     handle.addEventListener("click", ignoreSwipeClick, true);
-    window.addEventListener("blur", reset);
-    return () => {
-      reset();
-      handle.removeEventListener("pointerdown", down);
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", up);
-      handle.removeEventListener("pointercancel", reset);
+    window.addEventListener("blur", cancel);
+    function release() {
+      settle();
+      handle.removeEventListener("pointerdown", down, watch);
+      handle.removeEventListener("pointermove", move, watch);
+      handle.removeEventListener("pointerup", up, watch);
+      handle.removeEventListener("pointercancel", cancel, watch);
+      handle.removeEventListener("lostpointercapture", cancel, watch);
       handle.removeEventListener("click", ignoreSwipeClick, true);
-      window.removeEventListener("blur", reset);
-    };
+      window.removeEventListener("blur", cancel);
+    }
+    return { release, get closing() { return !!closing; } };
   }
 
   function attach(panel, right) {
@@ -396,18 +443,19 @@
     panel.append(bar);
     panel.setAttribute(flag, "");
     root.setAttribute(openFlag, "");
-    const stopSwipe = swipe(panel, right ? bar : panel, shade, right ? 1 : -1, dismiss);
+    const gesture = swipe(panel, right ? bar : panel, shade, right ? 1 : -1, dismiss);
     return {
       panel,
       bar,
       shade,
+      swipe: gesture,
       refreshLocale() {
         button.setAttribute("aria-label", right ? tr("收起预览，返回对话") : tr("关闭侧边栏"));
         if (backText) backText.data = tr("返回对话");
         if (hintNode) hintNode.textContent = tr("向右滑动收起");
       },
       release() {
-        stopSwipe();
+        gesture.release();
         if (right) host.removeAttribute("data-codex-right-host");
         frame?.removeAttribute("data-codex-right-frame");
         clip?.removeAttribute("data-codex-right-clip");

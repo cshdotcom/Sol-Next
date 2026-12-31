@@ -5,6 +5,8 @@
 
 package ai.sol.next.bridge
 
+import ai.sol.next.auth.sameInferenceSession
+
 import ai.sol.next.SolNextApp
 import ai.sol.next.superapp.HotelRateLookup
 import ai.sol.next.bg.canReceiveTask
@@ -43,6 +45,9 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -56,8 +61,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -67,7 +70,6 @@ import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
-import java.net.Socket
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -76,7 +78,6 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -105,11 +106,55 @@ private class WebLookupBudgetContext(
     companion object Key : CoroutineContext.Key<WebLookupBudgetContext>
 }
 
+/** Detach the set atomically. Completion callbacks may re-enter remove() while cancelling. */
+internal class TurnRequests<T : Any>(private val cancel: (T) -> Unit) {
+    private var pending: MutableSet<T>? = HashSet()
+
+    fun add(request: T) {
+        synchronized(this) {
+            pending?.let {
+                it.add(request)
+                return
+            }
+        }
+        // A request racing shutdown must not escape into the next session.
+        runCatching { cancel(request) }
+    }
+
+    @Synchronized fun remove(request: T) {
+        pending?.remove(request)
+    }
+
+    fun close() {
+        val detached = synchronized(this) { pending?.also { pending = null } } ?: return
+        detached.forEach { runCatching { cancel(it) } }
+    }
+}
+
+/** Tie admission and ticket waits to the same interrupt/steer events as phone tools. */
+internal fun <T> runManagedTurn(
+    actions: MobileTurnActions?, thread: String?, turn: String?,
+    output: OutputStream?,
+    block: suspend CoroutineScope.() -> T,
+): T {
+    val lease = if (thread != null && turn != null) actions?.claim(thread, turn) else null
+    return try {
+        (output as? LoopbackReply)?.inference = lease
+        runBlocking(Dispatchers.IO + (lease?.job ?: EmptyCoroutineContext), block)
+    } finally {
+        lease?.close()
+    }
+}
+
 class SolEmbeddedAgentRuntime(
     private val app: SolNextApp,
     private val workbench: SolAndroidWorkbenchRuntime,
     private val diagnostic: ((String) -> Unit)? = null,
 ) {
+    private val verifiedRelays by lazy {
+        VerifiedRelayRoutes(File(app.noBackupFilesDir, "verified-relay-v1"))
+    }
+
     /** One explicit feed request owns one dispatch, even if the CLI splits opening,
      * swiping and waiting into multiple tool calls or retries after a timeout. */
     internal class ScreenRequest(userText: String) {
@@ -217,6 +262,34 @@ class SolEmbeddedAgentRuntime(
         }
     }
 
+    /** One authenticated CLI context. Only an actual asynchronous dispatch creates
+     * an implicit ID. A later wait preference must not reopen the app via the fast path. */
+    internal class AsyncScreenIds {
+        private val ids = linkedMapOf<String, String>()
+
+        fun resolve(account: String, thread: String, turnId: String, args: JsonObject,
+                    originalOrder: String? = null): String? {
+            if ("request_id" in args || account.isBlank() || thread.isBlank() || turnId.isBlank() ||
+                screenArgumentError(args) != null) return null
+            val goal = (args["goal"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+                ?.takeIf { it.length in 1..16_384 } ?: return null
+            val screen = mobileScreenId(emptyList(), (args["screen"] as? JsonPrimitive)?.content.orEmpty())
+            // Keep no raw goal, thread or account in this bounded index. The receipt
+            // store remains authoritative about terminal states and pre-submit failures.
+            val identity = JsonArray(listOf(account, thread, turnId, screen, goal).map(::JsonPrimitive))
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(identity.toString().toByteArray())
+            val key = java.math.BigInteger(1, digest).toString(16)
+            synchronized(ids) {
+                ids[key]?.let { return it }
+                if ((args["await_result"] as? JsonPrimitive)?.booleanOrNull != false ||
+                    ai.sol.next.bg.SkydiveSequenceHint.singleOrder(originalOrder, goal, args.keys) ||
+                    ai.sol.next.bg.OfflineBoardRequest.single(originalOrder, goal, args.keys)) return null
+                if (ids.size >= 1024) ids.remove(ids.keys.first())
+                return UUID.randomUUID().toString().also { ids[key] = it }
+            }
+        }
+    }
+
     private data class ActiveTurnContext(
         val screenRequest: ScreenRequest,
         val initialSearchAlreadyDone: Boolean = false,
@@ -246,9 +319,12 @@ class SolEmbeddedAgentRuntime(
         ),
         // Only explicit live reporting goals, scoped by CLI thread and turn.
         val liveGoals: MutableMap<Pair<String, String>, String> = ConcurrentHashMap(),
+        val orderedGoals: MutableMap<Pair<String, String>, String> = ConcurrentHashMap(),
+        val matchSummary: MobileMatchSummary = MobileMatchSummary(),
+        val asyncScreens: AsyncScreenIds = AsyncScreenIds(),
         val feedId: Any = Any(),
-        val activeCalls: MutableSet<okhttp3.Call> = ConcurrentHashMap.newKeySet(),
-        val activeJobs: MutableSet<Job> = ConcurrentHashMap.newKeySet(),
+        val activeCalls: TurnRequests<okhttp3.Call> = TurnRequests { it.cancel() },
+        val activeJobs: TurnRequests<Job> = TurnRequests { it.cancel() },
         val actions: MobileTurnActions? = null,
         val hotelReplies: HotelReplies = HotelReplies(),
     ) {
@@ -262,11 +338,9 @@ class SolEmbeddedAgentRuntime(
 
         /** Immediately aborts every in-flight upstream HTTP call and streaming coroutine (NVIDIA NOCA proxy-cancel pattern). */
         fun cancelInFlight() {
-            actions?.close()
-            activeJobs.toList().forEach { runCatching { it.cancel() } }
-            activeJobs.clear()
-            activeCalls.toList().forEach { runCatching { it.cancel() } }
-            activeCalls.clear()
+            activeJobs.close()
+            activeCalls.close()
+            runCatching { actions?.close() }
         }
     }
 
@@ -276,7 +350,6 @@ class SolEmbeddedAgentRuntime(
     private var screenOwner: String? = null
     private var pinnedCall: MobilePinnedCall? = null
     private var webDispatcher: okhttp3.Dispatcher? = null
-    private val clients = ConcurrentHashMap.newKeySet<Socket>()
     private val inferenceConnectionPool = okhttp3.ConnectionPool(12, 5, TimeUnit.MINUTES)
     private val httpClient: OkHttpClient by lazy {
         registerInferencePool(inferenceConnectionPool)
@@ -305,13 +378,8 @@ class SolEmbeddedAgentRuntime(
     private var proxyPort: Int = 0
     @Volatile
     private var serverSocket: ServerSocket? = null
-    private val pool: ExecutorService by lazy {
-        java.util.concurrent.ThreadPoolExecutor(
-            0, 32, 45, java.util.concurrent.TimeUnit.SECONDS,
-            java.util.concurrent.SynchronousQueue<Runnable>(),
-            java.util.concurrent.ThreadFactory { r -> Thread(r, "sol-rt-proxy").apply { isDaemon = true } },
-        )
-    }
+    private var gateway: LoopbackGateway<ActiveTurnContext>? = null
+    @Volatile private var mobileSwitch: MobileRouteSwitch? = null
     private val activeTurn = AtomicReference<ActiveTurnContext?>(null)
     private fun ownsAccount() = webOwner == null || app.auth.account.value?.let {
         it.uid == webOwner && "${it.uid}@${it.loggedInAtMs}" == screenOwner
@@ -328,7 +396,20 @@ class SolEmbeddedAgentRuntime(
     @Synchronized
     fun ensureProxyStarted(): Int {
         if (proxyRunning.get() && proxyPort > 0) return proxyPort
-        val ss = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
+        val ss = ServerSocket(0, 192, InetAddress.getByName("127.0.0.1"))
+        val session = LoopbackGateway(
+            owner = { if (mobileSwitch?.blocked == true) null else activeTurn.get() },
+            authorize = { turn, auth ->
+                ownsAccount() && java.security.MessageDigest.isEqual(
+                    ("Bearer ${turn.token}").toByteArray(Charsets.US_ASCII),
+                    auth.toByteArray(Charsets.US_ASCII),
+                )
+            },
+            modelPath = { isResponsesProxyPath(it) },
+            reject = ::rejectLocalRequest,
+            handle = ::handleLocalRequest,
+        )
+        gateway = session
         serverSocket = ss
         proxyPort = ss.localPort
         proxyRunning.set(true)
@@ -337,26 +418,11 @@ class SolEmbeddedAgentRuntime(
             while (proxyRunning.get() && !ss.isClosed) {
                 try {
                     val sock = ss.accept()
-                    val admitted = synchronized(this) {
-                        ss === serverSocket && proxyRunning.get() && clients.add(sock)
-                    }
-                    if (!admitted) {
-                        sock.close()
-                        break
-                    }
-                    runCatching { sock.tcpNoDelay = true }
                     try {
-                        pool.execute {
-                            try { runCatching { handleSocket(sock) } }
-                            finally { clients.remove(sock) }
-                        }
-                    } catch (e: java.util.concurrent.RejectedExecutionException) {
-                        clients.remove(sock)
-                        runCatching {
-                            writeSimpleResponse(sock.getOutputStream(), 429, "Too Many Requests", "application/json",
-                                """{"error":{"type":"local_queue","message":"本机并发请求已满，本次请求尚未发送。"}}""".toByteArray())
-                        }
+                        session.accept(sock)
+                    } catch (error: Throwable) {
                         runCatching { sock.close() }
+                        throw error
                     }
                 } catch (_: Throwable) {
                     if (!proxyRunning.get() || ss.isClosed) break
@@ -370,12 +436,16 @@ class SolEmbeddedAgentRuntime(
 
     @Synchronized fun stopProxy() {
         proxyRunning.set(false)
-        activeTurn.get()?.cancelInFlight()
         runCatching { serverSocket?.close() }
         serverSocket = null
         proxyPort = 0
-        clients.forEach { runCatching { it.close() } }
-        clients.clear()
+        val oldGateway = gateway
+        gateway = null
+        try {
+            activeTurn.get()?.cancelInFlight()
+        } finally {
+            oldGateway?.close()
+        }
     }
 
     fun isBusy(): Boolean = activeTurn.get() != null
@@ -394,6 +464,7 @@ class SolEmbeddedAgentRuntime(
     ) : java.io.Closeable {
         private val lifetime = Job()
         internal var actions: MobileTurnActions? = null
+        internal var switch: MobileRouteSwitch? = null
         private val warmed = AtomicBoolean()
         init { onClose(release) }
         fun onClose(action: () -> Unit) {
@@ -418,6 +489,69 @@ class SolEmbeddedAgentRuntime(
         override fun close() = lifetime.cancel()
     }
 
+    private fun idleForSwitch() = ownsAccount() && webOwner != null && pinnedCall == null &&
+        proxyRunning.get() && gateway?.outstanding == 0 && !app.codexMobileService.state.value.busy &&
+        app.computerUseShare.state.value == null && app.frameApproval.preview.value == null &&
+        app.session.pendingConfirmation.value == null && app.activeManagedModel() == null
+
+    private fun sourceKey(selected: SolBuilderModelSelector.SelectedBuilderRoute): String? {
+        val key = MobileRouteSwitch.primaryKey(app) ?: return null
+        val card = workbench.resolveConfiguredChatRoute(key)?.routeSnapshot ?: return null
+        // The settings resolver suppresses cloud fallback on the primary card.
+        return key.takeIf { card.copy(suppressCloudFallback = selected.routeSnapshot.suppressCloudFallback) == selected.routeSnapshot }
+    }
+
+    /** Install only for an already-running, explicitly configured third-party proxy.
+     * Native auth and pinned workers are process-bound. No settings file is rewritten. */
+    private fun mobileRouteSwitch(catalog: File, prompt: String): MobileRouteSwitch? {
+        val initial = activeTurn.get() ?: return null
+        if (initial.managed != null || initial.actions == null || pinnedCall != null) return null
+        val primary = sourceKey(initial.selected) ?: return null
+        val loaded = MobileRouteSwitch.bindings(initial.configuredRoutes, primary) ?: return null
+        if (catalog.canonicalFile != catalog || catalog.length() !in 1..8_388_608L) return null
+        val efforts = MobileRouteSwitch.defaultEfforts(catalog.readText())
+        return MobileRouteSwitch(::idleForSwitch, candidate@{
+            val uid = webOwner ?: return@candidate null
+            val selected = workbench.resolveDesktopRoute() ?: return@candidate null
+            val key = sourceKey(selected) ?: return@candidate null
+            val model = selected.routeSnapshot.model
+            val effort = efforts[model] ?: return@candidate null
+            val current = workbench.collectConfiguredChatRoutes(selected).associateBy { it.catalogSlug }
+            if (MobileRouteSwitch.bindings(current, key) != loaded ||
+                current[model]?.isPrimary != true || app.ccSwitchExtras.activePromptContent().orEmpty().trim() != prompt)
+                return@candidate null
+            val signature = workbench.desktopSignature(selected)
+            if (workbench.resolveDesktopRoute() != selected || sourceKey(selected) != key ||
+                workbench.collectConfiguredChatRoutes(selected).associateBy { it.catalogSlug } != current)
+                return@candidate null
+            val selection = webRouteFingerprint(uid, selected.routeSnapshot, "", selected.candidate.profileId)
+            val full = webRouteFingerprint(uid, selected.routeSnapshot, selected.effort, selected.candidate.profileId,
+                signature, prompt)
+            MobileRouteSwitch.Candidate(MobileRouteSwitch.Identity(model, selection, full), selected, current, key, effort)
+        }, ::publishMobileRoute, draining = { (gateway?.outstanding ?: 0) > 0 })
+    }
+
+    private fun publishMobileRoute(target: MobileRouteSwitch.Candidate): Boolean {
+        val old = activeTurn.get() ?: return false
+        val reasoning = old.supportsReasoningBySlug[target.identity.model] ?: return false
+        if (old.managed != null || !old.allowBridge || old.actions == null || !idleForSwitch()) return false
+        // Keep the process token and interrupt channel. Recreate all per-route
+        // caches, replay history, screen feed ownership and protocol negotiation.
+        val next = ActiveTurnContext(
+            screenRequest = ScreenRequest(""), selected = target.selected,
+            mediaCollector = CopyOnWriteArrayList(), onStatus = old.onStatus, onLog = old.onLog,
+            usageContext = old.usageContext, token = old.token, allowBridge = true,
+            webCodexHome = old.webCodexHome, webWorkspace = old.webWorkspace,
+            androidComputerUse = old.androidComputerUse, actions = old.actions,
+            supportsWebReasoning = reasoning, supportsReasoningBySlug = old.supportsReasoningBySlug,
+            configuredRoutes = target.routes,
+        )
+        if (!activeTurn.compareAndSet(old, next)) return false
+        old.activeCalls.close()
+        old.activeJobs.close()
+        return true
+    }
+
     /** App-server outlives a single exec turn. Its listener, active turn and account are independent. */
     internal suspend fun openWebSession(skills: File? = null, pinned: MobilePinnedCall? = null): WebSession {
         require(pinned == null || skills == null)
@@ -431,7 +565,6 @@ class SolEmbeddedAgentRuntime(
             proxy.stopProxy()
             proxy.webDispatcher?.cancelAll()
             runCatching { proxy.inferenceConnectionPool.evictAll() }
-            proxy.pool.shutdownNow()
             temporary?.discardUnused()
         }
         var pending: WebSession? = null
@@ -450,7 +583,7 @@ class SolEmbeddedAgentRuntime(
                 val official = if (pinned == null) OfficialCodex.webMode(selected) else null
                 val loginGeneration = ai.sol.next.skydive.SolOpenAiPkceLogin.currentLoginGeneration()
                 val route = selected.routeSnapshot
-                check(ai.sol.next.core.net.SolProviderGateway.isAllowedDeepSeekModel(route.model, route.baseUrl)) {
+                check(SolProviderGateway.isAllowedDeepSeekModel(route.model, route.baseUrl, route.isBuiltInCharity)) {
                     "当前模型不可用，请检查模型设置"
                 }
                 // A step-only job never reads desktop plugins, workspace files or project
@@ -496,7 +629,9 @@ class SolEmbeddedAgentRuntime(
                 } else if (files == null && configuredList.isNotEmpty()) {
                     val specs = configuredList.mapIndexed { idx, item ->
                         val itemRoute = item.selected.routeSnapshot
-                        val itemWire = SolProviderGateway.resolveCodexWireProtocol(itemRoute.baseUrl, itemRoute.protocol, itemRoute.model)
+                        val itemWire = SolProviderGateway.resolveCodexWireProtocol(
+                            itemRoute.baseUrl, itemRoute.protocol, itemRoute.model, item.modelMetadata,
+                        )
                         SolWebModelCatalog.ModelSpec(
                             slug = item.catalogSlug,
                             upstreamModel = itemRoute.model,
@@ -655,6 +790,12 @@ class SolEmbeddedAgentRuntime(
                 )
                 val session = WebSession(sessionEnv, args, route.model, cwd, fingerprint, files, codex, selection, ::release)
                 session.actions = actions
+                if (files == null && official == null && catalogFile != null) {
+                    session.switch = runCatching {
+                        proxy.mobileRouteSwitch(catalogFile, activePromptPreset.orEmpty().trim())
+                    }.getOrNull()
+                    proxy.mobileSwitch = session.switch
+                }
                 pending = session
                 val observer = app.appScope.launch {
                     account.first { it == null || it.uid != uid || it.loggedInAtMs != signedIn.loggedInAtMs }
@@ -748,8 +889,8 @@ class SolEmbeddedAgentRuntime(
         val route = selectedBuilder.routeSnapshot
         val requestedModel = selectedBuilder.candidate.modelId.ifBlank { route.model }
         val official = OfficialCodex.mode(selectedBuilder).takeUnless { planOnlyNoMcp }
-        if (!ai.sol.next.core.net.SolProviderGateway.isAllowedDeepSeekModel(requestedModel, route.baseUrl) ||
-            !ai.sol.next.core.net.SolProviderGateway.isAllowedDeepSeekModel(route.model, route.baseUrl)) {
+        if (!SolProviderGateway.isAllowedDeepSeekModel(requestedModel, route.baseUrl, route.isBuiltInCharity) ||
+            !SolProviderGateway.isAllowedDeepSeekModel(route.model, route.baseUrl, route.isBuiltInCharity)) {
             throw SolMeshClient.ModelPolicyException()
         }
         val bin = binaryFile()
@@ -1017,81 +1158,45 @@ class SolEmbeddedAgentRuntime(
         }
     }
 
-    private fun handleSocket(socket: Socket) {
-        socket.use { s -> LoopbackHttp.lease().use { lease ->
-            // Text deltas are small. Do not wait for a second local packet before dispatch.
-            s.tcpNoDelay = true
-            s.soTimeout = 15_000
-            val input = BufferedInputStream(s.getInputStream(), 32 * 1024)
-            val output = BufferedOutputStream(s.getOutputStream(), 32 * 1024)
-            var requestAuth = ""
-            var requestTurnMetadata = ""
-            val req = try {
-                LoopbackHttp.read(input, lease) { headers ->
-                    requestAuth = headers["authorization"].orEmpty()
-                    requestTurnMetadata = headers["x-codex-turn-metadata"].orEmpty().take(16 * 1024)
-                    val candidate = activeTurn.get()
-                    val valid = candidate != null && ownsAccount() && java.security.MessageDigest.isEqual(
-                        ("Bearer ${candidate.token}").toByteArray(Charsets.US_ASCII),
-                        headers["authorization"].orEmpty().toByteArray(Charsets.US_ASCII),
-                    )
-                    if (valid) s.soTimeout = 180_000
-                    valid
-                }
-            } catch (failure: LoopbackHttp.Failure) {
-                val status = failure.status
-                val reason = when (status) {
-                    401 -> "Unauthorized"
-                    413 -> "Payload Too Large"
-                    429 -> "Too Many Requests"
-                    431 -> "Request Header Fields Too Large"
-                    else -> "Bad Request"
-                }
-                if (status == 429) {
-                    writeSimpleResponse(output, status, reason, "application/json",
-                        """{"error":{"type":"local_queue","message":"大请求正在处理，请稍后再试。本条尚未发送。"}}""".toByteArray())
+    private fun rejectLocalRequest(output: OutputStream, status: Int) {
+        val reason = when (status) {
+            401 -> "Unauthorized"
+            413 -> "Payload Too Large"
+            429 -> "Too Many Requests"
+            431 -> "Request Header Fields Too Large"
+            else -> "Bad Request"
+        }
+        val message = if (status == 429)
+            """{"error":{"type":"local_queue","message":"本机并发请求已满，本次请求尚未发送。"}}"""
+        else """{"error":{"type":"invalid_request_error","message":"Invalid local proxy request (HTTP $status)"}}"""
+        writeSimpleResponse(output, status, reason, "application/json", message.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun handleLocalRequest(
+        authorizedTurn: ActiveTurnContext, req: LoopbackHttp.Request,
+        requestTurnMetadata: String, output: OutputStream,
+    ) {
+        val pathOnly = req.path.substringBefore('?')
+        diagnostic?.invoke("${req.method} ${pathOnly.take(32)} authenticated=true")
+        val path = pathOnly.trimEnd('/')
+        val androidEndpoint = authorizedTurn.androidComputerUse && pinnedCall == null &&
+            screenOwner != null && (path == AndroidComputerUsePlugin.PATH || path == AndroidCuaPlugin.PATH)
+
+        when {
+            authorizedTurn.allowBridge && (path == "/mcp" || androidEndpoint) -> {
+                if (!req.method.equals("POST", ignoreCase = true)) {
+                    writeSimpleResponse(output, 405, "Method Not Allowed", "text/plain", ByteArray(0))
                     return
                 }
-                writeSimpleResponse(output, status, reason, "application/json",
-                    """{"error":{"type":"invalid_request_error","message":"Invalid local proxy request (HTTP $status)"}}""".toByteArray(Charsets.UTF_8))
-                return
-            } ?: return
-            val pathOnly = req.path.substringBefore('?')
-
-            val turn = activeTurn.get()
-            val expectedAuth = turn?.let { "Bearer ${it.token}" }.orEmpty()
-            val authenticated = turn != null && ownsAccount() && java.security.MessageDigest.isEqual(
-                expectedAuth.toByteArray(Charsets.US_ASCII),
-                // Re-read and validate the header after the body. If the active turn changed
-                // while an authorized large body was arriving, do not dispatch it to the next turn.
-                requestAuth.toByteArray(Charsets.US_ASCII),
-            )
-            diagnostic?.invoke("${req.method} ${pathOnly.take(32)} authenticated=$authenticated")
-            val authorizedTurn = turn
-            if (!authenticated || authorizedTurn == null) {
-                writeSimpleResponse(output, 401, "Unauthorized", "application/json", ByteArray(0))
-                return
+                handleMcpHttp(authorizedTurn, req.body.toString(Charsets.UTF_8), output, androidEndpoint, path == AndroidCuaPlugin.PATH)
             }
-            val path = pathOnly.trimEnd('/')
-            val androidEndpoint = authorizedTurn.androidComputerUse && pinnedCall == null &&
-                screenOwner != null && (path == AndroidComputerUsePlugin.PATH || path == AndroidCuaPlugin.PATH)
-
-            when {
-                authorizedTurn.allowBridge && (path == "/mcp" || androidEndpoint) -> {
-                    if (!req.method.equals("POST", ignoreCase = true)) {
-                        writeSimpleResponse(output, 405, "Method Not Allowed", "text/plain", ByteArray(0))
-                        return
-                    }
-                    handleMcpHttp(authorizedTurn, req.body.toString(Charsets.UTF_8), output, androidEndpoint, path == AndroidCuaPlugin.PATH)
-                }
-                isResponsesProxyPath(pathOnly) -> {
-                    handleResponsesProxy(authorizedTurn, req.body.toString(Charsets.UTF_8), output, requestTurnMetadata)
-                }
-                else -> {
-                    writeSimpleResponse(output, 404, "Not Found", "application/json", """{"error":"not_found"}""".toByteArray())
-                }
+            isResponsesProxyPath(pathOnly) -> {
+                handleResponsesProxy(authorizedTurn, req.body.toString(Charsets.UTF_8), output, requestTurnMetadata)
             }
-        } }
+            else -> {
+                writeSimpleResponse(output, 404, "Not Found", "application/json", """{"error":"not_found"}""".toByteArray())
+            }
+        }
     }
 
     private fun handleMcpHttp(turn: ActiveTurnContext, bodyText: String, out: OutputStream, androidEndpoint: Boolean, cuaEndpoint: Boolean) {
@@ -1157,6 +1262,10 @@ class SolEmbeddedAgentRuntime(
         } else turn.responses
         val activeSupportsReasoning = activeChoice?.let { turn.supportsReasoningBySlug[it.catalogSlug] } ?: turn.supportsWebReasoning
         val owner = screenOwner ?: turn.browserOwner?.takeIf { it == workbench.browserOwner() }
+        // A feed token can change on model switch. Screen affinity follows
+        // the signed-in conversation and is never taken from tool arguments.
+        val conversationScreen = if (owner != null && !threadId.isNullOrBlank())
+            ai.sol.next.bg.MobileScreenOwner(owner, threadId) else null
         val official = OfficialCodex.webMode(activeSelected) != null
         val knownRoute = activeChoice != null || requestedModel == route.model || official ||
             (requestedModel == null && turn.configuredRoutes.size <= 1)
@@ -1169,7 +1278,7 @@ class SolEmbeddedAgentRuntime(
         val listVision = listing && turn.configuredRoutes.values.any { choice ->
             val candidate = choice.selected.routeSnapshot
             ChatAttachments.supportsToolImages(candidate.model, choice.modelMetadata,
-                SolProviderGateway.resolveCodexWireProtocol(candidate.baseUrl, candidate.protocol, candidate.model) ==
+                SolProviderGateway.resolveCodexWireProtocol(candidate.baseUrl, candidate.protocol, candidate.model, choice.modelMetadata) ==
                     SolProviderGateway.PROTO_OPENAI_RESPONSES)
         }
         // A real model call, never list/status, a background task, a pinned
@@ -1209,13 +1318,49 @@ class SolEmbeddedAgentRuntime(
                 }
             }
         } else null
+        val drivingTurn = (requestMeta?.get("x-codex-turn-metadata") as? JsonObject)?.stringField("turn_id")
+        val boundChoice = if (cliRead && threadId != null && drivingTurn != null)
+            turn.orderedGoals[threadId to drivingTurn]?.takeIf { MobileChoiceTools.appFor(it) != null }
+        else null
+        if (boundChoice != null && !MobileChoiceTools.allowed(params?.stringField("name"),
+                params?.get("arguments") as? JsonObject, boundChoice, androidEndpoint || cuaEndpoint)) {
+            val reason = "本次工具请求与指定的应用或规则不一致，已拦截，未执行这次操作。"
+            if (threadId != null && drivingTurn != null && owner != null && activeTurn.get() === turn &&
+                actionContext[Job]?.isActive == true && ownsAccount()) {
+                turn.matchSummary.record(owner, threadId, drivingTurn, boundChoice, requestMeta?.stringField("callId"), false to reason)
+            }
+            return buildJsonObject {
+                put("jsonrpc", "2.0")
+                put("id", rpc?.get("id") ?: JsonNull)
+                putJsonObject("result") {
+                    put("isError", true)
+                    putJsonArray("content") { addJsonObject { put("type","text"); put("text", reason) } }
+                }
+            }.toString()
+        }
         val beforeScreen = if (cliRead && params?.stringField("name") in setOf("sol_vscreen_skydive", "sol_vscreen_exec"))
             app.computerUseShare.beforeSkydive(owner, threadId) else null
-        val drivingTurn = (requestMeta?.get("x-codex-turn-metadata") as? JsonObject)?.stringField("turn_id")
         val liveGoal = if (cliRead && drivingTurn != null && threadId != null)
             turn.liveGoals[threadId to drivingTurn] else null
         suspend fun followScreen(result: ai.sol.next.bg.SkydiveVirtualCore.ToolResult,
-                                 report: Boolean = false): ai.sol.next.bg.SkydiveVirtualCore.ToolResult {
+                                 report: Boolean = false,
+                                 matchOrder: String? = null): ai.sol.next.bg.SkydiveVirtualCore.ToolResult {
+            val verified = result.matchReceipt ?: result.choiceReceipt
+            if (verified != null && cliRead && owner != null && threadId != null && drivingTurn != null &&
+                activeTurn.get() === turn && ownsAccount()) {
+                if (matchOrder != null && actionContext[Job]?.isActive == true &&
+                    params?.stringField("name") == "sol_vscreen_exec" &&
+                    turn.orderedGoals[threadId to drivingTurn] == matchOrder) {
+                    turn.matchSummary.record(owner, threadId, drivingTurn, matchOrder,
+                        requestMeta?.stringField("callId"), verified)
+                }
+                // Only games belong in the persistent game history and its banner.
+                if (result.matchReceipt != null)
+                    app.matchReceipts.record(owner, threadId, drivingTurn, verified.first, verified.second)
+                // A terminal receipt is self-contained. Never start passive
+                // monitoring for it. Honor explicit reports and existing sessions.
+                if (matchOrder != null && beforeScreen == null && !report) return result
+            }
             if (cliRead && owner != null && threadId != null && result.canFollowScreen(beforeScreen != null)) {
                 try {
                     fun current() = actionContext[Job]?.isCancelled != true && activeTurn.get() === turn && ownsAccount() &&
@@ -1266,12 +1411,14 @@ class SolEmbeddedAgentRuntime(
                         val snapshot = screens.snapshotStates()
                         val id = mobileScreenId(snapshot, screen)
                         val slot = snapshot.singleOrNull { it.id == id } ?: return@runBlocking null
+                        if (!screens.availableToConversation(id, conversationScreen)) return@runBlocking null
                         fun current(): Boolean = actionContext[Job]?.isCancelled != true && activeTurn.get() === turn && ownsAccount() &&
                             (if (activeChoice != null && !activeChoice.isPrimary) {
                                 workbench.resolveConfiguredChatRoute(activeChoice.routeKey)?.routeSnapshot == route
                             } else {
                                 workbench.resolveDesktopRoute() == turn.selected
                             }) &&
+                            screens.availableToConversation(id, conversationScreen) &&
                             screens.snapshotStates().singleOrNull { it.id == id }?.let {
                                 it.canReceiveTask(slot) && it.contentReady && it.appPkg == slot.appPkg
                             } == true
@@ -1305,7 +1452,7 @@ class SolEmbeddedAgentRuntime(
                             }
                         }
                         val watch = op == "read_screen" && ((args["watch_ms"] as? JsonPrimitive)?.intOrNull ?: 0) > 0
-                        val reporting = liveGoal != null && (watch || op in setOf("tap", "double_tap", "do_steps"))
+                        val reporting = liveGoal != null && (watch || op in setOf("tap", "double_tap", "do_steps", "run_sequence"))
                         // The regular tool still picks and validates its target. A live read
                         // returns the current frame without first sleeping for watch_ms.
                         var input = if (watch && reporting) JsonObject(args - "watch_ms") else args
@@ -1318,17 +1465,29 @@ class SolEmbeddedAgentRuntime(
                             )
                             if (pinned != null) input = JsonObject(input + ("screen" to JsonPrimitive(pinned)))
                         }
-                        followScreen(app.skydiveCore.execute(input, allowImage = allowFrames, feedOwner = feedOwner) { title, detail ->
+                        followScreen(app.skydiveCore.execute(input, allowImage = allowFrames, feedOwner = feedOwner, screenOwner = conversationScreen,
+                            orderTurn = drivingTurn.takeIf { cliRead }) { title, detail ->
                             app.session.requestConfirmation(title = title, detail = detail)
                         }.also { if (!it.ok) recordMobile("screen_error") }, report = reporting)
                     }
                 }
             } else null,
+            asyncScreenId = if (boundChoice == null && primaryScreenRoute && owner != null && !turn.screenRequest.atomic) { args, thread, turnId ->
+                turn.asyncScreens.resolve(owner, thread, turnId, args,
+                    if (cliRead) turn.orderedGoals[thread to turnId] else null)
+            } else null,
             vscreenExecFast = if (pinnedCall == null && ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) { args ->
                 val phoneOwner = screenOwner ?: turn.browserOwner?.takeIf { it == workbench.browserOwner() }
                 val proposal = (args["goal"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty().trim()
-                val awaitResult = turn.screenRequest.atomic || args["await_result"]?.jsonPrimitive?.booleanOrNull != false
-                if (phoneOwner == null || proposal.isBlank() || !awaitResult || MobileQqLevel.intent(proposal) != null) {
+                val order = if (cliRead && threadId != null && drivingTurn != null)
+                    turn.orderedGoals[threadId to drivingTurn] else null
+                val single = MobileChoiceTools.single(order, proposal, args.keys) ||
+                    ai.sol.next.bg.OfflineBoardRequest.single(order, proposal, args.keys)
+                val awaitResult = turn.screenRequest.atomic || single || args["await_result"]?.jsonPrimitive?.booleanOrNull != false
+                if (boundChoice != null && (order != boundChoice || !single || phoneOwner == null)) {
+                    ai.sol.next.bg.SkydiveVirtualCore.ToolResult(false, "本轮任务已变更，未执行操作。")
+                } else if (phoneOwner == null || proposal.isBlank() || !awaitResult ||
+                    (boundChoice == null && MobileQqLevel.intent(proposal) != null)) {
                     null
                 } else if (actionContext[Job]?.isCancelled == true || activeTurn.get() !== turn || !ownsAccount()) {
                     ai.sol.next.bg.SkydiveVirtualCore.ToolResult(false, "CLI turn ended")
@@ -1339,9 +1498,16 @@ class SolEmbeddedAgentRuntime(
                         turn.dispatched.incrementAndGet()
                         val screenArg = args["screen"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
                         runBlocking(Dispatchers.IO + turn.usageContext + actionContext) {
-                            followScreen(app.skydiveCore.startGoalFast(proposal, screenArg, allowImage = allowFrames, feedOwner = feedOwner) { title, detail ->
+                            val result = app.skydiveCore.startGoalFast(boundChoice ?: proposal, screenArg, allowImage = allowFrames,
+                                feedOwner = feedOwner, screenOwner = conversationScreen, userOrder = order.takeIf { single }, orderTurn = drivingTurn.takeIf { cliRead }) { title, detail ->
                                 app.session.requestConfirmation(title = title, detail = detail)
-                            })
+                            }
+                            // A declined phone operation has no shell fallback. Close only this exact
+                            // call with a local receipt even when it failed before the first tap.
+                            val bound = if (single && !result.ok && result.choiceReceipt == null &&
+                                MobileChoiceTools.localReceipt(order))
+                                result.copy(choiceReceipt = false to "未取得可核验的完成回执，未自动重试。") else result
+                            followScreen(bound, matchOrder = order.takeIf { single })
                         }
                     }
                 }
@@ -1760,17 +1926,27 @@ class SolEmbeddedAgentRuntime(
         }
         val eventId = CliScreenPush.latest(originalRequest)
         val history = CliScreenPush.strip(originalRequest)
-        val parsedReq = if (webOwner != null && pinnedCall == null && turn.allowBridge)
+        val initialRequest = if (webOwner != null && pinnedCall == null && turn.allowBridge)
             MobileAgentCapacity.recover(history) else history
-        val previousResponseId = parsedReq["previous_response_id"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-        val codexTurnId = codexTurnIdFromResponsesMetadata(turnMetadataHeader, parsedReq)
-        responsesUserTurn(parsedReq["input"])?.let { (turnKey, userText) ->
+        val previousResponseId = initialRequest["previous_response_id"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+        val codexTurnId = codexTurnIdFromResponsesMetadata(turnMetadataHeader, initialRequest)
+        responsesUserTurn(initialRequest["input"])?.let { (turnKey, userText) ->
             val requestTurnKey = if (turnKey.startsWith("id:")) turnKey
                 else "${previousResponseId.ifBlank { "initial" }}:$turnKey"
             turn.beginWebLookupTurn(requestTurnKey, userText, codexTurnId.orEmpty())
             if (webOwner != null && pinnedCall == null && eventId == null && turn.androidComputerUse && codexTurnId != null) {
-                val thread = codexThreadIdFromResponsesMetadata(turnMetadataHeader, parsedReq)
+                val thread = codexThreadIdFromResponsesMetadata(turnMetadataHeader, initialRequest)
                 if (thread != null) {
+                    // Only original user input can bind a short counted action. Never take
+                    // this order from a page, assistant response or tool-generated proposal.
+                    turn.orderedGoals.keys.removeAll { it.first == thread && it.second != codexTurnId }
+                    val order = userText.trim()
+                    if (order.length in 1..384 && turn.orderedGoals.size < 16 &&
+                        (MobileChoiceTools.appFor(order) != null ||
+                         ai.sol.next.bg.OfflineBoardRequest.parse(order) != null || order.any(Char::isDigit) &&
+                        (order.contains("重复") || order.contains("循环") || order.contains("repeat", ignoreCase = true)))) {
+                        turn.orderedGoals[thread to codexTurnId] = order
+                    } else turn.orderedGoals.remove(thread to codexTurnId)
                     val goal = CliScreenPush.reportingGoal(userText)
                     turn.liveGoals.keys.removeAll { it.first == thread && it.second != codexTurnId }
                     if (goal != null && turn.liveGoals.size < 16) {
@@ -1781,7 +1957,7 @@ class SolEmbeddedAgentRuntime(
                 }
             }
         }
-        val requestedSlug = parsedReq["model"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val requestedSlug = initialRequest["model"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val chosenConfig = if (webOwner != null && requestedSlug.isNotBlank()) turn.configuredRoutes[requestedSlug] else null
         if (webOwner != null && !matchesWebModel(requestedSlug, turn.selected.routeSnapshot.model, turn.configuredRoutes.keys)) {
             writeSimpleResponse(out, 409, "Conflict", "application/json",
@@ -1817,12 +1993,12 @@ class SolEmbeddedAgentRuntime(
             current
         }
         val route = selected.routeSnapshot
-        if (!ai.sol.next.core.net.SolProviderGateway.isAllowedDeepSeekModel(route.model, route.baseUrl)) {
+        if (!SolProviderGateway.isAllowedDeepSeekModel(route.model, route.baseUrl, route.isBuiltInCharity)) {
             writeSimpleResponse(out, 403, "Forbidden", "application/json", """{"error":"model_policy"}""".toByteArray())
             return
         }
 
-        val sharedThread = codexThreadIdFromResponsesMetadata(turnMetadataHeader, parsedReq)
+        val sharedThread = codexThreadIdFromResponsesMetadata(turnMetadataHeader, initialRequest)
         val eventOwner = screenOwner
         val primaryScreenRoute = webOwner != null && turn.allowBridge && pinnedCall == null && chosenConfig?.isPrimary != false
         if (eventOwner != null && webOwner != null && pinnedCall == null &&
@@ -1836,11 +2012,16 @@ class SolEmbeddedAgentRuntime(
         }
         val strict = requiredGrant != null
         if (requiredGrant != null && (ManagedChatRoute.isManaged(selected) ||
-                !requiredGrant.belongsTo(requiredGrant.owner, codexThreadIdFromResponsesMetadata(turnMetadataHeader, parsedReq)))) {
+                !requiredGrant.belongsTo(requiredGrant.owner, codexThreadIdFromResponsesMetadata(turnMetadataHeader, initialRequest)))) {
             writeInferenceFailure(out, RejectedChatRequest("原生模式需要同一聊天中的 Responses computer 工具。本次未发出模型请求。"))
             return
         }
         val screenEvents = primaryScreenRoute && !strict
+        val ordinaryPhoneTurn = screenEvents && eventId == null && turn.androidComputerUse &&
+            eventOwner != null && sharedThread != null && codexTurnId != null
+        val parsedReq = if (ordinaryPhoneTurn) {
+            MobileChoiceTools.forOrder(initialRequest, turn.orderedGoals[sharedThread to codexTurnId])
+        } else initialRequest
         val event = if (eventId != null && screenEvents && sharedThread != null && eventOwner != null)
             app.computerUseShare.claimPush(eventOwner, sharedThread, selected, eventId) else null
         if (eventId != null && event == null) {
@@ -1851,6 +2032,28 @@ class SolEmbeddedAgentRuntime(
         if (eventId == null && screenEvents && eventOwner != null && sharedThread != null) {
             app.computerUseShare.state.value?.takeIf { it.belongsTo(eventOwner, sharedThread) }
                 ?.push?.onOrdinaryTurn(codexTurnId)
+        }
+        // Terminal device results are local observations, not another inference.
+        // Bind the output to the same action lease as model requests, including Stop.
+        if (screenEvents && turn.androidComputerUse && eventId == null &&
+            eventOwner != null && sharedThread != null && codexTurnId != null) {
+            val order = turn.orderedGoals[sharedThread to codexTurnId]
+            val receipt = turn.matchSummary.receipt(parsedReq, eventOwner, sharedThread, codexTurnId, order)
+            if (receipt != null) {
+                val lease = turn.actions?.claim(sharedThread, codexTurnId)
+                try {
+                    (out as? LoopbackReply)?.inference = lease
+                    val wire = localReceiptSse(receipt, parsedReq)
+                    if (lease?.job?.isActive == true && activeTurn.get() === turn && ownsAccount() &&
+                        screenOwner == eventOwner && turn.orderedGoals[sharedThread to codexTurnId] == order) {
+                        writeSseResponse(out, wire)
+                    } else {
+                        writeSimpleResponse(out, 409, "Conflict", "application/json",
+                            """{"error":{"type":"turn_ended","message":"本次请求已停止。"}}""".toByteArray())
+                    }
+                } finally { lease?.close() }
+                return
+            }
         }
         // A subscription is a local tool state, not an inference. Acknowledge the
         // actual grant only on the originating continuation, never on a new user turn.
@@ -1903,6 +2106,7 @@ class SolEmbeddedAgentRuntime(
                     val job = checkNotNull(coroutineContext[Job])
                     turn.activeJobs.add(job)
                     try {
+                        coroutineContext.ensureActive()
                         if (!valid()) return@runBlocking null
                         turn.hotelReplies.get(codexTurnId, question) {
                             checkNotNull(HotelRateLookup.answer(question, app.searchEngine, app.hyperBrowser))
@@ -1930,19 +2134,20 @@ class SolEmbeddedAgentRuntime(
                 return
             }
             val account = app.auth.account.value
-            if (answeredHotelQuery { account != null && app.auth.account.value === account &&
+            if (answeredHotelQuery { account != null && account.sameInferenceSession(app.auth.account.value) &&
                     app.activeManagedModel() === consent }) return
             val delivery = ManagedResponsesStream.Delivery {
-                account != null && app.auth.account.value === account &&
+                account != null && account.sameInferenceSession(app.auth.account.value) &&
                     app.managedModelChoice.value === consent && activeTurn.get() === turn &&
                     (event == null || liveGrantCurrent())
             }
             try {
                 ai.sol.next.os.SolMobileNetworkTurbo.withLowLatencyRadio(app) {
-                    runBlocking(Dispatchers.IO) {
+                    runManagedTurn(turn.actions, sharedThread, codexTurnId, out) {
                         val proxyJob = coroutineContext[Job]
                         if (proxyJob != null) turn.activeJobs.add(proxyJob)
                         try {
+                            coroutineContext.ensureActive()
                             // Refresh on every tool continuation. Never cache a share in the CLI history.
                             val request = liveRequest()
                             var payload = quick?.managedPayload(route.model) ?: ManagedChatRoute.payload(request, selected.effort)
@@ -1995,6 +2200,11 @@ class SolEmbeddedAgentRuntime(
                 }
             } catch (e: Exception) {
                 val sendError = delivery.claimError()
+                if (e is CancellationException) {
+                    if (sendError) writeSimpleResponse(out, 409, "Conflict", "application/json",
+                        """{"error":{"type":"turn_ended","message":"本次请求已停止。"}}""".toByteArray())
+                    return
+                }
                 val expired = e is ai.sol.next.auth.ModelServiceDenied || e is ai.sol.next.auth.ModelServiceOfferChanged
                 if (expired) app.clearManagedModel(consent)
                 if (sendError) {
@@ -2016,7 +2226,18 @@ class SolEmbeddedAgentRuntime(
             }) return
         val radioLease = ai.sol.next.os.SolMobileNetworkTurbo.acquire(app)
         val trackedCalls = java.util.Collections.synchronizedList(ArrayList<okhttp3.Call>(2))
+        // A BYOK request can be blocked in a socket read long after the CLI has
+        // handled Stop. Cancel only this thread/turn, including later transport
+        // attempts. Leave other agents on the same OkHttp dispatcher untouched.
+        val inference = if (sharedThread != null && codexTurnId != null)
+            turn.actions?.claim(sharedThread, codexTurnId) else null
         try {
+            (out as? LoopbackReply)?.inference = inference
+            if (inference?.job?.isCancelled == true) {
+                writeSimpleResponse(out, 409, "Conflict", "application/json",
+                    """{"error":{"type":"turn_ended","message":"本次请求已停止。"}}""".toByteArray())
+                return
+            }
             // Bind all sends, including an endpoint fallback, to this original turn and model.
             // A new account, route or key cannot receive the previous conversation.
             val owner = app.auth.account.value
@@ -2028,7 +2249,7 @@ class SolEmbeddedAgentRuntime(
             val backups = if (fromStudio && app.computerUseShare.state.value == null && CcSwitchChatFailover.eligible(parsedReq))
                 CcSwitchChatFailover.backups(initialState, original) else emptyList()
             fun primaryCurrent(): Boolean =
-                    activeTurn.get() === turn && ownsAccount() && app.auth.account.value === owner && (webOwner == null ||
+                    activeTurn.get() === turn && ownsAccount() && owner.sameInferenceSession(app.auth.account.value) && (webOwner == null ||
                         if (chosenConfig != null && !chosenConfig.isPrimary) {
                             workbench.resolveConfiguredChatRoute(chosenConfig.routeKey)?.let {
                                 it.routeSnapshot == route
@@ -2051,7 +2272,7 @@ class SolEmbeddedAgentRuntime(
                     resolveEffectiveEffort(parsedReq, effort) in setOf("high", "xhigh", "extra_high", "max", "ultra", "persistent")
                 var accepted = false
                 fun currentRoute(): Boolean {
-                    if (!primaryCurrent() || !liveGrantCurrent()) return false
+                    if (inference?.job?.isCancelled == true || !primaryCurrent() || !liveGrantCurrent()) return false
                     if (!fromStudio) return true
                     val live = app.ccSwitch.state.value
                     if (app.settings.activeModelProfileId.value != ai.sol.next.settings.SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID ||
@@ -2069,6 +2290,7 @@ class SolEmbeddedAgentRuntime(
                             onCallCreated = { call ->
                                 trackedCalls.add(call)
                                 turn.activeCalls.add(call)
+                                inference?.onInferenceInterrupt { call.cancel() }
                                 if (activeTurn.get() !== turn || !ownsAccount()) call.cancel()
                             },
                             current = ::currentRoute,
@@ -2091,6 +2313,12 @@ class SolEmbeddedAgentRuntime(
                 val routeSession = if (backup != null) ResponsesSession(route) else if (chosenConfig != null && !chosenConfig.isPrimary) {
                     turn.routeSessions.computeIfAbsent(chosenConfig.catalogSlug) { ResponsesSession(route) }
                 } else turn.responses
+                val ownerId = webOwner ?: owner?.uid.orEmpty()
+                val routeHint = if (event == null && routeSession.canLearn(route)) {
+                    val profileId = backup?.id ?: if (fromStudio) initialState.activeChatProfileId else selected.candidate.profileId
+                    verifiedRelays.Selection("${ownerId.length}:$ownerId$profileId", route)
+                } else null
+                val firstWire = routeSession.firstWire(route, metadata, routeHint)
                 val supportsReasoning = if (backup != null)
                     metadata?.supportsReasoning ?: SolWebModelCatalog.isKnownReasoningModel(route.model)
                 else chosenConfig?.let { turn.supportsReasoningBySlug[it.catalogSlug] } ?: turn.supportsWebReasoning
@@ -2121,22 +2349,26 @@ class SolEmbeddedAgentRuntime(
                 } else null
                 // Only an explicitly shared thread is eligible for the native computer loop.
                 if (strict && (nativeComputerCall == null || sharedSession !== requiredGrant ||
-                        !routeSession.usesNative(route) || SolProviderGateway.isDeepSeekFamilyTarget(route.model, route.baseUrl)))
+                        !routeSession.canUseNativeComputer(route, firstWire) || SolProviderGateway.isDeepSeekFamilyTarget(route.model, route.baseUrl)))
                     throw RejectedChatRequest("当前模型或接口不支持原生 computer_call，未降级。")
+                var chatTrial: ((Boolean) -> Unit)? = null
                 if (event == null && routeSession.forward(
                         parsedReq, route, out, supportsReasoning, metadata,
                         nativeComputerCall = nativeComputerCall,
                         strictComputer = strict,
                         shareCurrent = { currentRoute() && app.computerUseShare.state.value === sharedSession },
+                        turnId = codexTurnId,
+                        routeHint = routeHint,
+                        onChatTrial = { chatTrial = it },
                         send = send,
                     )) return
 
                 if (strict) throw RejectedChatRequest("原生接口不可用，未切换为聊天工具。")
                 // Only the selected adapter or a rejected Responses endpoint can reach this point.
                 val delivery = ManagedResponsesStream.Delivery {
-                    if (reactionGrant != null) currentRoute() else activeTurn.get() === turn && ownsAccount()
+                    inference?.job?.isCancelled != true &&
+                        (if (reactionGrant != null) currentRoute() else activeTurn.get() === turn && ownsAccount())
                 }
-                val ownerId = webOwner ?: app.auth.account.value?.uid.orEmpty()
                 val replayOwner = if (AiStudioInference.isStudio(route.baseUrl))
                     "$ownerId:${backup?.id ?: selected.candidate.profileId}:${computerThreadId.orEmpty()}" else ownerId
                 val replay = turn.toolReasoning.Route(
@@ -2164,13 +2396,31 @@ class SolEmbeddedAgentRuntime(
                                 callChatCompletionsAndBuildResponsesSse(
                                     if (backup == null) liveRequest() else parsedReq, route, if (quick == null) effort else "none",
                                     replay, send, out, delivery,
-                                    routeSession, metadata,
+                                    routeSession, metadata, inspectPhone = ordinaryPhoneTurn && backup == null,
+                                    boundScreen = ordinaryPhoneTurn && backup == null && parsedReq !== initialRequest,
                                 )
                             } catch (chatFailure: UpstreamStatus) {
-                                val altWire = if (event == null && routeSession.canAutoProbeNativeFallback(route, chatFailure.status)) {
+                                chatTrial?.invoke(false)
+                                chatTrial = null
+                                val altWire = if (event == null && !accepted && chatFailure.missingChatEndpoint &&
+                                    routeSession.canAutoProbeNativeFallback(route, chatFailure.status) && currentRoute()) {
+                                    routeHint?.rejected(SolProviderGateway.PROTO_OPENAI)
                                     routeSession.inferNativeFallbackWire(route.model)
+                                        ?: SolProviderGateway.PROTO_OPENAI_RESPONSES.takeIf {
+                                            firstWire == SolProviderGateway.PROTO_OPENAI
+                                        }
                                 } else null
                                 when (altWire) {
+                                    SolProviderGateway.PROTO_OPENAI_RESPONSES -> {
+                                        // The previous Chat path is gone. Never bounce back to it.
+                                        if (routeSession.forward(
+                                                parsedReq, route, out, supportsReasoning, metadata,
+                                                nativeComputerCall = nativeComputerCall,
+                                                shareCurrent = { currentRoute() && app.computerUseShare.state.value === sharedSession },
+                                                routeHint = routeHint, afterChatRejection = true, send = send,
+                                            )) return
+                                        throw chatFailure
+                                    }
                                     SolProviderGateway.PROTO_ANTHROPIC -> {
                                         val res = callAnthropicAndBuildResponsesSse(
                                             parsedReq, route, effort, replay, send, out, delivery, routeSession,
@@ -2193,8 +2443,10 @@ class SolEmbeddedAgentRuntime(
                         }
                     }
                 } catch (rejected: CcSwitchChatFailover.RejectedBeforeStream) {
+                    chatTrial?.invoke(false)
                     throw rejected
                 } catch (failure: Exception) {
+                    chatTrial?.invoke(false)
                     if (currentRoute() && failure !is kotlinx.coroutines.CancellationException) {
                         when (failure) {
                             is java.net.SocketTimeoutException -> recordMobile("chat_timeout")
@@ -2202,11 +2454,27 @@ class SolEmbeddedAgentRuntime(
                             else -> recordMobile(if (accepted) "chat_interrupted" else "chat_error")
                         }
                     }
-                    if (delivery.claimError()) writeInferenceFailure(out, failure, route, studio.retries)
+                    if (delivery.claimError()) {
+                        if (inference?.job?.isCancelled == true) {
+                            writeSimpleResponse(out, 409, "Conflict", "application/json",
+                                """{"error":{"type":"turn_ended","message":"本次请求已停止。"}}""".toByteArray())
+                        } else writeInferenceFailure(out, failure, route, studio.retries)
+                    }
                     return
                 }
 
-                if (ssePayload != null && currentRoute()) writeSseResponse(out, ssePayload)
+                var completed = delivery.completed
+                try {
+                    if (ssePayload != null) {
+                        if (currentRoute()) {
+                            writeSseResponse(out, ssePayload)
+                            completed = true
+                        } else if (delivery.claimError()) writeSimpleResponse(out, 409, "Conflict", "application/json",
+                            """{"error":{"type":"turn_ended","message":"本次请求已停止。"}}""".toByteArray())
+                    }
+                } finally {
+                    chatTrial?.invoke(completed && currentRoute())
+                }
             }
             for (index in 0..backups.size) {
                 try {
@@ -2217,6 +2485,7 @@ class SolEmbeddedAgentRuntime(
                 }
             }
         } finally {
+            inference?.close()
             synchronized(trackedCalls) {
                 for (c in trackedCalls) turn.activeCalls.remove(c)
                 trackedCalls.clear()
@@ -2242,7 +2511,7 @@ class SolEmbeddedAgentRuntime(
         REASONING_PARAM_UNSUPPORTED,
     }
 
-    /** One account, selected route and live CLI process. Never share a downgrade across sessions. */
+    /** Transient errors stay in this CLI session. Only a proven endpoint change can outlive it. */
     internal class ResponsesSession(
         private val initial: SolMeshClient.PrimaryRouteSnapshot,
         private val nanoTime: () -> Long = System::nanoTime,
@@ -2274,12 +2543,28 @@ class SolEmbeddedAgentRuntime(
         val wire = SolProviderGateway.resolveCodexWireProtocol(initial.baseUrl, initial.protocol, initial.model)
         private val normalizedMode = SolProviderGateway.normalizeProtocol(initial.protocol)
         private val explicit = normalizedMode == SolProviderGateway.PROTO_OPENAI_RESPONSES
-        private val autoDetectMode = normalizedMode in setOf(
-            SolProviderGateway.PROTO_AUTO,
-            SolProviderGateway.PROTO_NEWAPI,
-            SolProviderGateway.PROTO_SUB2API,
-        )
+        private val autoDetectMode = normalizedMode in SolProviderGateway.automaticModes
+        private val relay = RelayChatPreference(nanoTime)
+        private val initialKey by lazy { RouteKey.of(initial) }
+        private val relayEligible = autoDetectMode && !initial.isBuiltInCharity &&
+            !OfficialCodex.apiEndpoint(initial.baseUrl)
+        fun canLearn(route: SolMeshClient.PrimaryRouteSnapshot): Boolean = relayEligible && route == initial &&
+            (wire == SolProviderGateway.PROTO_OPENAI || wire == SolProviderGateway.PROTO_OPENAI_RESPONSES)
+
+        fun firstWire(
+            route: SolMeshClient.PrimaryRouteSnapshot,
+            metadata: SolProviderGateway.ModelMetadata?,
+            hint: VerifiedRelayRoutes.Selection?,
+        ): String {
+            if (!canLearn(route)) return wire
+            return hint?.takeIf { it.matches(route) }?.preferred
+                ?: SolProviderGateway.resolveCodexWireProtocol(route.baseUrl, route.protocol, route.model, metadata)
+        }
+
+        fun canUseNativeComputer(route: SolMeshClient.PrimaryRouteSnapshot, first: String): Boolean =
+            usesNative(route) || (canLearn(route) && first == SolProviderGateway.PROTO_OPENAI_RESPONSES)
         @Volatile private var unsupportedAt: Long? = null
+        @Volatile private var chatMissingAt: Long? = null
         @Volatile private var detectedFallbackWire: String? = null
         @Volatile private var detectedFallbackAt: Long? = null
         @Volatile private var streamUnsupportedAt: Long? = null
@@ -2490,7 +2775,7 @@ class SolEmbeddedAgentRuntime(
         }
 
         fun canAutoProbeNativeFallback(route: SolMeshClient.PrimaryRouteSnapshot, status: Int): Boolean =
-            autoDetectMode && status in setOf(404, 405, 501) && route.model.isNotBlank()
+            relayEligible && route == initial && status in setOf(400, 404, 405, 422, 501) && route.model.isNotBlank()
 
         fun inferNativeFallbackWire(model: String): String? {
             val lower = model.trim().lowercase(Locale.ROOT)
@@ -2510,6 +2795,7 @@ class SolEmbeddedAgentRuntime(
         }
 
         fun usesNative(route: SolMeshClient.PrimaryRouteSnapshot): Boolean {
+            if (wire == SolProviderGateway.PROTO_OPENAI) return isActiveFlag(chatMissingAt, route)
             if (wire != SolProviderGateway.PROTO_OPENAI_RESPONSES) return false
             val rejected = unsupportedAt ?: return true
             // A rotated key may have access to a different API on the same host.
@@ -2525,14 +2811,39 @@ class SolEmbeddedAgentRuntime(
             nativeComputerCall: ((JsonArray) -> String?)? = null,
             strictComputer: Boolean = false,
             shareCurrent: () -> Boolean = { true },
+            turnId: String? = null,
+            onChatTrial: ((Boolean) -> Unit) -> Unit = {},
+            afterChatRejection: Boolean = false,
+            routeHint: VerifiedRelayRoutes.Selection? = null,
             send: (Request) -> okhttp3.Response,
         ): Boolean {
-            if (wire != SolProviderGateway.PROTO_OPENAI_RESPONSES) return false
-            // These continuations reference server-side state that Chat cannot reconstruct.
-            val continuation = listOf("previous_response_id", "conversation").any {
-                parsedReq[it]?.let { value -> value !is JsonNull } == true
+            val hint = routeHint?.takeIf { canLearn(route) && it.matches(route) }
+            val first = firstWire(route, modelMetadata, hint)
+            val chatFirst = first == SolProviderGateway.PROTO_OPENAI
+            // A different thread may already have verified that the service changed.
+            if (hint?.preferred == SolProviderGateway.PROTO_OPENAI_RESPONSES) {
+                unsupportedAt = null
+                relay.forget(initialKey, verifiedOnly = true)
+            } else if (hint?.preferred == SolProviderGateway.PROTO_OPENAI) {
+                chatMissingAt = null
             }
-            if (!continuation && !usesNative(route)) return false
+            // Never send a server-side reference, strict computer turn or other
+            // native-only request through the remembered Chat path.
+            val nativeOnly = strictComputer || !ResponsesRelayPolicy.canTranslateState(parsedReq)
+            if (afterChatRejection) {
+                if (!chatFirst || !canLearn(route)) return false
+            } else if (chatFirst) {
+                if (!(nativeOnly && canLearn(route)) && !isActiveFlag(chatMissingAt, route)) return false
+            } else if (first != SolProviderGateway.PROTO_OPENAI_RESPONSES) return false
+            val adaptive = !afterChatRejection && !chatFirst && !strictComputer && !explicit &&
+                !OfficialCodex.apiEndpoint(route.baseUrl) && ResponsesRelayPolicy.canAdapt(parsedReq)
+            if (adaptive && first == wire && !usesNative(route)) return false
+            val relayKey = if (relayEligible && adaptive &&
+                !route.isBuiltInCharity && route.protocol == initial.protocol && route.baseUrl == initial.baseUrl &&
+                route.model == initial.model) {
+                if (route == initial) initialKey else RouteKey.of(route)
+            } else null
+            if (relayKey != null && relay.preferChat(relayKey, turnId, parsedReq, onChatTrial)) return false
             val basePayload = eagerizePhoneBridgeTools(
                 SolWebModelCatalog.nativeRequest(parsedReq, route.model, supportsReasoning, modelMetadata),
             )
@@ -2544,10 +2855,37 @@ class SolEmbeddedAgentRuntime(
                 SolProviderGateway.isDeepSeekFamilyTarget(route.model, route.baseUrl) ||
                     !ChatAttachments.supportsToolImages(route.model, modelMetadata, protocolDefault = true)
             }
+            var relayRejected = false
             val handled = forwardNativeResponseWithDowngrade(
                 out = out,
                 levels = levels,
-                allowChatFallback = !strictComputer && !explicit && !continuation,
+                allowChatFallback = adaptive,
+                onNativeSuccess = {
+                    if (afterChatRejection) {
+                        chatMissingAt = nanoTime()
+                        unsupportedAt = null
+                        relay.forget(initialKey)
+                        hint?.confirmed(SolProviderGateway.PROTO_OPENAI_RESPONSES)
+                    }
+                },
+                onRelayFailure = { failure ->
+                    if (relayKey != null) {
+                        when (ResponsesRelayPolicy.classify(failure)) {
+                            ResponsesRelayPolicy.Decision.REJECTED_PATH -> {
+                                relayRejected = true
+                                val trial = relay.begin(relayKey)
+                                hint?.rejected(SolProviderGateway.PROTO_OPENAI_RESPONSES)
+                                onChatTrial { complete ->
+                                    trial(complete)
+                                    if (complete) hint?.confirmed(SolProviderGateway.PROTO_OPENAI)
+                                }
+                            }
+                            ResponsesRelayPolicy.Decision.NEXT_TURN -> relay.suggestNext(relayKey, turnId)
+                            ResponsesRelayPolicy.Decision.KEEP -> Unit
+                        }
+                    }
+                    relayRejected
+                },
                 strictComputer = strictComputer,
                 request = parsedReq,
                 initialPayload = initialPayload,
@@ -2567,14 +2905,20 @@ class SolEmbeddedAgentRuntime(
                 if (cleanKey.isNotEmpty()) request.header("Authorization", "Bearer $cleanKey")
                 send(request.build())
             }
-            if (!handled && route == initial) unsupportedAt = nanoTime()
+            if (!handled && !relayRejected && route == initial) {
+                unsupportedAt = nanoTime()
+                hint?.rejected(SolProviderGateway.PROTO_OPENAI_RESPONSES)
+                if (hint != null) onChatTrial { complete ->
+                    if (complete) hint.confirmed(SolProviderGateway.PROTO_OPENAI)
+                }
+            }
             return handled
         }
 
     }
 
     private class RejectedChatRequest(reason: String) : IllegalStateException(reason)
-    internal class UpstreamStatus(val status: Int) : IOException()
+    internal class UpstreamStatus(val status: Int, val missingChatEndpoint: Boolean = false) : IOException()
 
     private fun callChatCompletionsAndBuildResponsesSse(
         responsesReq: JsonObject,
@@ -2585,10 +2929,11 @@ class SolEmbeddedAgentRuntime(
         out: OutputStream, delivery: ManagedResponsesStream.Delivery,
         routeSession: ResponsesSession? = null,
         modelMetadata: SolProviderGateway.ModelMetadata? = null,
+        inspectPhone: Boolean = false,
+        boundScreen: Boolean = false,
     ): String? {
         val url = AiStudioInference.chatBase(route.baseUrl) + "/chat/completions"
-        val isDeepSeekFlash = SolProviderGateway.isDeepSeekFamilyTarget(route.model, route.baseUrl) &&
-            SolProviderGateway.isAllowedDeepSeekModel(route.model, route.baseUrl)
+        val isDeepSeekFlash = SolProviderGateway.isDeepSeekV41Flash(route.model)
         val requestedMaxOut = cappedOutputTokens(responsesReq, modelMetadata, if (isDeepSeekFlash) 65_536 else null)
         val bareModel = ai.sol.next.core.v2.SolAnyModelMasterEngine.normalizeBareModelId(route.model)
         val useMaxCompletionTokens = ai.sol.next.core.v2.SolAnyModelMasterEngine.isOpenAiReasoningModel(bareModel)
@@ -2598,8 +2943,10 @@ class SolEmbeddedAgentRuntime(
         val studio = AiStudioInference.isStudio(route.baseUrl)
         val upstreamModel = if (studio) route.model.removePrefix("models/") else route.model
         val translatedBase = translateResponsesRequestToChat(
-            responsesReq, upstreamModel, effort, replay, modelMetadata = modelMetadata,
-        )
+            if (boundScreen) MobileScreenPrompt.forBoundTurn(responsesReq) else responsesReq,
+            upstreamModel, effort, replay, modelMetadata = modelMetadata,
+        ).let { if (boundScreen) MobileScreenPrompt.forBoundChat(responsesReq, it) else it }
+            .let { if (inspectPhone) MobileInspectionTools.forRequest(responsesReq, it) else it }
         val initialEffort = (translatedBase["reasoning_effort"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
             ?.let { if (studio) AiStudioInference.effort(upstreamModel, it) else it }
         fun executeChat(
@@ -2628,11 +2975,7 @@ class SolEmbeddedAgentRuntime(
                 val key = if (useMaxCompletionTokens) "max_completion_tokens" else "max_tokens"
                 extras[key] = JsonPrimitive(requestedMaxOut)
             }
-            if (includeParallelToolCalls && responsesReq["tools"] is JsonArray &&
-                (responsesReq["tools"] as JsonArray).isNotEmpty()) {
-                extras["parallel_tool_calls"] = JsonPrimitive(true)
-            }
-            val chatBody = JsonObject(adjusted + extras)
+            val chatBody = JsonObject((if (includeParallelToolCalls) adjusted else adjusted - "parallel_tool_calls") + extras)
             val rb = Request.Builder()
                 .url(url)
                 .header("Content-Type", "application/json")
@@ -2644,6 +2987,9 @@ class SolEmbeddedAgentRuntime(
                 rb.header("Authorization", "Bearer $cleanKey")
             }
             return send(rb.build()).use { resp ->
+                if (!resp.isSuccessful && ResponsesRelayPolicy.missingChatEndpoint(resp)) {
+                    throw UpstreamStatus(resp.code, missingChatEndpoint = true)
+                }
                 if (!resp.isSuccessful && resp.code != 400 && resp.code != 422) throw UpstreamStatus(resp.code)
                 if (resp.isSuccessful && MobileStreamWire.isEventStream(resp)) {
                     ManagedResponsesStream.forwardChat(checkNotNull(resp.body).source(), out, route.model,
@@ -2756,7 +3102,9 @@ class SolEmbeddedAgentRuntime(
         // A provider error or parser exception may echo private continuation data.
         if (code !in 200..299) throw UpstreamStatus(code)
         return try {
-            buildResponsesSseFromChat(json.parseToJsonElement(raw).jsonObject, responsesReq, replay)
+            val reply = json.parseToJsonElement(raw).jsonObject
+            ChatCompletionValidation.requireComplete(reply, responsesReq)
+            buildResponsesSseFromChat(reply, responsesReq, replay)
         } catch (_: Exception) {
             throw IllegalStateException("模型服务返回了无法解析的工具结果")
         }
@@ -4272,47 +4620,6 @@ class SolEmbeddedAgentRuntime(
             }, "application/json", body)
         }
 
-        private fun unsupportedResponsesEndpoint(code: Int, bytes: ByteArray): Boolean {
-            if (code !in setOf(400, 404, 405, 422, 501)) return false
-            val raw = bytes.toString(Charsets.UTF_8).trim()
-            val body = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
-            val error = body?.get("error") as? JsonObject ?: body
-            fun field(name: String) = (error?.get(name) as? JsonPrimitive)?.contentOrNull?.lowercase(Locale.ROOT)
-            val kind = field("code") ?: field("type")
-            if (kind in setOf("unsupported_endpoint", "endpoint_not_found", "route_not_found")) return true
-            val message = field("message") ?: field("detail") ?: field("error") ?: raw.lowercase(Locale.ROOT)
-            if (code in setOf(400, 404, 405, 501) &&
-                kind !in setOf("model_not_found", "permission_denied", "authentication_error", "rate_limit_exceeded") &&
-                (Regex("""invalid url\s*\(\s*post\s+/(?:v[0-9]+/)?responses/?\s*\)""").containsMatchIn(message) ||
-                    Regex("""(?:unsupported|unknown)\s+(?:endpoint|path|route)\s*:?\s*(?:post\s+)?/(?:v[0-9]+/)?responses/?""").containsMatchIn(message) ||
-                    Regex("""responses\s+api\s+(?:is\s+)?not\s+(?:supported|implemented|available)""").containsMatchIn(message))
-            ) {
-                return true
-            }
-            // Model, file, permission and continuation errors are definitive, even if a
-            // gateway mapped one of those errors to HTTP 405 or 501.
-            if (kind != null && kind !in setOf(code.toString(), "not_found", "method_not_allowed", "not_implemented")) return false
-            if (code == 405 || code == 501) {
-                return message in setOf("", "method not allowed", "405 method not allowed", "not implemented", "501 not implemented") ||
-                    "<title>405 not allowed</title>" in message
-            }
-            if (code != 404) return false
-            // Framework route misses have a distinct shape. An empty response, arbitrary
-            // "not found", or an ambiguous JSON error is not proof that Chat is safe.
-            // A local OpenAI-compatible adapter can serve Chat only. Match the actual
-            // HTTP handler's missing-route page, never an arbitrary HTML/model error.
-            if (body == null && message.startsWith("<!doctype html>")) {
-                val handlerMiss = "<title>error response</title>" in message &&
-                    "<p>error code: 404</p>" in message && "<p>message: not found.</p>" in message &&
-                    "<p>error code explanation: 404 - nothing matches the given uri.</p>" in message
-                if (handlerMiss || Regex("""<pre>cannot post /(?:v[0-9]+/)?responses/?</pre>""").containsMatchIn(message)) return true
-            }
-            return (body?.keys == setOf("detail") && field("detail") == "not found") ||
-                message in setOf("404 page not found", "endpoint not found") ||
-                "<title>404 not found</title>" in message ||
-                Regex("""(?:cannot post|no route for|route not found:?) (?:post )?/(?:v[0-9]+/)?responses/?""").matches(message)
-        }
-
         internal fun cappedOutputTokens(
             request: JsonObject,
             metadata: SolProviderGateway.ModelMetadata?,
@@ -4513,6 +4820,8 @@ class SolEmbeddedAgentRuntime(
             computer: ((JsonArray) -> String?)? = null,
             shareCurrent: () -> Boolean = { true },
             strictComputer: Boolean = false,
+            onRelayFailure: ((okhttp3.Response) -> Boolean)? = null,
+            onNativeSuccess: (() -> Unit)? = null,
             execute: (JsonObject) -> okhttp3.Response,
         ): Boolean = forwardNativeResponseInternal(
             out = out,
@@ -4526,6 +4835,8 @@ class SolEmbeddedAgentRuntime(
             computer = computer,
             shareCurrent = shareCurrent,
             strictComputer = strictComputer,
+            onRelayFailure = onRelayFailure,
+            onNativeSuccess = onNativeSuccess,
             execute = { payload -> execute(checkNotNull(payload)) },
         )
 
@@ -4541,6 +4852,8 @@ class SolEmbeddedAgentRuntime(
             computer: ((JsonArray) -> String?)? = null,
             shareCurrent: () -> Boolean = { true },
             strictComputer: Boolean = false,
+            onRelayFailure: ((okhttp3.Response) -> Boolean)? = null,
+            onNativeSuccess: (() -> Unit)? = null,
             execute: (JsonObject?) -> okhttp3.Response,
         ): Boolean {
             var committed = false
@@ -4565,6 +4878,8 @@ class SolEmbeddedAgentRuntime(
                             if (dispatchedIds.isNotEmpty()) {
                                 throw RejectedChatRequest("共享屏幕操作后模型请求失败，请核对当前画面。未自动重试。")
                             }
+                            if (allowChatFallback && !strictComputer && response.code in 500..599 &&
+                                onRelayFailure?.invoke(response) == true) return false
                             // Don't buffer or forward opaque gateway error pages.
                             if (response.code in 500..599 && response.code != 501 || response.code in 300..399 ||
                                 response.code in setOf(401, 403, 407, 429)) {
@@ -4580,7 +4895,8 @@ class SolEmbeddedAgentRuntime(
                                 retryPayload = initialPayload
                                 return@use
                             }
-                            val unsupported = unsupportedResponsesEndpoint(response.code, bytes)
+                            val unsupported = ResponsesRelayPolicy.canNegotiate(response) &&
+                                ResponsesRelayPolicy.missingPath(response.code, bytes.toString(Charsets.UTF_8))
                             if (unsupported && allowChatFallback && !strictComputer) return false
                             if (!unsupported && response.code in setOf(400, 422) && payloadForAttempt != null) {
                                 val errText = bytes.toString(Charsets.UTF_8)
@@ -4667,15 +4983,32 @@ class SolEmbeddedAgentRuntime(
                                 return@use
                             }
                         }
+                        val body = response.body ?: throw ManagedResponsesStream.StreamFormatException("empty native response")
+                        if (request?.get("stream") == JsonPrimitive(true)) {
+                            val converted = NativeJsonResponse.adapt(body.source(), request)
+                            if (converted != null) {
+                                if ((out as? LoopbackReply)?.inference?.job?.isCancelled == true)
+                                    throw RejectedChatRequest("本次请求已停止。")
+                                committed = true
+                                out.write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n" +
+                                    "Cache-Control: no-cache\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                                converted.writeTo(out)
+                                out.flush()
+                                onNativeSuccess?.invoke()
+                                return true
+                            }
+                            if (!mediaType.equals("text/event-stream", true))
+                                throw ManagedResponsesStream.StreamFormatException("unexpected response format")
+                        }
                         val header = "HTTP/1.1 200 OK\r\nContent-Type: $type\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
                         committed = true
                         out.write(header.toByteArray(Charsets.US_ASCII))
                         out.flush()
-                        val body = response.body ?: return true
-                        if (request != null && type.substringBefore(';').trim().equals("text/event-stream", true)) {
-                            val repair = NativeScreenResponse.forRequest(request)
+                        if (request != null && mediaType.equals("text/event-stream", true)) {
+                            val streaming = request["stream"] == JsonPrimitive(true)
+                            val repair = if (streaming) NativeScreenResponse.forStream(request) else NativeScreenResponse.forRequest(request)
                             if (repair != null) {
-                                repair.forward(body.source(), out)
+                                repair.forward(body.source(), out, requireTerminal = streaming, onCompleted = onNativeSuccess)
                                 return true
                             }
                         }
@@ -4701,7 +5034,7 @@ class SolEmbeddedAgentRuntime(
                     return true
                 }
                 // The upstream may already have started work even when no header reached us.
-                // After a partial SSE the only safe action is to close the socket.
+                // A lost downstream connection must never receive a second envelope.
                 if (!committed) writeInferenceFailure(out, failure)
             }
             return true
@@ -5887,6 +6220,7 @@ class SolEmbeddedAgentRuntime(
             stepOnly: Boolean = false,
             skydiveExecutor: ((JsonObject) -> ai.sol.next.bg.SkydiveVirtualCore.ToolResult)? = null,
             vscreenExecFast: ((JsonObject) -> ai.sol.next.bg.SkydiveVirtualCore.ToolResult?)? = null,
+            asyncScreenId: ((JsonObject, String, String) -> String?)? = null,
             parsed: JsonObject? = null,
             toolExecutorWithTurnId: ((String, JsonObject, String?, String?, String?) -> Pair<Boolean, String>)? = null,
             toolExecutor: (String, JsonObject, String?, String?) -> Pair<Boolean,String>,
@@ -5983,7 +6317,9 @@ class SolEmbeddedAgentRuntime(
                             put("isError", !res.ok)
                         }
                     } else if (name == "sol_vscreen_exec" && vscreenExecFast != null) {
-                        val fastRes = vscreenExecFast(args)
+                        val prior = if (thread != null && codexTurnId != null)
+                            asyncScreenId?.invoke(args, thread, codexTurnId) else null
+                        val fastRes = if (prior == null) vscreenExecFast(args) else null
                         if (fastRes != null) {
                             buildJsonObject {
                                 put("content", buildJsonArray {
@@ -6002,9 +6338,11 @@ class SolEmbeddedAgentRuntime(
                                 put("isError", !fastRes.ok)
                             }
                         } else {
+                            val dispatchArgs = if (prior == null) args
+                                else JsonObject(args + ("request_id" to JsonPrimitive(prior)))
                             val (ok, text) = toolExecutorWithTurnId?.invoke(
-                                name, args, effort, thread, codexTurnId,
-                            ) ?: toolExecutor(name, args, effort, thread)
+                                name, dispatchArgs, effort, thread, codexTurnId,
+                            ) ?: toolExecutor(name, dispatchArgs, effort, thread)
                             buildJsonObject {
                                 put("content", buildJsonArray {
                                     add(buildJsonObject {
@@ -6074,7 +6412,7 @@ class SolEmbeddedAgentRuntime(
             add(stepTool())
             add(mcpTool(
                 name = ai.sol.next.bg.SkydiveVirtualCore.TOOL_NAME,
-                description = "Skydive + NOCA virtual-screen turbo execution core: fast hybrid 3-tier touch (native ACTION_CLICK -> Shell v21 >=55ms gesture -> recovery), ripple-immune 8x8 pixel-diff settle, fused post-screen UI tree with state_id freshness lock (catches app switches & same-app popups), local zero-capture zoom magnification + zoom_id coordinate mapping + focused OCR, Set-of-Mark visual rescue, optional per-step expect assertions (changed/region_changed/text/any_text/gone/pkg/focused), and pre-validated single-turn batch do_steps (up to 12 actions). Supports open_app, open_url, read_screen, zoom, tap(element|nx,ny|zoom_id), double_tap, long_press, type_text(text,element?,submit?), scroll, swipe, path_drag, pinch, press, wait_for, find, collect, screenshot, annotate_screen, do_steps, and moba_training for short local joystick/aim practice in an already open game training mode.",
+                description = "Operate a virtual phone screen. Read the latest result before acting. expected_state is the literal s-number of the current observation, never a page name. For tap use element (the numeric ID of the exact visible control), or nx AND ny (0..1000) at the visible target. For a canvas without controls also copy frame_code from that image. Never guess. Omit zoom_id unless using coordinates from a zoom crop. If rejected, correct the missing arguments, never repeat an unchanged action. Verify the effect before proceeding. For a requested repeating cycle of safe native buttons with a visible +1 progress counter prefer run_sequence(expected_pkg,expected_state,targets,count,counter,invariants). Use one ordered cycle, total taps, current counter text and any fixed error labels. Every tap requires a new receipt. Supports open_app, open_url, read_screen, zoom, tap(element or nx+ny), double_tap, long_press, type_text(text,element?,submit?), scroll, swipe, path_drag, pinch, press, wait_for, find, collect, screenshot, annotate_screen, do_steps, and moba_training for short local joystick/aim practice in an already open game training mode.",
                 props = ai.sol.next.bg.SkydiveVirtualCore.mcpSchema(),
                 required = listOf("op"),
             ))
@@ -6225,13 +6563,13 @@ class SolEmbeddedAgentRuntime(
             ))
             add(mcpTool(
                 name = "sol_vscreen_exec",
-                description = "Virtual-screen execution core exposed as a direct MCP tool for Codex CLI scheduling. For one new installed-app goal, call this tool directly without spawn_agent or preliminary inspect. Keep dependent steps in one session on an automatically allocated idle screen. When awaiting_step, drive it with sol_vscreen_step using the returned frame. Use automatic allocation or the exact screen assigned by the user. For delegated independent goals, the CLI may call this tool concurrently once per goal with unique request_ids and await_result=false. The core assigns distinct idle screens, or atomically creates the next available slot within capacity, then Codex CLI uses sol_task_bridge wait_any/wait_all. Never reuse a busy screen or replay a dispatch with uncertain receipt. Preserve original goal wording and verify each receipt. No operation for how-to questions. Never bypass through shell, ADB, processes, APKs, or network.",
+                description = "Virtual-screen execution core exposed as a direct MCP tool for Codex CLI scheduling. For one new installed-app goal, call this tool directly with just goal, without spawn_agent or preliminary inspect. For a requested repeated cycle keep the original wording and use the returned run_sequence offer if it matches. Keep dependent steps in one session on an automatically allocated idle screen. When awaiting_step, drive it with sol_vscreen_step using the returned frame. Use automatic allocation or the exact screen assigned by the user. For delegated independent goals, the CLI may call this tool concurrently once per goal with unique request_ids and await_result=false. The core assigns distinct idle screens, or atomically creates the next available slot within capacity, then Codex CLI uses sol_task_bridge wait_any/wait_all. Never reuse a busy screen or replay a dispatch with uncertain receipt. Preserve original goal wording and verify each receipt. No operation for how-to questions. Never bypass through shell, ADB, processes, APKs, or network.",
                 props = buildJsonObject {
                     put("checkpoints", CliScreenPlan.schema())
                     put("goal", buildJsonObject { put("type", "string"); put("description", "Only this screen's complete user instruction. Never reduce a multi-step goal to opening the app. Preserve exact wording, app, sequence, queries, constraints, counts and durations. Wait for verified dependencies and reuse results as read-only context.") })
                     put("request_id", buildJsonObject { put("type", "string"); put("description", "Unique task key, 1..80 letters, digits, _ or -. Generated when omitted.") })
                     put("screen", buildJsonObject { put("type", "string"); put("description", "Omit to let the CLI scheduler select an available idle screen or atomically create the exact next slot within capacity. Use an explicit screen only when the user assigned it or inspect confirms it is available. Never guess an ID, disturb an occupied screen, or exceed the supported pool.") })
-                    put("await_result", buildJsonObject { put("type", "boolean"); put("description", "Return the first observation or verified local result synchronously (default true)") })
+                    put("await_result", buildJsonObject { put("type", "boolean"); put("description", "Omit for a single task. Only set false for parallel independent assignments with separate request_ids. A single unkeyed ordered cycle returns its first observation synchronously.") })
                     put("timeout_sec", buildJsonObject { put("type", "integer"); put("description", "Initial wait in seconds (15..300). Expiry does not cancel the task. Continue waiting by request_id.") })
                 },
                 required = listOf("goal"),
@@ -6695,8 +7033,9 @@ class SolEmbeddedAgentRuntime(
                     }
                 }
                 flushPendingCalls()
+                val expiredFrames = attachments.expiredLiveFrames(deferredMedia, messages)
                 for ((index, media) in deferredMedia.asReversed()) {
-                    val parts = attachments.convert("tool", media, history = false)
+                    val parts = attachments.convert("tool", media, history = index in expiredFrames)
                     val content = chatMessageContent("tool", parts) ?: JsonPrimitive("[工具未返回可读取的内容]")
                     messages[index] = JsonObject(messages[index] + ("content" to content))
                 }
@@ -6711,6 +7050,7 @@ class SolEmbeddedAgentRuntime(
                             put("name", name)
                             t["description"]?.jsonPrimitive?.contentOrNull?.let { put("description", it) }
                             put("parameters", t["parameters"] ?: buildJsonObject { put("type", "object") })
+                            if (!managed && t["strict"] == JsonPrimitive(true)) put("strict", true)
                         })
                     })
                 }
@@ -6722,7 +7062,16 @@ class SolEmbeddedAgentRuntime(
                 put("messages", replay?.restore(messages) ?: JsonArray(messages))
                 if (chatTools.isNotEmpty()) {
                     put("tools", chatTools)
-                    put("tool_choice", "auto")
+                    put("tool_choice", chatToolChoice(responsesReq, catalog))
+                    if (!managed) put("parallel_tool_calls", responsesReq["parallel_tool_calls"] != JsonPrimitive(false))
+                } else if (responsesReq["tool_choice"] is JsonObject || responsesReq["tool_choice"] == JsonPrimitive("required")) {
+                    throw RejectedChatRequest("当前接口无法调用指定工具。")
+                }
+                if (!managed) {
+                    chatResponseFormat(responsesReq)?.let { put("response_format", it) }
+                    for (field in listOf("temperature", "top_p")) {
+                        (responsesReq[field] as? JsonPrimitive)?.takeIf { !it.isString && it !is JsonNull }?.let { put(field, it) }
+                    }
                 }
                 SolWebModelCatalog.chatEffort(responsesReq, targetModel, effort, modelMetadata)
                     ?.let { put("reasoning_effort", it) }
@@ -6733,6 +7082,39 @@ class SolEmbeddedAgentRuntime(
                 if (fitted == null)
                     throw RejectedChatRequest("本轮指令、附件或工具参数过大，精简历史后仍无法发送。请缩小本轮内容，原对话已保留。")
                 fitted
+            }
+        }
+
+        private fun chatToolChoice(request: JsonObject, catalog: Map<String, WireTool>): JsonElement =
+            when (val choice = request["tool_choice"]) {
+                null, JsonNull -> JsonPrimitive("auto")
+                JsonPrimitive("none"), JsonPrimitive("required"), JsonPrimitive("auto") -> choice
+                is JsonObject -> {
+                    if (choice["type"] != JsonPrimitive("function")) throw RejectedChatRequest("此工具需要原生 Responses 接口。")
+                    val name = try { ChatToolConstraints.namedWire(choice, catalog) }
+                        catch (_: IllegalArgumentException) { throw RejectedChatRequest("指定的工具不存在或重名。") }
+                    buildJsonObject {
+                        put("type", "function")
+                        put("function", buildJsonObject { put("name", name) })
+                    }
+                }
+                else -> throw RejectedChatRequest("此工具选择方式需要原生 Responses 接口。")
+            }
+
+        private fun chatResponseFormat(request: JsonObject): JsonObject? {
+            val format = (request["text"] as? JsonObject)?.get("format") as? JsonObject ?: return null
+            return when (format["type"]) {
+                JsonPrimitive("text") -> null
+                JsonPrimitive("json_object") -> buildJsonObject { put("type", "json_object") }
+                JsonPrimitive("json_schema") -> {
+                    if (format["schema"] !is JsonObject || format.stringField("name").isNullOrBlank())
+                        throw RejectedChatRequest("结构化输出缺少名称或格式定义。")
+                    buildJsonObject {
+                        put("type", "json_schema")
+                        put("json_schema", JsonObject(format.filterKeys { it in setOf("name", "description", "schema", "strict") }))
+                    }
+                }
+                else -> throw RejectedChatRequest("此输出格式需要原生 Responses 接口。")
             }
         }
 
@@ -6749,7 +7131,7 @@ class SolEmbeddedAgentRuntime(
                 else -> ""
             }
             val signatures = mutableMapOf<String, String?>()
-            val calls = msg?.get("tool_calls")?.jsonArray?.mapNotNull { tcEl ->
+            val calls = msg?.get("tool_calls")?.takeUnless { it is JsonNull }?.jsonArray?.mapNotNull { tcEl ->
                 val tc = tcEl as? JsonObject ?: return@mapNotNull null
                 val fn = tc["function"]?.jsonObject ?: return@mapNotNull null
                 if (fn["name"] == JsonPrimitive(ChatPatch.NAME)) {
@@ -6768,7 +7150,15 @@ class SolEmbeddedAgentRuntime(
                     }
                 }
             }.orEmpty()
-            val result = translatedSse(text, restoreNamespaces(calls, request), chatResp, replay?.googleStudio == true, request)
+            val restored = restoreNamespaces(calls, request)
+            if (request != null) ChatToolConstraints.validate(request, restored.map { call ->
+                buildJsonObject {
+                    put("type", if (call.patchInput == null) "function_call" else "custom_tool_call")
+                    put("name", call.name)
+                    call.namespace?.let { put("namespace", it) }
+                }
+            })
+            val result = translatedSse(text, restored, chatResp, replay?.googleStudio == true, request)
             replay?.remember(calls.map { it.callId }, msg?.get("reasoning_content"))
             signatures.forEach { (id, signature) -> replay?.rememberGeminiSignature(id, signature) }
             return result
@@ -6809,6 +7199,9 @@ class SolEmbeddedAgentRuntime(
             return buildResponsesSse(text, calls, input, completion, hit?.takeIf { it <= input }, request)
         }
 
+        internal fun localReceiptSse(receipt: String, request: JsonObject): String =
+            encodeResponsesSse(receipt, emptyList(), null, null, null, request)
+
         internal fun buildResponsesSse(
             assistantText: String,
             toolCalls: List<ParsedToolCall>,
@@ -6816,6 +7209,11 @@ class SolEmbeddedAgentRuntime(
             outputTokens: Int,
             cachedTokens: Int? = null,
             request: JsonObject? = null,
+        ): String = encodeResponsesSse(assistantText, toolCalls, inputTokens, outputTokens, cachedTokens, request)
+
+        private fun encodeResponsesSse(
+            assistantText: String, toolCalls: List<ParsedToolCall>, inputTokens: Int?, outputTokens: Int?,
+            cachedTokens: Int?, request: JsonObject?,
         ): String {
             val respId = "resp_${UUID.randomUUID().toString().replace("-", "").take(16)}"
             val sb = StringBuilder()
@@ -6940,7 +7338,7 @@ class SolEmbeddedAgentRuntime(
                     put("id", respId)
                     put("status", "completed")
                     put("output", buildJsonArray { completedItems.forEach { add(it) } })
-                    put("usage", buildJsonObject {
+                    if (inputTokens != null && outputTokens != null) put("usage", buildJsonObject {
                         put("input_tokens", inputTokens)
                         if (cachedTokens != null) put("input_tokens_details", buildJsonObject {
                             put("cached_tokens", cachedTokens)

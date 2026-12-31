@@ -79,6 +79,18 @@ class CliSingleInputTest {
         assertEquals(listOf(SolTouchTimeline.Kind.DOWN, SolTouchTimeline.Kind.CANCEL), events)
     }
 
+    @Test fun freshTreeHandoffRequiresCurrentBuildAndCurrentProtocol() {
+        val legacy = intArrayOf(2000, 42, 1122)
+        val required = CliSingleInput.FRESH_UI_TREE
+        val features = CliSingleInput.HELPER_FEATURES
+        assertEquals(7, features and 7) // preserve the legacy input bits
+        for (ids in listOf(null, legacy, legacy + 7, legacy + -1, intArrayOf(2000, 42, 1121, features))) {
+            assertFalse(CliSingleInput.supports(ids, 1122, required))
+        }
+        assertTrue(CliSingleInput.supports(legacy + features, 1122, required))
+        assertTrue(CliSingleInput.supports(legacy + (features or 16), 1122, required))
+    }
+
     @Test fun sameVersionAloneNeverAuthorizesAProfileWriteOrStrictBack() {
         val old = intArrayOf(2000, 42, 1072)
         for (reply in listOf(null, old, old + 0, old + -1, intArrayOf(2000, 42, 1071, 3))) {

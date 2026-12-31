@@ -23,7 +23,7 @@ function fixture(pathname = "/", extras: Record<string,unknown> = {}) {
     window: { location:{pathname}, innerWidth:414, innerHeight:844,
       addEventListener:(key:string, fn:Function) => handlers.set(key,fn) },
     document: {
-      activeElement: null, documentElement: {dataset:{}},
+      activeElement: null, documentElement: {dataset:{}}, querySelectorAll:()=>[],
       addEventListener:(key:string, fn:Function) => handlers.set(key,fn),
       createElement: (tag: string) => ({
         tag, style:{}, attrs:{} as Record<string,string>,
@@ -56,7 +56,8 @@ test("Mini has a measurable transparent layout before attach and waits for Elect
   f.control({action:"bounds",bounds:{width:811,height:330}});
   expect(frame.style).toMatchObject({width:"398px",height:"330px",opacity:"0",pointerEvents:"none"});
   f.control({action:"show"});
-  expect(frame.style).toMatchObject({opacity:"1",pointerEvents:"auto"});
+  // The transparent frame cannot intercept input before its clipped scene mounts.
+  expect(frame.style).toMatchObject({opacity:"1",pointerEvents:"none"});
   expect(frame.inert).toBe(false);
   expect(frame.tabIndex).toBe(0);
   expect(frame.attrs["aria-hidden"]).toBeUndefined();
@@ -193,6 +194,200 @@ test("Mini fits a desktop scene through display:contents, clips gaps for touch, 
   f.control({action:"close"});
   expect(pending).toBeNull();
   expect(disconnected).toBe(2);
+});
+
+function touchMini() {
+  const frames = new Set<Function>();
+  const handlers = new Map<string, Function>();
+  const watched = new Set<unknown>();
+  let resize!:Function, mutation!:Function;
+  class Observer {
+    observe(target:unknown){watched.add(target)}
+    unobserve(target:unknown){watched.delete(target)}
+    disconnect(){watched.clear()}
+  }
+  const f = fixture("/", {
+    MutationObserver: class extends Observer { constructor(cb:Function){ super(); mutation=cb; } },
+    ResizeObserver: class extends Observer { constructor(cb:Function){ super(); resize=cb; } },
+    requestAnimationFrame(cb: Function) { frames.add(cb); return 1; },
+    cancelAnimationFrame() { frames.clear(); },
+  });
+  f.control({action:"show", bounds:{width:811, height:330}});
+  const frame = f.frames[0];
+  frame.getBoundingClientRect = () => ({left:parseFloat(frame.style.left),top:parseFloat(frame.style.top)});
+  const scene = {style:{} as Record<string,string>, children:[] as any[], querySelectorAll:()=>[]};
+  const sprite = {closest:()=>null};
+  const handle = {
+    style:{} as Record<string,string>, parentElement:scene, children:[sprite],
+    contains:(target:unknown)=>target===sprite,
+    getBoundingClientRect(){
+      const [x,y,k] = scene.style.transform?.match(/-?[\d.]+/g)?.map(Number) ?? [0,0,1];
+      return {left:x+675*k, top:y+755*k, width:113*k, height:123*k};
+    },
+  };
+  scene.children.push(handle);
+  frame.contentDocument = {
+    body:{}, querySelector:()=>({closest:()=>handle}),
+    defaultView:{getComputedStyle:(el:any)=>({display:"block",transform:el.style.transform||"none"})},
+    addEventListener:(name:string,cb:Function)=>handlers.set(name,cb),
+    removeEventListener:(name:string,cb:Function)=>{if(handlers.get(name)===cb)handlers.delete(name)},
+  };
+  function paint(){
+    frame.clientWidth=parseFloat(frame.style.width);
+    frame.clientHeight=parseFloat(frame.style.height);
+    for (const cb of frames) { frames.delete(cb); cb() }
+  }
+  function center(){
+    const o=frame.getBoundingClientRect(),r=handle.getBoundingClientRect();
+    return [o.left+r.left+r.width/2,o.top+r.top+r.height/2];
+  }
+  function pointer(type:string,x:number,y:number,extra:object={}){
+    const o=frame.getBoundingClientRect();
+    handlers.get(type)?.({type,clientX:x-o.left,clientY:y-o.top,target:sprite,
+      isTrusted:true,isPrimary:true,pointerId:4,button:0,...extra});
+  }
+  frame.onload();paint();
+  function hits(x:number,y:number) {
+    const origin=frame.getBoundingClientRect();
+    return frame.style.pointerEvents==="auto" &&
+      [...frame.style.clipPath.matchAll(/M(-?\d+) (-?\d+)H(-?\d+)V(-?\d+)H/g)].some((match:any)=>{
+        const [l,t,r,b]=match.slice(1).map(Number);
+        return x>=l+origin.left && x<r+origin.left && y>=t+origin.top && y<b+origin.top;
+      });
+  }
+  return {f,frame,paint,center,pointer,handlers,handle,hits,resize,mutation,watched};
+}
+
+test("Mini parks its transparent drag corners clear of send, even after a chat replacement or IME resize",()=>{
+  const {f,paint,center,pointer,hits,resize,mutation,watched}=touchMini();
+  f.window.innerWidth=360;
+  f.window.innerHeight=683;
+  f.handlers.get("resize")!();paint();
+  const [x,y]=center();
+  pointer("pointerdown",x,y);
+  // check9.png, Android screenshot (954,1822), 3 device pixels per CSS pixel.
+  pointer("pointermove",270,568);paint();
+  expect(hits(318,514)).toBe(true);
+  const composer=(top:number,bottom:number)=>({
+    isConnected:true, getClientRects:()=>[{}], closest:()=>null,
+    getBoundingClientRect:()=>({top,bottom,left:16,right:344,width:328,height:bottom-top}),
+  });
+  let current=composer(432,541);
+  f.document.querySelectorAll=()=>[current];
+  const mount=()=>{mutation([{type:"childList",target:{ownerDocument:f.document}}]);paint()};
+  mount();
+  expect(Math.abs(center()[1]-568)).toBeLessThan(1);
+  pointer("pointerup",270,568);paint();
+  expect(watched.has(current)).toBe(true);
+  expect(hits(318,514)).toBe(false);
+  expect(hits(279,530)).toBe(false);
+  expect(hits(center()[0],center()[1])).toBe(true);
+  const previous=current;
+  previous.isConnected=false;
+  current=composer(557,665);
+  mount();
+  expect(watched.has(previous)).toBe(false);
+  expect(watched.has(current)).toBe(true);
+  expect(hits(318,617)).toBe(false);
+  expect(center()[1]).toBeLessThan(557);
+  f.window.innerHeight=404;
+  current.getBoundingClientRect=composer(258,394).getBoundingClientRect;
+  f.handlers.get("resize")!();paint();
+  expect(hits(318,352)).toBe(false);
+  expect(hits(center()[0],center()[1])).toBe(true);
+  current.getBoundingClientRect=composer(192,394).getBoundingClientRect;
+  resize();paint();
+  expect(hits(265,205)).toBe(false);
+  // Clearing the obstruction restores the user's last requested placement.
+  current.isConnected=false;
+  f.document.querySelectorAll=()=>[];
+  f.window.innerHeight=683;
+  f.handlers.get("resize")!();paint();
+  expect(Math.abs(center()[1]-568)).toBeLessThan(1);
+});
+
+test("Mini keeps the composer tappable in a short viewport with no free parking spot",()=>{
+  const {f,paint,hits,center}=touchMini();
+  f.window.innerHeight=240;
+  f.document.querySelectorAll=()=>[{
+    isConnected:true, getClientRects:()=>[{}], closest:()=>null,
+    getBoundingClientRect:()=>({top:114,bottom:212,left:16,right:398,width:382,height:98}),
+  }];
+  f.handlers.get("resize")!();paint();
+  expect(hits(center()[0],145)).toBe(false);
+  expect(hits(center()[0],224)).toBe(true);
+});
+
+test("Mini follows the finger even when its transparent frame fills the phone width",()=>{
+  const {f,paint,center,pointer,handle}=touchMini();
+  expect(handle.style.touchAction).toBe("none");
+  const [x,y]=center();
+  pointer("pointerdown",x,y);
+  pointer("pointermove",x-90,y-160);paint();
+  expect(center()).toEqual([x-90,y-160]);
+  pointer("pointermove",x-190,y-220);paint();
+  expect(center()).toEqual([x-190,y-220]);
+  pointer("pointerup",x-220,y-245);paint();
+  const chosen=[x-220,y-245];
+  expect(center()).toEqual(chosen);
+  f.control({action:"bounds",bounds:{x:1400,y:960,width:356,height:320}});paint();
+  expect(center()).toEqual(chosen);
+  f.control({action:"hide"});f.control({action:"show"});paint();
+  expect(center()).toEqual(chosen);
+  f.window.innerWidth=844;f.window.innerHeight=414;f.handlers.get("resize")!();paint();
+  expect(Math.abs(center()[0]-chosen[0]*844/414)).toBeLessThan(1);
+  expect(Math.abs(center()[1]-chosen[1]*414/844)).toBeLessThan(1);
+  pointer("pointerdown",center()[0],center()[1]);pointer("pointerup",-500,780);paint();
+  expect(center()).toEqual([8+113/2,414-8-123/2]);
+});
+
+test("Mini keeps a captured drag through IME height changes and uses the latest viewport",()=>{
+  for (const [from,to] of [[683,404],[404,683]]) {
+    const {f,paint,center,pointer}=touchMini();
+    const resize=(height:number)=>{f.window.innerHeight=height;f.handlers.get("resize")!();paint()};
+    resize(from);
+    const [x,y]=center();
+    pointer("pointerdown",x+5,y-5);
+    pointer("pointermove",x-20,y-48);paint();
+    resize(to);
+    pointer("pointerup",105,174);paint();
+    expect(Math.abs(center()[0]-100)).toBeLessThan(1);
+    expect(Math.abs(center()[1]-179)).toBeLessThan(1);
+  }
+});
+
+test("Mini rejects stale drag events after rotation or a width change",()=>{
+  for (const rotate of [false,true]) {
+    const {f,paint,center,pointer}=touchMini();
+    f.window.screen={orientation:{angle:0}};
+    const [x,y]=center();
+    pointer("pointerdown",x,y);
+    pointer("pointermove",x-60,y-40);paint();
+    if (rotate) f.window.screen.orientation.angle=180;
+    else f.window.innerWidth=360;
+    f.handlers.get("resize")!();paint();
+    pointer("pointerup",120,180);paint();
+    f.window.innerWidth=414;f.window.screen.orientation.angle=0;
+    f.handlers.get("resize")!();paint();
+    expect(center()).toEqual([x,y]);
+  }
+});
+
+test("Mini leaves taps and tray controls alone and rolls back interrupted drags",()=>{
+  for (const action of ["tap","tray","untrusted","pointercancel","lostpointercapture","multitouch","hide"]) {
+    const {f,paint,center,pointer,handlers}=touchMini();
+    const [x,y]=center();
+    pointer("pointerdown",x,y,action==="tray"?{target:{}}:action==="untrusted"?{isTrusted:false}:{});
+    if(action==="tap")pointer("pointerup",x+2,y+3);
+    pointer("pointermove",x-230,y-390);paint();
+    if(action==="multitouch")pointer("pointerdown",x,y,{pointerId:5,isPrimary:false});
+    if(action==="hide"){f.control({action:"hide"});f.control({action:"show"})}
+    if(action==="pointercancel"||action==="lostpointercapture")pointer(action,x,y);
+    pointer("pointerup",x-230,y-390);paint();
+    expect(center()).toEqual([x,y]);
+    f.control({action:"close"});
+    expect(handlers.size).toBe(0);
+  }
 });
 
 test("Mini restored before the first phone IPC preserves focus until the real view connects", async () => {

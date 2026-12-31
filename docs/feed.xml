@@ -3,9 +3,65 @@
   <title>codex go · Android releases · codex go</title>
   <link href="https://solnext.app/feed.xml" rel="self"/>
   <link href="https://solnext.app/"/>
-  <updated>2026-12-29T17:47:33Z</updated>
+  <updated>2026-12-31T06:38:48Z</updated>
   <id>https://chongyangzhang92-hub.github.io/Sol-Next/</id>
   <author><name>codex go</name><email>chongyangzhang92@gmail.com</email></author>
+  <entry>
+    <title>codex go · Build 1124 · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1124" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1124-arm64.apk" length="599051024" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1124/Sol-Next-v0.3.9-build.1124-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-31:v0.3.9-build.1124</id>
+    <updated>2026-12-31T06:38:48Z</updated>
+    <summary>[Added] Enter your service address and any required key to get a suggested model. Codex Go selects the connection type automatically.
+[Improved] Keep existing settings and model choices. Codex Go remembers working connections for smoother conversations and tool use.
+[Fixed] Resolved missing replies from some relays in main chat and cases where tools ignored the requested selection or order.</summary>
+  </entry>
+  <entry>
+    <title>codex go · Build 1123 · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1123" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1123-arm64.apk" length="598981392" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1123/Sol-Next-v0.3.9-build.1123-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-31:v0.3.9-build.1123</id>
+    <updated>2026-12-31T04:53:45Z</updated>
+    <summary>[Added] Conversations now get separate virtual screens automatically to reduce interference. Resume typing automatically when the chat input refreshes.
+[Improved] Faster input checks and fewer repeated taps on the virtual screen.
+[Fixed] Resolved missed taps in chat, unexpected keyboard dismissal during tasks, and possible mix-ups between similar input fields.</summary>
+  </entry>
+  <entry>
+    <title>codex go · Build 1122 · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1122" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1122-arm64.apk" length="599403280" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1122/Sol-Next-v0.3.9-build.1122-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-30:v0.3.9-build.1122</id>
+    <updated>2026-12-30T16:35:31Z</updated>
+    <summary>[Added]Tell chat how many files to select and in what order, even across multiple screens.
+[Improved]Apps open faster, pages switch more quickly and chat reads the screen sooner.
+[Fixed]Fixed selections being lost after scrolling and apps being reported as unconfirmed after opening.</summary>
+  </entry>
+  <entry>
+    <title>codex go · Build 1121 · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1121" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1121-arm64.apk" length="599141136" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1121/Sol-Next-v0.3.9-build.1121-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-30:v0.3.9-build.1121</id>
+    <updated>2026-12-30T08:29:22Z</updated>
+    <summary>[Added] Tap plan progress in chat to show or hide all steps.
+[Improved] Faster startup, smoother typing, scrolling and multitasking. The preview returns to its original position when the keyboard closes.
+[Fixed] Fixed companion dragging, first-tap typing, sending with Enter, voice chats ending after one reply, and issues with the floating icon and phone controls.</summary>
+  </entry>
   <entry>
     <title>codex go · Build 1119 · ARM64</title>
     <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1119" />

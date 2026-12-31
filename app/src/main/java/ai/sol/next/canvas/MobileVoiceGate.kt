@@ -8,6 +8,8 @@
  */
 package ai.sol.next.canvas
 
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.log10
 
 /** Audio-thread owned, 240 ms of 16 kHz mono PCM16. Never retain a recorder's scratch array. */
@@ -54,6 +56,11 @@ internal class MobileVoiceGate(
         // resumes on that frame. Otherwise the last clause would be lost.
         const val SILENCE_MS = 500 + FRAME_MS
         const val STEADY_MS = 750
+        const val QUIET_DB = -55.0
+        const val PRE_SPIKE_FRAMES = 100 / FRAME_MS
+        const val POST_SPIKE_FRAMES = 200 / FRAME_MS
+        val MAINS_50 = 2.0 * cos(2 * PI * 50 / 16_000)
+        val MAINS_60 = 2.0 * cos(2 * PI * 60 / 16_000)
         const val MAX_FRAMES = 20_000 / FRAME_MS
         const val PRE_FRAMES = 10 // Includes the frames that opened the gate.
         const val TAIL_FRAMES = 100 / FRAME_MS
@@ -63,6 +70,7 @@ internal class MobileVoiceGate(
         const val MARGIN_DB = 12.0
         const val MAX_VARIATION_RATIO = 0.10
         const val FULL_SCALE = 32768.0 * 32768.0 * (FRAME_BYTES / 2)
+        const val QUIET_ENERGY = FULL_SCALE * 0.00000316228 // -55 dBFS
     }
 
     var speechDetected = false
@@ -81,6 +89,11 @@ internal class MobileVoiceGate(
     private var onset = 0
     private var coherent = 0
     private var silent = 0
+    // Keep explicit dictation, stitched realtime and barge-in windows unchanged.
+    private var naturalTail = silenceMs == SILENCE_MS && minDb == MIN_DB &&
+        marginDb == MARGIN_DB && maxVariationRatio == MAX_VARIATION_RATIO
+    private var deepQuiet = 0
+    private var spikeCredit = 0
     private var steady = 0
     private var steadyLow = 0.0
     private var steadyHigh = 0.0
@@ -98,6 +111,7 @@ internal class MobileVoiceGate(
         require(count in 0..12 && triggerFrames in 0..count)
         check(!finished && frames == 0 && preSize == 0)
         preCapacity = maxOf(PRE_FRAMES, count + 4)
+        naturalTail = false
         interruptCandidate = triggerFrames in 1..4
         // Playback preceding the interrupt is audio context only. Do not use it to
         // calibrate ambient noise or to start a candidate on the assistant's voice.
@@ -165,11 +179,20 @@ internal class MobileVoiceGate(
         frame.copyInto(checkNotNull(pcm), frames * FRAME_BYTES)
         frames++
         if (voiced) {
+            // A single ADC spike in deep silence shouldn't restart the full pause.
+            // Leave it in the PCM and cancel the credit on any speech-like return.
+            spikeCredit = if (naturalTail && speechDetected && spikeCredit == 0 &&
+                deepQuiet >= PRE_SPIKE_FRAMES && isolatedSpike(frame, energy)) deepQuiet + 1 else 0
+            deepQuiet = 0
             peakDb = maxOf(peakDb, db)
             silent = 0
             trackSteady(db)
         } else {
             silent++
+            if (db <= QUIET_DB) deepQuiet++ else {
+                deepQuiet = 0
+                spikeCredit = 0
+            }
         }
         if (!speechDetected) {
             if (coherent >= 2) speechDetected = true
@@ -185,8 +208,11 @@ internal class MobileVoiceGate(
                 return false
             }
         }
-        val escaped = steady * FRAME_MS >= STEADY_MS
-        if (escaped || silent * FRAME_MS >= silenceMs || frames >= MAX_FRAMES) {
+        val escaped = steady * FRAME_MS >= STEADY_MS || (steady * FRAME_MS == SILENCE_MS &&
+            naturalTail && speechDetected && frames - steadyStart == steady && steadyHigh <= -31.0 &&
+            steadyHigh <= peakDb - 15.0 && steadyHigh - steadyLow <= 1.5 && mainsHum())
+        val pause = silent + if (deepQuiet >= POST_SPIKE_FRAMES) spikeCredit else 0
+        if (escaped || pause * FRAME_MS >= silenceMs || frames >= MAX_FRAMES) {
             if (!speechDetected) {
                 resetCandidate()
                 return false
@@ -213,7 +239,48 @@ internal class MobileVoiceGate(
         peakDb = -120.0
         steady = 0
         silent = 0
+        deepQuiet = 0
+        spikeCredit = 0
         frames = 0
+    }
+
+    /** Only an uninterrupted, near-pure mains tone may use the normal silence
+     * deadline. Check two Goertzel bins over exactly 500 ms (25 or 30 cycles).
+     * A low pitch or stable volume alone cannot identify noise. No per-frame FFT. */
+    private fun mainsHum(): Boolean {
+        val data = checkNotNull(pcm)
+        val end = frames * FRAME_BYTES
+        val samples = 8_000
+        var energy = 0L
+        var a = 0.0
+        var b = 0.0
+        var c = 0.0
+        var d = 0.0
+        for (i in end - samples * 2 until end step 2) {
+            val x = (data[i].toInt() and 255) or (data[i + 1].toInt() shl 8)
+            energy += x.toLong() * x
+            val next50 = x + MAINS_50 * a - b
+            val next60 = x + MAINS_60 * c - d
+            b = a
+            a = next50
+            d = c
+            c = next60
+        }
+        val power50 = a * a + b * b - MAINS_50 * a * b
+        val power60 = c * c + d * d - MAINS_60 * c * d
+        return energy > 0 && 2.0 * maxOf(power50, power60) >= 0.995 * samples * energy
+    }
+
+    /** One sample holds at least 90% of the entire 20 ms frame's energy,
+     * and removing that sample leaves less than -55 dBFS. */
+    private fun isolatedSpike(frame: ByteArray, energy: Long): Boolean {
+        if (energy * 9 > 10L * 32768 * 32768) return false
+        for (i in frame.indices step 2) {
+            val sample = (frame[i].toInt() and 255) or (frame[i + 1].toInt() shl 8)
+            val power = sample.toLong() * sample
+            if (power * 10 >= energy * 9) return energy - power < QUIET_ENERGY
+        }
+        return false
     }
 
     /** Only above-threshold chunks count. Silence neither adds to nor resets this run. */

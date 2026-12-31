@@ -1,7 +1,16 @@
 // Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
 package ai.sol.next.auth
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl
 import okhttp3.Protocol
@@ -11,6 +20,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ManagedRecoveryTest {
     private fun classify(status: Int, body: String, url: HttpUrl = SolModelServiceProtocol.chatUrl) =
         Response.Builder().request(Request.Builder().url(url).build())
@@ -114,6 +124,103 @@ class ManagedRecoveryTest {
         n = 0
         val changed = runCatching { beforeManagedSend<Unit>(true, { false }) { n++; throw UnsentManagedRequest() } }
         assertTrue(changed.exceptionOrNull() is ModelServiceDenied)
+        assertEquals(0, n)
+    }
+
+    @Test fun slowReconnectOrSchedulerPauseUsesTheSameBudget() {
+        var now = 0L
+        val budget = ManagedReconnectWindow { now }
+        assertTrue(budget.nextDelay()!! in 140L..186L)
+        now += 4_800L
+        assertNull(budget.nextDelay())
+        now += 200L
+        assertFalse(budget.open())
+        assertNull(budget.nextDelay())
+    }
+
+    @Test fun reconnectAfterBriefOfflinePeriodWithoutTimingOutTheReply() = runTest {
+        val visits = mutableListOf<Pair<Long, Boolean>>()
+        var sent = 0
+        val result = beforeManagedSend(true, { true }) { fresh ->
+            visits += currentTime to fresh
+            if (currentTime < 1_400L) throw UnsentManagedRequest()
+            sent++
+            // Once connected the stream keeps its own lifetime.
+            delay(60_000L)
+            "delivered"
+        }
+        assertEquals("delivered", result)
+        assertEquals(1, sent)
+        assertEquals(0L to false, visits.first())
+        assertTrue(visits.drop(1).all { it.second })
+        assertTrue(visits.last().first in 1_400L..5_000L)
+    }
+
+    @Test fun persistentOfflineBurstsStopWithinTheRecoveryBudget() = runTest {
+        val jobs = List(128) {
+            async {
+                val attempts = mutableListOf<Long>()
+                val final = UnsentManagedRequest()
+                val failure = runCatching {
+                    beforeManagedSend<Unit>(true, { true }) { fresh ->
+                        assertEquals(attempts.isNotEmpty(), fresh)
+                        attempts += currentTime
+                        throw final
+                    }
+                }.exceptionOrNull()
+                assertSame(final, failure)
+                attempts
+            }
+        }
+        val results = jobs.awaitAll()
+        assertTrue(results.all { it.size == 5 && it.last() in 3_000L..5_000L })
+        assertTrue(results.all { calls -> calls.zipWithNext().all { (a, b) -> b > a } })
+        assertTrue(results.map { it[1] }.distinct().size > 1)
+    }
+
+    @Test fun neverReconnectAfterAnyAmbiguousOrAcceptedAttempt() = runTest {
+        for (err in listOf(
+            java.net.SocketException("unconfirmed"), java.net.UnknownHostException(),
+            java.net.SocketTimeoutException(), java.io.EOFException(), ModelServiceDenied(),
+            UnsentManagedRequest(expired = true), ModelServiceUnavailable.http(402),
+            ModelServiceUnavailable.http(429), ModelServiceUnavailable.http(502),
+            ModelServiceUnavailable(stage = ManagedFailureStage.MISSING_USAGE),
+            ModelServiceUnavailable(stage = ManagedFailureStage.INVALID_TOOLS),
+            ModelServiceUnavailable(stage = ManagedFailureStage.INTERRUPTED),
+        )) {
+            var n = 0
+            val failure = runCatching {
+                beforeManagedSend<Unit>(true, { true }) {
+                    if (++n == 1) throw UnsentManagedRequest()
+                    throw err
+                }
+            }
+            assertSame(err, failure.exceptionOrNull())
+            assertEquals(2, n)
+        }
+        var n = 0
+        val failure = runCatching {
+            beforeManagedSend<Unit>(false, { true }) { n++; throw UnsentManagedRequest() }
+        }
+        assertTrue(failure.exceptionOrNull() is UnsentManagedRequest)
+        assertEquals(1, n)
+    }
+
+    @Test fun cancellationAndRevokedConsentDuringBackoffBlockTheNextAttempt() = runTest {
+        var n = 0
+        val pending = launch { beforeManagedSend<Unit>(true, { true }) { n++; throw UnsentManagedRequest() } }
+        runCurrent()
+        pending.cancelAndJoin()
+        assertEquals(1, n)
+
+        n = 0
+        var active = true
+        val changed = async {
+            runCatching { beforeManagedSend<Unit>(true, { active }) { n++; throw UnsentManagedRequest() } }
+        }
+        runCurrent()
+        active = false
+        assertTrue(changed.await().exceptionOrNull() is ModelServiceDenied)
         assertEquals(1, n)
     }
 

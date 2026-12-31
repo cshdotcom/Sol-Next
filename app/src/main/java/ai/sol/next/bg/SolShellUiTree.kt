@@ -117,14 +117,18 @@ internal class SolShellUiTree {
     /**
      * Reads the live node tree on [displayId] directly via `UiAutomationConnection` and returns the
      * 16 base TSV columns expected by Rust v3.10 `SolNativeKernel.pruneUiTreeTsv()`, prefixed with
-     * `#PKG=<packageName>\n`. Optional column 17 holds a CLI parent marker or the clipped
-     * bounds and focus flag for Skydive. Legacy readers use the same 16 base columns.
+     * `#PKG=<packageName>\n`. Optional trailers carry the parent marker and/or the
+     * clipped bounds and focus flag. Disabled controls keep their readable labels and
+     * bounds, clear the legacy interaction flags, and add d=1 before any root window ID.
      */
-    fun dumpUiTreeTsv(displayId: Int, width: Int, height: Int): String {
+    fun dumpUiTreeTsv(displayId: Int, width: Int, height: Int, fresh: Boolean = false): String {
         val ua = ensureConnected() ?: return ""
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)
         return runCatching {
+            // The counter and its sibling labels can be invalidated at different times.
+            // Do not let a previous card survive a receipt in the helper's node cache.
+            val refreshEach = fresh && (Build.VERSION.SDK_INT < 34 || !ua.clearCache())
             val roots = allAppRootsOnDisplay(ua, displayId, maxRoots = 3)
             val primaryRoot = roots.firstOrNull() ?: return@runCatching ""
             val pkg = primaryRoot.packageName?.toString().orEmpty()
@@ -133,15 +137,24 @@ internal class SolShellUiTree {
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             val parents = if (displayId > Display.DEFAULT_DISPLAY) ArrayDeque<Int>() else null
             roots.forEach { root -> queue.addLast(root); parents?.addLast(0) }
+            // Only a single application root can attest that another hit under
+            // the same point is the actual ancestor of a leaf button.
+            val containers = if (parents != null && roots.size == 1 && primaryRoot.windowId >= 0)
+                ArrayDeque<Int>().apply { addLast(0) } else null
             var seen = 0
             val rect = Rect()
             try {
                 while (queue.isNotEmpty() && seen < 720) {
                     val node = queue.removeFirst()
                     val parent = parents?.removeFirst() ?: 0
+                    val ancestor = containers?.removeFirst() ?: 0
                     seen++
                     try {
-                        if (displayId > Display.DEFAULT_DISPLAY && node.packageName?.toString() != pkg) continue
+                        if (refreshEach && !node.refresh()) return@runCatching ""
+                        if (displayId > Display.DEFAULT_DISPLAY && node.packageName?.toString() != pkg) {
+                            if (fresh) return@runCatching ""
+                            continue
+                        }
                         val cls = sanitizeTsvField(node.className)
                         val visible = node.isVisibleToUser
                         val password = isPasswordNode(node)
@@ -154,41 +167,65 @@ internal class SolShellUiTree {
                         node.getBoundsInScreen(rect)
                         val clipped = clipBoundsToViewport(rect.left, rect.top, rect.right, rect.bottom, w, h)
                         val effectiveVisible = visible && clipped.visibleInViewport
+                        val enabled = node.isEnabled
                         sb.append(cls).append('\t')
                             .append(txt).append('\t')
                             .append(desc).append('\t')
                             .append(hint).append('\t')
                             .append(viewId).append('\t')
-                            .append(if (node.isClickable) '1' else '0').append('\t')
-                            .append(if (node.isEditable) '1' else '0').append('\t')
-                            .append(if (node.isCheckable) '1' else '0').append('\t')
-                            .append(if (node.isChecked) '1' else '0').append('\t')
-                            .append(if (node.isScrollable) '1' else '0').append('\t')
-                            .append(if (node.isSelected) '1' else '0').append('\t')
-                            .append(if (effectiveVisible) '1' else '0').append('\t')
+                        appendTsvFlags(sb, enabled, node.isClickable, node.isEditable, node.isCheckable,
+                            node.isChecked, node.isScrollable, node.isSelected)
+                        sb.append(if (effectiveVisible) '1' else '0').append('\t')
                             .append(if (password) '1' else '0').append('\t')
                             .append(clipped.cx).append('\t')
                             .append(clipped.cy).append('\t')
                             .append(clipped.area)
                         val children = node.childCount
                         if (parent != 0 && children == 0 && effectiveVisible && !password &&
-                            !node.isLongClickable && node.isEnabled && !node.isFocused)
+                            !node.isLongClickable && enabled && !node.isFocused)
                             sb.append("\tp=").append(CliTreeElements.leafMarker(parent))
-                        else if (parents != null && effectiveVisible && (node.isClickable || node.isEditable || node.isCheckable || node.isScrollable)) {
+                        // A passive instruction or receipt also needs a real visible rectangle.
+                        // A normalized centre alone cannot attest its geometry.
+                        if (parents != null && effectiveVisible && (node.isClickable || node.isEditable ||
+                                node.isCheckable || node.isScrollable || textLeafBounds(cls, txt, children, password))) {
                             sb.append("\tb=").append(rect.left.coerceIn(0, w)).append(',').append(rect.top.coerceIn(0, h))
                                 .append(',').append(rect.right.coerceIn(0, w)).append(',').append(rect.bottom.coerceIn(0, h))
                                 .append(',').append(if (node.isFocused) '1' else '0')
                         }
-                        sb.append('\n')
-                        val marker = if (parents == null || seen <= roots.size || !effectiveVisible || password ||
+                        val safe = containers != null && effectiveVisible && !password && enabled &&
+                            !node.isLongClickable && !node.isEditable && !node.isCheckable && !node.isScrollable &&
+                            !node.isSelected && !node.isFocused && hint.isBlank()
+                        val wrapper = safe && children > 0 && node.isClickable &&
+                            txt.isBlank() && desc.isBlank() && viewId.isBlank() &&
+                            (cls == "android.widget.LinearLayout" || cls == "android.widget.FrameLayout" ||
+                                cls == "android.widget.RelativeLayout") &&
+                            rect.width() >= w * 0.85 && rect.height() >= h * 0.75
+                        if (wrapper) sb.append("\ta=").append(-seen)
+                        else if (ancestor > 0 && safe && node.isClickable && children == 0 &&
+                            cls == "android.widget.Button" && txt.isNotBlank() && viewId.isNotBlank())
+                            sb.append("\ta=").append(ancestor)
+                        val carry = if (wrapper) seen else if (safe && !node.isClickable) ancestor else 0
+                        // Optional root-only trailer. Older readers consume the same first 16
+                        // columns. Never combine a background window with its foreground dialog
+                        // for a counted sequence. No window identity is emitted when ambiguous.
+                        val window = if (seen == 1 && parents != null && roots.size == 1) node.windowId else -1
+                        finishTsvRow(sb, enabled, window)
+                        val marker = if (parents == null || seen <= roots.size || !effectiveVisible || !enabled || password ||
                             children !in 1..5 || node.isScrollable || node.isClickable || node.isEditable ||
                             node.isCheckable || node.isLongClickable) 0
                         else if (children == 1) CliTreeElements.throughWrapper(parent, children, rect.height(), h,
-                            txt.isEmpty() && desc.isEmpty() && hint.isEmpty() && node.isEnabled &&
+                            txt.isEmpty() && desc.isEmpty() && hint.isEmpty() &&
                                 !node.isSelected && !node.isFocused)
                         else CliTreeElements.marker(seen, children, rect.height(), h)
                         for (i in 0 until children) {
-                            node.getChild(i)?.let { child -> queue.addLast(child); parents?.addLast(marker) }
+                            val child = node.getChild(i)
+                            if (child == null) {
+                                if (fresh) return@runCatching ""
+                                continue
+                            }
+                            queue.addLast(child)
+                            parents?.addLast(marker)
+                            containers?.addLast(carry)
                         }
                     } finally {
                         safeRecycle(node)
@@ -199,6 +236,7 @@ internal class SolShellUiTree {
                     safeRecycle(queue.removeFirst())
                 }
             }
+            if (fresh && seen >= 720) return@runCatching ""
             sb.toString()
         }.onFailure {
             Log.w(TAG, "UiAutomation dump failed on display #$displayId: ${it.message}")
@@ -800,6 +838,37 @@ internal class SolShellUiTree {
         internal const val ACTION_INPUT_END = 12
         internal const val ACTION_INPUT_PASTE = 13
         internal const val ACTION_EDIT_SHORTCUT = 14
+
+        // Columns 5–10 are shared with the Rust pruner. Preserve checked/selected state
+        // for display, while preventing legacy readers from treating a disabled view as a target.
+        internal fun appendTsvFlags(
+            row: StringBuilder, enabled: Boolean, clickable: Boolean, editable: Boolean,
+            checkable: Boolean, checked: Boolean, scrollable: Boolean, selected: Boolean,
+        ) {
+            row.append(if (enabled && clickable) '1' else '0').append('\t')
+                .append(if (enabled && editable) '1' else '0').append('\t')
+                .append(if (enabled && checkable) '1' else '0').append('\t')
+                .append(if (checked) '1' else '0').append('\t')
+                .append(if (enabled && scrollable) '1' else '0').append('\t')
+                .append(if (selected) '1' else '0').append('\t')
+        }
+
+        private const val DISABLED_FIELD = "d=1"
+
+        internal fun textLeafBounds(cls: String, text: String, children: Int, password: Boolean): Boolean =
+            !password && children == 0 && cls == "android.widget.TextView" && text.isNotBlank()
+
+        internal fun finishTsvRow(row: StringBuilder, enabled: Boolean, window: Int) {
+            if (!enabled) row.append('\t').append(DISABLED_FIELD)
+            if (window >= 0) row.append("\tw=").append(window)
+            row.append('\n')
+        }
+
+        // Only inspect metadata. A visible label or resource name can itself be "d=1".
+        internal fun disabledTsvRow(fields: List<String>): Boolean {
+            for (i in 16 until fields.size) if (fields[i] == DISABLED_FIELD) return true
+            return false
+        }
 
         /** Select for replacement only while focus, value, editor and selection agree. Never send DEL. */
         internal fun selectVerifiedDraft(displayId: Int, editor: AccessibilityNodeInfo, original: String): Boolean {

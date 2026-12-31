@@ -54,6 +54,28 @@ class MobileInferenceTransportTest {
         assertTrue("Expected an IO failure, got $failure", failure is IOException)
     }
 
+    @Test fun http10WithoutExplicitKeepAliveGetsANewSocketBeforeSendingTheNextPost() {
+        server.enqueue(MockResponse().setStatus("HTTP/1.0 500 Error").setBody("unsupported"))
+        server.enqueue(MockResponse().setBody("first"))
+        server.enqueue(MockResponse().setBody("second"))
+        val transport = MobileInferenceTransport(client().build())
+        transport.execute(request()) { true }.use { assertEquals("unsupported", it.body!!.string()) }
+        for (msg in listOf("first", "second")) {
+            transport.execute(request("/v1/chat/completions")) { true }.use { assertEquals(msg, it.body!!.string()) }
+        }
+        assertEquals(3, server.requestCount)
+        repeat(3) { assertEquals(0,server.takeRequest().sequenceNumber) }
+    }
+
+    @Test fun explicitlyPersistentHttp10KeepsTheWarmSocket() {
+        server.enqueue(MockResponse().setStatus("HTTP/1.0 200 OK").setHeader("Connection","keep-alive").setBody("a"))
+        server.enqueue(MockResponse().setBody("b"))
+        val transport = MobileInferenceTransport(client().build())
+        for (msg in listOf("a","b")) transport.execute(request()) { true }.use { assertEquals(msg,it.body!!.string()) }
+        assertEquals(0,server.takeRequest().sequenceNumber)
+        assertEquals(1,server.takeRequest().sequenceNumber)
+    }
+
     @Test fun failureBeforeHeadersGetsOneFreshConnectionWithoutEvictingOtherCalls() {
         repeat(3) { server.enqueue(MockResponse().setBody("ok")) }
         val base = client().build()
@@ -270,11 +292,10 @@ class MobileInferenceTransportTest {
         assertEquals(1, server.requestCount)
     }
 
-    @Test fun staleReusedPooledSocketRecoversOnFreshConnectionWithRepeatableOneShotBody() {
+    @Test fun lostReceiptOnWarmConnectionNeverReplaysSubmittedPost() {
         server.enqueue(MockResponse().setBody("warm"))
-        // Simulate server/NAT closing the idle keep-alive pooled socket with EOF before any response header.
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
-        server.enqueue(MockResponse().setBody("recovered"))
+        server.enqueue(MockResponse().setBody("unexpected replay"))
         val base = client().build()
         base.newCall(Request.Builder().url(server.url("/warm")).build()).execute().use {
             assertEquals("warm", it.body!!.string())
@@ -284,16 +305,31 @@ class MobileInferenceTransportTest {
             .url(server.url("/v1/responses"))
             .post(SolEmbeddedAgentRuntime.modelRequestBody("""{"input":"你好"}""", oneShot = true))
             .build()
-        transport.execute(oneShotReq) { true }.use { assertEquals("recovered", it.body!!.string()) }
-        assertEquals(0, server.takeRequest().sequenceNumber) // /warm opened the pooled connection
-        assertEquals(1, server.takeRequest().sequenceNumber) // stale reused socket failed before headers
-        val recovered = server.takeRequest()
-        assertEquals(0, recovered.sequenceNumber) // retried on brand-new fresh socket
-        assertEquals("/v1/responses", recovered.path)
-        assertEquals("""{"input":"你好"}""", recovered.body.readUtf8())
+        fails { transport.execute(oneShotReq) { true }.close() }
+        assertEquals(2, server.requestCount)
+        assertEquals(0, server.takeRequest().sequenceNumber)
+        val received = server.takeRequest()
+        assertEquals(1, received.sequenceNumber) // the warmed connection was actually reused
+        assertEquals("/v1/responses", received.path)
+        assertEquals("""{"input":"你好"}""", received.body.readUtf8())
     }
 
-    @Test fun http2GoawayRefusedStreamAndProtocolResetRecoverAndDowngradeToHttp1() {
+    @Test fun onlyExplicitHttp2RefusalRetriesAfterRequestHeaders() {
+        server.protocols = listOf(Protocol.H2_PRIOR_KNOWLEDGE)
+        val transport = MobileInferenceTransport(client().protocols(server.protocols).build())
+        fun reset(error: ErrorCode) = MockResponse()
+            .setSocketPolicy(SocketPolicy.RESET_STREAM_AT_START).setHttp2ErrorCode(error.httpCode)
+        server.enqueue(reset(ErrorCode.REFUSED_STREAM))
+        server.enqueue(MockResponse().setBody("accepted"))
+        transport.execute(request()) { true }.use { assertEquals("accepted", it.body!!.string()) }
+        assertEquals(2, server.requestCount)
+        server.enqueue(reset(ErrorCode.INTERNAL_ERROR))
+        server.enqueue(MockResponse().setBody("unexpected replay"))
+        fails { transport.execute(request()) { true }.close() }
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun http2FailureBeforeWritingRecoversAndDowngradesToHttp1() {
         for (h2Error in listOf(
             ConnectionShutdownException(),
             StreamResetException(ErrorCode.REFUSED_STREAM),

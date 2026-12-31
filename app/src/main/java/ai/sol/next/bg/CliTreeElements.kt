@@ -76,8 +76,14 @@ internal class CliTreeElements private constructor(
             return shown.length == cap || shown.codePointCount(0, shown.length) == cap
         }
 
+        private val leafBounds = Regex("""b=[0-9]{1,6},[0-9]{1,6},[0-9]{1,6},[0-9]{1,6},[01]""")
+
         fun shellMarker(fields: List<String>): Int {
-            if (fields.size != 17 || !fields[16].startsWith("p=")) return 0
+            if (fields.size == 19 && fields[18].startsWith("a=") &&
+                fields[18].drop(2).toIntOrNull()?.let { it in 1..720 } == true)
+                return shellMarker(fields.subList(0, 18))
+            if (fields.size !in 17..18 || !fields[16].startsWith("p=")) return 0
+            if (fields.size == 18 && !leafBounds.matches(fields[17])) return 0
             val token = fields[16].substring(2).toIntOrNull() ?: return 0
             return if (token / 8 in 1..720 && token % 8 in 2..5) token else 0
         }

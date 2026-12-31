@@ -30,10 +30,10 @@ class CustomSetupTest {
         assertNull(CustomSetup.parse(fixture))
     }
 
-    @Test fun protocolsAreInferredFromActionsOrTakenFromExplicitFields() {
+    @Test fun endpointPathsAreHintsAndLegacyWireFieldsDoNotDisableNegotiation() {
         for ((suffix, wire) in listOf(
-            "/chat/completions" to Gateway.PROTO_OPENAI,
-            "/responses" to Gateway.PROTO_OPENAI_RESPONSES,
+            "/chat/completions" to Gateway.PROTO_AUTO_CHAT,
+            "/responses" to Gateway.PROTO_AUTO_RESPONSES,
             "/messages" to Gateway.PROTO_ANTHROPIC,
             "/models/demo:generateContent" to Gateway.PROTO_GEMINI,
             "/models/demo:streamGenerateContent" to Gateway.PROTO_GEMINI,
@@ -46,7 +46,7 @@ class CustomSetupTest {
         }
         val json = """{"base_url":"$relay","api_key":"$fixture","model":"org/my.model:trial","wire_api":"responses"}"""
         val explicit = checkNotNull(CustomSetup.parse(json))
-        assertEquals(Gateway.PROTO_OPENAI_RESPONSES, explicit.protocol)
+        assertEquals(Gateway.PROTO_AUTO, explicit.protocol)
         assertEquals("org/my.model:trial", explicit.model)
         assertEquals("demo", CustomSetup.parse("$relay/models/demo:generateContent")?.model)
     }
@@ -74,7 +74,7 @@ class CustomSetupTest {
             Gateway.ModelMetadata("custom-alias", inputModalities = listOf("text", "image")),
         )
         fun ranked(pref: String) = CustomSetup.rank(relay, models, facts, pref)
-        assertEquals(setOf("user/pos-8b:trial", "custom-alias", "org/fast:free", "v2.5-XL-Instruct", "org/my-pro"),
+        assertEquals(setOf("user/pos-8b:trial", "custom-alias", "org/fast:free", "v2.5-XL-Instruct", "org/my-pro", "deepseek-chat"),
             ranked("balanced").toSet())
         assertEquals(listOf("org/fast:free"), ranked("free"))
         assertEquals(listOf("custom-alias"), ranked("vision"))

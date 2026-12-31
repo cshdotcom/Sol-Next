@@ -83,4 +83,6 @@ interface ISolBgShell {
     boolean setDisplayAwakeDemand(int displayId, boolean required);
     // Append only. The caller must probe support without submitting a gesture.
     boolean injectGuardedMultiTouch(int displayId, in int[] tracksFlat, ISolInputGuard guard);
+    // Append only. A counted task must not accept a cached tree from an older helper.
+    String dumpFreshUiTreeTsv(int displayId, int width, int height);
 }

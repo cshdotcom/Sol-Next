@@ -47,6 +47,24 @@ internal class ModelServiceUnavailable(
         }
 
         fun http(response: Response): ModelServiceUnavailable {
+            // This exact response is returned by model_service.rs before prepare/inference.
+            // An upstream model 429 has a different code (rate_limited). Do not replay
+            // other envelopes, redirects or a response with an explicit waiting policy.
+            if (response.code == 429 && response.request.method == "POST" &&
+                response.request.url == SolModelServiceProtocol.chatUrl &&
+                response.header("Retry-After") == null && response.priorResponse == null) {
+                val envelope = runCatching {
+                    Json.parseToJsonElement(response.peekBody(512L).string())
+                }.getOrNull()
+                val rejection = buildJsonObject {
+                    put("error", buildJsonObject {
+                        put("code", "too_many_requests")
+                        put("message", "too_many_requests")
+                    })
+                }
+                if (envelope == rejection) return ModelServiceUnavailable(
+                    httpStatus = 429, stage = ManagedFailureStage.ADMISSION)
+            }
             // A managed gateway failure cannot prove that sending the same turn again is safe.
             // Only trust the exact service code, never a provider message or another endpoint.
             if ((response.code == 502 || response.code == 503 || response.code == 504) &&
@@ -288,7 +306,15 @@ internal class ModelServiceTicket internal constructor(
             val type = content.contentType()
             require((type?.type == "application" && type.subtype == "json") ||
                 (streaming && type?.type == "text" && type.subtype == "event-stream"))
-            consume(content.source())
+            try {
+                consume(content.source())
+            } catch (e: ModelServiceUnavailable) {
+                // A consumer may itself access another service. Its failure cannot
+                // establish that this HTTP exchange was rejected before inference.
+                if (e.stage == ManagedFailureStage.QUEUE || e.stage == ManagedFailureStage.ADMISSION)
+                    throw ModelServiceUnavailable(stage = ManagedFailureStage.INTERRUPTED)
+                throw e
+            }
         }
     }
 }
@@ -301,6 +327,7 @@ internal class SolModelServiceClient(
 ) : java.io.Closeable {
     private val wire = SolModelServiceProtocol
     private val ticketLock = Mutex()
+    private val admission = ManagedAdmission()
     private val activeTicket = AtomicReference<ModelServiceTicket?>(null)
     private val retiringTicket = AtomicReference<ModelServiceTicket?>(null)
     private val preRefreshing = AtomicBoolean()
@@ -318,7 +345,8 @@ internal class SolModelServiceClient(
 
     fun current(): Boolean = !stopped.get() &&
         (selected == null || app.managedModelChoice.value === selected) &&
-        app.auth.account.value === account && account.uid.isNotBlank() && account.loggedInAtMs > 0 &&
+        (if (selected == null) app.auth.account.value === account else account.sameInferenceSession(app.auth.account.value)) &&
+        account.uid.isNotBlank() && account.loggedInAtMs > 0 &&
         account.sessionToken.length in 1..8192 && account.sessionToken.all { it.code in 33..126 }
 
     private fun requireCurrent() { if (!current()) throw ModelServiceDenied() }
@@ -477,7 +505,7 @@ internal class SolModelServiceClient(
         if (body["model"] != JsonPrimitive(wire.MODEL)) throw ModelServiceUnavailable()
         val job = coroutineContext.job
         val observer = launch(start = CoroutineStart.UNDISPATCHED) {
-            app.auth.account.first { it !== account }
+            app.auth.account.first { !account.sameInferenceSession(it) }
             job.cancel()
         }
         val routeObserver = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -485,18 +513,20 @@ internal class SolModelServiceClient(
             job.cancel()
         }
         try {
-            val grant = try {
-                ticket(consent)
-            } catch (e: ModelServiceUnavailable) {
-                throw ModelServiceUnavailable(httpStatus = e.httpStatus, stage = ManagedFailureStage.TICKET)
-            }
-            try {
-                grant.chat(body, consume)
-            } catch (failure: UnsentManagedRequest) {
-                if (!failure.expired) throw failure
-                // Expired in the dispatcher before the network interceptor wrote any headers.
-                requireCurrent()
-                ticket(consent).chat(body, consume)
+            admission.run({ current() && consent.isCurrent(app) }) {
+                val grant = try {
+                    ticket(consent)
+                } catch (e: ModelServiceUnavailable) {
+                    throw ModelServiceUnavailable(httpStatus = e.httpStatus, stage = ManagedFailureStage.TICKET)
+                }
+                try {
+                    grant.chat(body, consume)
+                } catch (failure: UnsentManagedRequest) {
+                    if (!failure.expired) throw failure
+                    // Expired in the dispatcher before the network interceptor wrote any headers.
+                    requireCurrent()
+                    ticket(consent).chat(body, consume)
+                }
             }
         } finally {
             routeObserver.cancel()

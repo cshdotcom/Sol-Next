@@ -55,7 +55,7 @@ export function verifyWebviewI18nAsset(viewDir) {
   if (!stat.isFile() || stat.size <= 0) throw new Error("Empty webview/i18n.js asset");
 }
 
-export function patchWebviewHtml(rawHtml, { fromApk = false } = {}) {
+export function patchWebviewHtml(rawHtml, { fromApk = false, detached = false } = {}) {
   let html = String(rawHtml);
   if (!fromApk) {
     html = html.replace(/<meta\s+http-equiv="Content-Security-Policy"[^>]*>/, '')
@@ -70,6 +70,16 @@ export function patchWebviewHtml(rawHtml, { fromApk = false } = {}) {
     }
     html = html.replace(SESSION_SCRIPT_RE, (match) => match + '<script src="/i18n.js"></script>');
   }
+  // Let WebView fetch and compile the desktop's main module while it loads the
+  // bridge. The original bootstrap still decides when to import and run it.
+  const runtime = html.match(/<meta\s+name=["']codex-primary-runtime-preload["']\s+content=["'](\/assets\/async\/[\w-]+\.[\da-f]+\.js)["']/i)?.[1];
+  if (runtime) {
+    const preload = `<link rel="modulepreload" href="${runtime}">`;
+    // APK imports already contain the main window's preload. Normalize it
+    // before deriving both windows so the detached overlay never preloads it.
+    html = html.replaceAll(preload, "");
+    if (!detached) html = html.replace(SESSION_SCRIPT_RE, (session) => preload + session);
+  }
   // Keep the original renderer root and the CSS layer order. Drop the bundled
   // duplicate blossom loader. CodexLaunchMark renders the native motion once,
   // from cold start through the first interactive frame.
@@ -83,6 +93,52 @@ export function patchWebviewHtml(rawHtml, { fromApk = false } = {}) {
   }
   verifyWebviewI18nHtml(html);
   return html;
+}
+
+// Package only runtime assets. Never touch the input tree or follow a link to
+// the build's installed node_modules while normalizing archive metadata.
+export function writeDesktopZip(runtime, out) {
+  const roots = ["web.pack", "web.index.json", "skills", "skills.sha256", "marketplace",
+    "boot.cjs", "access.cjs", "sqlite.cjs", "pty.cjs", "scratch", "src", "node_modules"];
+  const staging = fs.mkdtempSync(path.join(path.dirname(out), ".desktop-"));
+  const archive = path.join(staging, "desktop.zip");
+  const names = [];
+  const stamp = Date.UTC(2000, 0, 1) / 1000;
+  function stage(name) {
+    if (/[\r\n\\]/.test(name)) throw Error("Invalid desktop archive path");
+    if (name.endsWith("/.DS_Store") || /^src\/server\/.*\.(?:map|d\.ts)$/.test(name)) return;
+    const src = path.join(runtime, name);
+    const target = path.join(staging, name);
+    const stat = fs.lstatSync(src);
+    if (stat.isDirectory()) {
+      fs.mkdirSync(target, {mode: 0o700});
+      names.push(name + "/");
+      for (const child of fs.readdirSync(src).sort()) stage(name + "/" + child);
+    } else if (stat.isFile()) {
+      fs.copyFileSync(src, target, fs.constants.COPYFILE_FICLONE);
+      // Ignore host umask differences without granting access to other users.
+      fs.chmodSync(target, stat.mode & 0o700);
+      names.push(name);
+    } else {
+      throw Error("Unexpected desktop archive entry: " + name);
+    }
+    // Creating children changes the parent directory's modification time.
+    fs.utimesSync(target, stamp, stamp);
+  }
+  try {
+    for (const root of roots) stage(root);
+    // -X omits Unix timestamps and uid/gid. DOS timestamps use local time.
+    // Info-ZIP prepends ZIP and ZIPOPT to argv, even ahead of the destination.
+    const env = {...process.env, TZ: "UTC0"};
+    delete env.ZIP;
+    delete env.ZIPOPT;
+    execFileSync("zip", ["-9qX", "-MM", "-nw", "desktop.zip", "-@"], {
+      cwd: staging, env, input: names.join("\n") + "\n",
+    });
+    fs.renameSync(archive, out);
+  } finally {
+    fs.rmSync(staging, {recursive: true, force: true});
+  }
 }
 
 async function main() {
@@ -265,13 +321,10 @@ patchRenderer(runtime);
 const view=path.join(app,"webview");
 fs.rmSync(path.join(view,"assets"),{recursive:true,force:true});
 mkdir(path.join(view,"assets"));
-let html = patchWebviewHtml(readWeb("webview/index.html").toString(), { fromApk });
-save(path.join(view,'index.html'),html);
-// Ensure official detached-window.html exists on disk so Codex main process's
-// windowManager.loadURL check (`existsSync(detached-window.html)`) succeeds for /avatar-overlay.
-if (!fs.existsSync(path.join(view, "detached-window.html"))) {
-  save(path.join(view, "detached-window.html"), html);
-}
+const startupHtml = readWeb("webview/index.html").toString();
+save(path.join(view, "index.html"), patchWebviewHtml(startupHtml, { fromApk }));
+// The host checks for this file on disk when opening /avatar-overlay.
+save(path.join(view, "detached-window.html"), patchWebviewHtml(startupHtml, { fromApk, detached: true }));
 for(const name of ["src","vite.browser.config.ts","package.json"])copy(path.join(repo,name),path.join(stage,name));
 for(const [name,target] of [["node_modules",path.resolve(process.env.CODEX_WEB_MODULES||path.join(repo,"node_modules"))],["scratch",path.join(runtime,"scratch")]]){
  const link=path.join(stage,name);
@@ -296,12 +349,7 @@ save(path.join(runtime,"node_modules/original-fs/index.js"),"module.exports = re
 save(path.join(runtime,"node_modules/better-sqlite3/index.js"),"module.exports = require('../../sqlite.cjs');");
 if (!process.argv.includes("--dev")) {
   const out=path.join(assets,"desktop.zip");
-  if (fs.existsSync(out))fs.unlinkSync(out);
-  // Info-ZIP prepends ZIP and ZIPOPT to argv, even ahead of the destination.
-  const env = {...process.env};
-  delete env.ZIP;
-  delete env.ZIPOPT;
-  execFileSync("zip",["-9qr",out,"web.pack","web.index.json","skills","skills.sha256","marketplace","boot.cjs","access.cjs","sqlite.cjs","pty.cjs","scratch","src","node_modules","-x","src/server/*.map","src/server/*.d.ts","*/.DS_Store"],{cwd:runtime, env});
+  writeDesktopZip(runtime, out);
   const checksum=createHash("sha256");
   for await (const bytes of fs.createReadStream(out)) checksum.update(bytes);
   const hash=checksum.digest("hex");

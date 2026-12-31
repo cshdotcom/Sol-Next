@@ -49,7 +49,8 @@ internal class MobileRealtimeWire(transcriptionOnly: Boolean = false, private va
         /** OkHttp's WebSocket upgrade uses HTTPS for wss. Credentials stay in the header. */
         internal fun endpoint(profile: ProviderProfile?): HttpUrl? {
             val p = profile ?: return null
-            if (p.protocol.lowercase() !in setOf("auto", "openai", "openai_responses", "newapi", "sub2api")) return null
+            if (p.protocol.lowercase() !in ai.sol.next.core.net.SolProviderGateway.automaticModes &&
+                p.protocol.lowercase() !in setOf("openai", "openai_responses")) return null
             val model = p.voiceModel.trim()
             if (!family.matches(model)) return null
             val key = p.apiKey.trim()

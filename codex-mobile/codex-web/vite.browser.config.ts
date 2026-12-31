@@ -41,6 +41,9 @@ export default defineConfig({
     },
   },
   resolve: {
+    // Resolve the staged node_modules symlink locally. Otherwise Rolldown
+    // includes host-specific relative paths in region comments and chunk hashes.
+    preserveSymlinks: true,
     alias: {
       electron: path.resolve(configDir, "src/browser/shim.ts"),
     },

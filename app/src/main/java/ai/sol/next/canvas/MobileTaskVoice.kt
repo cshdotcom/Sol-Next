@@ -124,7 +124,10 @@ internal class MobileTaskVoice(
             speechStart=current()
             retireLook()
             pacer.speech(now(), 4_000)
-        },onLevels=onLevels)
+        },onLevels=onLevels,
+        // Scope this to a pending handoff or an active visual question, never
+        // to the lifetime of the worker or an unanswered socket token.
+        awaitingReply = { !closed && (busy || lookJob?.isActive == true) })
     private fun now()=SystemClock.elapsedRealtime()
     private fun current()=pool.snapshot.value.slots.firstOrNull { it.id==target.id }
     private fun bound(v:SlotView)=v.id==target.id && v.displayId==target.displayId && v.displayId>0 &&

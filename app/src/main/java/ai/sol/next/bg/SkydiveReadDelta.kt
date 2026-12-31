@@ -5,21 +5,20 @@ import ai.sol.next.bg.SkydiveVirtualCore.ScreenRead
 import ai.sol.next.bg.SkydiveVirtualCore.UiItem
 import java.lang.ref.WeakReference
 
-/** Called under the CLI execution mutex. Never keep another copy of a page or return old text. */
+/** Prevent cross-display lookups even when two chats read concurrently. Never keep another copy of a page or return old text. */
 internal class SkydiveReadDelta {
     private class Base(
         val feed: WeakReference<VirtualScreenFeed>, val ticket: Long, val slot: String,
         val window: String, val displayId: Int, val pkg: String, val width: Int, val height: Int,
         val state: String, val items: WeakReference<List<UiItem>>,
     )
-    private var base: Base? = null
+    private val bases = java.util.WeakHashMap<VirtualScreenFeed, Base>()
 
-    fun render(
+    @Synchronized fun render(
         slot: String, feed: VirtualScreenFeed, ticket: Long, window: String, read: ScreenRead,
         previousState: String?, previousItems: List<UiItem>?, from: String,
     ): String {
-        val old = base
-        base = null
+        val old = bases.remove(feed)
         val full = read.formattedTree
         val rows = read.items
         if (slot.isBlank() || window.isBlank() || read.displayId <= 0 || read.pkg.isBlank() ||
@@ -29,7 +28,7 @@ internal class SkydiveReadDelta {
             rows.map { it.id }.toSet().size != rows.size || SkydiveVirtualCore.detectDismissibleOverlay(rows) != null
         ) return full
 
-        base = Base(WeakReference(feed), ticket, slot, window, read.displayId, read.pkg, read.width,
+        bases[feed] = Base(WeakReference(feed), ticket, slot, window, read.displayId, read.pkg, read.width,
             read.height, read.stateId, WeakReference(rows))
         if (from.isBlank() || old == null || previousItems == null || from != previousState ||
             from != old.state || from == read.stateId || old.items.get() !== previousItems ||

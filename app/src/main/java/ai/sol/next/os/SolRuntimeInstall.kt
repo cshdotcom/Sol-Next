@@ -55,14 +55,16 @@ class SolRuntimeInstall(private val app: SolNextApp) {
         val bytes = app.assets.openFd(asset).use { it.length }
         MobileDesktopBundle(File(app.noBackupFilesDir, "codex-mobile"), digest, bytes) { app.assets.open(asset) }
     }
-    private val startup = BundledStartup(status, ::prepareDesktop, ::probeBundledTools)
+    private val startup = BundledStartup(
+        status, if (BuildConfig.SOL_CODEX_MOBILE) ::prepareDesktop else null, ::probeBundledTools,
+    )
 
     private suspend fun prepareDesktop(): String? {
-        if (!BuildConfig.SOL_CODEX_MOBILE) return null
         return try {
             desktop.ensure { bytes ->
                 status.value = Status(Step.BUSY, "正在准备本机工作台 · ${bytes / 1048576} MiB")
             }
+            app.appScope.launch(Dispatchers.IO) { desktop.prunePreviousVersions() }
             null
         } catch (e: CancellationException) {
             throw e
@@ -407,7 +409,7 @@ class SolRuntimeInstall(private val app: SolNextApp) {
 /** A failed unpack may leave a stamp behind. Repair only local assets and never replay a user task. */
 internal class BundledStartup(
     private val status: MutableStateFlow<SolRuntimeInstall.Status>,
-    private val prepareDesktop: suspend () -> String? = { null },
+    private val prepareDesktop: (suspend () -> String?)? = null,
     private val probe: suspend (repair: Boolean) -> String?,
 ) {
     private val mutex = Mutex()
@@ -434,33 +436,43 @@ internal class BundledStartup(
 
     private suspend fun prepare(): Boolean {
         try {
-            for (repair in listOf(false, true)) {
-                status.value = SolRuntimeInstall.Status(SolRuntimeInstall.Step.BUSY,
-                    if (repair) "正在修复本机工具" else "正在准备本机 ${ai.sol.next.agentDisplayName}")
-                val failure = try {
-                    probe(repair)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    "本机工具初始化失败，请检查存储空间"
+            status.value = SolRuntimeInstall.Status(SolRuntimeInstall.Step.BUSY,
+                "正在准备本机 ${ai.sol.next.agentDisplayName}")
+            // These APK assets live in separate directories. Overlap verification with
+            // the tool probes, but drain the installer before publishing a final state.
+            val failure = coroutineScope {
+                val desktop = prepareDesktop?.let { install -> async { install() } }
+                val tools = checkTools()
+                if (tools != null) {
+                    desktop?.cancel()
+                    tools
+                } else {
+                    desktop?.await()
                 }
-                if (failure == null) {
-                    // A failed resource install should never trigger another toolchain rebuild.
-                    val problem = prepareDesktop()
-                    if (problem != null) {
-                        status.value = SolRuntimeInstall.Status(SolRuntimeInstall.Step.RETRY, problem)
-                        return false
-                    }
-                    status.value = SolRuntimeInstall.Status(SolRuntimeInstall.Step.HIDDEN)
-                    return true
-                }
-                if (repair) status.value = SolRuntimeInstall.Status(SolRuntimeInstall.Step.RETRY, failure)
             }
-            return false
+            status.value = if (failure == null) SolRuntimeInstall.Status(SolRuntimeInstall.Step.HIDDEN)
+                else SolRuntimeInstall.Status(SolRuntimeInstall.Step.RETRY, failure)
+            return failure == null
         } catch (e: CancellationException) {
             status.value = SolRuntimeInstall.Status(SolRuntimeInstall.Step.RETRY, "本机工具准备已中断")
             throw e
         }
+    }
+
+    // Only a tool failure warrants rebuilding the toolchain. A resource failure
+    // leaves the verified tools available for the next explicit retry.
+    private suspend fun checkTools(): String? {
+        suspend fun check(repair: Boolean): String? {
+            if (repair) status.value = SolRuntimeInstall.Status(SolRuntimeInstall.Step.BUSY, "正在修复本机工具")
+            return try {
+                probe(repair)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                "本机工具初始化失败，请检查存储空间"
+            }
+        }
+        return check(false)?.let { check(true) }
     }
 }
 

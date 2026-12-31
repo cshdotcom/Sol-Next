@@ -41,7 +41,8 @@ internal class ModelSetupGuard(private val app: SolNextApp) {
             runCatching { app.resolvePrimaryRouteSnapshot() }.getOrNull()?.let { route ->
                 p.apiKey.isNotBlank() && p.apiKey == route.apiKey && p.chatModel == route.model &&
                     p.baseUrl.trimEnd('/') == route.baseUrl.trimEnd('/') &&
-                    Gateway.normalizeProtocol(p.protocol) == Gateway.normalizeProtocol(route.protocol)
+                    Gateway.automaticProtocol(p.baseUrl, p.protocol, p.chatModel) ==
+                        Gateway.automaticProtocol(route.baseUrl, route.protocol, route.model)
             } == true
     }
     fun current(): Boolean {
@@ -83,9 +84,10 @@ private fun ModelConnectionCheck(app: SolNextApp, palette: OrbitPalette, route: 
             val start = android.os.SystemClock.elapsedRealtime()
             try {
                 outcome = Flow.diagnose(model, route::current) { ids ->
-                    if (official != null) ModelSetupProbe.check(official, profile.apiKey, ids, "balanced")
-                    else ModelSetupProbe.checkCustom(profile.baseUrl,
-                        Gateway.resolveWireProtocol(profile.baseUrl, profile.protocol, model), profile.apiKey, ids, "balanced")
+                    val fact = Gateway.catalogMetadata(profile.baseUrl, model, profile.modelMetadata)
+                    if (official != null) ModelSetupProbe.check(official, profile.apiKey, ids, "balanced", fact)
+                    else ModelSetupProbe.checkCustom(profile.baseUrl, checkNotNull(custom).protocol,
+                        profile.apiKey, ids, "balanced", route::current, fact)
                 }
                 elapsed = android.os.SystemClock.elapsedRealtime() - start
             } finally { checking = false }

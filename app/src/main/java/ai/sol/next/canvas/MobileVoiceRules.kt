@@ -264,14 +264,32 @@ internal object MobileVoiceRules {
 
     private val punctuation = Regex("""[\p{P}\p{Z}\s]""")
     private fun simple(s:String) = s.lowercase(Locale.ROOT).replace(punctuation,"")
+    // Wait for at least a short stable fragment while the speaker is audible.
+    // Do not delay a final short command (including a one-character stop).
+    fun tentativePartial(text: String): Boolean {
+        var letters = 0
+        for (c in text) if (c.isLetterOrDigit() && ++letters >= 2) return false
+        return true
+    }
+    private val corrections = listOf("不要", "先别", "别", "不许", "停止", "取消", "dont", "donot", "stop")
     fun echo(transcript:String, playback:String):Boolean {
         val t = simple(transcript)
         val p = simple(playback)
         if (p.isEmpty()) return false
-        if (t.isEmpty() || p.contains(t) || t.contains(p)) return true
+        if (t.isEmpty() || p.contains(t)) return true
+        // A new negative prefix reverses the meaning even when the rest is
+        // verbatim playback. Keep matching negations that the reader spoke.
+        if (corrections.any { t.startsWith(it) && !p.contains(it) }) return false
+        if (t.contains(p)) return true
         // Refuse a near match even if the engine inserts a filler or drops a syllable.
         if (t.length < 3) return false
-        return t.windowed(2).count { it in p } * 5 >= (t.length - 1) * 3
+        val required = ((t.length - 1) * 3 + 4) / 5
+        var hits = 0
+        for (i in 0 until t.lastIndex) {
+            if (p.contains(t.substring(i, i + 2)) && ++hits >= required) return true
+            if (hits + t.lastIndex - i - 1 < required) return false
+        }
+        return false
     }
 }
 

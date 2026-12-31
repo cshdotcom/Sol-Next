@@ -45,6 +45,19 @@ internal fun offerSponsoredSpeech(
 
 internal class SpeechServiceError(val status: Int) : IOException("Speech service HTTP $status")
 
+// The first successful chat response increments requestCount on a shared provider.
+// Pin the actual speech endpoint and credentials, not usage counters or catalog data.
+// Account, microphone permission and voice-policy revisions are checked separately.
+internal fun sameVoiceRoute(initial: ProviderProfile?, current: ProviderProfile?): Boolean {
+    if (initial === current) return true
+    if (initial == null || current == null) return false
+    return initial.id == current.id && initial.kind == current.kind &&
+        initial.baseUrl == current.baseUrl && initial.apiKey == current.apiKey &&
+        initial.protocol == current.protocol && initial.voiceModel == current.voiceModel &&
+        initial.builtInRelay == current.builtInRelay && initial.endpoints == current.endpoints &&
+        initial.sourceApp == current.sourceApp && initial.sourceProviderId == current.sourceProviderId
+}
+
 internal fun explicitConversationVoice(app: SolNextApp): ProviderProfile? {
     return SolCcSwitchStore.conversationVoiceProfile(app.ccSwitch.state.value)?.takeIf { it.voiceModel.isNotBlank() }
 }

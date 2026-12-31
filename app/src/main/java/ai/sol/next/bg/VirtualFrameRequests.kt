@@ -31,3 +31,78 @@ internal class VirtualFrameRequests(private val dispatch: (done: () -> Unit) -> 
         }
     }
 }
+
+/**
+ * Per-display reader queue. Join only after the caller's own GPU blit,
+ * and only until the handler starts to read. Joining an in-flight read
+ * could satisfy a post-action request with a pre-action frame.
+ */
+internal class VirtualFrameDrains(
+    private val post: (Runnable) -> Boolean,
+    private val drain: () -> Boolean,
+) {
+    private class Batch(val first: (Boolean) -> Unit) {
+        var rest: MutableList<(Boolean) -> Unit>? = null
+
+        fun complete(success: Boolean) {
+            val more = rest ?: return first(success)
+            // A failed trailing dispatch must not strand an unrelated waiter.
+            var failure: Throwable? = null
+            for (i in -1 until more.size) {
+                try {
+                    (if (i < 0) first else more[i])(success)
+                } catch (t: Throwable) {
+                    if (failure == null) failure = t
+                }
+            }
+            failure?.let { throw it }
+        }
+    }
+    private var pending: Batch? = null
+    private var closed = false
+
+    fun request(done: (Boolean) -> Unit) {
+        val batch = synchronized(this) {
+            if (closed) null else {
+                val queued = pending
+                if (queued != null) {
+                    val rest = queued.rest ?: ArrayList<(Boolean) -> Unit>().also { queued.rest = it }
+                    rest.add(done)
+                    return
+                }
+                Batch(done).also { pending = it }
+            }
+        } ?: return done(false)
+
+        var posted = false
+        try {
+            posted = post(Runnable {
+                if (!claim(batch)) return@Runnable
+                var success = false
+                try {
+                    success = drain()
+                } catch (_: Exception) {
+                    // A failed reader must not report a completed acquisition.
+                } finally {
+                    batch.complete(success)
+                }
+            })
+        } finally {
+            if (!posted && claim(batch)) batch.complete(false)
+        }
+    }
+
+    @Synchronized private fun claim(batch: Batch): Boolean {
+        if (pending !== batch) return false
+        pending = null
+        return true
+    }
+
+    fun close() {
+        val batch = synchronized(this) {
+            closed = true
+            pending.also { pending = null }
+        }
+        batch?.complete(false)
+    }
+}

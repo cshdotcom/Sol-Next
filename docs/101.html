@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>一句话，走完 101 手 · codex go</title>
+<meta name="description" content="看 codex go 在安卓模拟器中从一条聊天指令开始，走完《天天象棋》离线人机对局。35 秒无声剪辑，含加速。 Watch a 35-second edit of a full offline Xiangqi game.">
+<link rel="canonical" href="https://solnext.app/101.html">
+<meta property="og:type" content="video.other">
+<meta property="og:title" content="一句话，走完 101 手 · One prompt. 101 turns.">
+<meta property="og:description" content="codex go · 天天象棋离线人机 · Android emulator · 35s highlight reel">
+<meta property="og:url" content="https://solnext.app/101.html">
+<meta property="og:image" content="https://solnext.app/media/v039/codex-go-101-poster.jpg">
+<meta property="og:image:alt" content="Red opens a Xiangqi game on an Android emulator">
+<meta property="og:video" content="https://solnext.app/media/v039/codex-go-101.mp4">
+<meta property="og:video:type" content="video/mp4">
+<meta property="og:video:width" content="1080">
+<meta property="og:video:height" content="1920">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+:root{color-scheme:light dark;--paper:#faf9f5;--ink:#18263f;--muted:#425270;--line:#ccd1dc;--blue:#354fa5;--onblue:white;--wash:#e9edf9;--mono:ui-monospace,Menlo,Consolas,monospace}
+@media(prefers-color-scheme:dark){:root{--paper:#131924;--ink:#f1f4ff;--muted:#c2cbe2;--line:#3c4861;--blue:#adbeff;--onblue:#142248;--wash:#202c48}}
+*{box-sizing:border-box}
+html[lang=en] .zh,html[lang=zh-CN] .en{display:none}
+body{margin:0;background:var(--paper);font:1rem/1.62 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,"PingFang SC",sans-serif;color:var(--ink)}
+a{color:var(--blue);text-underline-offset:.22em}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+a:focus-visible,button:focus-visible,video:focus-visible,summary:focus-visible{outline:3px solid var(--blue);outline-offset:5px}
+.skip{position:fixed;padding:10px;background:var(--paper);z-index:2;left:15px;top:-120px}.skip:focus{top:12px}
+header,main,footer{max-width:1096px;margin-inline:auto;width:90%}
+header,footer,.brand,.actions,nav{display:flex;align-items:center}
+header,footer{justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{padding:17px 0;border-bottom:1px solid var(--line)}
+.brand{gap:10px;font-weight:760;letter-spacing:-.02em;text-decoration:none;font-size:1.25rem;color:var(--ink)}
+.seal{width:34px;height:34px;display:grid;place-items:center;border:1.6px solid currentColor;border-radius:50%;outline:1px solid currentColor;outline-offset:-4px;color:var(--blue);font:700 19px "Songti SC",serif}
+nav{gap:21px;font-size:.94rem;font-weight:570}
+nav a{display:inline-flex;align-items:center;min-height:44px;text-decoration:none}
+nav a:hover,.brand:hover{text-decoration:underline}
+main{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(295px,40%);gap:0 clamp(32px,7vw,92px);padding:clamp(32px,5.6vh,72px) 0}
+.head,.story{grid-column:1;min-width:0}
+.head{align-self:end}
+.story{align-self:start}
+.meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap;color:var(--blue);font:600 .79rem/1.6 var(--mono);letter-spacing:.06em}
+.meta:before{content:"";height:2px;width:32px;background:currentColor}
+h1{font-size:clamp(3.25rem,5.7vw,5.25rem);line-height:1.05;letter-spacing:-.04em;margin:20px 0 18px;text-wrap:balance}
+h1 em{display:block;color:var(--blue);font-family:"Iowan Old Style",Palatino,Georgia,"Songti SC",serif;font-weight:500}
+h1 .zh em{font-style:normal;line-height:1.24;font-size:.88em;letter-spacing:-.025em}
+p{margin:0;color:var(--muted)}
+.lead{font-size:clamp(1rem,1.38vw,1.16rem);max-width:48ch;text-wrap:pretty}
+figure{grid-column:2;grid-row:1/3;margin:0;justify-self:center;width:min(100%,39vh,393px)}
+video{display:block;background:#112825;width:100%;height:auto;aspect-ratio:9/16;border-radius:18px;box-shadow:0 24px 56px -24px #17265363}
+figcaption{margin-top:16px;font-size:.89rem;line-height:1.48;text-align:center;color:var(--muted)}
+.cuts{margin:23px 0 18px;border-top:1px solid var(--line)}
+.cuts button{display:grid;grid-template-columns:4.5em 1fr auto;align-items:center;min-height:48px;width:100%;text-align:start;padding:.65em 7px;border-bottom:1px solid var(--line);font-size:.96rem;gap:3px}
+.cuts button:hover,.cuts [aria-current=true]{background:var(--wash)}
+.cuts button:disabled{cursor:default}
+time,.rate{font:550 .86em/1.4 var(--mono);color:var(--blue)}
+.rate{color:var(--muted)}
+.actions{gap:17px;flex-wrap:wrap;margin-bottom:16px;font-size:.95rem}
+.actions a{min-height:45px;display:inline-flex;align-items:center}
+.cta{padding:10px 18px;font-weight:640;border-radius:11px;background:var(--blue);color:var(--onblue);text-decoration:none}
+.cta:hover{filter:brightness(1.13)}
+details{font-size:.94rem;color:var(--muted)}
+summary{padding:.55em 0;cursor:pointer;font-weight:630;color:var(--ink)}
+details p+p{margin-top:.8em}
+footer{padding:21px 0 35px;border-top:1px solid var(--line);font-size:.91rem;color:var(--muted)}
+footer a{padding:8px 0}
+@media(max-width:760px){
+ header,main,footer{width:min(90%,510px)}header{padding:8px 0}nav{gap:14px;font-size:.9rem}
+ main{display:flex;flex-direction:column;gap:0;padding:24px 0}
+ h1{font-size:clamp(2.35rem,10vw,3.4rem);margin:10px 0 12px}
+ .head,.story{width:100%}.meta{font-size:.73rem}
+ figure{width:min(100%,37vh,338px);margin:4px auto 18px}
+ figcaption{margin-top:11px}.cuts{margin:16px 0}.actions{gap:12px}
+}
+@media(max-width:360px){nav{gap:8px}.brand{gap:6px;font-size:1rem}.seal{width:29px;height:29px;font-size:16px}}
+</style>
+<noscript><style>html[lang=zh-CN] .en{display:block}.cuts,#language{display:none}</style></noscript>
+</head>
+<body>
+<a href="#film" class="skip"><span class="zh">跳到视频</span><span class="en" lang="en">Skip to video</span></a>
+<header>
+<a href="./index.html" class="brand"><span class="seal" aria-hidden="true">車</span>codex go</a>
+<nav><a href="./demo.html"><span class="zh">更多演示</span><span class="en" lang="en">More demos</span></a>
+<a id="language" href="?lang=en" lang="en" hreflang="en">English</a></nav>
+</header>
+<main>
+<div class="head">
+<div class="meta">ANDROID 15 <span aria-hidden="true">/</span> <span class="zh">模拟器实录</span><span class="en" lang="en">EMULATOR DEMO</span></div>
+<h1><span class="zh">一句话，<em>走完 101 手。</em></span><span class="en" lang="en">One prompt.<em>101 turns.</em></span></h1>
+</div>
+<figure>
+<video id="film" controls playsinline preload="metadata" width="1080" height="1920" poster="./media/v039/codex-go-101-poster.jpg" src="./media/v039/codex-go-101.mp4" aria-label="天天象棋离线人机对局实录" aria-describedby="caption">
+<a href="./media/v039/codex-go-101.mp4">打开视频 / Open video</a>
+</video>
+<figcaption id="caption"><span class="zh">35 秒无声剪辑 · 部分片段加速至 2 倍和 15 倍</span><span class="en" lang="en">35-second silent edit · Includes 2× and 15× footage</span></figcaption>
+</figure>
+<div class="story">
+<p class="lead"><span class="zh">从聊天里发出指令，codex go 在虚拟屏打开《天天象棋》，选中离线人机的「小白」难度。红方走出第 51 手，黑方已无棋可解。</span>
+<span class="en" lang="en">One message in chat starts a game of Tiantian Xiangqi. On the virtual screen, codex go chooses the beginner offline opponent and plays Red. On Red’s 51st move, Black has no escape.</span></p>
+<div class="cuts" role="group" aria-label="跳到视频片段">
+<button type="button" data-s="0" disabled><time datetime="PT0S">00:00</time><span class="zh">从聊天发出指令</span><span class="en" lang="en">Start in chat</span><span class="rate">1×</span></button>
+<button type="button" data-s="2.8" disabled><time datetime="PT3S">00:03</time><span class="zh">进入离线人机对战</span><span class="en" lang="en">Find the offline game</span><span class="rate">2×</span></button>
+<button type="button" data-s="11.3" disabled><time datetime="PT11S">00:11</time><span class="zh">从开局走到残局</span><span class="en" lang="en">Follow the game</span><span class="rate">15×</span></button>
+<button type="button" data-s="22.7" disabled><time datetime="PT23S">00:23</time><span class="zh">原速看最后一着</span><span class="en" lang="en">Watch the checkmate</span><span class="rate">1×</span></button>
+</div>
+<div class="actions"><a class="cta" href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1121"><span class="zh">下载安卓版</span><span class="en" lang="en">Get it for Android</span></a>
+<a href="./media/v039/codex-go-101.mp4" download><span class="zh">保存视频</span><span class="en" lang="en">Save video</span> · MP4</a></div>
+<details><summary><span class="zh">文字解说与测试条件</span><span class="en" lang="en">Video description and test setup</span></summary>
+<div class="zh">
+<p>测试者从聊天里要求完成一局离线人机，不登录、不充值。画面转到虚拟屏，从离线模式进入「人机对战」，选择「小白」并新开对局。圆环标出触点。红方选子、落子，黑方应手，双方共走 101 手。</p>
+<p>最后红车横移将军。按象棋规则重放棋谱，确认终局为将死。片尾字幕由演示团队添加。应用的本机记录显示红方走了 51 手，棋盘上共点击 102 次。</p>
+<p>这次演示在配置 6 GB 内存的 Android 15 模拟器上完成，接入外部提供的本地视觉模型，并由专用本地象棋引擎辅助选招。离线指游戏模式，模型服务可能需要网络。</p>
+</div>
+<div class="en" lang="en">
+<p>The request asks for an offline game without signing in or spending money. On the virtual screen, codex go opens the offline menu, chooses the beginner level (小白) and starts a new game. Rings mark taps. Red selects a piece and its destination, then Black replies. The two sides play 101 individual moves.</p>
+<p>Red’s rook moves sideways to give check. Replaying the moves under Xiangqi rules confirmed checkmate. The team added the end titles. The app’s local record shows 51 moves by Red and 102 taps on the board.</p>
+<p>The test ran on an Android 15 emulator with 6 GB of RAM. It used a separately hosted local vision model and a dedicated local Xiangqi engine to help choose moves. Offline refers to the game mode. Model services may require a network connection.</p>
+</div>
+</details>
+</div>
+</main>
+<footer><span class="zh">对局期间，游戏进程的资源占用可能升高。对局结束后请退出游戏。</span><span class="en" lang="en">The game may use more resources during play. Quit the game when you finish.</span><a href="./index.html"><span class="zh">回到首页</span><span class="en" lang="en">Back home</span></a></footer>
+<script>
+const lang=new URLSearchParams(location.search).get('lang');
+const english=lang==='en'||(!lang&&!/^zh/i.test(navigator.language));
+const film=document.getElementById('film'),cuts=[...document.querySelectorAll('.cuts button')];
+if(english){
+ document.documentElement.lang='en';
+ document.title='One prompt. 101 turns. · codex go';
+ const switcher=document.getElementById('language');
+ switcher.lang=switcher.hreflang='zh-CN';switcher.href='?lang=zh';switcher.textContent='中文';
+ film.setAttribute('aria-label','Offline Xiangqi game on an Android emulator');
+ document.querySelector('.cuts').setAttribute('aria-label','Jump to a chapter');
+}
+// The reel is silent. Optional captions describe its visible actions.
+if(window.VTTCue && film.addTextTrack){
+ const track=film.addTextTrack('captions',english?'English':'中文',english?'en':'zh-CN');
+ const segments=[
+  [0,2.8,'在聊天里提出下完一局的要求。','A chat request asks for a full offline game.'],
+  [2.8,7.3,'在虚拟屏进入离线模式，选择小白难度。','The app opens offline play and selects the beginner level.'],
+  [7.3,11.3,'红方选子、落子，圆环标出触点。','Rings show taps as Red selects and moves a piece.'],
+  [11.3,22.7,'双方交替走棋，画面加速至 15 倍。','The two sides trade moves. Footage runs at 15× speed.'],
+  [22.7,30.7,'恢复原速。红车横移，将死黑方。','At normal speed, Red slides a rook sideways for checkmate.'],
+  [30.7,35,'本机记录显示红方走了 51 手，共点击棋盘 102 次。','The local record shows 51 moves by Red and 102 board taps.']
+ ];
+ for(const [a,b,zh,en] of segments)track.addCue(new VTTCue(a,b,english?en:zh));
+ track.mode='hidden';
+}
+function highlight(){
+ const position=film.currentTime;
+ for(let i=0;i<cuts.length;i++){
+  const active=position>=+cuts[i].dataset.s&&(!cuts[i+1]||position<+cuts[i+1].dataset.s);
+  if(active)cuts[i].setAttribute('aria-current','true');else cuts[i].removeAttribute('aria-current');
+ }
+}
+for(const button of cuts){
+ button.disabled=false;
+ button.addEventListener('click',()=>{
+  film.currentTime=Number(button.dataset.s);
+  film.play().catch(()=>film.focus());
+  if(!matchMedia('(min-width:761px)').matches)film.scrollIntoView({block:'center'});
+ });
+}
+film.addEventListener('timeupdate',highlight);highlight();
+</script>
+</body>
+</html>

@@ -12,6 +12,24 @@ class ModelSetupAdvisorTest {
     private val generic = "sk-" + sample
     private val google = "AQ." + sample
 
+    @Test fun advertisedToolsAndRealReasoningLevelsGuideAutomaticSetup() {
+        val base = "https://relay.invalid/v1"
+        val ids = listOf("chat-flash", "code-mini", "team/engine", "team/better", "audio-model")
+        val facts = listOf(
+            ModelMetadata(ids[0], supportsTools = false, supportsReasoning = false),
+            ModelMetadata(ids[2], supportsTools = true),
+            ModelMetadata(ids[3], supportsTools = true, supportsReasoning = true,
+                reasoningEfforts = listOf("none", "low", "deep", "max")),
+            ModelMetadata(ids[4], supportsTools = true, outputModalities = listOf("audio")),
+        )
+        assertEquals(listOf(ids[3], ids[2], ids[1], ids[0]), CustomSetup.rankCatalog(base, ids, facts))
+        assertEquals("deep", advisor.recommendedEffort(base, ids[3], facts))
+        assertEquals("low", advisor.recommendedEffort(base, ids[3], facts, "fast"))
+        assertEquals("max", advisor.recommendedEffort(base, ids[3], facts, "quality"))
+        assertEquals("none", advisor.recommendedEffort(base, ids[0], facts))
+        assertEquals("auto", advisor.recommendedEffort(base, "unknown-model", facts))
+    }
+
     @Test fun vendorKeysAndEnvAssignmentsAreLocalAndDoNotLeakThroughLogsOrPreferences() {
         for ((provider, key) in listOf(
             Provider.GOOGLE to "AIza" + sample, Provider.GOOGLE to google,
@@ -83,7 +101,7 @@ class ModelSetupAdvisorTest {
     @Test fun routingPolicyAndFreePreferenceKeepTheEnteredAccountBoundary() {
         val choices = listOf("openai/gpt-5", "google/gemini-2.5-flash:free", "unknown/embed-text:free")
         assertEquals(listOf("google/gemini-2.5-flash:free"), advisor.rank(Provider.OPENROUTER, choices, emptyList(), "free"))
-        assertEquals(listOf("deepseek-flash"), advisor.rank(Provider.DEEPSEEK,
+        assertEquals(listOf("deepseek-flash", "deepseek-chat", "deepseek-reasoner"), advisor.rank(Provider.DEEPSEEK,
             listOf("deepseek-chat", "deepseek-reasoner", "deepseek-flash"), emptyList(), "balanced"))
         assertEquals(listOf("gpt-5-mini", "gpt-5"), advisor.rank(Provider.OPENAI,
             listOf("gpt-5", "gpt-image-1", "gpt-5-mini", "gpt-4o-realtime-preview"), emptyList(), "fast"))

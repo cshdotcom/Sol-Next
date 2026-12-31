@@ -118,7 +118,7 @@ class SolMeshClient(
      * any API key). Permanent: callers must NOT retry/auto-resume, but guide the user to Settings instead.
      */
     class MissingApiKeyException(message: String = MISSING_API_KEY_MESSAGE) : IllegalStateException(message)
-    class ModelPolicyException : IllegalStateException("所选模型或服务返回的模型不符合 DeepSeek Flash 限制，已停止调用。请核对模型目录与当前选择。")
+    class ModelPolicyException : IllegalStateException("模型不可用或服务返回的型号与当前选择不符，已停止调用。请核对服务商和模型名称。")
 
     companion object {
         const val MISSING_API_KEY_MESSAGE =
@@ -812,9 +812,9 @@ class SolMeshClient(
     }
 
     /** True when [baseUrl] or active protocol targets Google's native Gemini API (`streamGenerateContent`). */
-    internal fun isGeminiNativeEndpoint(baseUrl: String, explicitProtocolOverride: String? = null): Boolean {
+    internal fun isGeminiNativeEndpoint(baseUrl: String, explicitProtocolOverride: String? = null, modelId: String = ""): Boolean {
         val explicit = explicitProtocolForBase(baseUrl, explicitProtocolOverride)
-        return SolProviderGateway.resolveWireProtocol(baseUrl, explicit) == SolProviderGateway.PROTO_GEMINI
+        return SolProviderGateway.resolveWireProtocol(baseUrl, explicit, modelId) == SolProviderGateway.PROTO_GEMINI
     }
 
     private fun isKnownTextOnlyModel(model: String, baseUrl: String = ""): Boolean =
@@ -1076,7 +1076,7 @@ class SolMeshClient(
         val internalSolAliases = setOf(DEFAULT_MODEL, ROUTEX_AUTO_MODEL, "sol-vision", "sol-fast", "sol-code", "sol-pro")
 
         val selectedModel = if (cleanAlias in internalSolAliases) resolvedModel else cleanAlias
-        if (!SolProviderGateway.isAllowedDeepSeekModel(selectedModel, resolvedBase)) {
+        if (!SolProviderGateway.isAllowedDeepSeekModel(selectedModel, resolvedBase, snapshot.isBuiltInCharity)) {
             if (failOnBlocked) throw ModelPolicyException()
             return emptyList()
         }
@@ -1115,7 +1115,7 @@ class SolMeshClient(
                 val bBase = normalizeBaseUrl(backupSnap.baseUrl)
                 val bKey = backupSnap.apiKey.trim()
                 val bModel = backupSnap.model.trim().ifBlank { resolvedModel }
-                if (bBase.isNotBlank() && (bKey.isNotBlank() || backupSnap.allowKeylessLocal) &&
+                if (!backupSnap.isBuiltInCharity && bBase.isNotBlank() && (bKey.isNotBlank() || backupSnap.allowKeylessLocal) &&
                     out.none { it.baseUrl == bBase && it.model == bModel && it.bearerToken == bKey }
                 ) {
                     val bCaps = capsFor(bBase, bModel)
@@ -1195,10 +1195,10 @@ class SolMeshClient(
                 )
             }
         }
-        val explicitFlash = customByok && SolProviderGateway.isDeepSeekFamilyTarget(selectedModel, resolvedBase)
+        val explicitDeepSeek = customByok && SolProviderGateway.isDeepSeekFamilyTarget(selectedModel, resolvedBase)
         return out.filter {
-            SolProviderGateway.isAllowedDeepSeekModel(it.model, it.baseUrl) &&
-                (!explicitFlash || SolProviderGateway.isDeepSeekFamilyTarget(it.model, it.baseUrl))
+            SolProviderGateway.isAllowedDeepSeekModel(it.model, it.baseUrl, it.isBuiltInCharity) &&
+                (!explicitDeepSeek || it.model == selectedModel)
         }
     }
 
@@ -1442,7 +1442,7 @@ class SolMeshClient(
                     val isPrimaryTarget = primaryBase.isNotEmpty() && url.startsWith(primaryBase)
                     val targetProto = if (isPrimaryTarget) snap.protocol else SolProviderGateway.PROTO_AUTO
                     val isAnthropic = isAnthropicNativeEndpoint(url, targetProto)
-                    val isGemini = isGeminiNativeEndpoint(url, targetProto)
+                    val isGemini = isGeminiNativeEndpoint(url, targetProto, snap.model)
                     val isResponses = isResponsesApiEndpoint(url, snap.model, targetProto)
                     val isPriv = runCatching { isPrivateHost(URL(url).host) }.getOrDefault(false)
                     val usePinnedDirect = shouldUsePinnedDirectDeepSeek(url, if (isPrimaryTarget) snap.isBuiltInCharity else false)
@@ -1515,7 +1515,7 @@ class SolMeshClient(
         reasoningEffort: String? = null,
     ): Long = withContext(Dispatchers.IO) {
         val cand = buildChatCandidates(modelAlias, reasoningEffort).firstOrNull() ?: return@withContext -1L
-        if (isAnthropicNativeEndpoint(cand.baseUrl, cand.protocol) || isGeminiNativeEndpoint(cand.baseUrl, cand.protocol)) return@withContext -1L
+        if (isAnthropicNativeEndpoint(cand.baseUrl, cand.protocol) || isGeminiNativeEndpoint(cand.baseUrl, cand.protocol, cand.model)) return@withContext -1L
         val caps = capsFor(cand.baseUrl, cand.model)
         // Byte-for-byte prefix alignment with TriSystemOrchestrator (single immutable system prompt + coreToolDefinitions)
         // and reasoning_effort="none" so KV warmup finishes in ~250ms with 100% server-side prefix match!
@@ -1611,8 +1611,8 @@ class SolMeshClient(
         val base = snap.baseUrl
         val key = snap.apiKey
         val model = snap.model
-        if (!SolProviderGateway.isAllowedDeepSeekModel(model, base)) {
-            return@withContext false to "所选模型不符合 DeepSeek Flash 限制，未发出请求。"
+        if (!SolProviderGateway.isAllowedDeepSeekModel(model, base, snap.isBuiltInCharity)) {
+            return@withContext false to "当前配置不支持所选模型，未发出请求。"
         }
         val isLocalNoKeyOk = snap.allowKeylessLocal ||
             (base.isNotBlank() && runCatching { isPrivateHost(URL(base).host) }.getOrDefault(false))
@@ -1676,7 +1676,7 @@ class SolMeshClient(
                 false to "网络异常：${sanitizeErrorText(t.message?.take(120) ?: t.javaClass.simpleName, listOf(key))}"
             }
         }
-        if (isGeminiNativeEndpoint(base, snap.protocol)) {
+        if (isGeminiNativeEndpoint(base, snap.protocol, model)) {
             val cleanModel = model.trim().removePrefix("models/")
             val geminiUrl = "${base.trimEnd('/')}/models/$cleanModel:generateContent"
             val pingBody = buildJsonObject {
@@ -2129,7 +2129,7 @@ class SolMeshClient(
                                 curMsgs,
                                 wireProtocol = when {
                                     isAnthropicNativeEndpoint(curCand.baseUrl, curCand.protocol) -> "anthropic"
-                                    isGeminiNativeEndpoint(curCand.baseUrl, curCand.protocol) -> "gemini"
+                                    isGeminiNativeEndpoint(curCand.baseUrl, curCand.protocol, curCand.model) -> "gemini"
                                     caps.supportsResponsesApi && isResponsesApiEndpoint(curCand.baseUrl, curCand.model, curCand.protocol) -> "openai_responses"
                                     else -> "openai"
                                 },
@@ -2755,7 +2755,7 @@ class SolMeshClient(
                 maxTokens = maxTokens,
             )
         }
-        if (isGeminiNativeEndpoint(cand.baseUrl, cand.protocol)) {
+        if (isGeminiNativeEndpoint(cand.baseUrl, cand.protocol, cand.model)) {
             return executeGeminiStreamCandidate(
                 cand = cand,
                 messages = effectiveMessages,

@@ -1,3 +1,51 @@
+## v0.3.9 (Build 1124) — 2026-12-31
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1124)
+
+- 【新增】填写服务地址和所需密钥后，可自动选择合适的模型，无需手动选择接口类型。
+- 【优化】保留原有配置和模型选择，记住已验证可用的连接方式，让连续对话和工具调用更顺畅。
+- 【修复】解决部分中转在主聊天中无法回复、个别工具未按指定方式调用的问题。
+
+- [Added] Enter your service address and any required key to get a suggested model. Codex Go selects the connection type automatically.
+- [Improved] Keep existing settings and model choices. Codex Go remembers working connections for smoother conversations and tool use.
+- [Fixed] Resolved missing replies from some relays in main chat and cases where tools ignored the requested selection or order.
+
+## v0.3.9 (Build 1123) — 2026-12-31
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1123)
+
+- 【新增】不同对话自动分配独立的虚拟屏，减少相互干扰。聊天输入框刷新后可自动接续编辑。
+- 【优化】加快虚拟屏输入后的核对和响应，减少重复点击。
+- 【修复】解决任务进行中输入框偶尔点不动、键盘意外收起和相似输入框可能选错的问题。
+
+- [Added] Conversations now get separate virtual screens automatically to reduce interference. Resume typing automatically when the chat input refreshes.
+- [Improved] Faster input checks and fewer repeated taps on the virtual screen.
+- [Fixed] Resolved missed taps in chat, unexpected keyboard dismissal during tasks, and possible mix-ups between similar input fields.
+
+## v0.3.9 (Build 1122) — 2026-12-30
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1122)
+
+- 【新增】在聊天里说出要选的文件数量和顺序，就能连续选择多页文件。
+- 【优化】加快打开应用、切换页面和读取屏幕内容的速度，连续操作更流畅。
+- 【修复】修复翻页后部分文件意外取消选中、应用已打开却仍提示未确认的问题。
+
+- [Added]Tell chat how many files to select and in what order, even across multiple screens.
+- [Improved]Apps open faster, pages switch more quickly and chat reads the screen sooner.
+- [Fixed]Fixed selections being lost after scrolling and apps being reported as unconfirmed after opening.
+
+## v0.3.9 (Build 1121) — 2026-12-30
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1121)
+
+- 【新增】轻点聊天中的计划进度即可展开或收起全部步骤。
+- 【优化】加快启动，提升聊天输入、滑动和多任务处理的流畅度，键盘收起后小窗回到原位。
+- 【修复】修复智能伙伴拖不动、首次点按无法输入、回车不能发送、语音答完一句就退出，以及悬浮窗图标显示和接管异常。
+
+- [Added] Tap plan progress in chat to show or hide all steps.
+- [Improved] Faster startup, smoother typing, scrolling and multitasking. The preview returns to its original position when the keyboard closes.
+- [Fixed] Fixed companion dragging, first-tap typing, sending with Enter, voice chats ending after one reply, and issues with the floating icon and phone controls.
+
 ## v0.3.9 (Build 1119) — 2026-12-29
 
 [Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1119)

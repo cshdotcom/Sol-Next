@@ -1,46 +1,46 @@
 {
   "packageName": "ai.sol.next",
-  "tag": "v0.3.9-build.1119",
+  "tag": "v0.3.9-build.1124",
   "versionName": "0.3.9",
-  "versionCode": 1119,
-  "version_code": 1119,
-  "publishedAt": "2026-12-29T17:47:33Z",
-  "releasePageUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1119",
+  "versionCode": 1124,
+  "version_code": 1124,
+  "publishedAt": "2026-12-31T06:38:48Z",
+  "releasePageUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1124",
   "mirrors": [],
-  "tag_name": "v0.3.9-build.1119",
-  "name": "codex go 0.3.9 · Build 1119",
-  "html_url": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1119",
-  "published_at": "2026-12-29T17:47:33Z",
+  "tag_name": "v0.3.9-build.1124",
+  "name": "codex go 0.3.9 · Build 1124",
+  "html_url": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1124",
+  "published_at": "2026-12-31T06:38:48Z",
   "draft": false,
   "prerelease": false,
   "assets": [
     {
-      "name": "Sol-Next-v0.3.9-build.1119-arm64.apk",
-      "size": 597584075,
-      "digest": "sha256:598d672d91752fdea280f5a455f34ec359fc85efc68041d36285dbc18f4b0407",
-      "sha256": "598d672d91752fdea280f5a455f34ec359fc85efc68041d36285dbc18f4b0407",
-      "browser_download_url": "https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1119-arm64.apk",
+      "name": "Sol-Next-v0.3.9-build.1124-arm64.apk",
+      "size": 599051024,
+      "digest": "sha256:0a8877137a350a9db5dcba5b260c769056e2881ad81591ebbc107afb7de458cf",
+      "sha256": "0a8877137a350a9db5dcba5b260c769056e2881ad81591ebbc107afb7de458cf",
+      "browser_download_url": "https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1124-arm64.apk",
       "content_type": "application/vnd.android.package-archive",
       "state": "uploaded"
     }
   ],
-  "arm64Url": "https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1119-arm64.apk",
-  "arm64SizeBytes": 597584075,
-  "arm64Sha256": "598d672d91752fdea280f5a455f34ec359fc85efc68041d36285dbc18f4b0407",
-  "arm64GithubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1119/Sol-Next-v0.3.9-build.1119-arm64.apk",
+  "arm64Url": "https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1124-arm64.apk",
+  "arm64SizeBytes": 599051024,
+  "arm64Sha256": "0a8877137a350a9db5dcba5b260c769056e2881ad81591ebbc107afb7de458cf",
+  "arm64GithubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1124/Sol-Next-v0.3.9-build.1124-arm64.apk",
   "patchV1": {
     "index": {
-      "name": "arm64-1119.sidx",
-      "size": 1697028,
-      "sha256": "1fae4b39cf3ac151605c95cbbe3f4ce3b6f58fe82873ff1b54b4592acc8e2024"
+      "name": "arm64-1124.sidx",
+      "size": 1701648,
+      "sha256": "99a6bd56800d95833b9bdb68100dd89e391612ef78f87497699397f34cbd5635"
     },
     "from": [
       {
-        "versionCode": 1118,
-        "baseSha256": "fa5a61a698e5c23484ab3bcb45c6bc572e26d3c5c70863f2853bb6cda6dc2325",
-        "name": "arm64-1118-1119.snd.gz",
-        "size": 31949820,
-        "sha256": "347e7370374dbcf818eb122a75e16744524021a27494b25b404fe5d578f5a746"
+        "versionCode": 1123,
+        "baseSha256": "783e64e2966ba992e5fb795cf5f42aefd994f443a0b7b1281f616dd333f24cb9",
+        "name": "arm64-1123-1124.snd.gz",
+        "size": 39910261,
+        "sha256": "a828785890003cee7302f2a2f63d577caaa218c64524f39ece36696e17152681"
       }
     ]
   },
@@ -50,6 +50,6 @@
     "sha256": "d25fb69cc203ec5efa806d751ceba356a0d1cad44c28be73a9060b413281146f",
     "url": "https://dl.solnext.app/fast/solnext-updater-1094.apk"
   },
-  "notes": "【新增】支持系统主题图标的手机也能显示圣诞帽造型。\n【优化】统一桌面、启动画面、登录页和聊天首页的圣诞特别版图标。\n【修复】修复深色模式可能显示旧图标，以及部分窄屏手机上更新信息挤成竖排的问题。\n\n[Added] The Christmas hat is now visible with themed app icons on supported phones.\n[Improved] The Christmas icon now matches across the launcher, startup screen, sign-in page and chat home.\n[Fixed] Fixed the old icon appearing in dark mode and update details wrapping one letter at a time on some narrow screens.",
-  "body": "## codex go 0.3.9 · Build 1119\n\n【新增】支持系统主题图标的手机也能显示圣诞帽造型。\n\n【优化】统一桌面、启动画面、登录页和聊天首页的圣诞特别版图标。\n\n【修复】修复深色模式可能显示旧图标，以及部分窄屏手机上更新信息挤成竖排的问题。\n\n[Added] The Christmas hat is now visible with themed app icons on supported phones.\n\n[Improved] The Christmas icon now matches across the launcher, startup screen, sign-in page and chat home.\n\n[Fixed] Fixed the old icon appearing in dark mode and update details wrapping one letter at a time on some narrow screens.\n\nThis project is independently developed and unaffiliated with OpenAI.\n\nAndroid ARM64 · `ai.sol.next` · `versionCode=1119` · Android 10+\n\n- [Sol-Next-v0.3.9-build.1119-arm64.apk](https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1119-arm64.apk) · 597,584,075 bytes (569.9 MiB)\n- SHA-256 `598d672d91752fdea280f5a455f34ec359fc85efc68041d36285dbc18f4b0407`\n"
+  "notes": "【新增】填写服务地址和所需密钥后，可自动选择合适的模型，无需手动选择接口类型。\n【优化】保留原有配置和模型选择，记住已验证可用的连接方式，让连续对话和工具调用更顺畅。\n【修复】解决部分中转在主聊天中无法回复、个别工具未按指定方式调用的问题。\n\n[Added] Enter your service address and any required key to get a suggested model. Codex Go selects the connection type automatically.\n[Improved] Keep existing settings and model choices. Codex Go remembers working connections for smoother conversations and tool use.\n[Fixed] Resolved missing replies from some relays in main chat and cases where tools ignored the requested selection or order.",
+  "body": "## codex go 0.3.9 · Build 1124\n\n【新增】填写服务地址和所需密钥后，可自动选择合适的模型，无需手动选择接口类型。\n\n【优化】保留原有配置和模型选择，记住已验证可用的连接方式，让连续对话和工具调用更顺畅。\n\n【修复】解决部分中转在主聊天中无法回复、个别工具未按指定方式调用的问题。\n\n[Added] Enter your service address and any required key to get a suggested model. Codex Go selects the connection type automatically.\n\n[Improved] Keep existing settings and model choices. Codex Go remembers working connections for smoother conversations and tool use.\n\n[Fixed] Resolved missing replies from some relays in main chat and cases where tools ignored the requested selection or order.\n\nThis project is independently developed and unaffiliated with OpenAI.\n\nAndroid ARM64 · `ai.sol.next` · `versionCode=1124` · Android 10+\n\n- [Sol-Next-v0.3.9-build.1124-arm64.apk](https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1124-arm64.apk) · 599,051,024 bytes (571.3 MiB)\n- SHA-256 `0a8877137a350a9db5dcba5b260c769056e2881ad81591ebbc107afb7de458cf`\n- [源码下载 · Source code (ZIP)](https://github.com/chongyangzhang92-hub/codex-go/archive/refs/tags/v0.3.9-build.1124.zip)\n"
 }

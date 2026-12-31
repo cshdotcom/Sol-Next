@@ -967,7 +967,8 @@ class SolOfficialSkydiveService : Service() {
                                     focused?.recycle()
                                 }
                             }
-                            ai.sol.next.bg.SkydiveActionPolicy.verifyText(expected, clear = true, read = ::read) { method, prior, value ->
+                            ai.sol.next.bg.SkydiveActionPolicy.verifyText(expected, clear = true, read = ::read,
+                                signals = ai.sol.next.bg.SkydiveReadback.mainWindow(cur.packageName)) { method, prior, value ->
                                 if (prior != original) false else when (method) {
                                     ai.sol.next.bg.SkydiveActionPolicy.Write.SET_TEXT -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                         SolA11yImeInjector.applySkydiveEdit(access, cur.id, cur.keyboardOnlyBinding, params, text)

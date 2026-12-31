@@ -20,6 +20,8 @@ internal enum class CliSingleInput {
         const val FOCUSED_TEXT = 1
         const val BACK_ONCE = 2
         const val TAP_ONCE = 4
+        const val FRESH_UI_TREE = 8
+        const val HELPER_FEATURES = FOCUSED_TEXT or BACK_ONCE or TAP_ONCE or FRESH_UI_TREE
         const val ACTION_BACK_ONCE = 10
 
         /** The previous timed-touch helper responds to a one-int protocol probe

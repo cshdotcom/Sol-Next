@@ -31,7 +31,7 @@ internal object SkydiveActionPolicy {
         nx: Int,
         ny: Int,
     ): Boolean {
-        if (!editor.editable || editor.isPassword) return false
+        if (!editor.enabled || !editor.editable || editor.isPassword || editor.role == "ocr" || editor.visual != null) return false
         val id = target?.takeIf { it.editable }?.resId.orEmpty()
         if (id.isNotBlank() && editor.resId.isNotBlank() && editor.resId != id) return false
         if (nx in editor.nl..editor.nr && ny in editor.nt..editor.nb) return true
@@ -44,6 +44,8 @@ internal object SkydiveActionPolicy {
         text: String,
         clear: Boolean,
         read: () -> String?,
+        signals: SkydiveReadback? = null,
+        recoverBoundRead: (suspend (expected: String) -> String?)? = null,
         write: (method: Write, original: String, expected: String) -> Boolean,
     ): SkydiveActionOutcome {
         val original = read() ?: return SkydiveActionOutcome(false, "editable_field_unverified")
@@ -52,6 +54,9 @@ internal object SkydiveActionPolicy {
         if (SkydiveVirtualCore.matchesEnteredText(original, expected, allowEditorParagraphIndent = false)) {
             return SkydiveActionOutcome(clear, if (clear) "already_present" else "text_unchanged")
         }
+        // A request to remove spacing or paragraph indentation must actually change it.
+        // Otherwise even a rejected SET_TEXT could authorize submission of the old draft.
+        val allowFormatting = !SkydiveVirtualCore.matchesEnteredText(original, expected, allowEditorParagraphIndent = true)
         for (method in Write.entries) {
             if (read() != original) break
             val accepted = write(method, original, expected)
@@ -60,14 +65,32 @@ internal object SkydiveActionPolicy {
             val isLong = expected.length >= 200
             val attempts = if (!accepted) 1 else if (isLong) 6 else 4
             val stepMs = if (isLong) 35L else 20L
-            repeat(attempts) { index ->
-                if (index > 0) delay(stepMs * index)
+            fun verify(): SkydiveActionOutcome? {
                 val actual = read() ?: return SkydiveActionOutcome(false, "editor_lost")
-                if (SkydiveVirtualCore.matchesEnteredText(actual, expected, allowEditorParagraphIndent = true)) {
+                if (actual == original) return null
+                if (SkydiveVirtualCore.matchesEnteredText(actual, expected, allowEditorParagraphIndent = allowFormatting)) {
                     return SkydiveActionOutcome(true, method.name.lowercase())
                 }
-                if (actual != original) return SkydiveActionOutcome(false, "text_changed_unexpectedly")
+                return SkydiveActionOutcome(false, "text_changed_unexpectedly")
             }
+            // A node can disappear for one frame when the IME replaces the editor.
+            // Only a separately pinned receipt plus a second exact, live read can
+            // resolve that gap. This branch always exits, never advances to paste.
+            suspend fun finish(result: SkydiveActionOutcome): SkydiveActionOutcome {
+                if (accepted && result.mode == "editor_lost" && recoverBoundRead?.invoke(expected) == expected)
+                    return SkydiveActionOutcome(true, method.name.lowercase())
+                return result
+            }
+            verify()?.let { return finish(it) }
+            for (index in 1 until attempts) {
+                val waitMs = stepMs * index
+                val result = if (signals != null) signals.checkAfter(waitMs, ::verify)
+                    else { delay(waitMs); verify() }
+                if (result != null) return finish(result)
+            }
+            // An accepted input can still be in flight. Never write it again
+            // via paste or IME just because the last read was unchanged.
+            if (accepted) break
         }
         return SkydiveActionOutcome(false, "type_text_readback_failed")
     }

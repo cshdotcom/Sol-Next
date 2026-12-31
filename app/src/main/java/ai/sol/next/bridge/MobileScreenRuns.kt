@@ -60,7 +60,7 @@ internal class MobileScreenRuns(
     private data class Receipt(val state: String, val verified: Boolean, val text: String, val retryable: Boolean) {
         fun response() = verified to text
     }
-    private inner class Run(val id: String, val goal: String, val target: String) {
+    private inner class Run(val id: String, val goal: String, val target: String, val thread: String? = null) {
         private val initiallyConnected = connected()
         @Volatile var monitor: Job? = null
         @Volatile var turn: String? = null
@@ -157,7 +157,7 @@ internal class MobileScreenRuns(
 
     suspend fun dispatch(
         account: String, goal: String, id: String, waitMs: Long, target: String = "",
-        awaitFirstFrame: Boolean = false,
+        awaitFirstFrame: Boolean = false, thread: String? = null,
         submit: suspend ((String) -> Unit, (String, String?) -> Unit) -> Unit,
     ): Pair<Boolean, String> {
         val clean = goal.trim()
@@ -171,6 +171,7 @@ internal class MobileScreenRuns(
                 if (account != owner() || account != retiredOwner) return missing()
                 if (id in retired) return false to "原任务回执已过期。请先核对实际进展，不要重放。"
                 val previous = runs[account to id]
+                if (previous != null && previous.thread != thread) return missing()
                 val existing = previous?.takeUnless { it.final?.retryable == true }
                 if (previous != null && (previous.goal != clean || (existing != null && existing.target != target)))
                     return false to "这个 request_id 已用于不同目标，未执行。"
@@ -178,6 +179,10 @@ internal class MobileScreenRuns(
                 val busy = runs.entries.firstOrNull {
                     it.key.first == account && it.value.final == null && it.value.goal == clean
                 }?.value
+                // Preserve duplicate-side-effect protection across chats, but never
+                // hand another chat its peer's receipt or interactive request ID.
+                if (existing == null && busy != null && busy.thread != thread)
+                    return false to "相同目标正在另一个对话中执行，未重复派发。"
                 // Never bind a screen-specific request to another screen's worker.
                 if (existing == null && busy != null && target.isNotEmpty() && busy.target != target)
                     return false to "相同目标已在另一屏或自动选屏任务中执行，未重复派发。请先 inspect 核对任务。"
@@ -187,7 +192,7 @@ internal class MobileScreenRuns(
                             ?: return false to "运行任务已满，先检查进行中的任务。"
                     }
                     start = true
-                    Run(id.ifEmpty { UUID.randomUUID().toString() }, clean, target)
+                    Run(id.ifEmpty { UUID.randomUUID().toString() }, clean, target, thread)
                 }
             }
             if (start) {

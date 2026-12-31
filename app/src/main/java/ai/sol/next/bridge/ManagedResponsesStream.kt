@@ -61,21 +61,34 @@ internal object ManagedResponsesStream {
             "Cache-Control: no-cache\r\nConnection: close\r\n\r\n"
         ).toByteArray(Charsets.US_ASCII)
 
+    internal fun contextChanged(responseId: String): ByteArray = ("event: response.failed\n" +
+        """data: {"type":"response.failed","response":{"id":"$responseId","status":"failed","error":{"code":"stream_context_changed","message":"本次回复已中断，请核对当前进度后继续。"}}}""" +
+        "\n\n").toByteArray()
+
     // OkHttp's callback and the cancelling CLI thread can outlive one another.
     // Reserve the wire before the first byte, never while waiting for a valid
     // frame. A cancellation revokes further writes without blocking on socket IO.
     internal class Delivery(val nowNanos: () -> Long, private val current: () -> Boolean) {
         constructor(current: () -> Boolean = { true }) : this(System::nanoTime, current)
-        private enum class State { WAITING, STREAMING, CLOSED }
+        private enum class State { WAITING, STREAMING, REVOKED, CLOSED }
         private val state = AtomicReference(State.WAITING)
+        @Volatile var completed = false
+            private set
+
+        fun markCompleted() { completed = true }
 
         fun begin() {
             check(current() && state.compareAndSet(State.WAITING, State.STREAMING))
         }
 
         fun checkWriting() {
-            check(current() && state.get() == State.STREAMING)
+            if (!current()) state.compareAndSet(State.STREAMING, State.REVOKED)
+            check(state.get() == State.STREAMING)
         }
+
+        // No content can be released from REVOKED. Only the original writer may
+        // emit a fixed control event, and never after the outer caller closed it.
+        fun claimRevocation(): Boolean = state.compareAndSet(State.REVOKED, State.CLOSED)
 
         // Returns true only to the winner of the still-uncommitted HTTP reply.
         fun claimError(): Boolean = state.getAndSet(State.CLOSED) == State.WAITING
@@ -480,15 +493,29 @@ internal object ManagedResponsesStream {
             delivery.checkWriting()
             eventBuffer.writeUtf8("event: ").writeUtf8(type).writeUtf8("\ndata: ")
                 .writeUtf8(encoded).writeUtf8("\n\n")
-            sendEvent()
+            sendEvent(terminalEvent = type == "response.completed" || type == "response.failed")
         }
 
         // Avoid a second full string plus a contiguous byte array for every completed
         // message and tool item. Clear on failure so no partial frame can be replayed.
-        private fun sendEvent() {
+        private var wireBroken = false
+        private inline fun writeDownstream(block: () -> Unit) {
+            try {
+                block()
+            } catch (failure: Exception) {
+                // Once a frame may be partial, appending another event would corrupt it.
+                wireBroken = true
+                throw failure
+            }
+        }
+
+        private fun sendEvent(terminalEvent: Boolean = false) {
             try {
                 delivery.checkWriting()
-                eventBuffer.writeTo(out)
+                writeDownstream {
+                    if (out is LoopbackReply) out.writeStreamEvent(eventBuffer, terminalEvent)
+                    else eventBuffer.writeTo(out)
+                }
             } finally {
                 eventBuffer.clear()
             }
@@ -496,7 +523,7 @@ internal object ManagedResponsesStream {
 
         private fun flush() {
             delivery.checkWriting()
-            out.flush()
+            writeDownstream { out.flush() }
             lastFlush = delivery.nowNanos()
         }
 
@@ -525,9 +552,15 @@ internal object ManagedResponsesStream {
         private fun begin() {
             if (committed) return
             // Even a partially written header is irrevocable. Never let the outer proxy resend it.
-            delivery.begin()
-            committed = true
-            out.write(header)
+            fun commit() {
+                delivery.begin()
+                committed = true
+            }
+            if (out is LoopbackReply) out.startStream(header, responseId, ::commit)
+            else {
+                commit()
+                writeDownstream { out.write(header) }
+            }
             emit("response.created") {
                 put("response", buildJsonObject {
                     put("id", responseId)
@@ -543,7 +576,7 @@ internal object ManagedResponsesStream {
         )
 
         fun fail(io: IOException? = null) {
-            if (terminal) return
+            if (terminal || wireBroken) return
             terminal = true
             if (io is java.net.SocketTimeoutException) {
                 failureCode = "upstream_timeout"
@@ -564,9 +597,17 @@ internal object ManagedResponsesStream {
                         })
                     })
                 }
-                flush()
+                if (out !is LoopbackReply) writeDownstream { out.flush() }
             } catch (_: Exception) {
-                // A disconnected CLI cannot receive a second envelope. Never retry this turn.
+                if (wireBroken || !delivery.claimRevocation()) return
+                // A live CLI would otherwise get bare EOF if sharing or model consent
+                // changed after response.created. This ID is generated here, never upstream.
+                try {
+                    if (out is LoopbackReply) out.finishStream()
+                    else { out.write(contextChanged(responseId)); out.flush() }
+                } catch (_: IOException) {
+                    // The CLI has already disconnected. Never attempt another envelope.
+                }
             }
         }
 
@@ -906,7 +947,11 @@ internal object ManagedResponsesStream {
             if (managed && tokens == null) {
                 interrupted(ManagedFailureStage.MISSING_USAGE)
             }
-            val tools = checkedTools { validatedTools() }
+            val tools = checkedTools {
+                val batch = validatedTools()
+                if (request != null) ChatToolConstraints.validate(request, batch)
+                batch
+            }
             publish(tools)
         }
 
@@ -998,8 +1043,11 @@ internal object ManagedResponsesStream {
                     tokens?.let { put("usage", it) }
                 })
             }
+            // sendEvent already checked this terminal frame. Once written, finish
+            // flushing that same frame even if the grant changes during the write.
             terminal = true
-            flush()
+            if (out !is LoopbackReply) writeDownstream { out.flush() }
+            delivery.markCompleted()
         }
     }
 }

@@ -56,7 +56,8 @@ internal object MobileModelRecovery {
                 }
                 record("model_http", code, retries)
                 if (retries >= MAX_RETRIES || code !in transient || request.url != response.request.url ||
-                    response.priorResponse != null || !rejected(response) || !repeatable) return response
+                    response.priorResponse != null || !rejected(response) ||
+                    ResponsesRelayPolicy.rejectedPath(response) || !repeatable) return response
                 retryDelay(response, retries) ?: return response
             } catch (failure: Exception) {
                 response.body?.close()

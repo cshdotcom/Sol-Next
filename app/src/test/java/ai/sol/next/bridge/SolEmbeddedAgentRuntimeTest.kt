@@ -170,6 +170,65 @@ class SolEmbeddedAgentRuntimeTest {
         assertNull(call(turnMeta("low").replace("\"turn_id\":\"turn1\"", "\"turn_id\":null")))
     }
 
+    @Test fun implicitScreenIdIsAtomicAndBoundToOwnerThreadTurnAndScreen() = runBlocking {
+        val ids = SolEmbeddedAgentRuntime.AsyncScreenIds()
+        fun key(account: String = "a@1", thread: String = "child", turn: String = "r1",
+                target: String = "2", goal: String = "读取列表") =
+            ids.resolve(account, thread, turn, Json.parseToJsonElement(
+                """{"goal":"$goal","screen":"$target","await_result":false}""").jsonObject)
+        val calls = List(32) { async(Dispatchers.Default) { key() } }.awaitAll()
+        val first = requireNotNull(calls.first())
+        assertTrue(first.matches(Regex("[a-zA-Z0-9_-]{1,80}")))
+        assertEquals(setOf(first), calls.toSet())
+        assertEquals(first, key(target = "v2", goal = " 读取列表 "))
+        assertEquals(6, setOf(first, key(account = "a@2"), key(thread = "other"), key(turn = "r2"),
+            key(target = "3"), key(goal = "读取标题")).filterNotNull().size)
+        assertNull(key(thread = ""))
+        assertNull(key(turn = ""))
+    }
+
+    @Test fun sameAsyncDispatchKeepsReceiptWhenLaterCallsSwitchToWaiting() {
+        val ids = SolEmbeddedAgentRuntime.AsyncScreenIds()
+        val fast = mutableListOf<String>()
+        val dispatched = mutableListOf<String>()
+        fun call(arguments: String, meta: String = turnMeta("low")) {
+            val raw = """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":"sol_vscreen_exec","arguments":$arguments,"_meta":$meta}}"""
+            SolEmbeddedAgentRuntime.scopedMcpJsonRpc(raw, Json, null,
+                asyncScreenId = { args, thread, turn -> ids.resolve("a@1", thread, turn, args) },
+                vscreenExecFast = { args ->
+                    fast += args["request_id"]?.jsonPrimitive?.content ?: "none"
+                    ai.sol.next.bg.SkydiveVirtualCore.ToolResult(true, "fast")
+                },
+                toolExecutorWithTurnId = { _, args, _, _, _ ->
+                    dispatched += args.getValue("request_id").jsonPrimitive.content
+                    true to "completed"
+                },
+                toolExecutor = { _, _, _, _ -> error("unscoped execution") })
+        }
+        call("""{"goal":"first"}""")
+        call("""{"goal":"read","await_result":false}""")
+        call("""{"goal":"read","await_result":false}""", turnMeta("high").replace("call1", "second"))
+        call("""{"goal":"read","await_result":true,"timeout_sec":120}""")
+        call("""{"goal":"read"}""")
+        call("""{"goal":"read","request_id":"explicit"}""")
+        call("""{"goal":"read","await_result":false}""", turnMeta("low").replace("turn1", ""))
+        assertEquals(listOf("none", "explicit", "none"), fast)
+        assertEquals(4, dispatched.size)
+        assertEquals(1, dispatched.distinct().size)
+    }
+
+    @Test fun explicitIdAndTrustedSingleOrderNeverCreateImplicitJobs() {
+        val ids = SolEmbeddedAgentRuntime.AsyncScreenIds()
+        val goal = "在虚拟屏打开 工具箱，依次点击 向左、向右，重复此顺序直到 进度 20。"
+        fun resolve(fields: String, order: String? = null) = ids.resolve("a@1", "child", "r1",
+            Json.parseToJsonElement("""{"goal":"$goal"$fields}""").jsonObject, order)
+        assertNull(resolve(""","request_id":"chosen","await_result":false"""))
+        assertNull(resolve(""","screen":"","await_result":false"""))
+        assertNull(resolve(""","await_result":false""", goal))
+        assertNull(resolve(""))
+    }
+
     @Test fun explicitStepsKeepTheirOrderAcrossSplitAndDuplicateToolCalls() {
         for (text in listOf("打开设置，读取页面", "打开淘宝搜索耳机", "打开日历，读取页面，然后打开时钟，点击Timer，确认显示00")) {
             val request=SolEmbeddedAgentRuntime.ScreenRequest(text)

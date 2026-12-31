@@ -137,4 +137,64 @@ class SolBundledStartupTest {
         assertEquals(listOf(false, false), calls)
         assertEquals(Status(Step.HIDDEN), status.value)
     }
+
+    @Test(timeout = 5000) fun desktopAndToolsStartTogetherButBothMustFinish() = runBlocking {
+        val desktopStarted = CompletableDeferred<Unit>()
+        val toolsStarted = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val calls = mutableListOf<Boolean>()
+        var installs = 0
+        val startup = BundledStartup(status, prepareDesktop = {
+            installs++
+            desktopStarted.complete(Unit)
+            toolsStarted.await()
+            finish.await()
+            null
+        }) { repair ->
+            calls.add(repair)
+            toolsStarted.complete(Unit)
+            desktopStarted.await()
+            if (repair) null else "rebuild"
+        }
+        val warm = launch { startup.warmUp { true } }
+        val manual = async { startup.ensure() }
+        desktopStarted.await()
+        toolsStarted.await()
+        assertFalse(manual.isCompleted)
+        assertFalse(warm.isCompleted)
+        assertEquals(Step.BUSY, status.value.step)
+        finish.complete(Unit)
+        warm.join()
+        assertTrue(manual.await())
+        assertEquals(1, installs)
+        assertEquals(listOf(false, true), calls)
+        assertEquals(Status(Step.HIDDEN), status.value)
+    }
+
+    @Test(timeout = 5000) fun failedToolsDrainTheDesktopInstallerBeforeRetry() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        var installs = 0
+        var cleaned = false
+        val startup = BundledStartup(status, prepareDesktop = {
+            if (++installs == 1) {
+                started.complete(Unit)
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    cleaned = true
+                    status.value = Status(Step.BUSY, "last update")
+                }
+            }
+            null
+        }) {
+            started.await()
+            if (cleaned) null else "tools failed"
+        }
+        assertFalse(startup.ensure())
+        assertTrue(cleaned)
+        assertEquals(Status(Step.RETRY, "tools failed"), status.value)
+        assertTrue(startup.ensure())
+        assertEquals(2, installs)
+        assertEquals(Status(Step.HIDDEN), status.value)
+    }
 }

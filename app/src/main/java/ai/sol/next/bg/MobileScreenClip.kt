@@ -75,7 +75,7 @@ internal object MobileScreenClip {
                     val pool = app.vscreenPool
                     val helper = app.bgHelper.currentShell() ?: return@withContext null
                     val service = SolOsAccessibilityService.instance ?: return@withContext null
-                    val (id, display) = pool.observationSlot(screen) ?: return@withContext null
+                    val (id, display) = pool.observationSlot(screen, MobileScreenOwner(owner, thread)) ?: return@withContext null
                     fun live() = pool.snapshotStates().singleOrNull { it.id == id }
                     val slot = live() ?: return@withContext null
                     if (!ComputerUseObservation.eligible(slot) || slot.displayId != display.displayId ||
@@ -91,6 +91,7 @@ internal object MobileScreenClip {
                             app.session.pendingConfirmation.value != null || app.auth.account.value !== account ||
                             !app.bgHelper.connected.value || app.bgHelper.currentShell() !== helper ||
                             SolOsAccessibilityService.instance !== service || !pool.ownsSkydiveDisplay(id, display) ||
+                            !pool.availableToConversation(id, MobileScreenOwner(owner, thread)) ||
                             display.displayState.value != SolVirtualDisplay.DisplayContentState.ACTIVE ||
                             window.isBlank() || window != app.skydiveCore.quickWindowSig(slot.displayId) ||
                             SolOsAccessibilityService.recentPasswordRectsNorm(slot.displayId).isNotEmpty()) return false

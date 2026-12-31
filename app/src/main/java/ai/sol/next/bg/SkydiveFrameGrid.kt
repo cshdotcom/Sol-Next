@@ -159,7 +159,9 @@ object SkydiveFrameGrid {
         requestImmediateFrame: () -> Unit = {},
         isDestroyed: () -> Boolean = { false },
         nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+        expectedTransition: (() -> Boolean)? = null,
         controlsChanged: (() -> Boolean)? = null,
+        sequenceBeforeDispatch: Long? = null,
     ): SettleResult {
         val safeMin = minWaitMs.coerceIn(0L, 1_000L)
         val safeQuiet = quietWindowMs.coerceIn(20L, 1_500L)
@@ -175,7 +177,10 @@ object SkydiveFrameGrid {
         var latestDiffCells = 0
         var latestHash = beforeHash
         var nudged = false
-        var nextControlCheck = maxOf(44L, safeMin)
+        // A fast UI can publish its only new frame while the input call is
+        // still returning. Count that pulse for a strict readback only.
+        var lastProbedFrame = sequenceBeforeDispatch ?: frameSequence.value
+        var nextControlCheck = maxOf(if (expectedTransition != null) 16L else 44L, safeMin)
         var checks = 0
 
         while (!isDestroyed()) {
@@ -219,12 +224,19 @@ object SkydiveFrameGrid {
             }
             // Native controls can switch well before a transition animation ends. A ripple
             // alone is insufficient. Never sample the tree at the video frame rate.
-            if (controlsChanged != null && netVisualChanged && !everWindowChanged &&
-                elapsed >= nextControlCheck && checks < 2 && now < deadline
-            ) {
+            // Tiny status text often falls between luma samples. Only consult a
+            // strict receipt on a new frame of the same known Android window.
+            val probe = when {
+                expectedTransition != null && beforeWindowSig.isNotBlank() && curWinSig == beforeWindowSig &&
+                    seqBefore > lastProbedFrame -> expectedTransition
+                netVisualChanged -> controlsChanged
+                else -> null
+            }
+            if (probe != null && !everWindowChanged && elapsed >= nextControlCheck && checks < 2 && now < deadline) {
                 checks++
+                lastProbedFrame = seqBefore
                 nextControlCheck = elapsed + 58L
-                if (controlsChanged()) {
+                if (probe()) {
                     return SettleResult(true, false, nowMs() - start, diffCells, latestHash, false)
                 }
             }
@@ -256,7 +268,11 @@ object SkydiveFrameGrid {
                 runCatching { requestImmediateFrame() }
             }
             val untilQuiet = if (netChangedNow) maxOf(safeMin - elapsed, safeQuiet - quietFor) else 22L
-            val stepWait = minOf(22L, deadline - now, untilQuiet).coerceAtLeast(1L)
+            // A one-shot repaint may be followed by a completely idle surface.
+            // Wake exactly when a pending semantic check becomes eligible.
+            val untilProbe = if (probe != null && !everWindowChanged && checks < 2 &&
+                nextControlCheck > elapsed) nextControlCheck - elapsed else 22L
+            val stepWait = minOf(minOf(22L, untilProbe), deadline - now, untilQuiet).coerceAtLeast(1L)
             withTimeoutOrNull(stepWait) {
                 frameSequence.first { it != seqBefore }
             }

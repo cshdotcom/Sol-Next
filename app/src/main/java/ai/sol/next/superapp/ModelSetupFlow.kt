@@ -19,7 +19,8 @@ internal object ModelSetupFlow {
             p.baseUrl.any { it in "?#@" }) return null
         val origin = p.baseUrl.trimEnd('/')
         return Provider.entries.singleOrNull { it.baseUrl.trimEnd('/') == origin &&
-            Gateway.normalizeProtocol(p.protocol) in setOf(Gateway.PROTO_AUTO, Gateway.normalizeProtocol(it.protocol)) }
+            Gateway.normalizeProtocol(p.protocol) in setOf(Gateway.PROTO_AUTO, Gateway.normalizeProtocol(it.protocol),
+                Gateway.automaticProtocol(it.baseUrl, it.protocol, p.chatModel)) }
     }
 
     /** Use the saved chat route verbatim. Alternate endpoints and other slots
@@ -33,15 +34,15 @@ internal object ModelSetupFlow {
             !CustomSetup.validKey(p.apiKey) || !CustomSetup.validModel(p.chatModel) ||
             p.apiKey in p.baseUrl || p.apiKey in p.chatModel) return null
         val protocol = Gateway.normalizeProtocol(p.protocol)
-        if (protocol !in setOf(Gateway.PROTO_AUTO, Gateway.PROTO_OPENAI, Gateway.PROTO_OPENAI_RESPONSES,
-                Gateway.PROTO_ANTHROPIC, Gateway.PROTO_GEMINI) ||
+        if (protocol !in ModelSetupProbe.customProtocols ||
             protocol == Gateway.PROTO_AUTO && p.protocol.isNotBlank() && !p.protocol.equals("auto", true)) return null
         if (CustomSetup.rank(p.baseUrl, listOf(p.chatModel), p.modelMetadata, "balanced").singleOrNull() != p.chatModel)
             return null
-        return CustomSetup.Draft(p.baseUrl, protocol, p.apiKey, p.chatModel, "balanced")
+        return CustomSetup.Draft(p.baseUrl, Gateway.automaticProtocol(p.baseUrl, protocol, p.chatModel),
+            p.apiKey, p.chatModel, "balanced")
     }
 
-    /** A read-only health check. No discovery, model substitution, persistence or fallback. */
+    /** Read-only health check for one model and origin. No discovery, substitution or persistence. */
     suspend fun diagnose(
         model: String, current: () -> Boolean, check: suspend (List<String>) -> ModelSetupProbe.Result,
     ): Outcome {
@@ -71,7 +72,7 @@ internal object ModelSetupFlow {
         stage: (Stage) -> Unit,
         fetch: suspend () -> Gateway.ModelsFetchResult,
         check: suspend (List<String>) -> ModelSetupProbe.Result,
-        save: suspend (String, Gateway.ModelsFetchResult) -> Boolean,
+        save: suspend (String, Gateway.ModelsFetchResult, String) -> Boolean,
         custom: CustomSetup.Draft? = null,
     ): Outcome {
         if ((provider == null) == (custom == null) ||
@@ -99,10 +100,26 @@ internal object ModelSetupFlow {
             val source = if (custom.model.isBlank()) result.models else listOf(custom.model)
             CustomSetup.rank(custom.baseUrl, source, result.modelMetadata, preference)
         } else ModelSetupAdvisor.rank(checkNotNull(provider), result.models, result.modelMetadata, preference)
-        val ranked = options
+        // A recommendation may choose any model in its prompt. Do not let a
+        // chat-only model displace an advertised tool-capable model in auto mode.
+        val facts = result.modelMetadata.associateBy { Gateway.catalogId(it.id, custom?.baseUrl ?: provider!!.baseUrl) }
+        val toolReady = options.filter { facts[it]?.supportsTools == true }
+        val ranked = (if (custom?.model.isNullOrBlank() && toolReady.isNotEmpty()) toolReady else options)
             .filter { it.length in 1..180 && !it.contains(key) && it.matches(Regex("[A-Za-z0-9][A-Za-z0-9._:/-]*")) }
             .distinct().take(6)
         if (ranked.isEmpty()) return Outcome(Issue.NO_MATCH)
+        suspend fun commit(model: String, verified: ModelSetupProbe.Result): Outcome {
+            if (!current()) return Outcome(Issue.CHANGED)
+            // Persist a routing preference, not a permanent override from one probe.
+            // An opaque native gateway needs its authentication scheme on the next launch.
+            val origin = custom?.baseUrl ?: checkNotNull(provider).baseUrl
+            val requested = custom?.protocol ?: checkNotNull(provider).protocol
+            val native = verified.protocol?.takeIf { it == Gateway.PROTO_ANTHROPIC || it == Gateway.PROTO_GEMINI }
+            val protocol = Gateway.automaticProtocol(origin, native ?: requested, model)
+            stage(Stage.SAVE)
+            return if (save(model, result, protocol)) Outcome(model = model, count = result.models.size)
+                else Outcome(Issue.STORE)
+        }
         stage(Stage.CHAT)
         val first = check(ranked)
         currentCoroutineContext().ensureActive()
@@ -112,11 +129,7 @@ internal object ModelSetupFlow {
             val backup = check(listOf(ranked[1]))
             currentCoroutineContext().ensureActive()
             if (!current()) return Outcome(Issue.CHANGED)
-            if (backup.model == ranked[1] && backup.failure == null) {
-                stage(Stage.SAVE)
-                return if (save(ranked[1], result)) Outcome(model = ranked[1], count = result.models.size)
-                    else Outcome(Issue.STORE)
-            }
+            if (backup.model == ranked[1] && backup.failure == null) return commit(ranked[1], backup)
             return Outcome(Issue.CHAT)
         }
         if (first.model !in ranked || first.failure != null) return Outcome(when (first.failure) {
@@ -126,16 +139,12 @@ internal object ModelSetupFlow {
             else -> Issue.CHAT
         })
         val choice = checkNotNull(first.model)
-        var verified = ranked.first()
-        if (choice != verified) {
+        if (choice != ranked.first()) {
             stage(Stage.VERIFY)
             val alternate = check(listOf(choice))
             currentCoroutineContext().ensureActive()
-            if (alternate.model == choice && alternate.failure == null) verified = choice
+            if (alternate.model == choice && alternate.failure == null) return commit(choice, alternate)
         }
-        if (!current()) return Outcome(Issue.CHANGED)
-        stage(Stage.SAVE)
-        return if (save(verified, result)) Outcome(model = verified, count = result.models.size)
-            else Outcome(Issue.STORE)
+        return commit(ranked.first(), first)
     }
 }

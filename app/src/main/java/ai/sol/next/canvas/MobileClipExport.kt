@@ -50,7 +50,7 @@ internal object MobileClipExport {
         }
         if (target.owner != owner || target.thread != thread) return failed("different conversation")
         val pool = app.vscreenPool
-        val (id,display) = pool.observationSlot(screen) ?: return failed("screen disconnected")
+        val (id,display) = pool.observationSlot(screen, ai.sol.next.bg.MobileScreenOwner(owner, thread)) ?: return failed("screen disconnected")
         fun slot() = pool.snapshotStates().singleOrNull { it.id == id }
         val initial = slot()?.takeIf { it.displayId == display.displayId } ?: return failed("display changed")
         if (!ComputerUseObservation.eligible(initial)) return failed(when {
@@ -66,7 +66,7 @@ internal object MobileClipExport {
         if (!pending.compareAndSet(null,req)) return failed("attachment already pending")
         var offered = false
         fun valid() = surface.get() === target && pending.value === req && current() &&
-            pool.ownsSkydiveDisplay(id,display) && slot()?.let { ComputerUseObservation.sameTarget(initial,it) } == true
+            pool.ownsSkydiveDisplay(id,display) && pool.availableToConversation(id, ai.sol.next.bg.MobileScreenOwner(owner, thread)) && slot()?.let { ComputerUseObservation.sameTarget(initial,it) } == true
         try {
             if (withTimeoutOrNull(45_000L) { req.consent.await() } != true ||
                 !valid() || window != app.skydiveCore.quickWindowSig(display.displayId)) return failed("permission or screen changed")

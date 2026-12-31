@@ -207,6 +207,8 @@ object SolTapSnap {
  */
 object SolAntiFlingSwipe {
     const val TERMINAL_SETTLE_MS = 52L
+    // Keep the last velocity samples stationary, including an extra refresh interval.
+    const val SCROLL_TAIL_MS = 120L
 
     /** Builds an ease-out decelerating normalized `0..999` path with dense waypoints near the endpoint. */
     fun buildDeceleratedPathNorm(
@@ -246,6 +248,11 @@ object SolAntiFlingSwipe {
         val scaled = (180.0 + dist * 0.48).roundToInt().toLong()
         return maxOf(baseDurationMs, scaled).coerceIn(220L, 680L)
     }
+
+    // Only the tool's standard axis-aligned scroll uses this schedule.
+    // Keep 8 evenly timed movement segments plus a stationary tail.
+    fun scrollDurationMs(span: Int): Long =
+        (108L + (span.coerceIn(260, 520) * 22L + 50L) / 100L).coerceAtLeast(168L)
 
     /** Executes an anti-fling decelerated swipe on [vd] (with automatic fallback to standard swipe). */
     fun injectPrecisionSwipeNorm(

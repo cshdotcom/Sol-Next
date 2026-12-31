@@ -146,10 +146,19 @@ internal class MobileDesktopBundle(
             currentCoroutineContext().ensureActive()
             remove(dir)
             check(tmp.renameTo(dir)) { "无法启用本机资源，请重试" }
-            base.listFiles()?.filter { it != dir && hex.matches(it.name) }?.forEach {
-                try { remove(it) } catch (_: java.io.IOException) { /* old cache only */ }
-            }
             dir
         } finally { remove(tmp) }
+    }
+
+    // Deleting the previous bundle can mean thousands of files. Keep that work
+    // outside the installation lock, including when finishing an interrupted prune.
+    @Synchronized
+    fun prunePreviousVersions() {
+        if (!valid()) return
+        base.listFiles()?.forEach {
+            if (it != dir && hex.matches(it.name)) {
+                try { remove(it) } catch (_: java.io.IOException) { /* old cache only */ }
+            }
+        }
     }
 }

@@ -382,6 +382,8 @@ class SolCcSwitchStore private constructor(
                 protocol = custom.protocol,
                 apiKey = custom.apiKey,
                 chatModel = custom.modelId,
+                cachedModels = custom.cachedModels,
+                modelMetadata = custom.modelMetadata,
                 imageModel = "gpt-image-1",
                 videoModel = "sora-2",
                 status = "ok",
@@ -462,12 +464,24 @@ class SolCcSwitchStore private constructor(
     }
 
     /** Assigns a specific provider & optional module-specific model ID to any module (`chat|agent|vision|image|video|voice`). */
-    fun assignModuleSlot(module: String, profileId: String, modelOverride: String? = null): ProviderProfile? {
+    fun assignModuleSlot(module: String, profileId: String, modelOverride: String? = null): ProviderProfile? =
+        assignModuleSlot(module, profileId, modelOverride, null, null)
+
+    /** Activate the profile that was actually checked. Do not apply another
+     * account's catalog if the profile was edited during the network call. */
+    internal fun activateCheckedChat(expected: ProviderProfile, catalog: SolProviderGateway.ModelsFetchResult) =
+        assignModuleSlot("chat", expected.id, null, expected, catalog)
+
+    private fun assignModuleSlot(
+        module: String, profileId: String, modelOverride: String?, expected: ProviderProfile?,
+        catalog: SolProviderGateway.ModelsFetchResult?,
+    ): ProviderProfile? {
         if (module.lowercase() !in setOf("chat", "all", "vision", "voice", "agent", "image", "video")) return null
         val cleanOverride = modelOverride?.trim()
         var found = false
         val persisted = mutateSync { cur ->
             val target = cur.profiles.firstOrNull { it.id == profileId } ?: return@mutateSync cur
+            if (expected != null && expected != target) return@mutateSync cur
             if (module.equals("chat", true) || module.equals("all", true)) {
                 if (!isProfileConfiguredInState(target, cur) ||
                     (cleanOverride.isNullOrBlank() && target.chatModel.isBlank())) return@mutateSync cur
@@ -494,8 +508,10 @@ class SolCcSwitchStore private constructor(
                             "vision" -> withStatus.copy(visionModel = cleanOverride)
                             "image" -> withStatus.copy(imageModel = cleanOverride)
                             "video" -> withStatus.copy(videoModel = cleanOverride)
-                            else -> withStatus.copy(chatModel = cleanOverride)
+                            else -> withStatus.withChatModel(cleanOverride)
                         }
+                    } else if (catalog != null && catalog.models.isNotEmpty()) {
+                        withStatus.withCatalog(catalog.models, catalog.modelMetadata)
                     } else withStatus
                 }
             }
@@ -602,7 +618,6 @@ class SolCcSwitchStore private constructor(
         inFailoverQueue: Boolean? = null,
     ): Pair<Boolean, ProviderProfile> {
         val normUrl = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl).ifBlank { baseUrl.trim().trimEnd('/') }
-        val normProto = SolProviderGateway.normalizeProtocol(protocol)
         var committedProfile: ProviderProfile? = null
         val persisted = synchronized(lock) {
             val cur = _state.value
@@ -611,6 +626,9 @@ class SolCcSwitchStore private constructor(
                 ?: id?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,96}")) }
                 ?: ("prof_" + UUID.randomUUID().toString().replace("-", "").take(8))
             val resolvedBaseUrl = normUrl.ifBlank { existing?.baseUrl.orEmpty() }
+            val normProto = cardProtocol(
+                finalId, baseUrl.ifBlank { resolvedBaseUrl }, protocol, chatModel.ifBlank { existing?.chatModel.orEmpty() },
+            )
             if (loadFailed) {
                 _lastPersistError.value = STORAGE_FAILED_WRITE_ERROR
                 committedProfile = existing ?: ProviderProfile(
@@ -874,7 +892,7 @@ class SolCcSwitchStore private constructor(
         val persisted = mutateSync { cur ->
             val existing = cur.profiles.firstOrNull { it.id == profileId } ?: return@mutateSync cur
             val enforced = SolProviderGateway.enforceDeepSeekV41Flash(trimmed, existing.baseUrl)
-            val updated = existing.copy(chatModel = enforced)
+            val updated = existing.withChatModel(enforced)
             updatedProfile = updated
             val next = cur.copy(profiles = cur.profiles.map { if (it.id == profileId) updated else it })
             autoBindSingleModelSlots(next)
@@ -1009,10 +1027,10 @@ class SolCcSwitchStore private constructor(
                 id = sourceKey.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,96}")) }
                     ?: "cc_" + UUID.nameUUIDFromBytes(sourceKey.toByteArray(Charsets.UTF_8)),
                 name = imported.displayName.trim().ifBlank { sourceId }.take(120),
-                kind = imported.protocol.takeIf { it.isNotBlank() && it != SolProviderGateway.PROTO_AUTO } ?: "custom",
+                kind = publicProtocol(imported.protocol).takeUnless { it == SolProviderGateway.PROTO_AUTO } ?: "custom",
                 category = "all",
                 baseUrl = baseUrl,
-                protocol = imported.protocol,
+                protocol = SolProviderGateway.automaticProtocol(imported.baseUrl, imported.protocol, imported.modelId),
                 apiKey = imported.apiKey,
                 chatModel = SolProviderGateway.enforceDeepSeekV41Flash(imported.modelId, baseUrl),
                 agentModel = imported.agentModel,
@@ -1074,9 +1092,9 @@ class SolCcSwitchStore private constructor(
         val (savedOk, saved) = upsertProfileChecked(
             id = null,
             name = parsed.displayName.trim().ifBlank { httpUrl.host },
-            kind = parsed.protocol.takeIf { it.isNotBlank() && it != SolProviderGateway.PROTO_AUTO } ?: "custom",
+            kind = publicProtocol(parsed.protocol).takeUnless { it == SolProviderGateway.PROTO_AUTO } ?: "custom",
             category = "all",
-            baseUrl = normalizedUrl,
+            baseUrl = parsed.baseUrl,
             protocol = parsed.protocol,
             apiKey = parsed.apiKey,
             chatModel = SolProviderGateway.enforceDeepSeekV41Flash(parsed.modelId, normalizedUrl),
@@ -1554,7 +1572,7 @@ class SolCcSwitchStore private constructor(
                     }
                     continue
                 }
-                val normProto = SolProviderGateway.normalizeProtocol(p.protocol)
+                val normProto = cardProtocol(cleanId, p.baseUrl, p.protocol, p.chatModel)
                 validatedRows += ValidatedImportRow(
                     profile = p.copy(id = cleanId),
                     normUrl = normUrl,
@@ -1771,7 +1789,7 @@ class SolCcSwitchStore private constructor(
                     kind = p.kind,
                     category = p.category,
                     baseUrl = p.baseUrl,
-                    protocol = p.protocol,
+                    protocol = publicProtocol(p.protocol),
                     hasKey = isProfileConfigured(p),
                     maskedKey = if (isLocalEndpoint(p.baseUrl) && p.apiKey.isBlank()) "本地免密" else maskKey(p.apiKey),
                     chatModel = p.chatModel,
@@ -2076,7 +2094,14 @@ class SolCcSwitchStore private constructor(
             (it.id == "preset_volc_coding_plan" || it.id == "preset_volc_agent_plan") && it.id !in existingIds
         }
         val missingLocals = defaultProfiles().filter { it.id.startsWith("local_") && it.id !in existingIds }
-        var profiles = missingRelays + base.profiles + missingVolcPlans + missingLocals
+        // Migrate only the in-memory routing hint. Keep every saved ID, slot, key and
+        // model catalog intact, including multiple accounts on a single gateway.
+        val restored = base.profiles.map { profile ->
+            if (profile.id == SolTrialGatewayClient.TRIAL_PROFILE_ID ||
+                profile == BUNDLED_DEFAULTS_BY_ID[profile.id] || isUntouchedBundledPreset(profile, base)) profile
+            else profile.withChatModel(profile.chatModel)
+        }
+        var profiles = missingRelays + restored + missingVolcPlans + missingLocals
 
         // Hydrate any existing custom key from SolSettingsStore if no committed ccSwitch profile exists yet.
         val savedKey = settings.customApiKey.value
@@ -2151,6 +2176,23 @@ class SolCcSwitchStore private constructor(
     }
 
     companion object {
+        private fun cardProtocol(id: String, url: String, hint: String, model: String): String =
+            if (id == SolTrialGatewayClient.TRIAL_PROFILE_ID) SolProviderGateway.normalizeProtocol(hint)
+            else SolProviderGateway.automaticProtocol(url, hint, model)
+
+        private fun ProviderProfile.withChatModel(model: String): ProviderProfile {
+            val mode = cardProtocol(id, baseUrl, protocol, model)
+            return if (model == chatModel && mode == protocol) this else copy(chatModel = model, protocol = mode)
+        }
+
+        // Pasted-path preferences are local implementation details. External consumers
+        // understand the ordinary API format names.
+        private fun publicProtocol(mode: String): String = when (val value = SolProviderGateway.normalizeProtocol(mode)) {
+            SolProviderGateway.PROTO_AUTO_CHAT -> SolProviderGateway.PROTO_OPENAI
+            SolProviderGateway.PROTO_AUTO_RESPONSES -> SolProviderGateway.PROTO_OPENAI_RESPONSES
+            else -> value
+        }
+
         /** A finished request may belong to a previous address or account on the same card. */
         internal fun applyCatalogResult(
             current: ProviderProfile, tested: ProviderProfile, ok: Boolean,
@@ -2161,9 +2203,9 @@ class SolCcSwitchStore private constructor(
             if (current.id != tested.id || current.baseUrl != tested.baseUrl ||
                 current.apiKey != tested.apiKey || current.protocol != tested.protocol) return null
             if (!ok && isBundledLocalTemplateUntouchedStatic(current)) return current
-            return current.copy(
-                chatModel = if (ok && current.chatModel.isBlank() && tested.chatModel.isBlank())
-                    catalogChatDefault(current.baseUrl, models, modelMetadata) else current.chatModel,
+            val selected = if (ok && current.chatModel.isBlank() && tested.chatModel.isBlank())
+                current.withChatModel(catalogChatDefault(current.baseUrl, models, modelMetadata)) else current
+            return selected.copy(
                 lastTtftMs = latencyMs.takeIf { ok },
                 quotaLabel = quota.takeIf { ok }.orEmpty(),
                 status = when {
@@ -2179,7 +2221,9 @@ class SolCcSwitchStore private constructor(
         private fun catalogChatDefault(
             baseUrl: String, models: List<String>, metadata: List<SolProviderGateway.ModelMetadata>?,
         ): String {
-            if (!AiStudioInference.isStudio(baseUrl)) return models.firstOrNull().orEmpty()
+            if (!AiStudioInference.isStudio(baseUrl)) {
+                return CustomSetup.rankCatalog(baseUrl, models, metadata.orEmpty()).firstOrNull().orEmpty()
+            }
             val facts = metadata.orEmpty().associateBy { SolProviderGateway.catalogId(it.id, baseUrl) }
             val candidates = models.asSequence().map { SolProviderGateway.catalogId(it, baseUrl) }
                 .filter { id ->
@@ -2493,7 +2537,7 @@ class SolCcSwitchStore private constructor(
             return JSONObject().put("id", p.sourceProviderId).put("app", p.sourceApp).put("name", p.name)
                 .put("settingsConfig", config).put("isCurrent", p.isSourceCurrent)
                 .put("inFailoverQueue", p.inFailoverQueue)
-                .put("meta", JSONObject().put("apiFormat", p.protocol).put("custom_endpoints", extra)).toString()
+                .put("meta", JSONObject().put("apiFormat", publicProtocol(p.protocol)).put("custom_endpoints", extra)).toString()
         }
 
         internal fun buildDeepLink(profile: ProviderProfile, includeKey: Boolean = false): String? {
@@ -2503,7 +2547,7 @@ class SolCcSwitchStore private constructor(
             fun enc(v: String): String = URLEncoder.encode(v, "UTF-8").replace("+", "%20")
             val params = mutableListOf<String>()
             params += "resource=provider"
-            val proto = SolProviderGateway.normalizeProtocol(profile.protocol)
+            val proto = publicProtocol(profile.protocol)
             val app = profile.sourceApp.ifBlank {
                 when (proto) {
                     SolProviderGateway.PROTO_ANTHROPIC -> "claude"
@@ -2594,12 +2638,16 @@ class SolCcSwitchStore private constructor(
             for (p in legacy) {
                 if (p.baseUrl.isBlank() || isPlaceholderEndpoint(p.baseUrl) || p.modelId.isBlank()) continue
                 val id = "settings_" + p.id
-                val existingIndex = cards.indexOfFirst { it.id == id }
+                val protocol = if (p.authMode == "subscription_oauth") SolProviderGateway.normalizeProtocol(p.protocol)
+                    else cardProtocol(id, p.baseUrl, p.protocol, p.modelId)
+                // An imported ID alone does not establish ownership of a legacy key.
+                val existingIndex = cards.indexOfFirst { it.id == id && it.baseUrl == p.baseUrl && it.apiKey == p.apiKey }
                 val card = if (existingIndex >= 0) {
                     val existing = cards[existingIndex]
-                    val sameRoute = existing.baseUrl == p.baseUrl &&
-                        existing.apiKey == p.apiKey && existing.chatModel == p.modelId
+                    val sameRoute = existing.chatModel == p.modelId
                     existing.copy(
+                        protocol = if (sameRoute && (existing.protocol == SolProviderGateway.PROTO_AUTO ||
+                            p.authMode == "subscription_oauth")) protocol else existing.protocol,
                         thinkingEffort = if (p.id == activeId) {
                             ai.sol.next.settings.normalizeModelThinkingLevel(p.effort)
                         } else existing.thinkingEffort,
@@ -2611,8 +2659,10 @@ class SolCcSwitchStore private constructor(
                     it.baseUrl == p.baseUrl && it.apiKey == p.apiKey && it.chatModel == p.modelId &&
                         it.category in setOf("all", "chat")
                 } ?: ProviderProfile(
-                    id = id, name = p.displayName.ifBlank { p.modelId }, kind = "custom", category = "chat",
-                    baseUrl = p.baseUrl, protocol = SolProviderGateway.PROTO_AUTO, apiKey = p.apiKey, chatModel = p.modelId,
+                    id = if (cards.none { it.id == id }) id else generateSequence(1) { it + 1 }
+                        .map { "legacy_${p.id}_$it" }.first { candidate -> cards.none { it.id == candidate } },
+                    name = p.displayName.ifBlank { p.modelId }, kind = "custom", category = "chat",
+                    baseUrl = p.baseUrl, protocol = protocol, apiKey = p.apiKey, chatModel = p.modelId,
                     thinkingEffort = ai.sol.next.settings.normalizeModelThinkingLevel(p.effort),
                     cachedModels = p.cachedModels, modelMetadata = p.modelMetadata,
                     status = if (p.apiKey.isNotBlank() || isLocalEndpoint(p.baseUrl)) "ok" else "unconfigured",

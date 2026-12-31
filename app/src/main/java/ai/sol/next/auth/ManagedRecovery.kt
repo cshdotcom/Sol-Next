@@ -4,9 +4,13 @@ package ai.sol.next.auth
 import java.io.IOException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class ManagedFailureStage(val streamCode: String? = null, val hint: String? = null) {
-    QUEUE, TICKET, NETWORK, INTERRUPTED, RESPONSE, CAPACITY,
+    QUEUE, ADMISSION, TICKET, NETWORK, INTERRUPTED, RESPONSE, CAPACITY,
     FAILED("completion_failed", "内置模型服务未能完成本次回复。请核对已完成的操作，稍后从上次进度继续，未自动重发。"),
     TIMED_OUT("completion_timeout", "等待模型超时。请先核对进度，再从上次完成处继续。"),
     TRUNCATED("completion_truncated", "回复传输中断。请核对文件或屏幕进度，再继续任务。"),
@@ -41,18 +45,100 @@ internal fun canReconnectBeforeSend(e: IOException): Boolean =
     e is java.net.SocketException || e is java.net.UnknownHostException ||
         e is java.net.SocketTimeoutException || e is java.io.EOFException
 
-// Only failures before the network interceptor can acquire a new connection.
-// No replay after any HTTP response or a write with an unknown result.
+/** One budget per unsent HTTP exchange, starting at the first confirmed miss.
+ * A slow failed connect also uses this budget. Never wrap a live stream in a
+ * reconnect timeout. Spread reconnects across a burst of waiting agents. */
+internal class ManagedReconnectWindow(
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
+    private val start = nowMs()
+    private var retries = 0
+
+    fun open(): Boolean = nowMs() - start in 0L until 5_000L
+
+    fun nextDelay(): Long? {
+        val base = when (retries++) {
+            0 -> 140L
+            1 -> 410L
+            2 -> 980L
+            3 -> 1_800L
+            else -> return null
+        }
+        val wait = base + kotlin.random.Random.nextLong(base / 3)
+        return wait.takeIf { nowMs() - start in 0L until (5_000L - wait) }
+    }
+}
+
+// Only exchangeOnce can prove that a chat/ticket never reached the network
+// interceptor. A raw socket exception, half-written POST, response or expired
+// grant cannot authorize another attempt here, even during recovery.
 internal suspend fun <T> beforeManagedSend(
     eligible: Boolean, current: () -> Boolean, attempt: suspend (Boolean) -> T,
 ): T {
-    try {
-        return attempt(false)
-    } catch (e: UnsentManagedRequest) {
-        if (!eligible || e.expired) throw e
+    var recovery: ManagedReconnectWindow? = null
+    while (true) {
         currentCoroutineContext().ensureActive()
         if (!current()) throw ModelServiceDenied()
-        return attempt(true)
+        try {
+            return attempt(recovery != null)
+        } catch (e: UnsentManagedRequest) {
+            if (!eligible || e.expired) throw e
+            currentCoroutineContext().ensureActive()
+            if (!current()) throw ModelServiceDenied()
+            val window = recovery ?: ManagedReconnectWindow().also { recovery = it }
+            delay(window.nextDelay() ?: throw e)
+            if (!window.open()) throw e
+        }
+    }
+}
+
+/** A fair per-login start budget matching model_service.rs model_run (12 burst, 2/s).
+ * No background pump or orphaned permits. Cancelled waiters reserve no future slots.
+ * The lock covers only admission, never ticket acquisition, HTTP or a stream callback.
+ */
+internal class ManagedAdmission(
+    private val now: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val pause: suspend (Long) -> Unit = { delay(it) },
+) {
+    private val gate = Mutex()
+    private var next = now()
+    private var blockedUntil = next
+
+    private suspend fun admit() {
+        val admitted = withTimeoutOrNull(90_000L) {
+            gate.withLock {
+                // Virtual time admits 12 immediate requests, then one every 500 ms.
+                val wait = maxOf(next - 11 * 500L, blockedUntil) - now()
+                if (wait > 0L) pause(wait)
+                currentCoroutineContext().ensureActive()
+                next = maxOf(next, now()) + 500L
+            }
+            true
+        }
+        if (admitted != true) throw ModelServiceUnavailable(stage = ManagedFailureStage.QUEUE)
+    }
+
+    suspend fun <T> run(current: () -> Boolean, send: suspend () -> T): T {
+        var retried = false
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            if (!current()) throw ModelServiceDenied()
+            admit()
+            if (!current()) throw ModelServiceDenied()
+            try {
+                return send()
+            } catch (e: ModelServiceUnavailable) {
+                // Both failures prove the model has not started. Never retry a generic
+                // 429, ambiguous connection loss, a tool batch or a partial response.
+                if (retried || (e.stage != ManagedFailureStage.ADMISSION &&
+                        e.stage != ManagedFailureStage.QUEUE)) throw e
+                retried = true
+                if (e.stage == ManagedFailureStage.ADMISSION) gate.withLock {
+                    blockedUntil = now() + 600L
+                    next = maxOf(next, blockedUntil + 11 * 500L)
+                }
+            }
+        }
     }
 }
 

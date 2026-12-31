@@ -16,6 +16,60 @@ class SolCcSwitchCcSwitchImportTest {
     val tempFolder = TemporaryFolder()
 
     @Test
+    fun legacyCcCardsUpgradeWithoutLosingAccountMetadataOrPinningReplayedProtocols() {
+        val dir = tempFolder.newFolder("legacy-formats")
+        val settings = SolSettingsStore(InMemoryPrefs())
+        val one = SolCcSwitchStore.ProviderProfile(
+            id = "one", name = "One", kind = "custom", baseUrl = "https://relay.test/v1",
+            chatModel = "m", apiKey = "key-one", protocol = "openai", cachedModels = listOf("m", "other"),
+        )
+        val two = one.copy(id = "two", apiKey = "key-two", protocol = "openai_responses", cachedModels = listOf("m"))
+        val store = SolCcSwitchStore(dir, settings)
+        assertFalse(store.exportRedactedJson().contains("preset_openai"))
+        assertFalse(store.exportRedactedJson().contains("preset_gemini"))
+        assertTrue(store.persistNow(SolCcSwitchStore.CcSwitchState(
+            profiles = listOf(one, two), activeChatProfileId = "two", activeAgentProfileId = "one",
+        )))
+        val loaded = SolCcSwitchStore(dir, settings)
+        assertEquals("two", loaded.state.value.activeChatProfileId)
+        assertEquals("one", loaded.state.value.activeAgentProfileId)
+        assertEquals(one.copy(protocol = "auto"), loaded.state.value.profiles.single { it.id == "one" })
+        assertEquals(two.copy(protocol = "auto"), loaded.state.value.profiles.single { it.id == "two" })
+        val retained = loaded.upsertProfile("one", "One", "custom", "chat", one.baseUrl, "openai_responses", "", "m")
+        assertEquals(one.cachedModels, retained.cachedModels)
+        val rotated = loaded.upsertProfile("one", "One", "custom", "chat", one.baseUrl, "auto", "new-key", "m")
+        assertTrue(rotated.cachedModels.isEmpty())
+        assertEquals("key-two", loaded.state.value.profiles.single { it.id == "two" }.apiKey)
+    }
+
+    @Test
+    fun fullEndpointPreferencesArePrivateAndSurviveModelChangeAndReload() {
+        val dir = tempFolder.newFolder("path-hint")
+        val settings = SolSettingsStore(InMemoryPrefs())
+        val store = SolCcSwitchStore(dir, settings)
+        val imported = store.importProfilesJsonDetailed("""
+            {"profiles":[
+              {"id":"chat","name":"Chat","kind":"custom","baseUrl":"https://relay.test/v1/chat/completions","apiKey":"key-one","chatModel":"m"},
+              {"id":"resp","name":"Responses","kind":"custom","baseUrl":"https://relay.test/v1/responses","apiKey":"key-two","chatModel":"m"}
+            ]}
+        """.trimIndent())
+        assertTrue(imported.message, imported.ok)
+        assertEquals(SolProviderGateway.PROTO_AUTO_CHAT, store.quickSwapModelId("chat", "new")!!.protocol)
+        val restored = SolCcSwitchStore(dir, settings)
+        val cards = restored.state.value.profiles.associateBy { it.id }
+        assertEquals(SolProviderGateway.PROTO_AUTO_CHAT, cards.getValue("chat").protocol)
+        assertEquals(SolProviderGateway.PROTO_AUTO_RESPONSES, cards.getValue("resp").protocol)
+        assertEquals("https://relay.test/v1", cards.getValue("chat").baseUrl)
+        val link = restored.exportDeepLink("chat")!!
+        assertTrue(link.contains("apiFormat=openai_chat"))
+        assertTrue(restored.exportDeepLink("resp")!!.contains("apiFormat=openai_responses"))
+        val output = link + restored.exportRedactedJson()
+        for (privateTerm in listOf("auto_chat", "auto_responses", "key-one", "key-two")) {
+            assertFalse(output.contains(privateTerm))
+        }
+    }
+
+    @Test
     fun importsDesktopSqlWithSeparateAppIdsAndAllModelSlots() {
         val sql = """
             CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT, settings_config TEXT, meta TEXT);

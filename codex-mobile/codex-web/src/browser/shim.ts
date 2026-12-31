@@ -266,13 +266,19 @@ let avatarOverlayOpen = false;
 let avatarOverlayIgnorePointer = false;
 let avatarOverlayForwardPointer = false;
 let avatarOverlayLastBounds: { x?: number; y?: number; width?: number; height?: number } | null = null;
+// Only the position of the visible mascot belongs to the phone. Keep the
+// desktop's window size and scene layout, including its expandable tray.
+let avatarPosition: { x: number; y: number } | null = null;
+let cancelAvatarDrag: (() => void) | undefined;
 
 function applyAvatarOverlayPointerMode(): void {
   const frame = avatarOverlayFrame;
   if (!frame) return;
   const clipped = !!frame.style.clipPath;
   const interactive = !avatarOverlayIgnorePointer || (clipped && avatarOverlayForwardPointer);
-  frame.style.pointerEvents = avatarOverlayOpen && interactive && (clipped || !refreshAvatarLayout) ? "auto" : "none";
+  // An unclipped iframe includes the whole transparent desktop window,
+  // including the interval before its first layout.
+  frame.style.pointerEvents = avatarOverlayOpen && interactive && clipped ? "auto" : "none";
 }
 
 function presentAvatarOverlay(open: boolean): void {
@@ -283,6 +289,7 @@ function presentAvatarOverlay(open: boolean): void {
   // with display:none never delivers the first nonzero ResizeObserver result.
   // Keep layout live without making a pending or hidden window interactive.
   if (!open) {
+    cancelAvatarDrag?.();
     frame.style.clipPath = "";
     if (document.activeElement === frame) frame.blur();
   }
@@ -308,11 +315,31 @@ function watchAvatarLayout(frame: HTMLIFrameElement): void {
   let pending = 0;
   let dx = 0, dy = 0, scale = 1;
   let lastWidth = 0, lastHeight = 0;
+  let handle: HTMLElement | null = null;
+  let composer: Element | null = null;
+  let drag: {
+    id: number; startX: number; startY: number; centerX: number; centerY: number;
+    width: number; angle: number | undefined; moved: boolean; previous: typeof avatarPosition;
+  } | null = null;
   const update = () => {
     pending = 0;
     if (!avatarOverlayOpen || frame !== avatarOverlayFrame) return;
+    if (!composer?.isConnected || !composer.getClientRects().length) {
+      const next = Array.from(document.querySelectorAll("[data-codex-composer-root]"))
+        .find(node => node.getClientRects().length && !node.closest("[inert],[aria-hidden=true]")) ?? null;
+      if (composer !== next) {
+        if (composer) sizes.unobserve(composer);
+        composer = next;
+        if (composer) sizes.observe(composer);
+      }
+    }
+    const field = !drag && composer?.getBoundingClientRect();
     const anchor = doc.querySelector<HTMLElement>(".codex-avatar-button.relative, .codex-avatar-root");
-    let root: HTMLElement | null = anchor?.closest<HTMLElement>(".absolute.cursor-grab")?.parentElement ??
+    handle = anchor?.closest<HTMLElement>(".absolute.cursor-grab") ?? null;
+    // WebView otherwise converts a vertical drag to scrolling and sends
+    // pointercancel. Limit this to the mascot so chat and tray still scroll.
+    if (handle?.style && handle.style.touchAction !== "none") handle.style.touchAction = "none";
+    let root: HTMLElement | null = handle?.parentElement ??
       doc.querySelector<HTMLElement>("#root .relative.h-full.w-full.pointer-events-none");
     // Mini wraps the sprite and tray in display:contents. That wrapper has
     // no CSS box: transform is accepted inline but has no effect on layout.
@@ -361,6 +388,9 @@ function watchAvatarLayout(frame: HTMLIFrameElement): void {
     const l = Math.min(...boxes.map(r => r.x)), t = Math.min(...boxes.map(r => r.y));
     const r = Math.max(...boxes.map(r => r.x + r.w)), b = Math.max(...boxes.map(r => r.y + r.h));
     const width = frame.clientWidth, height = frame.clientHeight, pad = 8;
+    const mascot = avatarPosition && handle?.getBoundingClientRect();
+    const cx = mascot && (mascot.left + mascot.width / 2 - dx) / scale;
+    const cy = mascot && (mascot.top + mascot.height / 2 - dy) / scale;
     // Reapply the original desktop anchor on rotation, after removing the
     // previous transform from the measured coordinates above.
     if (lastWidth !== width || lastHeight !== height) {
@@ -373,27 +403,113 @@ function watchAvatarLayout(frame: HTMLIFrameElement): void {
     dy = Math.max(pad - t * scale, Math.min(dy, height - pad - b * scale));
     root.style.transformOrigin = "0 0";
     root.style.transform = `translate(${dx}px,${dy}px) scale(${scale})`;
+    if (avatarPosition && cx != null && cy != null) {
+      // The transparent desktop iframe can span the whole width of the
+      // phone. Clamp the painted content, not the invisible margins.
+      const x = avatarPosition.x * window.innerWidth - cx * scale;
+      const y = avatarPosition.y * window.innerHeight - cy * scale;
+      const left = Math.max(pad - l * scale, Math.min(x, window.innerWidth - pad - r * scale));
+      const top = Math.max(pad - t * scale, Math.min(y, window.innerHeight - pad - b * scale));
+      frame.style.left = `${Math.round(left - dx)}px`;
+      frame.style.top = `${Math.round(top - dy)}px`;
+    }
+    // The desktop drag handle is rectangular, including the sprite's
+    // transparent corners. Park it clear of the real composer after release.
+    // Keep the user's chosen position intact for keyboard/rotation changes.
+    let cut: DOMRect | null = null;
+    if (field && field.width && field.height) {
+      const x = parseFloat(frame.style.left) + dx, y = parseFloat(frame.style.top) + dy;
+      const x1 = x + l * scale, x2 = x + r * scale, y1 = y + t * scale, y2 = y + b * scale;
+      if (x1 < field.right + pad && x2 > field.left - pad && y1 < field.bottom + pad && y2 > field.top - pad) {
+        const up = Math.floor(field.top - pad - y2), down = Math.ceil(field.bottom + pad - y1);
+        const above = y1 + up >= pad, below = y2 + down <= window.innerHeight - pad;
+        if (above || below) {
+          const shift = above && (!below || -up <= down) ? up : down;
+          frame.style.top = `${parseFloat(frame.style.top) + shift}px`;
+        } else {
+          // An expanded tray may not fit on either side in landscape.
+          cut = field;
+        }
+      }
+    }
     // A clipped iframe receives a real first touch on the pet even when the
     // desktop requested hover forwarding. Gaps still hit the chat underneath.
     const path = boxes.map(box => {
       const x = box.x * scale + dx, y = box.y * scale + dy;
       const left = Math.floor(x) - 4, top = Math.floor(y) - 4;
       const right = Math.ceil(x + box.w * scale) + 4, bottom = Math.ceil(y + box.h * scale) + 4;
-      return `M${left} ${top}H${right}V${bottom}H${left}Z`;
+      const rect = (y1:number,y2:number) => y1 < y2 ? `M${left} ${y1}H${right}V${y2}H${left}Z` : "";
+      if (!cut) return rect(top,bottom);
+      const origin = parseFloat(frame.style.top);
+      return rect(top,Math.min(bottom,Math.floor(cut.top - origin) - 4)) +
+        rect(Math.max(top,Math.ceil(cut.bottom - origin) + 4),bottom);
     }).join("");
-    frame.style.clipPath = `path("${path}")`;
+    frame.style.clipPath = path ? `path("${path}")` : "";
     applyAvatarOverlayPointerMode();
   };
   const schedule = () => {
     if (!pending && avatarOverlayOpen) pending = requestAnimationFrame(update);
   };
+  // Observe the renderer's captured pointer without synthesizing clicks or
+  // intercepting its tap, animation, context menu or quick-chat controls.
+  const cancel = () => {
+    const prior = drag;
+    drag = null;
+    if (!prior?.moved) return;
+    avatarPosition = prior.previous;
+    layoutAvatarOverlayFrame();
+  };
+  const down = (e: PointerEvent) => {
+    if (!e.isTrusted || !avatarOverlayOpen || frame !== avatarOverlayFrame) return;
+    if (drag) return cancel();
+    const target = e.target as Element | null;
+    if (!handle || !e.isPrimary || e.button !== 0 || e.ctrlKey || !target ||
+        !handle.contains(target) || target.closest(".no-drag,button,input,textarea,[contenteditable=true]")) return;
+    const rect = handle.getBoundingClientRect(), origin = frame.getBoundingClientRect();
+    drag = {
+      id: e.pointerId, startX: origin.left + e.clientX, startY: origin.top + e.clientY,
+      centerX: origin.left + rect.left + rect.width / 2, centerY: origin.top + rect.top + rect.height / 2,
+      width: window.innerWidth, angle: window.screen?.orientation?.angle, moved: false, previous: avatarPosition,
+    };
+  };
+  const move = (e: PointerEvent) => {
+    if (!drag || e.pointerId !== drag.id || !e.isTrusted) return;
+    // Android resizes the WebView as the keyboard opens or closes. The pointer
+    // still belongs to this gesture unless the display rotated or width changed.
+    const height = window.innerHeight;
+    if (!avatarOverlayOpen || frame !== avatarOverlayFrame || height <= 0 ||
+        drag.width !== window.innerWidth || drag.angle !== window.screen?.orientation?.angle) return cancel();
+    // Child client coordinates move with the iframe. Convert back to parent
+    // CSS pixels before computing deltas, including on a zoomed WebView.
+    const origin = frame.getBoundingClientRect();
+    const x = origin.left + e.clientX - drag.startX, y = origin.top + e.clientY - drag.startY;
+    if (!drag.moved && Math.max(Math.abs(x), Math.abs(y)) < 4) return;
+    drag.moved = true;
+    avatarPosition = { x: (drag.centerX + x) / drag.width, y: (drag.centerY + y) / height };
+    schedule();
+  };
+  const end = (e: PointerEvent) => {
+    if (!drag || e.pointerId !== drag.id || !e.isTrusted) return;
+    if (e.type !== "pointerup") return cancel();
+    move(e);
+    drag = null;
+  };
+  cancelAvatarDrag = cancel;
+  doc.addEventListener("pointerdown", down, true);
+  doc.addEventListener("pointermove", move, true);
+  doc.addEventListener("pointerup", end, true);
+  doc.addEventListener("pointercancel", end, true);
+  doc.addEventListener("lostpointercapture", end, true);
   const mutations = new MutationObserver(records => {
-    if (records.some(m => m.type === "childList" || (m.target !== scene &&
+    if (records.some(m => m.target.ownerDocument === document ? !composer?.isConnected :
+        m.type === "childList" || (m.target !== scene &&
         !(m.target as Element).classList.contains("codex-avatar-root")))) schedule();
   });
   mutations.observe(doc.body, {
     subtree: true, childList: true, attributes: true, attributeFilter: ["style", "class", "hidden"],
   });
+  // Detect replacement between home and a thread, not every streamed token.
+  mutations.observe(document.body, {subtree:true, childList:true});
   const sizes = new ResizeObserver(schedule);
   sizes.observe(frame);
   doc.addEventListener("transitionend", schedule, true);
@@ -401,6 +517,12 @@ function watchAvatarLayout(frame: HTMLIFrameElement): void {
   refreshAvatarLayout = schedule;
   applyAvatarOverlayPointerMode();
   stopAvatarLayout = () => {
+    cancelAvatarDrag = undefined;
+    doc.removeEventListener("pointerdown", down, true);
+    doc.removeEventListener("pointermove", move, true);
+    doc.removeEventListener("pointerup", end, true);
+    doc.removeEventListener("pointercancel", end, true);
+    doc.removeEventListener("lostpointercapture", end, true);
     mutations.disconnect();
     sizes.disconnect();
     doc.removeEventListener("transitionend", schedule, true);
@@ -433,8 +555,10 @@ function layoutAvatarOverlayFrame(): void {
   }
   frame.style.width = `${Math.round(width)}px`;
   frame.style.height = `${Math.round(height)}px`;
-  frame.style.left = `${Math.round(left)}px`;
-  frame.style.top = `${Math.round(top)}px`;
+  if (!avatarPosition) {
+    frame.style.left = `${Math.round(left)}px`;
+    frame.style.top = `${Math.round(top)}px`;
+  }
   refreshAvatarLayout?.();
 }
 
@@ -460,6 +584,7 @@ function handleAvatarOverlayControl(payload: unknown): void {
     avatarOverlayIgnorePointer = false;
     avatarOverlayForwardPointer = false;
     avatarOverlayLastBounds = null;
+    avatarPosition = null;
     avatarOverlayFrame?.remove();
     avatarOverlayFrame = null;
     return;

@@ -16,6 +16,27 @@ import org.junit.Test
 
 class MobilePreviewFramesTest {
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun releasesOnlyWakeStalledFramesAndNeverQueueUnboundedReads() = runTest {
+        val refresh = PipTouchRefresh(this)
+        val frames = MobilePreviewFrames(MutableStateFlow(null))
+        var reads = 0
+        fun release() = refresh.released({ frames.revision(true) }) { reads++ }
+        release()
+        frames.directPainted()
+        advanceTimeBy(500L)
+        assertEquals(0, reads)
+        repeat(100) { release() }
+        advanceTimeBy(120L)
+        assertEquals(1, reads)
+        frames.directPainted()
+        advanceTimeBy(500L)
+        assertEquals(1, reads)
+        release()
+        advanceTimeBy(30_000L)
+        assertEquals(3, reads)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test fun aReusedFinalBufferStillRepaintsAfterMainWasBusy() = runTest {
         class Buffer(var pixels: Int)
         val first = Buffer(0)

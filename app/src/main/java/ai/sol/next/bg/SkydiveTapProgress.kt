@@ -6,13 +6,13 @@ import ai.sol.next.bg.SkydiveVirtualCore.UiItem
 
 /**
  * A short negative cache, never authorization to send input. All calls run under
- * the core's input mutex. A feed belongs to one physical display instance, and
+ * the owning conversation's command lock. A feed belongs to one physical display instance, and
  * its ticket changes on takeover, conversation switch, expiry or frame reset.
  */
 internal class SkydiveTapProgress {
     private val feeds = java.util.WeakHashMap<VirtualScreenFeed, Session>()
 
-    fun session(feed: VirtualScreenFeed, ticket: Long): Session =
+    @Synchronized fun session(feed: VirtualScreenFeed, ticket: Long): Session =
         feeds[feed]?.takeIf { it.ticket == ticket } ?: Session(ticket).also { feeds[feed] = it }
 
     // No screenshots, labels, messages or references back to the feed survive a call.
