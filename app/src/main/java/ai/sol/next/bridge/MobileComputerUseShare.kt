@@ -283,7 +283,7 @@ internal class MobileComputerUseShare(private val app: SolNextApp) {
     }
 
     class LiveConsent(val route: SelectedBuilderRoute) {
-        val label = if (ManagedChatRoute.isManaged(route)) ai.sol.next.auth.SolModelServiceProtocol.DISPLAY_MODEL
+        val label = if (ManagedChatRoute.isManaged(route)) route.candidate.displayName
             else route.routeSnapshot.model + " · " + route.routeSnapshot.baseUrl.toHttpUrlOrNull()?.host
         val images = SharedScreenReaction.supportsImages(route)
         fun matches(other: SelectedBuilderRoute?) = other != null &&

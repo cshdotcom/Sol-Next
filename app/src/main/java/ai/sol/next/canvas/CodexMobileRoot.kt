@@ -252,8 +252,8 @@ private class PhoneModelNotice(
             dismissed = withContext(Dispatchers.IO) { prefs.getBoolean(preference, false) }
             if (dismissed || !current()) return
             SolModelServiceClient(app, account).use { client ->
-                client.status()
-                if (client.current() && current() && !dismissed) available = true
+                val offer = client.status().models.featuredAstra()?.takeIf { it.matchesAstraPromotion() }
+                if (client.current() && current() && !dismissed) available = offer != null
             }
         } catch (cancelled: CancellationException) {
             throw cancelled

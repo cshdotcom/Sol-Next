@@ -918,13 +918,13 @@ object SolAnyModelMasterEngine {
             .replace(Regex(""":\d+$"""), "")
             .trim()
         val cleanName = strippedRaw.lowercase(Locale.ROOT)
-        val repairedRaw = SolUniversalModelAdapter.repairToolArgsJson(argumentsJson)
+        val repairedRaw = SolUniversalModelAdapter.repairToolArgsJson(argumentsJson, cleanName)
         val obj = runCatching {
             json.parseToJsonElement(repairedRaw) as? JsonObject
         }.getOrNull()
 
         fun remap(targetName: String, extraTransform: ((JsonObject) -> JsonObject)? = null): Pair<String, String> {
-            val baseObj = obj ?: buildJsonObject {}
+            val baseObj = obj?.let { SolUniversalModelAdapter.normalizeUiIds(targetName, it) } ?: buildJsonObject {}
             val outObj = if (extraTransform != null) extraTransform(baseObj) else baseObj
             return targetName to (if (obj == null && extraTransform == null) repairedRaw else outObj.toString())
         }
@@ -1051,7 +1051,7 @@ object SolAnyModelMasterEngine {
      * XML `<tool_call>`, fenced JSON/arrays, NDJSON, bare JSON, and Pythonic/UI-TARS).
      */
     fun recoverActionsFromText(rawContent: String): List<RecoveredAction> {
-        val cleaned = SolUniversalModelAdapter.stripThinkingTags(rawContent).trim()
+        val cleaned = SolUniversalModelAdapter.stripThinkingTagsOutsideJson(rawContent).trim()
         if (cleaned.isEmpty()) return emptyList()
 
         val recovered = mutableListOf<RecoveredAction>()
@@ -1059,7 +1059,7 @@ object SolAnyModelMasterEngine {
         // 1A. DeepSeek native special-token tool calls (`<｜tool▁call▁begin｜>function<｜tool▁sep｜>NAME...<｜tool▁call▁end｜>`)
         for (m in DEEPSEEK_TOKEN_CALL.findAll(cleaned)) {
             val fnName = cleanSpecialTokenToolName(m.groupValues[1])
-            val argsJson = SolUniversalModelAdapter.repairToolArgsJson(m.groupValues[2])
+            val argsJson = SolUniversalModelAdapter.repairToolArgsJson(m.groupValues[2], fnName)
             if (fnName.isNotEmpty()) {
                 recovered += RecoveredAction(fnName, argsJson, "deepseek_token")
             }
@@ -1085,7 +1085,7 @@ object SolAnyModelMasterEngine {
         // 1C. Kimi K2 (`<|tool_call_begin|>functions.NAME:0<|tool_call_argument_begin|>{...}<|tool_call_end|>`)
         for (m in KIMI_K2_TOOL_CALL.findAll(cleaned)) {
             val fnName = cleanSpecialTokenToolName(m.groupValues[1])
-            val argsJson = SolUniversalModelAdapter.repairToolArgsJson(m.groupValues[2])
+            val argsJson = SolUniversalModelAdapter.repairToolArgsJson(m.groupValues[2], fnName)
             if (fnName.isNotEmpty()) {
                 recovered += RecoveredAction(fnName, argsJson, "kimi_k2")
             }
@@ -1107,7 +1107,7 @@ object SolAnyModelMasterEngine {
                 }
                 recovered += RecoveredAction(fnName, argsObj.toString(), "qwen3_xml")
             } else {
-                val argsJson = SolUniversalModelAdapter.repairToolArgsJson(inner)
+                val argsJson = SolUniversalModelAdapter.repairToolArgsJson(inner, fnName)
                 recovered += RecoveredAction(fnName, argsJson, "llama_fn")
             }
         }
@@ -1254,8 +1254,10 @@ object SolAnyModelMasterEngine {
     private fun parseActionBlock(raw: String, source: String, out: MutableList<RecoveredAction>) {
         val trimmed = raw.trim()
         if (trimmed.startsWith("[")) {
-            val cleanedArr = trimmed.replace(Regex(""",\s*([}\]])"""), "$1")
-            val arr = runCatching { json.parseToJsonElement(cleanedArr) as? JsonArray }.getOrNull()
+            val arr = runCatching { json.parseToJsonElement(trimmed) as? JsonArray }.getOrNull()
+                ?: runCatching {
+                    json.parseToJsonElement(trimmed.replace(Regex(""",\s*([}\]])"""), "$1")) as? JsonArray
+                }.getOrNull()
             if (arr != null) {
                 for (el in arr) {
                     parseActionObject(el.toString(), source)?.let { out += it }
@@ -1273,7 +1275,7 @@ object SolAnyModelMasterEngine {
     }
 
     private fun parseActionObject(raw: String, source: String): RecoveredAction? {
-        val repaired = SolUniversalModelAdapter.repairToolArgsJson(raw)
+        val repaired = SolUniversalModelAdapter.repairToolArgsJson(raw, toolName = "")
         val root = runCatching { json.parseToJsonElement(repaired) as? JsonObject }.getOrNull() ?: return null
         // Unwrap {"tool_call": {...}} or {"function": {...}}
         val obj = (root["tool_call"] as? JsonObject) ?: (root["function"] as? JsonObject) ?: root
@@ -1286,9 +1288,9 @@ object SolAnyModelMasterEngine {
         if (cleanTool.isEmpty()) return null
         val argsEl = obj["arguments"] ?: obj["args"] ?: obj["parameters"] ?: obj["input"] ?: obj["params"]
         val argsJson = when (argsEl) {
-            is JsonObject -> argsEl.toString()
-            is JsonPrimitive -> SolUniversalModelAdapter.repairToolArgsJson(argsEl.contentOrNull.orEmpty())
-            else -> obj.toString()
+            is JsonObject -> SolUniversalModelAdapter.normalizeUiIds(cleanTool, argsEl).toString()
+            is JsonPrimitive -> SolUniversalModelAdapter.repairToolArgsJson(argsEl.contentOrNull.orEmpty(), cleanTool)
+            else -> SolUniversalModelAdapter.normalizeUiIds(cleanTool, obj).toString()
         }
         return RecoveredAction(
             name = cleanTool,

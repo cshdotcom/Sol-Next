@@ -5,6 +5,12 @@
 package ai.sol.next.core.net
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * **Sol Next v9.5.0 — Model-Agnostic Accelerator & Output Self-Healer**
@@ -396,20 +402,67 @@ object SolUniversalModelAdapter {
         return out.toString()
     }
 
-    /**
-     * Repairs malformed JSON tool arguments emitted by diverse LLM providers/relays
-     * so `SolGroundedAgent` achieves CLI-grade tool execution reliability on ANY model.
-     */
-    fun repairToolArgsJson(raw: String): String {
-        var s = stripThinkingTags(raw).trim()
+    private val elementKeys = setOf("id", "element_id", "node_id", "target_id")
+    private val gestureKeys = elementKeys + setOf("from_id", "to_id")
+    private val elementNumber = Regex("#[0-9]+")
+
+    /** Only fields in the phone-action schema describe numeric screen handles. */
+    internal fun normalizeUiIds(toolName: String, args: JsonObject): JsonObject {
+        val keys = when (toolName.trim().lowercase()) {
+            "ui_click", "ui_type", "ui_scroll", "os_tap", "os_click", "os_type", "os_scroll" -> elementKeys
+            "ui_gesture", "ui_drag", "os_drag" -> gestureKeys
+            "ui_action_chain", "os_batch_actions" -> {
+                val steps = args["steps"] as? JsonArray ?: return args
+                val fixed = steps.map { item ->
+                    val step = item as? JsonObject ?: return@map item
+                    val op = (step["op"] as? JsonPrimitive)?.contentOrNull?.lowercase()
+                    when (op) {
+                        "click", "tap", "type", "scroll", "ui_click", "ui_type", "ui_scroll" -> normalizeUiIds("ui_click", step)
+                        "gesture", "drag", "ui_gesture" -> normalizeUiIds("ui_gesture", step)
+                        else -> step
+                    }
+                }
+                return if (fixed == steps) args else JsonObject(args + ("steps" to JsonArray(fixed)))
+            }
+            else -> return args
+        }
+        var updated: MutableMap<String, JsonElement>? = null
+        for (key in keys) {
+            val value = args[key] as? JsonPrimitive ?: continue
+            if (!value.isString || !elementNumber.matches(value.content)) continue
+            val number = value.content.substring(1).toIntOrNull() ?: continue
+            if (updated == null) updated = args.toMutableMap()
+            updated[key] = JsonPrimitive(number)
+        }
+        return updated?.let { JsonObject(it) } ?: args
+    }
+
+    /** Keep the single-argument entry point for older callers repairing malformed phone actions. */
+    fun repairToolArgsJson(raw: String): String = repairToolArgsJson(raw, toolName = null)
+
+    fun repairToolArgsJson(raw: String, toolName: String?): String {
+        var s = raw.trim()
+        if (s.isEmpty()) return "{}"
+
+        fun preserveObject(text: String, original: String = text): String? {
+            if (!text.startsWith('{') || !text.endsWith('}')) return null
+            val obj = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return null
+            if (toolName.isNullOrEmpty()) return original
+            val fixed = normalizeUiIds(toolName, obj)
+            return if (fixed === obj) original else fixed.toString()
+        }
+
+        // Never run regex repairs over valid JSON. Tags and comma/bracket pairs inside
+        // strings may be literal tool input and external identifiers are opaque.
+        preserveObject(s, raw)?.let { return it }
+        s = stripThinkingTagsOutsideJson(s).trim()
         if (s.isEmpty()) return "{}"
 
         // Unwrap double-encoded JSON string literals (e.g. Gemini/New-API `"{\"id\": 3}"`)
         if (s.length >= 4 && s.startsWith("\"") && s.endsWith("\"") && s.contains("\\\"")) {
-            val unwrapped = s.substring(1, s.length - 1)
-                .replace("\\\"", "\"")
-                .replace("\\\\", "\\")
-                .trim()
+            val unwrapped = runCatching { (Json.parseToJsonElement(s) as? JsonPrimitive)?.contentOrNull }
+                .getOrNull()?.trim() ?: s.substring(1, s.length - 1)
+                .replace("\\\"", "\"").replace("\\\\", "\\").trim()
             if (unwrapped.startsWith("{")) s = unwrapped
         }
 
@@ -417,6 +470,7 @@ object SolUniversalModelAdapter {
         CODE_FENCE_REGEX.matchEntire(s)?.let { m ->
             s = m.groupValues[1].trim()
         }
+        preserveObject(s)?.let { return it }
 
         // Slice to the first `{` and extract/normalize Pythonic single-quoted/unquoted keys/True/False/None
         val firstBrace = s.indexOf('{')
@@ -427,8 +481,8 @@ object SolUniversalModelAdapter {
             s = balanced ?: normalized
         }
 
-        // Convert `"id": "#12"` / `"from_id": "#4"` -> numeric id and remove trailing commas before `}` or `]`
-        s = HASH_ID_VALUE_REGEX.replace(s, "$1$2")
+        // Only the legacy malformed-action API inferred a phone action without a name.
+        if (toolName == null) s = HASH_ID_VALUE_REGEX.replace(s, "$1$2")
         s = TRAILING_COMMA_REGEX.replace(s, "$1")
 
         // Close up to depth 6 unclosed `{` or `[` (including a dangling unclosed string quote) on truncated chains
@@ -461,7 +515,33 @@ object SolUniversalModelAdapter {
             s = TRAILING_COMMA_REGEX.replace(sb.toString(), "$1")
         }
 
-        return s.ifBlank { "{}" }
+        return preserveObject(s) ?: s.ifBlank { "{}" }
+    }
+
+    /** Escape literal '<' in JSON strings before removing reasoning around tool envelopes. */
+    internal fun stripThinkingTagsOutsideJson(raw: String): String {
+        if ('<' !in raw || '"' !in raw) return stripThinkingTags(raw)
+        var depth = 0
+        var quoted = false
+        var escaped = false
+        val safe = StringBuilder(raw.length)
+        for (ch in raw) {
+            if (quoted) {
+                if (escaped) escaped = false
+                else if (ch == '\\') escaped = true
+                else if (ch == '"') quoted = false
+                else if (ch == '<') {
+                    safe.append("\\u003c")
+                    continue
+                }
+            } else when (ch) {
+                '{', '[' -> depth++
+                '}', ']' -> if (depth > 0) depth--
+                '"' -> quoted = depth > 0
+            }
+            safe.append(ch)
+        }
+        return stripThinkingTags(safe.toString())
     }
 
     /**

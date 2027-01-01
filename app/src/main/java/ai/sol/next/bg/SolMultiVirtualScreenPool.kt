@@ -197,10 +197,13 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         val focusedSlotId: String? = null,
     )
 
+    enum class SlotAddress { INDEX, DISPLAY, LEGACY_NUMBER }
+
     data class DirectedSlotCommand(
         val screenNumber: Int,
         val actionKind: String, // "run" | "open_app" | "takeover" | "resume" | "back" | "home" | "to_main" | "close" | "focus"
         val commandBody: String,
+        val address: SlotAddress = SlotAddress.INDEX,
     )
 
     private class SlotIoItem(
@@ -254,6 +257,8 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         val logs: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList(),
     ) {
         val chatFrames = VirtualScreenFeed()
+        var dockVoice: DockVoiceLease<SolVirtualDisplay>? = null
+        val touchHold = SlotTouchHold()
         val conversation = MobileScreenLease {
             chatFrames.clear()
             _conversationRevision.value++
@@ -279,6 +284,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 if (field !== value) {
                     chatFrames.clear()
                     controlEpoch++
+                    touchHold.reset()
                     pendingQuestions = 0
                     launchingPackage = ""
                     displayBinding = if (value != null) vd?.let { SlotDisplayBinding(it) } else null
@@ -364,9 +370,49 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         }
     }
 
-    private fun dispatchSlotIo(slot: LiveSlot, block: suspend () -> Boolean): Boolean {
+    /** A delayed input never follows the slot ID into another app, viewport or control epoch. */
+    private inner class ManualInput(
+        val slot: LiveSlot,
+        val vd: SolVirtualDisplay,
+        val lease: SlotInputLease,
+    ) {
+        private val viewport = vd.viewportFlow.value
+
+        fun currentLocked(): Boolean =
+            slots[slot.id] === slot && slot.vd === vd && vd.aliveCached && vd.viewportFlow.value == viewport &&
+                slot.computerEpoch != slot.controlEpoch && (slot.dockVoice == null || slot.humanTakeover) &&
+                vd.belongsTo(app.bgHelper.currentShell()) && lease.accepts(
+                    slot.toView(), currentScreenAccount(), slot.screenOwner(), android.os.SystemClock.uptimeMillis())
+
+        fun current(): Boolean = synchronized(lock) { currentLocked() }
+    }
+
+    private fun manualInput(
+        slotId: String, takeover: Boolean, expected: SlotView? = null, moveToMain: Boolean = false,
+    ): ManualInput? {
+        val (slot, vd, before) = synchronized(lock) {
+            val slot = slots[slotId] ?: return null
+            val vd = slot.vd ?: return null
+            val now = slot.toView()
+            if (!vd.aliveCached || (!moveToMain && now.isSecureProtected) ||
+                (expected != null && (!now.matchesTarget(expected) || now.appPkg != expected.appPkg))) return null
+            Triple(slot, vd, now)
+        }
+        val target = if (takeover && !before.humanTakeover) {
+            if (!setHumanTakeover(slotId, true, before).first) return null
+            before.copy(humanTakeover = true, status = "human_takeover", controlEpoch = before.controlEpoch + 1)
+        } else before
+        return synchronized(lock) {
+            val lease = SlotInputLease(target, currentScreenAccount(), slot.screenOwner(),
+                android.os.SystemClock.uptimeMillis(), moveToMain)
+            ManualInput(slot, vd, lease).takeIf { it.currentLocked() }
+        }
+    }
+
+    private fun dispatchSlotIo(input: ManualInput, block: suspend () -> Boolean): Boolean {
+        val slot = input.slot
         if (isOnMainLooper()) {
-            return slot.inputChannel.trySend(SlotIoItem(run = { block() })).isSuccess
+            return slot.inputChannel.trySend(SlotIoItem(run = { if (input.current()) block() })).isSuccess
         }
         val latch = CountDownLatch(1)
         val result = AtomicBoolean(false)
@@ -374,7 +420,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             SlotIoItem(
                 run = {
                     try {
-                        result.set(block())
+                        if (input.current()) result.set(block())
                     } finally {
                         latch.countDown()
                     }
@@ -383,8 +429,14 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             ),
         ).isSuccess
         if (!sent) return false
-        runCatching { latch.await(8L, TimeUnit.SECONDS) }
-        return result.get()
+        try {
+            return latch.await(SlotInputLease.TIMEOUT_MS, TimeUnit.MILLISECONDS) && result.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return false
+        } finally {
+            input.lease.cancel()
+        }
     }
 
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, t ->
@@ -452,61 +504,93 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         states: IntArray,
         count: Int,
         expected: SlotView? = null,
-    ): Boolean {
-        val (slot, vd) = synchronized(lock) {
-            val s = slots[slotId] ?: return false
-            val v = s.vd ?: return false
-            if (expected != null && !s.acceptsPipTouch(expected, v)) return false
-            s to v
+    ): Boolean = queueSlotTouch(slotId, pointerIds, normXs, normYs, states, count, expected) != null
+
+    /** Return the accepted generation synchronously. Never sample a later handoff as our own. */
+    internal fun queueSlotTouch(
+        slotId: String, pointerIds: IntArray, normXs: FloatArray, normYs: FloatArray,
+        states: IntArray, count: Int, expected: SlotView?,
+    ): SlotView? {
+        if (!SlotTouchPacket.valid(pointerIds, normXs, normYs, states, count)) return null
+        val slot: LiveSlot
+        val vd: SolVirtualDisplay
+        val before: SlotView
+        val handoff: Boolean
+        synchronized(lock) {
+            slot = slots[slotId] ?: return null
+            vd = slot.vd ?: return null
+            if (!vd.aliveCached || vd.isSecureProtected ||
+                (expected != null && !slot.acceptsPipTouch(expected, vd))) return null
+            handoff = !slot.humanTakeover || slot.computerEpoch == slot.controlEpoch
+            if (handoff && !SlotTouchPacket.mayClaim(states, count)) return null
+            before = expected ?: slot.toView()
         }
-        if (!vd.aliveCached) return false
-        val safeCount = minOf(count.coerceIn(0, 5), pointerIds.size, normXs.size, normYs.size, states.size)
-        val humanDown = (0 until safeCount).any { states[it] == 0 }
-        val revokingComputer = synchronized(lock) {
-            if (slots[slotId] !== slot || slot.vd !== vd) return false
-            slot.humanTakeover && slot.computerEpoch == slot.controlEpoch
-        }
-        if (revokingComputer && !humanDown) return false
-        val target = if ((!(expected?.humanTakeover ?: slot.humanTakeover) || revokingComputer) && safeCount > 0) {
-            val accepted = setHumanTakeover(slotId, true, expected).first
-            if (!accepted) return false
-            // Only the handoff initiated by this DOWN may advance the accepted task generation.
-            expected?.copy(humanTakeover = true, status = "human_takeover", controlEpoch = expected.controlEpoch + 1)
-        } else expected
-        val epoch = synchronized(lock) { slot.controlEpoch }
-        fun stillCurrent(): Boolean = synchronized(lock) {
-            slots[slotId] === slot && slot.vd === vd && slot.controlEpoch == epoch &&
-                slot.humanTakeover && slot.computerEpoch != epoch && (target == null || slot.acceptsPipTouch(target, vd))
-        }
-        val idsCopy = pointerIds.copyOf(safeCount)
-        val normXsCopy = FloatArray(safeCount) { i -> normXs[i].takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f }
-        val normYsCopy = FloatArray(safeCount) { i -> normYs[i].takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f }
-        val stCopy = states.copyOf(safeCount)
-        if (!stillCurrent()) return false
         val observed = vd.viewportFlow.value
-        val movesOnly = safeCount > 0 && stCopy.all { it == 1 }
-        return slotLiveFrames.offer(vd, idsCopy, observed?.rotation ?: -1, movesOnly, epoch) {
-            if (!stillCurrent()) return@offer
-            if (observed != vd.viewportFlow.value || !vd.aliveCached || vd.isSecureProtected) {
+        val target = if (handoff) {
+            if (!setHumanTakeover(slotId, true, before).first) return null
+            before.copy(humanTakeover = true, status = "human_takeover", controlEpoch = before.controlEpoch + 1)
+        } else before
+        fun ownsLocked(): Boolean = slots[slotId] === slot && slot.vd === vd && vd.aliveCached &&
+            slot.controlEpoch == target.controlEpoch && slot.humanTakeover && slot.computerEpoch != target.controlEpoch
+        fun currentLocked(): Boolean = slot.previewEpoch == target.previewEpoch &&
+            observed == vd.viewportFlow.value && !vd.isSecureProtected &&
+            (expected == null || slot.acceptsPipTouch(target, vd))
+        if (handoff && !synchronized(lock) { ownsLocked() && currentLocked() }) return null
+        val idsCopy = pointerIds.copyOf(count)
+        val xs = normXs.copyOf(count)
+        val ys = normYs.copyOf(count)
+        val stCopy = states.copyOf(count)
+        val movesOnly = stCopy.all { it == 1 }
+        val accepted = slotLiveFrames.offer(vd, idsCopy, observed?.rotation ?: -1, movesOnly, target.controlEpoch) {
+            val dispatch = synchronized(lock) {
+                if (!ownsLocked()) return@offer
+                if (currentLocked() && slot.touchHold.record(target, idsCopy, stCopy)) true else {
+                    if (!slot.touchHold.consume(target)) return@offer
+                    false
+                }
+            }
+            if (!dispatch) {
                 vd.releaseTouchFrame()
                 return@offer
             }
             val t0 = System.nanoTime()
-            runCatching { vd.commitMultiTouchFrameNorm(idsCopy, normXsCopy, normYsCopy, stCopy, safeCount) }
+            val sent = runCatching { vd.commitMultiTouchFrameNorm(idsCopy, xs, ys, stCopy, count) }.getOrDefault(false)
+            if (!sent && synchronized(lock) { ownsLocked() && slot.touchHold.consume(target) }) vd.releaseTouchFrame()
             ai.sol.next.os.SolAdpfEngine.reportHotWork(System.nanoTime() - t0)
+        }
+        return if (accepted) target else null
+    }
+
+    /** Only cancel the original manual controller. A delayed teardown must not release a newer finger. */
+    fun releaseSlotLiveTouch(slotId: String, expected: SlotView? = null) {
+        fun currentLocked(): SolVirtualDisplay? {
+            val slot = slots[slotId] ?: return null
+            if (expected == null) return slot.vd
+            if (slot.controlEpoch != expected.controlEpoch || !slot.humanTakeover ||
+                slot.computerEpoch == slot.controlEpoch) return null
+            return slot.previewDisplay(expected)
+        }
+        val vd = synchronized(lock) { currentLocked() } ?: return
+        slotLiveFrames.offer(vd, IntArray(0), -1, false) {
+            val release = synchronized(lock) {
+                val slot = slots[slotId] ?: return@synchronized false
+                currentLocked() === vd && slot.touchHold.consume(expected)
+            }
+            if (release) runCatching { vd.releaseTouchFrame() }
         }
     }
 
-    /** Strict FIFO release of all held pointers on a Focus Mode slot (guaranteed zero ghost fingers). */
-    fun releaseSlotLiveTouch(slotId: String, expected: SlotView? = null) {
-        val vd = synchronized(lock) {
-            val slot = slots[slotId] ?: return
-            if (expected == null) slot.vd else slot.previewDisplay(expected)
-        } ?: return
-        slotLiveFrames.offer(vd, IntArray(0), -1, false) {
-            // A task can finish while the finger is down. Release that display, never its replacement.
-            if (expected != null && synchronized(lock) { slots[slotId]?.previewDisplay(expected) !== vd }) return@offer
-            runCatching { vd.releaseTouchFrame() }
+    // A stale UP is deliberately suppressed. Cancel any held pointers on the original
+    // display in FIFO order, before another gesture sees the new viewport.
+    private fun LiveSlot.previewChangedLocked(display: SolVirtualDisplay) {
+        previewEpoch++
+        val held = touchHold.current ?: return
+        slotLiveFrames.offer(display, IntArray(0), -1, false) {
+            val release = synchronized(lock) {
+                slots[id] === this && vd === display && display.aliveCached && humanTakeover &&
+                    computerEpoch != controlEpoch && controlEpoch == held.controlEpoch && touchHold.consume(held)
+            }
+            if (release) display.releaseTouchFrame()
         }
     }
 
@@ -575,7 +659,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
     private fun LiveSlot.acceptsPipTouch(expected: SlotView, display: SolVirtualDisplay): Boolean =
         previewDisplay(expected) === display && controlEpoch == expected.controlEpoch &&
             humanTakeover == expected.humanTakeover && status == expected.status && task == expected.task &&
-            expected.contentReady && !expected.isSecureProtected && SlotPreviewPolicy.ready(display.displayState.value)
+            appPkg == expected.appPkg && expected.contentReady && !expected.isSecureProtected && SlotPreviewPolicy.ready(display.displayState.value)
 
     internal fun pipSource(expected: SlotView): SolDualDisplayDriver.PreviewSource? = synchronized(lock) {
         slots[expected.id]?.previewDisplay(expected)?.let { SolDualDisplayDriver.PreviewSource(it) }
@@ -728,16 +812,16 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
 
     private fun currentScreenAccount() = app.auth.account.value?.let { "${it.uid}@${it.loggedInAtMs}" }
 
-    private fun LiveSlot.busyForLease() = job?.isCompleted == false || (humanTakeover && computerEpoch == controlEpoch) ||
+    private fun LiveSlot.busyForLease() = dockVoice != null || job?.isCompleted == false || (humanTakeover && computerEpoch == controlEpoch) ||
         chatFrames.active(android.os.SystemClock.uptimeMillis())
 
     private fun LiveSlot.screenOwner() = conversation.current(android.os.SystemClock.elapsedRealtime(),
         busyForLease(), currentScreenAccount())
 
-    private fun LiveSlot.available(owner: MobileScreenOwner?) = conversation.available(owner,
+    private fun LiveSlot.available(owner: MobileScreenOwner?) = dockVoice == null && conversation.available(owner,
         android.os.SystemClock.elapsedRealtime(), busyForLease(), currentScreenAccount())
 
-    private fun LiveSlot.bindOwner(owner: MobileScreenOwner?) = conversation.bind(owner,
+    private fun LiveSlot.bindOwner(owner: MobileScreenOwner?) = dockVoice == null && conversation.bind(owner,
         android.os.SystemClock.elapsedRealtime(), busyForLease(), currentScreenAccount())
 
     internal fun availableToConversation(slotId: String, owner: MobileScreenOwner?): Boolean =
@@ -749,8 +833,43 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
 
     private fun LiveSlot.claimDirect(owner: MobileScreenOwner?): Pair<String, SolVirtualDisplay>? {
         val display = vd ?: return null
+        if (dockVoice != null) return null
         if (!ownsSkydiveDisplay(id, display) || job?.isCompleted == false || !bindOwner(owner)) return null
         return id to display
+    }
+
+    /** Pin the exact idle display for the microphone session. A worker is always
+     * steered through its own capability, never through a second executor. */
+    internal fun reserveDockVoice(selected: SlotView?, owner: MobileScreenOwner, ticket: Any): SlotView? {
+        val id = selected?.id ?: ensureSkydiveSlot(screenOwner = owner)?.first ?: return null
+        return synchronized(lock) {
+            val slot = slots[id] ?: return null
+            val now = slot.toView()
+            if (!now.canReceiveTask(selected ?: now) || slot.busyForLease() ||
+                slot.claimDirect(owner) == null) return null
+            slot.dockVoice = DockVoiceLease(ticket, slot.vd ?: return null, owner, now)
+            now
+        }
+    }
+
+    internal fun ownsDockVoice(expected: SlotView, owner: MobileScreenOwner, ticket: Any): Boolean = synchronized(lock) {
+        val slot = slots[expected.id] ?: return false
+        // A rotation or first ACTIVE frame changes the preview epoch without replacing the
+        // microphone's display. Never reuse this call lease as permission for a pointer event.
+        val display = slot.vd ?: return false
+        val heldBy = slot.screenOwner()
+        slot.dockVoice?.owns(ticket, display, heldBy, slot.controlEpoch) == true &&
+            slot.controlEpoch == expected.controlEpoch && heldBy == owner &&
+            display.displayId == expected.displayId && display.aliveCached && !display.isSecureProtected &&
+            !slot.humanTakeover && slot.job?.isCompleted != false && slot.pendingQuestions == 0
+    }
+
+    internal fun releaseDockVoice(owner: MobileScreenOwner, ticket: Any, temporary: Boolean) = synchronized(lock) {
+        slots.values.firstOrNull { it.dockVoice?.ticket === ticket }?.let {
+            it.dockVoice = null
+            if (temporary && it.screenOwner() == owner) it.conversation.clear()
+            else it.conversation.finish(owner, android.os.SystemClock.elapsedRealtime(), currentScreenAccount())
+        }
     }
 
     /** Acquires an existing live virtual display slot (or creates one) for Skydive direct execution. */
@@ -793,7 +912,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
     internal fun openChatFeed(id: String, vd: SolVirtualDisplay, owner: MobileScreenOwner?,
                               feedOwner: Any, operation: Boolean = false): Pair<VirtualScreenFeed, Long>? = synchronized(lock) {
         val slot = slots[id] ?: return null
-        if (slot.job?.isCompleted == false || slot.screenOwner() != owner) return null
+        if (slot.dockVoice != null || slot.job?.isCompleted == false || slot.screenOwner() != owner) return null
         val feed = chatFeed(id, vd) ?: return null
         feed to feed.open(feedOwner, android.os.SystemClock.uptimeMillis(), vd.frameEpoch, operation)
     }
@@ -1114,7 +1233,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         onProgress: (String) -> Unit = {},
     ): DirectedSlotResult {
         kotlin.coroutines.coroutineContext.ensureActive()
-        val target = findOrCreateSlotByNumber(cmd.screenNumber, allowCreate = cmd.actionKind != "close")
+        val (target, selected) = findOrCreateSlotByNumber(cmd)
             ?: run {
                 val activeList = synchronized(lock) {
                     order.mapNotNull { slots[it] }.joinToString("、") { slotDisplayLabel(it) }
@@ -1130,23 +1249,23 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         val (ok, message) = when (cmd.actionKind) {
             "open_app" -> {
                 requestedFocusSlotId = target.id
-                launchAppOnSlot(target.id, cmd.commandBody)
+                launchAppOnSlot(target.id, cmd.commandBody, selected)
             }
             "run" -> {
                 requestedFocusSlotId = target.id
                 val clean = cmd.commandBody.trim()
                 guidance(clean)?.let {
                     // A correction belongs to an existing worker. This turn does not own it.
-                    return if (guideWorker(target.id, it)) DirectedSlotResult("incomplete", "$tag 已收到补充，原任务仍待核验。")
+                    return if (guideWorker(target.id, it, selected)) DirectedSlotResult("incomplete", "$tag 已收到补充，原任务仍待核验。")
                         else DirectedSlotResult("failed", "$tag 没有正在执行的任务。")
                 }
-                if (!waitForResult) return if (dispatchToSlot(target.id, clean))
+                if (!waitForResult) return if (startSlotJob(target.id, clean, null, directed = selected, onChanged = null) != null)
                     DirectedSlotResult("running", "$tag 已接收任务，正在执行。")
                 else DirectedSlotResult("failed", "$tag 未接受任务。")
                 val run = DirectedSlotRun(tag)
                 val usage = LiveUsage.capture().takeUnless { it === kotlin.coroutines.EmptyCoroutineContext }
                 val dwell = ai.sol.next.core.agent.FeedBrowse.parse(clean)?.secondsPerItem ?: 0
-                val job = startSlotJob(target.id, clean, parentBus, usage) { run.update(target.lastStep) }
+                val job = startSlotJob(target.id, clean, parentBus, usage, directed = selected) { run.update(target.lastStep) }
                     ?: return DirectedSlotResult("failed", "$tag 未接受任务。")
                 return run.await(
                     job = job,
@@ -1169,26 +1288,26 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             }
             "takeover" -> {
                 requestedFocusSlotId = target.id
-                setHumanTakeover(target.id, true)
+                setHumanTakeover(target.id, true, selected)
             }
             "resume" -> {
-                setHumanTakeover(target.id, false)
+                setHumanTakeover(target.id, false, selected)
             }
             "back" -> {
-                val ok = controlSlot(target.id, "back")
+                val ok = controlSlot(target.id, "back", selected)
                 ok to if (ok) "✓ 已让 $tag 返回上一页" else "$tag 暂不支持硬件返回键（需连接虚拟屏助手）"
             }
             "home" -> {
-                val ok = controlSlot(target.id, "home")
+                val ok = controlSlot(target.id, "home", selected)
                 ok to if (ok) "✓ 已让 $tag 回到桌面" else "$tag 暂不支持桌面键（需连接虚拟屏助手）"
             }
             "to_main" -> {
-                val ok = controlSlot(target.id, "to_main")
+                val ok = controlSlot(target.id, "to_main", selected)
                 ok to if (ok) "✓ 已把 $tag 当前应用拉回主屏" else "$tag 暂未运行可拉回的应用"
             }
             "close" -> {
-                closeSlot(target.id)
-                true to "✓ 已关闭 $tag"
+                if (closeSlot(target.id, selected)) true to "✓ 已关闭 $tag"
+                else false to "任务已变化，未关闭虚拟屏"
             }
             else -> {
                 focusSlot(target.id)
@@ -1200,7 +1319,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
 
     private fun slotDisplayLabel(slot: LiveSlot): String {
         val realId = slot.vd?.displayId
-        return if (realId != null && realId > 0) "虚拟屏 #${slot.index}（${realId}号屏）" else "虚拟屏 #${slot.index}"
+        return if (realId != null && realId > 0) "虚拟屏 #${slot.index}（Android Display #${realId}）" else "虚拟屏 #${slot.index}"
     }
 
     private fun foregroundOnPhone(pkg: String): Boolean {
@@ -1256,27 +1375,20 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         }
     }
 
-    private suspend fun findOrCreateSlotByNumber(screenNumber: Int, allowCreate: Boolean): LiveSlot? {
-        synchronized(lock) {
-            // 1. Exact match on real Android DisplayId (e.g. "在11号屏..." -> vd.displayId == 11)
-            order.mapNotNull { slots[it] }.firstOrNull { it.vd?.displayId == screenNumber }?.let { return it }
-            // 2. Exact match on slot index (e.g. "在1..." / "在虚拟屏1..." -> slot.index == 1)
-            order.mapNotNull { slots[it] }.firstOrNull { it.index == screenNumber }?.let { return it }
-            // 3. 1-based position in active order
-            order.getOrNull(screenNumber - 1)?.let { slots[it] }?.let { return it }
+    private suspend fun findOrCreateSlotByNumber(cmd: DirectedSlotCommand): Pair<LiveSlot, SlotView>? {
+        val indices = synchronized(lock) {
+            val number = cmd.screenNumber
+            val issued = seq.get()
+            val chosen = DirectedSlotAddress.resolve(slots.values.map { it.toView() }, number, cmd.address, issued)
+            if (chosen != null) return slots[chosen.id]?.let { it to chosen }
+            if (cmd.address == SlotAddress.DISPLAY || cmd.actionKind !in setOf("run", "open_app", "focus")) return null
+            DirectedSlotAddress.creation(issued, order.size, number)
         }
-        // 4. Auto-spawn slots up to screenNumber (1..MAX_SLOTS) so "在1打开抖音" works even from cold start!
-        if (allowCreate && screenNumber in 1..MAX_SLOTS) {
-            while (true) {
-                kotlin.coroutines.coroutineContext.ensureActive()
-                val curSize = synchronized(lock) { order.size }
-                if (curSize >= screenNumber || curSize >= MAX_SLOTS) break
-                createStandbySlot("虚拟屏 #${curSize + 1} 待命") ?: break
-            }
-            synchronized(lock) {
-                order.mapNotNull { slots[it] }.firstOrNull { it.index == screenNumber }?.let { return it }
-                return order.getOrNull(screenNumber - 1)?.let { slots[it] }
-            }
+        // Do not adopt a concurrently provisioned screen, even if its number matches.
+        for (index in indices) {
+            kotlin.coroutines.coroutineContext.ensureActive()
+            val fresh = createStandbySlot("虚拟屏 #$index 待命", expectedIndex = index) ?: return null
+            if (index == cmd.screenNumber) return synchronized(lock) { slots[fresh.id]?.let { it to fresh } }
         }
         return null
     }
@@ -1287,6 +1399,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         slot.conversation.clear()
         slot.wallCollectors = 0
         slot.previewEpoch++
+        slot.touchHold.reset()
         slot.cachedRotation = -1
         slot.cachedInputWidth = 0
         slot.cachedInputHeight = 0
@@ -1335,7 +1448,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                         slot.cachedRotation = vp.rotation
                         slot.cachedInputWidth = vp.inputWidth
                         slot.cachedInputHeight = vp.inputHeight
-                        slot.previewEpoch++
+                        slot.previewChangedLocked(vd)
                         slot.nextFrameVersion()
                         slot.updatedAtMs = System.currentTimeMillis()
                         true
@@ -1347,13 +1460,16 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 vd.displayState.collect { st ->
                     val changed = synchronized(lock) {
                         if (slots[slotId] !== slot || slot.vd !== vd) return@synchronized false
+                        // Secure content ends a call even if the surface becomes visible again
+                        // before the microphone service polls its reservation.
+                        if (st == SolVirtualDisplay.DisplayContentState.SECURE_CONTENT) slot.dockVoice?.revoke()
                         // Publish both edges, including ACTIVE with no geometry or task change.
                         // Keep transient display text separate from the worker's latest instruction.
                         if (st == SolVirtualDisplay.DisplayContentState.TASK_MOVED_OR_EMPTY &&
                             vd.displayState.value == st) {
                             slot.appPkg = ""
                         }
-                        slot.previewEpoch++
+                        slot.previewChangedLocked(vd)
                         slot.nextFrameVersion()
                         slot.updatedAtMs = System.currentTimeMillis()
                         true
@@ -1918,9 +2034,12 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         key==controlKey(slotId) && setHumanTakeover(slotId,manual,expected).first
     }
 
-    fun guideWorker(slotId: String, text: String): Boolean {
+    fun guideWorker(slotId: String, text: String): Boolean = guideWorker(slotId, text, null)
+
+    private fun guideWorker(slotId: String, text: String, expected: SlotView?): Boolean {
         val worker = synchronized(lock) {
             val slot = slots[slotId] ?: return false
+            if (expected != null && !slot.toView().matchesTarget(expected)) return false
             if (slot.job?.isActive != true || slot.humanTakeover || slot.worker?.request?.scheduledPackage != null) return false
             slot.worker
         } ?: return false
@@ -2442,8 +2561,10 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 }
             }
             // Manual and Computer Use both pause the normal worker, but cannot share an input lease.
-            if (slot.humanTakeover != takeover || (takeover && !computer && slot.computerEpoch == slot.controlEpoch))
+            if (slot.humanTakeover != takeover || (takeover && !computer && slot.computerEpoch == slot.controlEpoch)) {
                 slot.controlEpoch++
+                slot.touchHold.reset()
+            }
             slot.computerEpoch = if (computer) slot.controlEpoch else -1L
             slot.humanTakeover = takeover
             if (computer && takeover) slot.bindOwner(screenOwner)
@@ -2476,83 +2597,48 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         return true to if (takeover) "已接管 $title，可直接点滑操作" else "已将 $title 交回 Sol"
     }
 
-    /** Human tap directly inside a Virtual Screen slot (normalized 0..1 coordinates). Non-blocking on Main! */
-    fun tapSlot(slotId: String, xFrac: Float, yFrac: Float): Boolean {
-        val (slot, vd) = synchronized(lock) {
-            val s = slots[slotId] ?: return false
-            val v = s.vd ?: return false
-            s to v
-        }
-        val alive = if (isOnMainLooper()) vd.aliveCached else vd.isAlive()
-        if (!alive) return false
-        if (!slot.humanTakeover) setHumanTakeover(slotId, true)
-        synchronized(lock) {
-            if (slots[slotId] === slot) {
-                slot.lastStep = "人工点击 (${(xFrac * 100).toInt()}%, ${(yFrac * 100).toInt()}%)"
-                slot.nextFrameVersion()
-                slot.updatedAtMs = System.currentTimeMillis()
-            }
-        }
-        publishSnapshot(forceVisible = true)
-        return dispatchSlotIo(slot) {
-            if (!vd.alignFirstGesture() || slot.vd!==vd || !slot.humanTakeover) return@dispatchSlotIo false
-            val ok = vd.injectTapFraction(xFrac, yFrac)
-            vd.requestImmediateFrame()
+    private fun manualGesture(slotId: String, step: String, send: (ManualInput) -> Boolean): Boolean {
+        val input = manualInput(slotId, takeover = true) ?: return false
+        return dispatchSlotIo(input) {
+            if (!input.vd.alignFirstGesture() || !input.current()) return@dispatchSlotIo false
+            val ok = send(input)
+            if (ok) input.record(step)
             ok
         }
     }
 
-    /** Human swipe directly inside a Virtual Screen slot (normalized 0..1 coordinates). Non-blocking on Main! */
-    fun swipeSlot(slotId: String, x1: Float, y1: Float, x2: Float, y2: Float): Boolean {
-        val (slot, vd) = synchronized(lock) {
-            val s = slots[slotId] ?: return false
-            val v = s.vd ?: return false
-            s to v
+    private fun ManualInput.record(step: String) {
+        val updated = synchronized(lock) {
+            if (!currentLocked()) return@synchronized false
+            slot.lastStep = step
+            slot.nextFrameVersion()
+            slot.updatedAtMs = System.currentTimeMillis()
+            true
         }
-        val alive = if (isOnMainLooper()) vd.aliveCached else vd.isAlive()
-        if (!alive) return false
-        if (!slot.humanTakeover) setHumanTakeover(slotId, true)
-        synchronized(lock) {
-            if (slots[slotId] === slot) {
-                slot.lastStep = "人工滑动"
-                slot.nextFrameVersion()
-                slot.updatedAtMs = System.currentTimeMillis()
-            }
-        }
-        publishSnapshot(forceVisible = true)
-        return dispatchSlotIo(slot) {
-            if (!vd.alignFirstGesture() || slot.vd!==vd || !slot.humanTakeover) return@dispatchSlotIo false
-            val ok = vd.injectSwipeFraction(x1, y1, x2, y2, 280L)
+        if (updated) {
+            publishSnapshot(forceVisible = true)
             vd.requestImmediateFrame()
-            ok
         }
     }
 
-    /** Human long-press directly inside a Virtual Screen slot (normalized 0..1 coordinates). Non-blocking on Main! */
-    fun longPressSlot(slotId: String, xFrac: Float, yFrac: Float, durationMs: Long = 680L): Boolean {
-        val (slot, vd) = synchronized(lock) {
-            val s = slots[slotId] ?: return false
-            val v = s.vd ?: return false
-            s to v
-        }
-        val alive = if (isOnMainLooper()) vd.aliveCached else vd.isAlive()
-        if (!alive) return false
-        if (!slot.humanTakeover) setHumanTakeover(slotId, true)
-        synchronized(lock) {
-            if (slots[slotId] === slot) {
-                slot.lastStep = "人工长按 (${(xFrac * 100).toInt()}%, ${(yFrac * 100).toInt()}%)"
-                slot.nextFrameVersion()
-                slot.updatedAtMs = System.currentTimeMillis()
+    /** Human gestures are queued per display and rechecked after first-frame alignment. */
+    fun tapSlot(slotId: String, xFrac: Float, yFrac: Float): Boolean =
+        xFrac in 0f..1f && yFrac in 0f..1f &&
+            manualGesture(slotId, "人工点击 (${(xFrac * 100).toInt()}%, ${(yFrac * 100).toInt()}%)") {
+                it.vd.injectTapFraction(xFrac, yFrac)
             }
-        }
-        publishSnapshot(forceVisible = true)
-        return dispatchSlotIo(slot) {
-            if (!vd.alignFirstGesture() || slot.vd!==vd || !slot.humanTakeover) return@dispatchSlotIo false
-            val ok = vd.injectLongPressFraction(xFrac, yFrac, durationMs)
-            vd.requestImmediateFrame()
-            ok
-        }
-    }
+
+    fun swipeSlot(slotId: String, x1: Float, y1: Float, x2: Float, y2: Float): Boolean =
+        x1 in 0f..1f && y1 in 0f..1f && x2 in 0f..1f && y2 in 0f..1f &&
+            manualGesture(slotId, "人工滑动") {
+                it.vd.injectSwipeFraction(x1, y1, x2, y2, 280L, canStart = it::current, stillOwned = it::current)
+            }
+
+    fun longPressSlot(slotId: String, xFrac: Float, yFrac: Float, durationMs: Long = 680L): Boolean =
+        xFrac in 0f..1f && yFrac in 0f..1f && durationMs in 1L..12_000L &&
+            manualGesture(slotId, "人工长按 (${(xFrac * 100).toInt()}%, ${(yFrac * 100).toInt()}%)") {
+                it.vd.injectLongPressFraction(xFrac, yFrac, durationMs)
+            }
 
     /** Stops the currently running AI task on a specific Virtual Screen slot while keeping the screen open. */
     fun stopSlotTask(slotId: String, expected: SlotView? = null): Pair<Boolean, String> {
@@ -2605,17 +2691,13 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
     internal suspend fun sendManualInput(expected: SlotView, action: String, text: String = ""): Boolean {
         if (!expected.humanTakeover || expected.displayId <= 0 || action !in setOf("text", "back", "home")) return false
         if (action == "text" && text.isBlank()) return false
-        val (slot, vd) = synchronized(lock) {
-            val slot = slots[expected.id] ?: return false
-            if (!slot.toView().matchesTarget(expected)) return false
-            slot to (slot.vd ?: return false)
-        }
-        fun currentLocked() =
-            slots[expected.id] === slot && slot.vd === vd && slot.toView().matchesTarget(expected)
+        val input = manualInput(expected.id, takeover = false, expected = expected) ?: return false
+        val slot = input.slot
+        val vd = input.vd
         val ok = awaitSlotInput(
             enqueue = { run, dropped -> slot.inputChannel.trySend(SlotIoItem(run, dropped)).isSuccess },
             deliver = {
-                if (!vd.aliveCached || !synchronized(lock) { currentLocked() }) false
+                if (!input.current()) false
                 else when (action) {
                     "text" -> vd.injectText(text)
                     "back" -> vd.injectBack()
@@ -2625,7 +2707,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         )
         if (!ok) return false
         val updated = synchronized(lock) {
-            if (!currentLocked()) return@synchronized false
+            if (!input.currentLocked()) return@synchronized false
             // Never store typed text (it may be private) in the public task log.
             slot.lastStep = when (action) {
                 "text" -> "已输入文字"
@@ -3308,45 +3390,28 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
 
     /** Human text input directly inside a Virtual Screen slot. Non-blocking on Main! */
     fun typeInSlot(slotId: String, text: String): Boolean {
-        val clean = text.trim()
-        if (clean.isEmpty()) return false
-        val (slot, vd) = synchronized(lock) {
-            val s = slots[slotId] ?: return false
-            val v = s.vd ?: return false
-            s to v
-        }
-        val alive = if (isOnMainLooper()) vd.aliveCached else vd.isAlive()
-        if (!alive) return false
-        if (!slot.humanTakeover) setHumanTakeover(slotId, true)
-        synchronized(lock) {
-            if (slots[slotId] === slot) {
-                slot.lastStep = "人工输入「${clean.take(18)}」"
-                slot.appendLog("人工输入：$clean")
-                slot.nextFrameVersion()
-                slot.updatedAtMs = System.currentTimeMillis()
-            }
-        }
-        publishSnapshot(forceVisible = true)
-        return dispatchSlotIo(slot) {
-            val ok = vd.injectText(clean)
-            vd.requestImmediateFrame()
+        if (text.isBlank()) return false
+        val input = manualInput(slotId, takeover = true) ?: return false
+        return dispatchSlotIo(input) {
+            val ok = input.vd.injectText(text)
+            // Text belongs to the editor, never to a public slot log.
+            if (ok) input.record("已输入文字")
             ok
         }
     }
 
     /** Human Back / Home / Pull-to-Main-Screen inside a Virtual Screen slot. Non-blocking on Main! */
-    fun controlSlot(slotId: String, action: String): Boolean {
+    fun controlSlot(slotId: String, action: String): Boolean = controlSlot(slotId, action, null)
+
+    internal fun controlSlot(slotId: String, action: String, expected: SlotView?): Boolean {
         val act = action.lowercase()
-        val (slot, vd, pkgSnapshot) = synchronized(lock) {
-            val s = slots[slotId] ?: return false
-            val v = s.vd ?: return false
-            Triple(s, v, s.appPkg)
-        }
-        val alive = if (isOnMainLooper()) vd.aliveCached else vd.isAlive()
-        if (!alive) return false
         if (act !in setOf("back", "home", "to_main", "open_app")) return false
+        val input = manualInput(slotId, takeover = false, expected = expected, moveToMain = act == "to_main") ?: return false
+        val slot = input.slot
+        val vd = input.vd
+        val pkgSnapshot = input.lease.target.appPkg
         if (act == "open_app" && pkgSnapshot.isBlank()) return false
-        return dispatchSlotIo(slot) {
+        return dispatchSlotIo(input) {
             val ok = when (act) {
                 "back" -> vd.injectBack()
                 "home" -> vd.injectHome()
@@ -3363,7 +3428,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 else -> false
             }
             synchronized(lock) {
-                if (slots[slotId] === slot) {
+                if (ok && input.currentLocked()) {
                     if (act == "to_main" && ok) {
                         slot.appPkg = ""
                         slot.audioState = VirtualAudioGuard.State.IDLE
@@ -3389,6 +3454,14 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         val clean = newInstruction.trim()
         guidance(clean)?.let { return guideWorker(slotId, it) }
         return startSlotJob(slotId, clean, null, onChanged = onChanged) != null
+    }
+
+    /** The wall may replace the task the user sees, never a successor that acquired this slot. */
+    internal fun dispatchToSlot(selected: SlotView, newInstruction: String): Boolean {
+        if (selected.isSecureProtected || selected.waitingForConfirmation || selected.humanTakeover) return false
+        val clean = newInstruction.trim()
+        guidance(clean)?.let { return guideWorker(selected.id, it, selected) }
+        return startSlotJob(selected.id, clean, null, replaceSelection = selected, onChanged = null) != null
     }
 
     /** The composer decides whether this is a new task or a correction from the selected screen. */
@@ -3454,6 +3527,8 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         parentBus: LiveSteerBus?,
         usage: kotlin.coroutines.CoroutineContext? = null,
         expected: SlotView? = null,
+        directed: SlotView? = null,
+        replaceSelection: SlotView? = null,
         request: SlotRequestContext? = null,
         bind: ((TeamWorker, Job) -> Unit)? = null,
         onChanged: (() -> Unit)?,
@@ -3461,6 +3536,9 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         if (clean.isEmpty()) return null
         val (prevJob, nextJob) = synchronized(lock) {
             val slot = slots[slotId] ?: return null
+            if (replaceSelection != null && !slot.toView().canReplaceSelection(replaceSelection)) return null
+            if (directed != null && (slot.job?.isCompleted == false ||
+                    !DirectedSlotAddress.canStart(slot.toView(), directed))) return null
             if (!ownsSession(request) || slot.id in respawnInFlight ||
                 expected != null && (!slot.toView().canReceiveTask(expected) || slot.vd?.aliveCached != true)) return null
             // The plan scheduler and an interactive dispatch can both observe an idle pool.
@@ -6728,6 +6806,13 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 else -> raw.trim().toIntOrNull()
             }
 
+            fun addressKind(prefix: String): SlotAddress = when {
+                Regex("""^(?:on\s+|in\s+|use\s+)?(?:(?:android\s+)?display|屏\s*ID)""",
+                    RegexOption.IGNORE_CASE).containsMatchIn(prefix) -> SlotAddress.DISPLAY
+                prefix.contains("号屏") -> SlotAddress.LEGACY_NUMBER
+                else -> SlotAddress.INDEX
+            }
+
             fun classifyBody(rawBody: String): Pair<String, String> {
                 val body = rawBody.trim().trimStart('，', ',', '：', ':', ' ')
                 return when {
@@ -6784,7 +6869,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                             else -> "focus"
                         }
                         val body = if (tail.isNotEmpty()) classifyBody(tail).second else clean
-                        return DirectedSlotCommand(screenNumber = num, actionKind = kind, commandBody = body)
+                        return DirectedSlotCommand(num, kind, body, addressKind(address))
                     }
                 }
             }
@@ -6799,7 +6884,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                     RegexOption.IGNORE_CASE,
                 ),
                 Regex(
-                    """^(?:on\s+|in\s+|use\s+)?(?:virtual\s*screen|screen|display)\s*#?(\d{1,3})\s*[:,]?\s+(.+)$""",
+                    """^(?:on\s+|in\s+|use\s+)?(?:virtual\s*screen|screen|(?:android\s+)?display|屏\s*ID)\s*#?(\d{1,3})\s*[:,]?\s+(.+)$""",
                     RegexOption.IGNORE_CASE,
                 ),
             )
@@ -6814,7 +6899,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 val num = parseNum(rawNum) ?: continue
                 if (num <= 0 || body.isEmpty()) continue
                 val (kind, normalizedBody) = classifyBody(body)
-                return DirectedSlotCommand(screenNumber = num, actionKind = kind, commandBody = normalizedBody)
+                return DirectedSlotCommand(num, kind, normalizedBody, addressKind(clean.dropLast(body.length)))
             }
             return null
         }

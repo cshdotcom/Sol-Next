@@ -118,10 +118,19 @@ internal class ModelServiceUnavailable(
 internal class ModelServiceSelection internal constructor(
     private val owner: String,
     private val signedInAt: Long,
+    val model: String = SolModelServiceProtocol.MODEL,
+    val displayName: String = SolModelServiceProtocol.DISPLAY_MODEL,
 ) {
-    val model get() = SolModelServiceProtocol.MODEL
+    init {
+        require(SolModelServiceProtocol.validIdentity(model, displayName))
+    }
+    val cliModel get() = if (model == SolModelServiceProtocol.MODEL) SolModelServiceProtocol.CLI_MODEL else model
     val profileId get() = SolModelServiceProtocol.PROFILE_ID
     fun isCurrent(app: SolNextApp): Boolean = matchesAccount(app.auth.account.value)
+
+    // Undo restores the model, but old requests and late failures must stay bound to
+    // the retired selection. SolNextApp checks this login again before installing it.
+    internal fun renewed() = ModelServiceSelection(owner, signedInAt, model, displayName)
 
     internal fun matchesAccount(now: SolAccountAuthManager.SolUserAccount?): Boolean =
         now != null && owner.isNotBlank() && signedInAt > 0 && now.uid == owner &&
@@ -129,15 +138,29 @@ internal class ModelServiceSelection internal constructor(
 
     // No session, ticket, upstream address or raw account ID is part of the saved consent.
     internal fun record(): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(owner.toByteArray())
+        val legacy = model == SolModelServiceProtocol.MODEL
+        val binding = if (legacy) owner else listOf(owner, signedInAt, model, displayName).joinToString("\u0000")
+        val digest = MessageDigest.getInstance("SHA-256").digest(binding.toByteArray())
             .joinToString("") { "%02x".format(it.toInt() and 255) }
-        return listOf("sub2-v1", digest, signedInAt, model, SolModelServiceProtocol.CLI_MODEL).joinToString("|")
+        return if (legacy) listOf("sub2-v1", digest, signedInAt, model, cliModel).joinToString("|")
+            else listOf("sub2-v2", digest, signedInAt, model, displayName).joinToString("|")
     }
 
     internal companion object {
         fun restore(record: String?, uid: String, signedInAt: Long): ModelServiceSelection? {
             if (record.isNullOrBlank() || record.length > 256 || uid.isBlank() || signedInAt <= 0) return null
-            return ModelServiceSelection(uid, signedInAt).takeIf { it.record() == record }
+            val fields = record.split('|', limit = 6)
+            if (fields.size != 5) return null
+            val selection = when (fields[0]) {
+                "sub2-v1" -> ModelServiceSelection(uid, signedInAt)
+                "sub2-v2" -> {
+                    if (fields[3] == SolModelServiceProtocol.MODEL ||
+                        !SolModelServiceProtocol.validIdentity(fields[3], fields[4])) return null
+                    ModelServiceSelection(uid, signedInAt, fields[3], fields[4])
+                }
+                else -> return null
+            }
+            return selection.takeIf { it.record() == record }
         }
     }
 }
@@ -181,6 +204,10 @@ private suspend fun <T> exchangeOnce(
     val status = SolModelStatus.accepts(req)
     val ticket = req.url == SolModelServiceProtocol.ticketUrl
     val http = builder.apply {
+        if (req.tag(ManagedMediaModel::class.java) != null) {
+            readTimeout(4, java.util.concurrent.TimeUnit.MINUTES)
+            callTimeout(5, java.util.concurrent.TimeUnit.MINUTES)
+        }
         if (fresh) connectionPool(ConnectionPool(0, 1, java.util.concurrent.TimeUnit.SECONDS))
         addNetworkInterceptor { chain ->
             if (!current()) throw ModelServiceDenied()
@@ -260,8 +287,9 @@ internal class ModelServiceTicket internal constructor(
     val expiresAtMs: Long,
     private val current: () -> Boolean,
     private val clock: () -> Long = System::currentTimeMillis,
+    val model: String = SolModelServiceProtocol.MODEL,
+    private val authorizedMedia: ManagedMediaModel? = null,
 ) : java.io.Closeable {
-    val model get() = SolModelServiceProtocol.MODEL
     private val secret = token.toCharArray()
     private val closed = AtomicBoolean()
     private fun fresh(nowMs: Long): Boolean = nowMs > 0 && expiresAtMs > nowMs &&
@@ -287,10 +315,18 @@ internal class ModelServiceTicket internal constructor(
         return String(secret)
     }
 
+    internal suspend fun <T> media(
+        offer: ManagedMediaModel, body: RequestBody?, videoId: String?, videoContent: Boolean, consume: (ResponseBody) -> T,
+    ): T {
+        if (offer != authorizedMedia || !canStart()) throw ModelServiceDenied()
+        val req = ManagedMediaRequest.request(offer, body, videoId, videoContent)
+        return exchange(req, current, ::takeBearer, parse = consume)
+    }
+
     // Read SSE/JSON within the callback. No headers or HTTP request object reach the caller.
     internal suspend fun <T> chat(body: JsonObject, consume: (BufferedSource) -> T): T {
-        if (!current()) throw ModelServiceDenied()
-        if (body["model"] != JsonPrimitive(SolModelServiceProtocol.MODEL)) throw ModelServiceUnavailable()
+        if (authorizedMedia != null || !current()) throw ModelServiceDenied()
+        if (body["model"] != JsonPrimitive(model)) throw ModelServiceUnavailable()
         if (!canStart()) throw UnsentManagedRequest(expired = true)
         val streaming = body["stream"] == JsonPrimitive(true)
         // Reuse the actual send buffer for the final byte check, including escaped JSON.
@@ -362,6 +398,11 @@ internal class SolModelServiceClient(
                 val value = (parsed[key] as? JsonPrimitive)?.content ?: continue
                 require(account.sessionToken !in value)
             }
+            for (field in listOf("models", "media_models")) (parsed[field] as? JsonArray)?.forEach { entry ->
+                entry.jsonObject.values.filterIsInstance<JsonPrimitive>().forEach { value ->
+                    if (value.isString) require(account.sessionToken !in value.content)
+                }
+            }
         }
     }
 
@@ -400,14 +441,18 @@ internal class SolModelServiceClient(
         }
     }
 
-    private suspend fun keyRequest(action: ExternalKeyAction, argument: String = ""): JsonObject {
+    private suspend fun keyRequest(action: ExternalKeyAction, argument: String = "", offset: Int = 0): JsonObject {
         requireCurrent()
-        val req = SolExternalKeys.request(action, argument)
+        val req = SolExternalKeys.request(action, argument, offset)
         return exchange(req, ::current, { account.sessionToken }, action, parse = ::readJson)
     }
 
-    suspend fun externalKeys(): ExternalKeyList =
-        SolExternalKeys.listing(keyRequest(ExternalKeyAction.LIST))
+    suspend fun externalKeys(offset: Int = 0): ExternalKeyList {
+        val reply = keyRequest(ExternalKeyAction.LIST, offset = offset)
+        val page = withContext(Dispatchers.Default) { SolExternalKeys.listing(reply, offset) }
+        requireCurrent()
+        return page
+    }
 
     suspend fun createExternalKey(name: String): IssuedExternalKey {
         val reply = keyRequest(ExternalKeyAction.CREATE, name)
@@ -445,18 +490,22 @@ internal class SolModelServiceClient(
         }
     }
 
+    private suspend fun issueTicket(
+        consent: ModelServiceSelection?, media: ManagedMediaSelection? = null, valid: () -> Boolean,
+    ): ModelServiceTicket {
+        requireCurrent()
+        var serverDate: Long? = null
+        val started = android.os.SystemClock.elapsedRealtime()
+        val reply = request(wire.ticketUrl, "{}", onServerDate = { serverDate = it })
+        val clock = ManagedTicketClock(serverDate, started, System.currentTimeMillis()) {
+            android.os.SystemClock.elapsedRealtime()
+        }
+        return wire.ticket(reply, clock(), clock, consent, media) { current() && valid() }
+    }
+
     private suspend fun acquireFreshTicketLocked(consent: ModelServiceSelection): ModelServiceTicket {
         repeat(2) {
-            requireCurrent()
-            var serverDate: Long? = null
-            val started = android.os.SystemClock.elapsedRealtime()
-            val reply = request(wire.ticketUrl, "{}", onServerDate = { serverDate = it })
-            val clock = ManagedTicketClock(serverDate, started, System.currentTimeMillis()) {
-                android.os.SystemClock.elapsedRealtime()
-            }
-            val grant = wire.ticket(reply, clock(), clock) {
-                current() && consent.isCurrent(app)
-            }
+            val grant = issueTicket(consent) { consent.isCurrent(app) }
             if (grant.canStart()) {
                 val previous = activeTicket.getAndSet(grant)
                 if (previous != null && previous !== grant) {
@@ -502,7 +551,7 @@ internal class SolModelServiceClient(
     ): T = coroutineScope {
         requireCurrent()
         if (consent !== selected || !consent.isCurrent(app)) throw ModelServiceDenied()
-        if (body["model"] != JsonPrimitive(wire.MODEL)) throw ModelServiceUnavailable()
+        if (body["model"] != JsonPrimitive(consent.model)) throw ModelServiceUnavailable()
         val job = coroutineContext.job
         val observer = launch(start = CoroutineStart.UNDISPATCHED) {
             app.auth.account.first { !account.sameInferenceSession(it) }
@@ -534,12 +583,25 @@ internal class SolModelServiceClient(
         }
     }
 
+    internal suspend fun <T> media(
+        selection: ManagedMediaSelection, body: RequestBody?, videoId: String?, videoContent: Boolean, consume: (ResponseBody) -> T,
+    ): T {
+        requireCurrent()
+        if (!selection.isCurrent(app)) throw ModelServiceDenied()
+        // Recheck rates before beginning a paid operation, never for polling an existing video.
+        if (videoId == null && !ManagedMedia.stillOffered(status(), selection.model)) throw ModelServiceOfferChanged()
+        if (!selection.isCurrent(app)) throw ModelServiceDenied()
+        return issueTicket(null, selection) { selection.isCurrent(app) }.use { grant ->
+            grant.media(selection.model, body, videoId, videoContent, consume)
+        }
+    }
+
     suspend fun status(): ModelServiceStatus {
         var retry = false
         return SolModelStatus.read(account, ::current) {
             val fresh = retry
             retry = true
-            SolModelStatus.parse(request(wire.statusUrl, freshStatus = fresh))
+            SolModelStatus.parse(request(wire.statusUrl, freshStatus = fresh)).also { it.mediaOwner = ManagedMedia.owner(account) }
         }
     }
 
@@ -547,13 +609,13 @@ internal class SolModelServiceClient(
     suspend fun activate(): ModelServiceStatus = SolModelStatus.serialized(account) {
         val result = wire.status(request(wire.activateUrl, "{}")) ?: throw ModelServiceDenied()
         if (!result.linked) throw ModelServiceUnavailable()
-        result
+        result.also { it.mediaOwner = ManagedMedia.owner(account) }
     }
 
-    fun selection(status: ModelServiceStatus): ModelServiceSelection {
+    fun selection(status: ModelServiceStatus, id: String = wire.MODEL): ModelServiceSelection {
         requireCurrent()
-        if (status.model != wire.MODEL || !status.selectable) throw ModelServiceDenied()
-        return ModelServiceSelection(account.uid, account.loggedInAtMs)
+        val offer = status.selectableModel(id)
+        return ModelServiceSelection(account.uid, account.loggedInAtMs, offer.id, offer.displayName)
     }
 
     /** The destination is server-selected. Do not pass either auth credential to the browser. */
@@ -566,6 +628,7 @@ internal class SolModelServiceClient(
     }
 
     private companion object {
-        const val MAX_JSON = 64L * 1024L
+        // Separate chat and media catalogs each allow up to 128 entries.
+        const val MAX_JSON = 128L * 1024L
     }
 }

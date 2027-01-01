@@ -16,6 +16,37 @@ import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import okio.AsyncTimeout
+
+private const val WRITE_TIMEOUT_MS = 30_000L
+
+// Arm Okio's shared watchdog only below the response buffer, while a socket
+// write is in progress. It must not take LoopbackReply's lock to release a
+// blocked writer. A large response gets a fresh deadline as each chunk drains.
+private class LoopbackSocketOutput(private val socket: Socket, timeoutMs: Long) : OutputStream() {
+    private val output = socket.getOutputStream()
+    private val deadline = object : AsyncTimeout() {
+        override fun timedOut() {
+            runCatching { socket.close() }
+        }
+    }.apply { timeout(timeoutMs, TimeUnit.MILLISECONDS) }
+
+    override fun write(b: Int) = deadline.withTimeout { output.write(b) }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        var start = off
+        var remaining = len
+        do {
+            val size = minOf(remaining, 64 * 1024)
+            deadline.withTimeout { output.write(b, start, size) }
+            start += size
+            remaining -= size
+        } while (remaining > 0)
+    }
+
+    override fun flush() = deadline.withTimeout { output.flush() }
+    override fun close() = output.close()
+}
 
 // A per-lease callback also runs immediately if the interrupt raced registration.
 // A lease completing normally must not cancel an already delivered response.
@@ -36,7 +67,8 @@ internal fun MobileTurnActions.Lease.onInferenceInterrupt(cancel: () -> Unit) {
 internal class LoopbackReply(
     private val socket: Socket,
     private val input: BufferedInputStream,
-) : BufferedOutputStream(socket.getOutputStream(), 32 * 1024) {
+    writeTimeoutMs: Long = WRITE_TIMEOUT_MS,
+) : BufferedOutputStream(LoopbackSocketOutput(socket, writeTimeoutMs), 32 * 1024) {
     @Volatile var inference: MobileTurnActions.Lease? = null
     private var waited = false
 
@@ -118,6 +150,7 @@ internal class LoopbackGateway<T : Any>(
     modelWorkers: Int = 16,
     modelCapacity: Int = 128,
     private val queueMs: Long = 150_000L,
+    private val writeTimeoutMs: Long = WRITE_TIMEOUT_MS,
 ) : Closeable {
     private val closed = AtomicBoolean()
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
@@ -145,7 +178,7 @@ internal class LoopbackGateway<T : Any>(
 
     private fun refuse(socket: Socket, status: Int) {
         try {
-            if (!closed.get()) runCatching { reject(socket.getOutputStream(), status) }
+            if (!closed.get()) runCatching { reject(LoopbackSocketOutput(socket, writeTimeoutMs), status) }
         } finally {
             finish(socket)
         }
@@ -227,7 +260,7 @@ internal class LoopbackGateway<T : Any>(
                     if (!valid()) return@body refuse(socket, 401)
                     // A handler may already have delivered output or executed tools.
                     // A lost downstream socket is never a reason to try dispatch again.
-                    val reply = LoopbackReply(socket, input)
+                    val reply = LoopbackReply(socket, input, writeTimeoutMs)
                     try {
                         handle(expected, request, metadata, reply)
                     } finally {

@@ -185,7 +185,7 @@ object SolPermissionBootstrap {
         if (app.settings.usesCodexSubscription(app.auth.account.value?.uid.orEmpty())) {
             return ai.sol.next.bridge.OfficialCodex.CHATGPT
         }
-        app.activeManagedModel()?.let { return ai.sol.next.auth.SolModelServiceProtocol.CLI_MODEL }
+        app.activeManagedModel()?.let { return it.cliModel }
         val route = runCatching { app.resolvePrimaryRouteSnapshot() }.getOrNull() ?: return ""
         return route.model.trim().takeIf { model ->
             model.isNotBlank() && model.none { it.isISOControl() } &&

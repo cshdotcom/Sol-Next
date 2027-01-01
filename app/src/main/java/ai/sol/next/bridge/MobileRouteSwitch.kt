@@ -120,7 +120,7 @@ internal class MobileRouteSwitch(
         // Use the generated catalog, including provider overrides. Unsupported custom
         // effort names must not reach the renderer as CLI enum values.
         fun defaultEfforts(catalog: String): Map<String, String> {
-            val supported = setOf("none", "minimal", "low", "medium", "high", "xhigh")
+            val supported = setOf("none", "minimal", "low", "medium", "high", "xhigh", "max")
             return buildMap {
                 for (item in Json.parseToJsonElement(catalog).jsonObject.getValue("models").jsonArray) {
                     val model = item.jsonObject

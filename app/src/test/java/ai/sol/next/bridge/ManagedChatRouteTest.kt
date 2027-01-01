@@ -1,7 +1,10 @@
 // Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
 package ai.sol.next.bridge
 
+import ai.sol.next.auth.ModelServiceSelection
 import ai.sol.next.auth.SolModelServiceProtocol as Service
+import ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel
+import ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute
 import ai.sol.next.core.net.SolProviderGateway
 import java.io.File
 import java.io.IOException
@@ -85,6 +88,40 @@ class ManagedChatRouteTest {
         for (effort in listOf("low","medium","high")) {
             val r = JsonObject(base + ("reasoning" to buildJsonObject { put("effort",effort) }))
             assertEquals(JsonPrimitive(effort),ManagedChatRoute.payload(r,"high")["reasoning_effort"])
+        }
+    }
+
+    @Test fun selectedAliasPinsTheRouteAndRetainsTextToolsWithoutAcceptingModelOverrides() {
+        val choice = ModelServiceSelection("A", 42, "go-glm-5.3-flash", "GLM 5.3 Flash")
+        val snapshot = ManagedChatRoute.snapshot(choice)
+        assertEquals(choice.model, snapshot.model)
+        assertTrue(snapshot.suppressCloudFallback && snapshot.apiKey.isEmpty() && !snapshot.allowKeylessLocal)
+        assertFalse(SolEmbeddedAgentRuntime.shouldTryNativeResponsesPassThrough(snapshot))
+        val candidate = CandidateModel(ManagedChatRoute.profile(choice), choice.displayName,
+            snapshot.baseUrl, snapshot.model, snapshot.apiKey, snapshot.protocol)
+        val route = SelectedBuilderRoute(candidate, snapshot, "high", false, 100)
+        assertTrue(ManagedChatRoute.matches(route, choice))
+        assertFalse(ManagedChatRoute.matches(route, ModelServiceSelection("A", 42)))
+        assertFalse(ManagedChatRoute.isManaged(route.copy(routeSnapshot = snapshot.copy(baseUrl = "https://example.invalid"))))
+        assertFalse(ManagedChatRoute.matches(route.copy(
+            candidate = candidate.copy(modelId = Service.CLI_MODEL), routeSnapshot = ManagedChatRoute.snapshot(),
+        ), choice))
+        assertEquals(choice.displayName, MobileComputerUseShare.LiveConsent(route).label)
+        assertTrue(SharedScreenReaction.supported(route))
+        assertFalse(SharedScreenReaction.supportsImages(route))
+        assertEquals("glm-5.3-flash", ManagedChatRoute.capabilityModel(route))
+        val request = Json.parseToJsonElement("""
+            {"model":"go-assistant","input":"hello","reasoning":{"effort":"none"},
+             "tools":[{"type":"function","name":"inspect","parameters":{"type":"object"}}]}
+        """).jsonObject
+        val wire = ManagedChatRoute.payload(request, "high", choice.cliModel)
+        assertEquals(JsonPrimitive(choice.model), wire["model"])
+        assertEquals(JsonPrimitive("none"), wire["reasoning_effort"])
+        assertEquals(JsonPrimitive(true), wire["stream"])
+        assertEquals(JsonPrimitive("inspect"), wire.getValue("tools").jsonArray.single()
+            .jsonObject.getValue("function").jsonObject["name"])
+        assertThrows(IllegalArgumentException::class.java) {
+            ManagedChatRoute.payload(request, "high", "unrelated-provider")
         }
     }
 }

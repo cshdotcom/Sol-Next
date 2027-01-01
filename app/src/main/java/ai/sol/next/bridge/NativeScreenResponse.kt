@@ -14,31 +14,37 @@ import okio.Buffer
 import okio.BufferedSource
 import okio.ByteString.Companion.encodeUtf8
 
-/** Repair only virtual-screen calls that this request advertised unambiguously. */
-internal class NativeScreenResponse private constructor(private val aliases: Map<String, Target>) {
-    private data class Target(val name: String, val group: String?)
+/** Restore only unambiguous function calls advertised in this Responses request. */
+internal class NativeScreenResponse private constructor(
+    private val aliases: Map<String, Target>,
+    private val allowed: Set<Target>? = null,
+) {
+    private data class Target(val name: String, val group: String?, val custom: Boolean = false) {
+        // The CLI routes both spellings to its top-level function namespace.
+        fun canonical() = if (group == "functions" || group == "") copy(group = null) else this
+    }
+    private class ToolChoiceViolation : IllegalArgumentException("Disallowed native tool call")
 
     companion object {
-        private const val GROUP = "mcp__sol_bridge"
-        private const val ANDROID_GROUP = NativeComputerUseProtocol.ANDROID_GROUP
         private const val MAX_EVENT = 256L * 1024
         private const val MAX_NATIVE_EVENT = 12L * 1024 * 1024
         private val functionCall = "function_call".encodeUtf8()
+        private val customCall = "custom_tool_call".encodeUtf8()
         private val escaped = "\\u".encodeUtf8()
         private val repairEvents = listOf("response.output_item.added", "response.output_item.done", "response.completed")
             .map { "\"$it\"".encodeUtf8() }
         private val endings = "\r\n".encodeUtf8()
         private val separators = charArrayOf('\r', '\n')
-        private val screenTools = mapOf(
-            GROUP to setOf("sol_vscreen_exec", "sol_task_bridge", MobileScreenSteps.TOOL,
-                MobileFrameApproval.TOOL, MobileComputerUseShare.TOOL, "computer"),
-            ANDROID_GROUP to setOf("computer", "status", "stop", "watch"),
-        )
 
         fun forStream(request: JsonObject) = forRequest(request) ?: NativeScreenResponse(emptyMap())
 
-        fun forRequest(request: JsonObject): NativeScreenResponse? {
-            val tools = request["tools"] as? JsonArray ?: return null
+        fun forRequest(request: JsonObject, enforceCatalog: Boolean = false): NativeScreenResponse? {
+            val tools = (request["tools"] as? JsonArray).orEmpty()
+            val choice = request["tool_choice"]
+            val declared = if (enforceCatalog) mutableListOf<Target>() else when (choice) {
+                null, JsonNull, JsonPrimitive("auto"), JsonPrimitive("required") -> null
+                else -> mutableListOf<Target>()
+            }
             val seen = mutableSetOf<String>()
             val candidates = mutableMapOf<String, Target>()
             // Never guess an ambiguous short name. A fully qualified reply may still
@@ -48,33 +54,94 @@ internal class NativeScreenResponse private constructor(private val aliases: Map
                 else if (target != null) candidates[alias] = target
             }
             fun register(tool: JsonObject, group: String?) {
-                val name = tool.string("name") ?: return
-                val short = name.substringAfterLast("__")
-                if (screenTools.values.none { short in it }) return
-                val qualified = if (group == null) name else "${group}__$short"
-                val server = group ?: name.removeSuffix("__$short")
-                val valid = tool.string("type") == "function" && short in screenTools[server].orEmpty() &&
-                    (name == "${server}__$short" || group != null && name == short)
-                val target = if (valid) Target(name, group) else null
-                registerAlias(short, target)
-                if (qualified != short) registerAlias(qualified, target)
+                val name = tool.string("name")?.takeIf { it.isNotBlank() } ?: return
+                // Custom tools and exact top-level names still reserve their spelling.
+                val kind = tool.string("type")
+                val local = (tool["namespace"] ?: JsonNull) == JsonNull
+                val target = if (kind == "function" && local) Target(name, group) else null
+                if (target != null) declared?.add(target)
+                else if (kind == "custom" && local) declared?.add(Target(name, group, custom = true))
+                MobileToolAliases.aliases(group, name) { alias, allowed ->
+                    registerAlias(alias, if (allowed) target else null)
+                }
             }
             for (entry in tools) {
                 val tool = entry as? JsonObject ?: continue
                 register(tool, null)
                 if (tool.string("type") != "namespace") continue
-                val group = tool.string("name") ?: ""
+                val group = tool.string("name")?.takeIf { it.isNotBlank() } ?: continue
                 for (child in (tool["tools"] as? JsonArray).orEmpty()) {
                     if (child is JsonObject) register(child, group)
                 }
             }
-            return if (candidates.isEmpty()) null else NativeScreenResponse(candidates)
+            if (candidates.isEmpty() && declared == null) return null
+            val allowed = declared?.let {
+                when (choice) {
+                    null, JsonNull, JsonPrimitive("auto"), JsonPrimitive("required") -> it.map { t -> t.canonical() }.toSet()
+                    else -> selected(choice as? JsonObject, it, candidates)
+                }
+            }
+            return NativeScreenResponse(candidates, allowed)
+        }
+
+        // Resolve choices against the whole native catalog, including custom grammars.
+        // Filtering declarations before building aliases could make a duplicate leaf look unique.
+        private fun selected(
+            choice: JsonObject?, declared: List<Target>, aliases: Map<String, Target>,
+        ): Set<Target> {
+            if (choice == null) return emptySet() // "none" or an invalid choice
+            val entries = if (choice.string("type") == "allowed_tools") {
+                if (choice.keys.any { it !in setOf("type", "mode", "tools") }) return emptySet()
+                if (choice.string("mode") !in listOf("auto", "required")) return emptySet()
+                choice["tools"] as? JsonArray ?: return emptySet()
+            } else listOf(choice)
+            val selected = mutableSetOf<Target>()
+            for (entry in entries) {
+                val spec = entry as? JsonObject ?: return emptySet()
+                val custom = when (spec.string("type")) {
+                    "function" -> false
+                    "custom" -> true
+                    null -> return emptySet()
+                    else -> continue // Hosted tools are never aliases for local functions.
+                }
+                val name = spec.string("name") ?: return emptySet()
+                val group = spec.string("namespace")
+                if (group == null && (spec["namespace"] ?: JsonNull) != JsonNull) return emptySet()
+                val exact = Target(name, group, custom).canonical()
+                val matches = when {
+                    group != null || declared.any { it.canonical().group == null && it.name == name } ->
+                        declared.filter { it.canonical() == exact }
+                    else -> declared.filter { it.custom == custom &&
+                        (it.name == name || it.group != null && "${it.group}__${it.name}" == name) }
+                }
+                val target = matches.singleOrNull()?.canonical() ?: return emptySet()
+                // A shorthand in a choice must not authorize a reserved or shadowed name.
+                if (!custom && group == null && target.group != null && aliases[name]?.canonical() != target)
+                    return emptySet()
+                if (!selected.add(target)) return emptySet()
+            }
+            return selected
         }
 
         private fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
     }
 
     internal fun repair(item: JsonObject): JsonObject {
+        val mapped = restore(item)
+        if (allowed == null) return mapped
+        val custom = when (mapped.string("type")) {
+            "function_call" -> false
+            "custom_tool_call" -> true
+            else -> return mapped
+        }
+        val name = mapped.string("name") ?: throw ToolChoiceViolation()
+        val group = mapped.string("namespace")
+        if (group == null && (mapped["namespace"] ?: JsonNull) != JsonNull ||
+            Target(name, group, custom).canonical() !in allowed) throw ToolChoiceViolation()
+        return mapped
+    }
+
+    private fun restore(item: JsonObject): JsonObject {
         if (item.string("type") != "function_call" || (item["namespace"] ?: JsonNull) != JsonNull) return item
         val name = item.string("name") ?: return item
         val target = aliases[name] ?: return item
@@ -105,7 +172,8 @@ internal class NativeScreenResponse private constructor(private val aliases: Map
 
     private fun replacement(frame: Buffer): ByteArray? {
         // Leave text, reasoning, argument deltas and keepalives on the byte path.
-        if (frame.indexOf(functionCall) < 0) return null
+        if (frame.indexOf(functionCall) < 0 &&
+            (allowed == null || frame.indexOf(customCall) < 0 && frame.indexOf(escaped) < 0)) return null
         // "response.function_call_arguments.delta" also contains function_call.
         // An escaped event type still requires the original JSON checks.
         if (repairEvents.none { frame.indexOf(it) >= 0 } && frame.indexOf(escaped) < 0) return null
@@ -116,8 +184,12 @@ internal class NativeScreenResponse private constructor(private val aliases: Map
                 .joinToString("\n") { it.substring(5).removePrefix(" ") }
             val event = Json.parseToJsonElement(data) as? JsonObject ?: return null
             val kind = body.lineSequence().lastOrNull { it.startsWith("event:") }?.substring(6)?.trim()
-            if (!kind.isNullOrEmpty() && kind != "message" && kind != event.string("type")) return null
+            // The CLI dispatches on the JSON type even when the SSE event label differs.
             val mapped = rewrite(event) ?: return null
+            if (!kind.isNullOrEmpty() && kind != "message" && kind != event.string("type")) {
+                if (allowed != null) throw ToolChoiceViolation()
+                return null
+            }
             var wroteData = false
             buildString {
                 if (body !== raw) append('\uFEFF')
@@ -135,9 +207,23 @@ internal class NativeScreenResponse private constructor(private val aliases: Map
                     start = next
                 }
             }.toByteArray()
+        } catch (e: ToolChoiceViolation) {
+            throw e
         } catch (_: Exception) {
             null // Malformed events retain the provider's bytes and native CLI semantics.
         }
+    }
+
+    private fun prepare(frame: Buffer, terminal: Terminal?, out: OutputStream): Boolean {
+        val mapped = try { replacement(frame) } catch (_: ToolChoiceViolation) {
+            (terminal ?: Terminal(out)).fail(invalidTool = true)
+            return false
+        }
+        if (mapped != null) {
+            frame.clear()
+            frame.write(mapped)
+        }
+        return true
     }
 
     /** Stream completion is independent of tool declarations. A continuation must
@@ -234,10 +320,13 @@ internal class NativeScreenResponse private constructor(private val aliases: Map
             return State.END
         }
 
-        fun fail(timeout: Boolean = false) {
+        fun fail(timeout: Boolean = false, invalidTool: Boolean = false) {
             if (stopIfCancelled()) return
-            val code = if (timeout) "upstream_timeout" else "upstream_disconnected"
-            val message = if (timeout) "等待模型回复超时。" else "模型未返回有效的结束标记。"
+            val (code, message) = when {
+                invalidTool -> "invalid_tool_choice" to "已拦截本轮不允许的工具调用。"
+                timeout -> "upstream_timeout" to "等待模型回复超时。"
+                else -> "upstream_disconnected" to "模型未返回有效的结束标记。"
+            }
             val failure = buildJsonObject {
                 put("type", "response.failed")
                 put("response", buildJsonObject {
@@ -310,17 +399,15 @@ internal class NativeScreenResponse private constructor(private val aliases: Map
                 frame.write(chunk, count)
                 // Do not expose the prefix of a pending tool frame: appending an
                 // error after a partial frame could itself dispatch that tool.
-                if (terminal != null && frame.size > MAX_NATIVE_EVENT) return terminal.fail()
-                if (frame.size > MAX_EVENT && terminal == null) bypass = true
+                if ((terminal != null || allowed != null) && frame.size > MAX_NATIVE_EVENT)
+                    return (terminal ?: Terminal(out)).fail()
+                if (frame.size > MAX_EVENT && terminal == null && allowed == null) bypass = true
                 if (!end && !bypass) continue
                 val state = terminal?.inspect(frame)
                 if (terminal?.stopIfCancelled() == true) return
                 if (state == Terminal.State.INVALID) return terminal.fail()
-                val mapped = if (bypass || frame.size > MAX_EVENT || aliases.isEmpty()) null else replacement(frame)
-                if (mapped != null) {
-                    frame.clear()
-                    frame.write(mapped)
-                }
+                if ((allowed != null || !bypass && frame.size <= MAX_EVENT && aliases.isNotEmpty()) &&
+                    !prepare(frame, terminal, out)) return
                 val last = state == Terminal.State.END
                 if (last && afterCr) frame.writeByte(10)
                 if (terminal == null) frame.writeTo(out)
@@ -345,11 +432,8 @@ internal class NativeScreenResponse private constructor(private val aliases: Map
         // actual terminal event. Never infer completion from text, tools or [DONE].
         if (terminal != null && terminal.inspect(frame) != Terminal.State.END) return terminal.fail()
         if (frame.size > 0) {
-            val mapped = if (terminal != null && aliases.isNotEmpty() && frame.size <= MAX_EVENT) replacement(frame) else null
-            if (mapped != null) {
-                frame.clear()
-                frame.write(mapped)
-            }
+            if ((allowed != null || terminal != null && aliases.isNotEmpty() && frame.size <= MAX_EVENT) &&
+                !prepare(frame, terminal, out)) return
             if (terminal != null) {
                 if (terminal.write(frame.writeUtf8("\n\n"), true) && terminal.completed) onCompleted?.invoke()
             }

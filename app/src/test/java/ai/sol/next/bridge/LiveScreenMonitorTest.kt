@@ -2,6 +2,8 @@
 package ai.sol.next.bridge
 
 import ai.sol.next.bridge.LiveScreenWake.Trigger
+import ai.sol.next.core.agent.UiBounds
+import ai.sol.next.core.agent.UiElement
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -112,6 +114,47 @@ class LiveScreenMonitorTest {
     }
 
     private fun row(id: Int, label: String) = "#$id text [0,0,$id,10] enabled=1 text=\"$label\" id=\"example\""
+
+    @Test fun textOnlyProbeAndCheckedFrameBothDetectAnEnabledButtonWithoutRenamingIt() {
+        val button = UiElement(1, "button", "下一步", bounds = UiBounds(2, 3, 90, 100))
+        val ready = row(1, "下一步")
+        val busy = ready.replace("enabled=1", "enabled=0")
+        val previous = LiveScreenMonitor.labels(busy).single()
+        assertEquals(previous, LiveScreenMonitor.probeLabel(button.copy(enabled = false)))
+        assertNotEquals(previous, LiveScreenMonitor.probeLabel(button))
+        assertEquals(LiveScreenMonitor.labels(ready).single(), LiveScreenMonitor.probeLabel(button))
+        assertEquals("下一步", LiveScreenMonitor.difference(busy, ready))
+        assertEquals("下一步 [disabled]", LiveScreenMonitor.difference(ready, busy))
+        assertEquals("", LiveScreenMonitor.difference(ready, ready.replace(" enabled=1", "")))
+        assertEquals("", LiveScreenMonitor.difference("$busy\n$ready", "$ready\n$busy"))
+        assertEquals("下一步", LiveScreenMonitor.difference("$busy\n$ready", "$ready\n$ready"))
+    }
+
+    @Test fun probeMatchesSerializedHintsAndValuesOnLongAnimatedPages() {
+        val raw = "  A\"B\nC\rD\t" + "文".repeat(200)
+        val encoded = ("  A'B C D " + "文".repeat(200)).take(160)
+        val checked = row(42, encoded).replace("enabled=1", "enabled=0") + " click checked"
+        val node = UiElement(1, "button", "", hint = raw, value = "ignored", bounds = UiBounds(2, 3, 90, 100),
+            enabled = false, checkable = true, checked = true)
+        val baseline = LiveScreenMonitor.labels(checked).single()
+        assertEquals(baseline, LiveScreenMonitor.probeLabel(node))
+        assertEquals(baseline, LiveScreenMonitor.probeLabel(node.copy(hint = "", value = raw)))
+        assertEquals(baseline, LiveScreenMonitor.probeLabel(node.copy(label = raw + "tail")))
+        assertNotEquals(baseline, LiveScreenMonitor.probeLabel(node.copy(checked = false)))
+        assertEquals("${encoded.trim()} [checked] [disabled]", baseline.display())
+        assertNull(LiveScreenMonitor.probeLabel(node.copy(label = "A\u0000B")))
+    }
+
+    @Test fun textAndResourceIdsCannotForgeStatusOrHideRealTransitions() {
+        val literal = row(1, "Send [disabled]")
+        val disabled = row(2, "Send").replace("enabled=1", "enabled=0")
+        assertEquals("Send [disabled]", LiveScreenMonitor.difference(literal, disabled))
+        val label = "x enabled=0 checked selected"
+        val injected = row(5, label).replace("example", label)
+        assertEquals(label, LiveScreenMonitor.difference("", injected))
+        assertEquals("Send [selected] [disabled]", LiveScreenMonitor.difference(disabled, "$disabled selected"))
+    }
+
     @Test fun onlyNewLabelsAndStates() {
         val a = row(1, "Ready") + "\n" + row(2, "Animate")
         val b = row(3, "Animate") + "\n" + row(9, "Ready")

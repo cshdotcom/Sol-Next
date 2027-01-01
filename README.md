@@ -7,9 +7,9 @@
 **Let Codex use your Android apps while you keep using your phone.**<br>Run Codex CLI and virtual screens right on your phone.
 
 <a href="https://dl.solnext.app/fast/?lang=en"><img src="https://solnext.app/media/readme/download-en.svg" alt="Download Android ARM64"></a> <a href="https://github.com/chongyangzhang92-hub/codex-go"><img src="https://solnext.app/media/readme/star-en.svg" alt="Star codex go on GitHub"></a><br>
-<sub>[Build 1124](#release) · Android 10–17 · No root · [All platforms](#platforms)</sub>
+<sub>[Build 1130](#release) · Android 10–17 · No root · [All platforms](#platforms)</sub>
 
-[Build 1124 source ZIP](https://github.com/chongyangzhang92-hub/codex-go/archive/refs/tags/v0.3.9-build.1124.zip) · [Build and sign the ARM64 release](docs/BUILD-ANDROID.md)
+[Build 1130 source ZIP](https://github.com/chongyangzhang92-hub/codex-go/archive/refs/tags/v0.3.9-build.1130.zip) · [Build and sign the ARM64 release](docs/BUILD-ANDROID.md)
 
 <a href="https://github.com/chongyangzhang92-hub/codex-go"><img src="https://img.shields.io/github/stars/chongyangzhang92-hub/codex-go?style=flat-square&color=f59e0b" alt="GitHub Stars"></a> <a href="https://github.com/chongyangzhang92-hub/codex-go/releases"><img src="https://img.shields.io/github/downloads/chongyangzhang92-hub/codex-go/total?style=flat-square&color=2563eb" alt="GitHub release downloads"></a> <a href="https://github.com/chongyangzhang92-hub/codex-go/forks"><img src="https://img.shields.io/github/forks/chongyangzhang92-hub/codex-go?style=flat-square&color=7c3aed" alt="GitHub forks"></a> <a href="https://trendshift.io/repositories/384785"><img src="https://img.shields.io/badge/Trendshift-trends-3f51b5?style=flat-square" alt="View Trendshift activity"></a>
 
@@ -172,7 +172,7 @@ Dot is built into codex go for follow-ups, daily tasks, goal breakdowns, meeting
 
 ### The APK includes source you can build on your phone
 
-The Build 1124 ARM64 APK bundles `codex-go-source` and syncs it to the local workspace and `/sdcard/CodexGo/` after install or upgrade. The included [`scripts/self-build-on-device.sh`](scripts/self-build-on-device.sh) can inspect the source, run its web checks, restore assets, prepare the SDK and build a preview APK on Android. In one on-device test, the agent fixed a 60/120 Hz touch issue, built and installed a preview, then measured 578 scroll frames with 0 missed vsync, p50 8 ms and p99 12 ms at 120 Hz. [See the phone capture above](#media-evidence).
+The Build 1130 ARM64 APK bundles `codex-go-source` and syncs it to the local workspace and `/sdcard/CodexGo/` after install or upgrade. The included [`scripts/self-build-on-device.sh`](scripts/self-build-on-device.sh) can inspect the source, run its web checks, restore assets, prepare the SDK and build a preview APK on Android. In one on-device test, the agent fixed a 60/120 Hz touch issue, built and installed a preview, then measured 578 scroll frames with 0 missed vsync, p50 8 ms and p99 12 ms at 120 Hz. [See the phone capture above](#media-evidence).
 
 </details>
 
@@ -324,19 +324,19 @@ The conversation shows **throughput, cache reuse, tokens used and measured reduc
 
 | Device | Download and install |
 | --- | --- |
-| Android ARM64 · Build 1124 | [Fast download](https://dl.solnext.app/fast/?lang=en) · [Direct APK](https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1124-arm64.apk) · [GitHub APK](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1124/Sol-Next-v0.3.9-build.1124-arm64.apk) |
+| Android ARM64 · Build 1130 | [Fast download](https://dl.solnext.app/fast/?lang=en) · [Direct APK](https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1130-arm64.apk) · [GitHub APK](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1130/Sol-Next-v0.3.9-build.1130-arm64.apk) |
 | iPhone / iPad · iOS 17+ | [Download IPA](https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa) · [Signing and source](ios/README.md) |
 | HarmonyOS 2/3/4 | Install the ARM64 APK above |
 | HarmonyOS NEXT 5.0+ | [ArkTS source and setup](harmonyos/README.md) |
 | Universal · legacy 1059 | [Manual download](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) for ARM64 and basic x86_64 support |
 
-- [Added] Enter your service address and any required key to get a suggested model. Codex Go selects the connection type automatically.
-- [Improved] Keep existing settings and model choices. Codex Go remembers working connections for smoother conversations and tool use.
-- [Fixed] Resolved missing replies from some relays in main chat and cases where tools ignored the requested selection or order.
+- [Added] Keep a separate draft for each virtual screen in the floating window. Press Enter to send a follow-up.
+- [Improved] Smoother dragging and previews, faster virtual screen controls and more responsive manual takeover.
+- [Fixed] Fixed keyboard focus issues, accidental taps when switching screens and some actions running twice.
 
-The patch for the official ARM64 APK from Build 1123 is 38.1 MiB, saving 93.3% compared with the full APK.
+The patch for the official ARM64 APK from Build 1129 is 34.1 MiB, saving 94.0% compared with the full APK.
 
-[v0.3.9 · Build 1124](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1124) · [SHA-256](SHA256SUMS.txt) · [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/chongyangzhang92-hub/codex-go) · [Obtainium JSON](https://solnext.app/obtainium/codex-go.json) · [Changelog](CHANGELOG.md)
+[v0.3.9 · Build 1130](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1130) · [SHA-256](SHA256SUMS.txt) · [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/chongyangzhang92-hub/codex-go) · [Obtainium JSON](https://solnext.app/obtainium/codex-go.json) · [Changelog](CHANGELOG.md)
 
 <details>
 <summary>Keep your data and install patches</summary>
@@ -347,7 +347,7 @@ Fast ARM64 downloads use parallel connections, resume after interruptions and ve
 
 **Future updates.** ARM64 builds prefer patches. Large changes can still require most of the APK, and a full download is available if needed. Leave room to rebuild and install the APK. Automatic downloads use Wi-Fi or mobile data by default. Data charges may apply. You can turn off auto-download in Settings. Android 12 and later can try to install when idle, though the system may still ask for confirmation. Android 10 and 11 require confirmation. Universal builds use manual updates.
 
-The Build 1124 tag contains the Android app source alongside the native [iOS](ios/) and [HarmonyOS](harmonyos/) clients. Some runtime assets are distributed separately. See [NOTICE](NOTICE) for third-party licenses.
+The Build 1130 tag contains the Android app source alongside the native [iOS](ios/) and [HarmonyOS](harmonyos/) clients. Some runtime assets are distributed separately. See [NOTICE](NOTICE) for third-party licenses.
 
 </details>
 
@@ -366,11 +366,11 @@ The Build 1124 tag contains the Android app source alongside the native [iOS](io
 ### HarmonyOS
 Check your HarmonyOS version first:
 1. **HarmonyOS 2.x / 3.x / 4.x**:
-   - **Download**: [`Sol-Next-v0.3.9-build.1124-arm64.apk`](https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1124-arm64.apk) (or via [Fast Download](https://dl.solnext.app/fast/)).
+   - **Download**: [`Sol-Next-v0.3.9-build.1130-arm64.apk`](https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1130-arm64.apk) (or via [Fast Download](https://dl.solnext.app/fast/)).
    - **Install**: Tap the APK to install directly. If blocked by Pure Mode, allow external-source installs under **Settings → System & updates → Pure Mode**.
 2. **HarmonyOS NEXT (5.0+ / API 12+ · Native ArkTS)**:
    - **Option A — Native `.hap` build (recommended for developers)**: Clone this repo, open [`harmonyos/`](harmonyos/) in Huawei **DevEco Studio 5.0+**, connect your HarmonyOS device, click **Automatic Signing**, and click **Run** / **Build Hap(s)** (HarmonyOS NEXT requires Huawei developer signing before `.hap` installation).
-   - **Option B — No PC required (EasyAbroad / 卓易通)**: Install Huawei **EasyAbroad (卓易通)** from AppGallery, download [`Sol-Next-v0.3.9-build.1124-arm64.apk`](https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1124-arm64.apk), and open it with EasyAbroad. The native HarmonyOS app also ships a built-in APK/HAP validator that invokes the system installer or EasyAbroad in one tap.
+   - **Option B — No PC required (EasyAbroad / 卓易通)**: Install Huawei **EasyAbroad (卓易通)** from AppGallery, download [`Sol-Next-v0.3.9-build.1130-arm64.apk`](https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1130-arm64.apk), and open it with EasyAbroad. The native HarmonyOS app also ships a built-in APK/HAP validator that invokes the system installer or EasyAbroad in one tap.
 3. **Virtual-screen scope**: **Not supported on HarmonyOS** — any virtual-screen request explicitly replies `iOS 和鸿蒙版本暂不支持虚拟屏任务`. Full guide: [`harmonyos/README.md`](harmonyos/README.md).
 
 </details>
@@ -379,9 +379,9 @@ Check your HarmonyOS version first:
 
 Virtual screens run on your phone. If you connect a remote model, the provider may receive relevant text and images and charge for requests. Copies imported into Results can be visible to other codex go accounts on the device. Check what you share before enabling screen access, call tools, inbox duty or clipboard sync. [Privacy policy](PRIVACY_POLICY.md)
 
-From December 25 to 27, 2026, eligible signed-in accounts can use the built-in hosted models free of charge without a usage cap. New accounts can receive trial credit. Check your account for eligibility, credit and rate limits.
+Built-in models are billed by usage. Sign in to view unit rates, usage and your balance in the app or the web console. After your first verified top-up, you can create API keys.
 
-[Estimate model costs](https://solnext.app/model-pricing.html?lang=en) · [Share credit with another client](docs/API.md#english) · [Bring your own key](docs/guides/BYOK_SETUP.md)
+[Open the model console](https://api.solnext.app/go/?lang=en) · [Share credit with another client](docs/API.md#english) · [Bring your own key](docs/guides/BYOK_SETUP.md)
 
 <details>
 <summary>Model settings, billing and community accounts</summary>
@@ -413,7 +413,7 @@ For mainland China top-ups, each ¥1 adds US$0.14 in service credit after manual
 [Architecture](ARCHITECTURE.md) · [Plugin SDK](plugins/sdk/README.md) · [Android agent skill](skills/sol-next-android-agent/) · [Agensi.io](https://www.agensi.io/skills/sol-next-background-android-agent) · [Mac mirroring](#mac-mirror)
 
 <details>
-<summary>Clone the repository and explore Build 1124</summary>
+<summary>Clone the repository and explore Build 1130</summary>
 
 ```bash
 git clone https://github.com/chongyangzhang92-hub/codex-go.git

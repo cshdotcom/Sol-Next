@@ -6,6 +6,7 @@
 package ai.sol.next.bridge
 
 import ai.sol.next.SolNextApp
+import ai.sol.next.auth.activeManagedMedia
 import ai.sol.next.core.hyper.SolWorkbenchCliEngine
 import ai.sol.next.core.net.SolProviderGateway
 import ai.sol.next.settings.SolSettingsStore
@@ -466,7 +467,7 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
         val managed = app.activeManagedModel()
         val snap = if (managed == null) {
             runCatching { app.resolvePrimaryRouteSnapshot() }.getOrNull() ?: return null
-        } else ManagedChatRoute.snapshot()
+        } else ManagedChatRoute.snapshot(managed)
         if (snap.baseUrl.isBlank() || snap.model.isBlank()) return null
         if (managed == null && snap.apiKey.isBlank() && !snap.allowKeylessLocal) return null
         val activeCcEffort = if (managed == null && app.settings.activeModelProfileId.value == SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID) {
@@ -478,7 +479,7 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
             .let { if (it == "auto") ai.sol.next.settings.defaultChatEffort else it }
         val candidate = ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel(
             profileId = managed?.let(ManagedChatRoute::profile) ?: "active_chat_cli",
-            displayName = if (managed != null) ai.sol.next.auth.SolModelServiceProtocol.DISPLAY_MODEL else snap.model,
+            displayName = managed?.displayName ?: snap.model,
             baseUrl = snap.baseUrl,
             modelId = snap.model,
             apiKey = snap.apiKey,
@@ -574,7 +575,7 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
             result += ConfiguredChatRoute(
                 routeKey = routeKey,
                 catalogSlug = slug,
-                displayName = if (isPrimary && isManaged) ai.sol.next.auth.SolModelServiceProtocol.DISPLAY_MODEL else prettyDisplay,
+                displayName = if (isManaged) providerLabel else prettyDisplay,
                 selected = ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute(
                     candidate = cand,
                     routeSnapshot = snap,
@@ -693,10 +694,10 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
 
         // 3. Active Managed Model Service (if consented and not already primary)
         app.activeManagedModel()?.let { managed ->
-            val snap = ManagedChatRoute.snapshot()
+            val snap = ManagedChatRoute.snapshot(managed)
             addRoute(
                 routeKey = "managed",
-                providerLabel = ai.sol.next.auth.SolModelServiceProtocol.DISPLAY_MODEL,
+                providerLabel = managed.displayName,
                 snap = snap,
                 effort = defaultEff,
                 profileId = ManagedChatRoute.profile(managed),
@@ -714,12 +715,12 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
         if (routeKey == "active") return resolveActiveChatCliRoute()
         if (routeKey == "managed") {
             val managed = app.activeManagedModel() ?: return null
-            val snap = ManagedChatRoute.snapshot()
+            val snap = ManagedChatRoute.snapshot(managed)
             val eff = currentNormalizedChatEffort()
             return ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute(
                 candidate = ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel(
                     profileId = ManagedChatRoute.profile(managed),
-                    displayName = ai.sol.next.auth.SolModelServiceProtocol.DISPLAY_MODEL,
+                    displayName = managed.displayName,
                     baseUrl = snap.baseUrl,
                     modelId = snap.model,
                     apiKey = snap.apiKey,
@@ -807,10 +808,14 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
     fun formatConnectedMediaModelsStatus(): String {
         val img = runCatching { app.ccSwitch.activeImageProfile() }.getOrNull()
         val vid = runCatching { app.ccSwitch.activeVideoProfile() }.getOrNull()
+        val managedImage = app.activeManagedMedia("image")?.model
+        val managedVideo = app.activeManagedMedia("video")?.model
         val imgReady = img != null && (img.apiKey.isNotBlank() || ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(img.baseUrl))
         val vidReady = vid != null && (vid.apiKey.isNotBlank() || ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(vid.baseUrl))
-        val imgText = if (imgReady) "生图已直连：${img!!.name} (${img.imageModel.ifBlank { "gpt-image-1" }})" else "生图未配置"
-        val vidText = if (vidReady) "生视频已直连：${vid!!.name} (${vid.videoModel.ifBlank { "sora-2" }})" else "生视频未配置"
+        val imgText = if (managedImage != null) "内置生图：${managedImage.displayName}"
+            else if (imgReady) "生图已直连：${img!!.name} (${img.imageModel.ifBlank { "gpt-image-1" }})" else "生图未配置"
+        val vidText = if (managedVideo != null) "内置生视频：${managedVideo.displayName}"
+            else if (vidReady) "生视频已直连：${vid!!.name} (${vid.videoModel.ifBlank { "sora-2" }})" else "生视频未配置"
         return "$imgText · $vidText"
     }
 
@@ -819,14 +824,16 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
         runCatching {
             val img = app.ccSwitch.activeImageProfile()
             val vid = app.ccSwitch.activeVideoProfile()
+            val managedImage = app.activeManagedMedia("image")?.model
+            val managedVideo = app.activeManagedMedia("video")?.model
             val imgReady = img != null && (img.apiKey.isNotBlank() || ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(img.baseUrl))
             val vidReady = vid != null && (vid.apiKey.isNotBlank() || ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(vid.baseUrl))
             val toml = ai.sol.next.core.hyper.SolBuilderModelSelector.buildRuntimeConfigToml(
                 selected = selected,
-                imageGenReady = imgReady,
-                imageGenModel = if (imgReady) img!!.imageModel.ifBlank { "gpt-image-1" } else "",
-                videoGenReady = vidReady,
-                videoGenModel = if (vidReady) vid!!.videoModel.ifBlank { "sora-2" } else "",
+                imageGenReady = managedImage != null || imgReady,
+                imageGenModel = managedImage?.id ?: if (imgReady) img!!.imageModel.ifBlank { "gpt-image-1" } else "",
+                videoGenReady = managedVideo != null || vidReady,
+                videoGenModel = managedVideo?.id ?: if (vidReady) vid!!.videoModel.ifBlank { "sora-2" } else "",
                 externalApiBaseUrl = app.externalApi.state.value.localUrl,
             )
             val runtimeDir = File(workspaceRoot, ".sol-runtime").apply { mkdirs() }

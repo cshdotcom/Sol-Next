@@ -139,7 +139,18 @@ internal object SolImeFocusHelper {
         requestImeShowCompat(view, imm, restartFirst = true)
     }
 
-    private fun isImeVisible(view: View): Boolean = runCatching {
+    /** A non-focusable overlay can join the IME session one traversal after the tap. */
+    fun onDockWindowFocused(view: EditText) {
+        if (pendingIme.recover(SystemClock.uptimeMillis()) !== view) return
+        view.post {
+            if (pendingIme.recover(SystemClock.uptimeMillis()) !== view || !view.isAttachedToWindow ||
+                !view.hasWindowFocus() || !view.hasFocus() || !view.isShown || isImeVisible(view)) return@post
+            val imm = view.context.getSystemService(InputMethodManager::class.java) ?: return@post
+            requestImeShowCompat(view, imm, restartFirst = false)
+        }
+    }
+
+    internal fun isImeVisible(view: View): Boolean = runCatching {
         ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true
     }.getOrDefault(false)
 
@@ -234,11 +245,18 @@ internal object SolImeFocusHelper {
                 targetView.requestFocus()
             }
             if (!targetView.hasFocus()) return@Runnable
-            snapDisplay0TopFocusAsync(app, throttleMs = 40L) {
-                if (current() && targetView.isAttachedToWindow && !isImeVisible(targetView)) {
-                    requestImeShowCompat(targetView, imm, restartFirst = true)
+            // The keyboard is local. Missing wireless debugging must not suppress
+            // the recovery callback. Don't restart an active composing session.
+            val recover = {
+                if (current() && targetView.isAttachedToWindow && targetView.hasWindowFocus() &&
+                    targetView.hasFocus() && targetView.isShown && !isImeVisible(targetView)) {
+                    val composing = targetView is EditText &&
+                        BaseInputConnection.getComposingSpanStart(targetView.text) >= 0
+                    requestImeShowCompat(targetView, imm, restartFirst = !composing)
                 }
             }
+            if (app?.bgHelper?.connected?.value == true) snapDisplay0TopFocusAsync(app, 40L, recover)
+            else recover()
             if (isLast) {
                 synchronized(lock) { pendingFallbacksByView.remove(targetView) }
             }

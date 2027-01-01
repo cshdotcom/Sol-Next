@@ -7,6 +7,7 @@ import ai.sol.next.canvas.MobileRealtimeWire.Event
 import ai.sol.next.os.SolVoiceBars
 import ai.sol.next.os.SolVoiceSpectrum
 import ai.sol.next.superapp.SolCcSwitchStore.ProviderProfile
+import ai.sol.next.superapp.transcribeAudio
 import ai.sol.next.voice.SolAsrResult
 import ai.sol.next.voice.SolFreeCloudVoice
 import ai.sol.next.voice.SolSenseVoiceModelManager
@@ -37,13 +38,14 @@ internal enum class MobileVoiceBackend {
     SYSTEM_SPEECH,
 }
 
-/** Bounded for dock/task sessions. The visible, user-started chat is instead
- * tied to the foreground voice bar, current chat and a valid microphone grant. */
+/** User-started continuous chat and floating Skydive remain bound to their
+ * controls, login, target and microphone grant. Other voice tools have a deadline. */
 internal class MobileVoiceTimeout(private val started: Long) {
     private var lastHeard = started
     fun activity(now: Long) { lastHeard = now }
-    fun expired(now: Long, awaitingReply: Boolean = false, foregroundChat: Boolean = false): Boolean {
-        if (foregroundChat) return false
+    fun expired(now: Long, awaitingReply: Boolean = false, foregroundChat: Boolean = false,
+                dockSkydive: Boolean = false): Boolean {
+        if (foregroundChat || dockSkydive) return false
         if (awaitingReply) activity(now)
         return now - lastHeard >= 60_000L || now - started >= 600_000L
     }
@@ -150,6 +152,7 @@ internal class MobileLiveTalk(
     private val continuousChat: Boolean = false,
     private val onPartial: ((String) -> Unit)? = null,
     private val awaitingReply: () -> Boolean = { false },
+    private val dockTask: Boolean = false,
 ) {
     companion object {
         private var active:MobileLiveTalk? = null
@@ -238,7 +241,10 @@ internal class MobileLiveTalk(
 
     fun start() {
         if (closed) return
-        if (active!=null || activeMic!=null) return finish("麦克风正在使用，请先结束另一段语音")
+        if (active!=null || activeMic!=null || (!dockTask && DockSkydiveVoice.reserved()) ||
+            ai.sol.next.skydive.SolOfficialSkydiveService.state.value.canStop ||
+            ai.sol.next.skydive.SolUniversalSkydiveService.state.value.active)
+            return finish("麦克风正在使用，请先结束另一段语音")
         active=this
         if (!usable()) return finish("当前屏幕、语音配置或权限已变化")
         timeout = MobileVoiceTimeout(now())
@@ -254,7 +260,7 @@ internal class MobileLiveTalk(
             while (isActive) {
                 delay(250)
                 if (!usable()) return@launch finish("已结束语音")
-                if (timeout.expired(now(), playing || awaitingReply(), foregroundChat = chat != null))
+                if (timeout.expired(now(), playing || awaitingReply(), foregroundChat = chat != null, dockSkydive = dockTask))
                     return@launch finish("本次语音已结束，任务保留")
             }
         }
@@ -267,6 +273,7 @@ internal class MobileLiveTalk(
         when {
             localOnly && localSenseVoice -> scope.launch { record(null, null, useSenseVoice = true) }
             localOnly -> phoneTurn()
+            policy.transcription != null -> scope.launch { record(null, null) }
             inputProfile!=null && MobileRealtimeWire.supports(inputProfile) -> {
                 onInfo("正在连接实时语音…")
                 val socket=MobileRealtimeWire(transcriptionOnly = chatPath != null) { e ->
@@ -455,7 +462,19 @@ internal class MobileLiveTalk(
                         clips.audio.close()
                     }
                 }
-                if (route!=null) launch {
+                val managed = policy.transcription
+                if (managed != null) launch {
+                    // A paid clip is never replayed by the free relay or the transient-retry policy.
+                    for (clip in clips.audio) {
+                        if (!usable() || !policy.permitsCloud() || !managed.isCurrent(app)) return@launch finish("")
+                        timeout.activity(now())
+                        val text = withTimeoutOrNull(18_000L) { managed.transcribeAudio(app, clip) }
+                            ?: return@launch finish("语音识别超时，未自动重发")
+                        if (!usable() || !managed.isCurrent(app)) return@launch finish("")
+                        deliverClip(text)
+                        if (text.isBlank()) clips.missed()
+                    }
+                } else if (route!=null) launch {
                     for (clip in clips.audio) {
                         if (!usable() || !policy.permitsCloud()) return@launch finish("")
                         timeout.activity(now())

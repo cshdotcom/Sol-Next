@@ -5,6 +5,7 @@
 
 package ai.sol.next.canvas.orbit
 
+import ai.sol.next.canvas.owns
 import ai.sol.next.SolNextApp
 import ai.sol.next.bg.SolMultiVirtualScreenPool
 import ai.sol.next.bg.SolMultiVirtualScreenPool.PoolSnapshot
@@ -357,7 +358,7 @@ internal fun CodexVirtualTasks(
     LaunchedEffect(active, floatingTarget, creating, request) {
         val wanted = floatingTarget ?: return@LaunchedEffect
         if (!active || creating || request != null) return@LaunchedEffect
-        val current = pool.snapshot.value.slots.firstOrNull(wanted::matches)
+        val current = pool.snapshot.value.slots.firstOrNull(wanted::owns)
         if (current == null) error = "虚拟屏已更换，请重新选择"
         else { selected = current.id; overview = false; expand(true) }
         onFloatingHandled()

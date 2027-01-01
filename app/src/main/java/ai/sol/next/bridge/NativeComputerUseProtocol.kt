@@ -42,20 +42,14 @@ internal object NativeComputerUseProtocol {
         names.map { name -> "${group}__$name" }
     }.toSet() + TOOL
 
-    private fun pinned(choice: JsonObject): Boolean {
-        if (choice.identifier("type") == "allowed_tools") return true
-        val name = choice.identifier("name") ?: return (choice["function"] as? JsonObject)?.let(::pinned) == true
-        val group = choice.identifier("namespace")
-        return if (group == null) name in flatReplacements || name == "computer"
-            else name.removePrefix("${group}__") in replacements[group].orEmpty()
+    private fun permitsComputer(request: JsonObject): Boolean = when (request["tool_choice"]) {
+        null, JsonNull, JsonPrimitive("auto"), JsonPrimitive("required"), builtIn -> true
+        else -> false
     }
 
     /** Opt-in native-only turn. Never override a restriction to a different tool or to no tools. */
     fun strictRequest(request: JsonObject): JsonObject? {
-        when (request["tool_choice"]) {
-            null, JsonNull, JsonPrimitive("auto"), JsonPrimitive("required"), builtIn -> Unit
-            else -> return null
-        }
+        if (!permitsComputer(request)) return null
         val prior = when (val value = request["instructions"]) {
             null, JsonNull -> ""
             is JsonPrimitive -> if (value.isString) value.content else return null
@@ -81,9 +75,7 @@ internal object NativeComputerUseProtocol {
     /** Replace only Android's control functions with the Responses built-in computer tool. */
     fun requestWithComputer(request: JsonObject): JsonObject? {
         val tools = request["tools"] as? JsonArray ?: return null
-        val choice = request["tool_choice"]
-        if (choice is JsonPrimitive && (choice.content in flatReplacements || choice.content == "computer") ||
-            choice is JsonObject && pinned(choice)) return null
+        if (!permitsComputer(request)) return null
 
         var found = false
         val retained = tools.mapNotNull { entry ->

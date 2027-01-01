@@ -1,0 +1,232 @@
+/* Native Sub2 v0.2.29 balance card, header and mobile menu. Default to
+   concealing the native zero fallback, including its hover breakdown.
+   Usage fees and the rest of the native dashboard remain untouched. */
+html:not([data-go-credit="paid"]) :is(
+  .grid.grid-cols-2 > .card.p-4:first-child > .flex > .bg-emerald-100 + div > p.text-xl.text-emerald-600,
+  .grid.grid-cols-2 > .card.p-4:first-child > .flex > .bg-emerald-100 + div > p.text-xl.text-emerald-600 + p,
+  header .group.relative.bg-primary-50 > span:not(.go-credit-label),
+  header .group.relative.bg-primary-50 > .pointer-events-none,
+  header .dropdown .border-b > div.text-sm.font-semibold.text-primary-600,
+  header .dropdown .border-b > div.text-sm.font-semibold.text-primary-600 + div
+),
+html[data-go-credit="paid"] .go-credit-label { display:none!important }
+.go-credit-label {
+  display:inline-block;
+  font-size:.875rem;
+  line-height:1.45;
+  font-weight:600;
+  color:#047857;
+  overflow-wrap:anywhere;
+}
+.go-credit-label[data-slot="summary"] { margin-top:.25rem; font-size:clamp(.8rem, 3.65vw, 1rem) }
+.dark .go-credit-label { color:#6ee7b7 }
+html:is([data-go-credit="spent"],[data-go-credit="empty"],[data-go-credit="unknown"]) .go-credit-label {
+  color:#4b5563;
+}
+html.dark:is([data-go-credit="spent"],[data-go-credit="empty"],[data-go-credit="unknown"]) .go-credit-label {
+  color:#d1d5db;
+}
+/* Use normal document flow, including 320px handsets and enlarged text. */
+.go-prices, .go-intro, .go-first-chat {
+  --gp-ink:#172637; --gp-dim:#47596c; --gp-accent:#006754;
+  --gp-line:#d9e6e4; --gp-tint:#eaf7f3; --gp-bg:#fff;
+  font: 400 14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",system-ui,sans-serif;
+  color:var(--gp-ink);background:var(--gp-bg);font-variant-numeric:tabular-nums;
+  border:1px solid var(--gp-line);border-radius:16px;box-sizing:border-box;overflow-wrap:anywhere;
+}
+.dark :is(.go-prices,.go-intro,.go-first-chat) {
+  --gp-ink:#f0f8fa; --gp-dim:#b7c9d7; --gp-accent:#87ead2;
+  --gp-line:#374a51; --gp-tint:#143631; --gp-bg:#17212e;
+}
+@media (prefers-color-scheme:dark) {
+  #details .go-prices, body:has(#details) .go-intro {
+    --gp-ink:#f0f8fa; --gp-dim:#b7c9d7; --gp-accent:#87ead2;
+    --gp-line:#374a51; --gp-tint:#143631; --gp-bg:#17212e;
+  }
+}
+.go-prices {margin:0 0 16px;max-width:100%}
+#details .go-prices {margin:16px 0 6px}
+.go-prices summary {list-style:none;cursor:pointer;padding:12px 14px;border-radius:inherit}
+.go-prices summary::-webkit-details-marker,.go-first-chat summary::-webkit-details-marker {display:none}
+:is(.go-prices,.go-first-chat) :is(summary,button,a):focus-visible,.go-intro button:focus-visible {outline:3px solid var(--gp-accent);outline-offset:2px}
+.go-prices-top,.go-intro-head {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.go-prices-top strong {font-size:14px;font-weight:650}
+.go-prices-more {font-size:12px;color:var(--gp-accent);font-weight:600}
+.go-prices-more::after,.go-score-toggle::after {content:"";display:inline-block;flex-shrink:0;width:6px;height:6px;border:solid;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 3px 3px 7px}
+:is(.go-prices,.go-first-chat,.go-flash-details)[open] > summary .go-prices-more::after,.go-score-toggle[aria-expanded=true]::after {transform:rotate(225deg);margin-bottom:0}
+.go-rates {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0;margin-top:9px}
+.go-rate {display:flex;align-items:baseline;flex-wrap:wrap;column-gap:8px;row-gap:2px;line-height:1.3;letter-spacing:normal}
+.go-rate + .go-rate {border-left:1px solid var(--gp-line);padding-left:clamp(9px,3.2vw,24px)}
+.go-rate span:first-child {flex-basis:100%;font-size:12px;color:var(--gp-dim)}
+.go-rate strong {color:var(--gp-accent);font-size:clamp(18px,5.1vw,23px);font-weight:680;letter-spacing:-.04em}
+.go-saving {color:var(--gp-accent);background:var(--gp-tint);font-size:12px;border-radius:6px;font-weight:600;padding:2px 5px;white-space:nowrap}
+.go-prices-body {border-top:1px solid var(--gp-line);padding:10px 14px 4px}
+.go-prices-body p,.go-intro p {margin:4px 0 7px;color:var(--gp-dim);font-size:13px;line-height:1.55}
+.go-prices-body table {width:100%;margin:6px 0 10px;font-size:13px;font-variant-numeric:tabular-nums;border-collapse:collapse}
+.go-prices-body :is(td,th) {text-align:right;font-weight:500;padding:6px 0;border-bottom:1px solid var(--gp-line);background:none;letter-spacing:0;text-transform:none}
+.go-prices-body th:first-child {text-align:left}
+.go-prices-body :is(td,th):nth-child(2) {color:var(--gp-accent);font-weight:650}
+:is(.go-prices,.go-first-chat) .go-estimate {display:inline-flex;align-items:center;color:var(--gp-accent);font-size:14px;font-weight:600;min-height:44px}
+.go-prices .go-score-toggle {
+  display:flex;align-items:center;justify-content:space-between;width:100%;min-height:44px;padding:8px 0;
+  font:inherit;font-size:13px;font-weight:650;text-align:left;color:var(--gp-accent);background:none;
+  border:0;border-top:1px solid var(--gp-line);border-radius:0;cursor:pointer;touch-action:manipulation
+}
+.go-prices .go-score-panel[hidden] {display:none!important}
+.go-prices .go-scores {table-layout:fixed;margin-top:0}
+.go-prices .go-scores th:first-child {width:49%;line-height:1.35}
+.go-prices .go-scores :is(td,th):not(:first-child) {padding-left:10px;text-align:right}
+.go-prices .go-scores :is(td,th):last-child {color:var(--gp-dim)}
+.go-prices .go-scores td::after {
+  content:"";display:block;height:5px;margin-top:4px;border-radius:4px;
+  background:linear-gradient(to right,currentColor var(--score),var(--gp-line) var(--score))
+}
+.go-prices .go-score-note {font-weight:600;color:var(--gp-ink)}
+.go-first-chat {margin:-8px 0 16px;max-width:100%}
+.go-first-chat summary {
+  display:flex;align-items:center;justify-content:space-between;gap:6px 10px;flex-wrap:wrap;
+  min-height:46px;box-sizing:border-box;list-style:none;padding:10px 14px;cursor:pointer;border-radius:inherit
+}
+.go-first-chat strong {font-weight:650}
+.go-first-body {max-width:760px;padding:10px 14px;border-top:1px solid var(--gp-line)}
+.go-first-body p {font:inherit;font-size:13px;line-height:1.55;color:var(--gp-dim);margin:4px 0}
+.go-first-body .go-first-example {
+  margin:8px 0;padding:10px 12px;border-radius:10px;background:var(--gp-tint);color:var(--gp-ink);
+  font-size:14px;-webkit-user-select:all;user-select:all
+}
+.go-first-actions {display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap}
+.go-first-actions button {
+  font:inherit;font-size:13px;font-weight:600;min-height:44px;padding:8px 12px;cursor:pointer;
+  color:var(--gp-bg);background:var(--gp-accent);border:none;border-radius:10px;touch-action:manipulation
+}
+.go-first-chat .go-estimate {font-size:13px}
+.go-first-body .go-first-status {color:var(--gp-accent);font-weight:600}
+.go-first-status:empty,#go-external-keys:has(.gek-once) ~ #go-first-chat {display:none}
+.go-unit-value {white-space:pre-line!important;text-align:right;font-size:12px;line-height:1.35}
+@media(max-width:370px) {
+  .go-prices summary,.go-prices-body {padding-inline:10px}
+  .go-prices-top strong {font-size:13px}
+  .go-first-body {padding-inline:10px}
+  .go-rate {column-gap:4px}
+  .go-prices-body table {font-size:12px}
+  .go-saving {font-size:11px;padding-inline:3px}
+}
+.go-intro {width:min(390px,calc(100vw - 28px));max-height:calc(100vh - 48px);max-height:calc(100dvh - 48px);margin:auto;padding:18px 20px 20px;border-radius:22px;box-shadow:0 22px 110px #07162438;overflow:auto;overscroll-behavior:contain;text-align:left}
+.go-intro:not([open]) {display:none}
+.go-intro::backdrop {background:rgba(7,17,29,.48)}
+.go-intro .go-intro-head {font-size:13px;color:var(--gp-accent);font-weight:650;letter-spacing:.01em;margin:-6px -8px 3px 0}
+.go-intro button {display:inline-flex;align-items:center;justify-content:center;cursor:pointer;min-height:44px;padding:0;border:0;font:inherit;background:none;color:inherit}
+.go-intro .go-x {font:400 25px/1 system-ui;color:var(--gp-dim);width:44px;border-radius:50%}
+.go-intro h2 {margin:0 0 7px;font-size:clamp(21px,5vw,25px);line-height:1.3;letter-spacing:-.04em;font-weight:700}
+.go-intro .go-rates {padding:13px 12px;background:var(--gp-tint);border-radius:14px;margin:14px 0 10px}
+.go-intro .go-saving {padding:0}
+.go-intro ol {padding:0;list-style:none;counter-reset:steps;margin:14px 0 12px}
+.go-intro li {counter-increment:steps;display:flex;align-items:baseline;gap:9px;margin:10px 0;font-size:14px;line-height:1.5}
+.go-intro li::before {content:counter(steps);color:var(--gp-accent);font-size:12px;font-weight:650;line-height:21px;background:var(--gp-tint);border-radius:50%;min-width:21px;text-align:center}
+.go-intro .go-cta,.go-intro .go-skip {width:100%;font-weight:600;border-radius:13px}
+.go-intro .go-cta {background:var(--gp-accent);color:var(--gp-bg);margin-top:8px}
+.go-intro .go-skip {color:var(--gp-dim);margin-bottom:-9px}
+html:has(.go-intro[open]) {overflow:hidden}
+.go-intro .go-intro-head {flex-wrap:nowrap}
+.go-intro .go-x {flex-shrink:0}
+.go-intro h2:focus {outline:none}
+@media(max-width:379px) {
+  .go-intro .go-intro-head {font-size:12px}
+  .go-intro {padding-inline:16px}
+  .go-intro h2 {font-size:20px}
+  .go-rate {flex-direction:column;align-items:flex-start;row-gap:4px}
+  .go-rate span:first-child {flex-basis:auto}
+}
+.go-prices-body .go-price-example {color:var(--gp-accent);font-weight:600}
+.go-group-price, .go-relative {
+  display:block!important;white-space:pre-line!important;line-height:1.45;font-size:12px;
+  overflow-wrap:anywhere;letter-spacing:0;max-width:100%;text-align:inherit;
+}
+.go-relative {padding:3px 7px!important;border-radius:8px!important}
+.go-group-price {margin-top:4px;color:#006754}
+.dark .go-group-price {color:#87ead2}
+@media(max-width:520px) {
+  .justify-between.gap-3:has(.groupOptionItemBadge):has(.go-relative) {flex-wrap:wrap;row-gap:6px}
+  .justify-between.gap-3:has(.groupOptionItemBadge):has(.go-relative) > div:first-child {min-width:125px}
+}
+/* Keep the recommendation independent of the active model and native billing rows. */
+.go-prices {container-type:inline-size;--gp-space:clamp(14px,4vw,22px)}
+.go-prices > summary {
+  display:grid;gap:14px;padding:var(--gp-space);text-align:left;border-radius:15px;
+  background:linear-gradient(118deg,var(--gp-tint),var(--gp-bg) 70%);
+}
+.go-prices[open] > summary {border-radius:15px 15px 0 0}
+.go-prices .go-sol-heading,.go-prices .go-sol-example,.go-prices .go-flash-details > summary {
+  display:flex;align-items:center;gap:7px 10px;flex-wrap:wrap
+}
+.go-sol-heading > strong {font-size:clamp(21px,6vw,26px);font-weight:700;line-height:1.2;letter-spacing:-.04em}
+.go-prices .go-saving {background:var(--gp-accent);color:var(--gp-bg);border-radius:6px;padding:3px 8px}
+.go-sol-note,.go-sol-basis {display:block;font-size:12px;color:var(--gp-dim);margin-top:4px;line-height:1.5}
+.go-sol-basis {color:var(--gp-accent);font-weight:550;margin-top:7px}
+.go-sol-rates {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.go-sol-rates > span + span {border-inline-start:1px solid var(--gp-line);padding-inline-start:clamp(12px,5vw,30px)}
+.go-sol-rates span span {display:block;font-size:13px;color:var(--gp-dim)}
+.go-sol-rates strong {display:block;color:var(--gp-accent);font-size:clamp(23px,6.5vw,28px);letter-spacing:-.035em;font-weight:680;line-height:1.25}
+.go-sol-example {justify-content:space-between;border-top:1px solid var(--gp-line);padding-top:12px}
+.go-sol-example .go-sol-note {margin-top:1px}
+.go-sol-example strong {font-size:15px;font-weight:650}
+.go-sol-example .go-prices-more {font-size:13px;display:inline-flex;align-items:center;gap:1px;padding-block:6px}
+.go-prices .go-prices-body {padding:0 var(--gp-space);max-width:none}
+.go-sol-columns {display:grid;gap:12px;padding-block:16px}
+.go-sol-columns > div {min-width:0}
+.go-sol-columns > div + div {padding-top:14px;border-top:1px solid var(--gp-line)}
+.go-sol-columns > div > strong {font-weight:650;font-size:15px}
+.go-sol-compare table {table-layout:fixed}
+.go-prices .go-flash-details > summary {padding:14px 0;justify-content:space-between;border-top:1px solid var(--gp-line);border-radius:0}
+.go-flash-details .go-prices-more {margin-left:auto}
+.go-prices .go-estimate:hover {text-decoration:underline}
+@container (min-width:590px) {
+  .go-prices > summary {grid-template-columns:1fr 1.15fr;align-items:center;gap:14px 26px}
+  .go-sol-example {grid-column:1/-1}
+  .go-sol-example .go-sol-note {display:inline-block;margin:0 0 0 10px}
+  .go-sol-columns {grid-template-columns:1fr 1fr;gap:12px 28px}
+  .go-sol-columns > .go-sol-compare {border:0;padding:0}
+  .go-sol-columns > .go-sol-setup {border:0;padding:0}
+}
+@container (min-width:880px) {
+  .go-prices > summary {grid-template-columns:1fr 1.18fr .85fr}
+  .go-prices .go-sol-example {grid-column:auto;display:block;border:0;border-inline-start:1px solid var(--gp-line);padding:0 0 0 22px}
+  .go-sol-example .go-sol-note {display:block;margin:3px 0 0}
+  .go-sol-columns {grid-template-columns:1fr 1fr;gap:30px}
+  .go-sol-columns > .go-sol-setup {border:0;padding:0;grid-column:auto}
+  .go-flash-details table {max-width:740px}
+}
+@container (max-width:320px) {
+  .go-sol-example .go-prices-more {margin-left:auto}
+}
+.go-prices .go-sol-alternatives > summary {justify-content:space-between;min-height:48px}
+.go-sol-alternatives .go-prices-more {margin-left:0}
+.go-sol-alternatives .go-sol-models {table-layout:fixed}
+.go-sol-models th:first-child {width:46%}
+.go-prices .go-sol-models :is(td,th):nth-child(2) {font-weight:500;color:inherit}
+.go-sol-models :is(td,th):not(:first-child) {white-space:nowrap}
+
+.go-overseas .go-x-handle {
+  font:600 15px/1.5 ui-monospace,monospace;color:var(--gp-ink);
+  user-select:all;-webkit-user-select:all
+}
+.go-overseas .go-first-actions {margin:8px 0;gap:4px 12px}
+.go-overseas .go-prices-more {margin-left:auto}
+.go-overseas > summary {padding-inline:clamp(14px,4vw,22px)}
+.go-overseas .go-first-body {padding-inline:clamp(14px,4vw,22px)}
+#details .go-overseas {margin:8px 0 12px}
+@media(prefers-color-scheme:dark) {
+  #details .go-overseas {
+    --gp-ink:#f0f8fa; --gp-dim:#b7c9d7; --gp-accent:#87ead2;
+    --gp-line:#374a51; --gp-tint:#143631; --gp-bg:#17212e;
+  }
+}
+#go-external-keys:has(.gek-once) ~ #go-overseas {display:none}
+
+#go-user-nav {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:2px;margin:0 0 12px;padding:4px;background:#f1f5f6;border-radius:15px}
+#go-user-nav :is(a,button) {display:flex;justify-content:center;align-items:center;min-height:44px;min-width:0;padding:4px 1px;text-decoration:none;color:#465864;font:600 clamp(11px,3.2vw,14px)/1.2 system-ui;text-align:center;background:transparent;border:0;border-radius:12px;cursor:pointer}
+#go-user-nav [aria-current],#go-user-nav :is(a,button):hover {color:#076655;background:white;box-shadow:0 1px 4px #002c2914}
+.dark #go-user-nav {background:#121e2c}
+.dark #go-user-nav :is(a,button) {color:#c6d2db}
+.dark #go-user-nav [aria-current],.dark #go-user-nav :is(a,button):hover {color:#87ead2;background:#214042}
+#go-external-keys,#go-referral {scroll-margin-top:90px}

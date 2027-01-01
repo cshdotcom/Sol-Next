@@ -5,12 +5,12 @@ import ai.sol.next.SolNextApp
 import ai.sol.next.auth.ModelServiceSelection
 import ai.sol.next.auth.ModelServiceUnavailable
 import ai.sol.next.auth.SolAccountAuthManager.SolUserAccount
-import ai.sol.next.auth.SolModelServiceProtocol as Service
 import ai.sol.next.bridge.ManagedChatRoute
 import ai.sol.next.canvas.MyDotWire
 import ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute
 import ai.sol.next.core.net.SolMeshClient
 import ai.sol.next.core.net.SolProviderGateway as Gateway
+import ai.sol.next.core.v2.SolAnyModelMasterEngine
 import java.io.IOException
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
@@ -38,6 +38,8 @@ internal class FreefallVision(private val app: SolNextApp) {
             val owner = checkNotNull(app.auth.account.value)
             val selected = checkNotNull(app.workbenchRuntime.resolveActiveChatCliRoute())
             val session = FreefallModelBinding(owner, selected, ManagedChatRoute.bind(app, selected))
+            // Physical takeover always requires an image. Fail before capturing a frame.
+            if (!session.supportsImage) return null
             binding.set(session)
             session.name.takeIf { current() }
         } catch (_: Exception) {
@@ -110,7 +112,10 @@ internal class FreefallModelBinding(
 ) {
     private val route = selected.routeSnapshot
     private val protocol: String
-    val name = selected.candidate.displayName
+    val name = consent?.displayName ?: selected.candidate.displayName
+    val supportsImage = consent == null || !SolAnyModelMasterEngine.isKnownTextOnlyModel(
+        ManagedChatRoute.capabilityModel(selected), route.baseUrl,
+    )
 
     init {
         require(owner.uid.isNotBlank() && owner.sessionToken.isNotBlank() && owner.loggedInAtMs > 0)
@@ -122,7 +127,7 @@ internal class FreefallModelBinding(
         require(route.apiKey.isEmpty() || route.apiKey !in name)
         require(SolMeshClient.sanitizeErrorText(name) == name)
         if (consent != null) {
-            require(ManagedChatRoute.isManaged(selected) && selected.candidate.profileId == ManagedChatRoute.profile(consent))
+            require(consent.matchesAccount(owner) && ManagedChatRoute.matches(selected, consent))
             protocol = Gateway.PROTO_OPENAI
         } else {
             require(!ManagedChatRoute.isManaged(selected))
@@ -143,7 +148,8 @@ internal class FreefallModelBinding(
     ): String {
         check(current())
         val values = listOf(owner.sessionToken, route.apiKey).filter { it.length >= 6 }
-        val model = if (consent == null) route.model else Service.MODEL
+        require(jpegBase64 == null || supportsImage)
+        val model = consent?.model ?: route.model
         val body = FreefallVisionWire.payload(protocol, model, system, user, jpegBase64)
         val encoded = body.toString()
         require(encoded.utf8Size() <= FreefallVisionWire.MAX_BYTES)
@@ -153,7 +159,7 @@ internal class FreefallModelBinding(
             val job = currentCoroutineContext().job
             managedChat(consent, body) { source ->
                 MyDotWire.read(
-                    source, protocol, values, managed = true, onDelta = onDelta,
+                    source, protocol, values, managedModel = consent.model, onDelta = onDelta,
                     active = { job.isActive },
                 )
             }

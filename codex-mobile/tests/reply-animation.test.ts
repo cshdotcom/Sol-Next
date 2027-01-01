@@ -67,14 +67,42 @@ test("system errors keep the raw report behind an explicit local disclosure and 
   const samples:[string,string,string,boolean,number][]=[
     ["unexpected status 401 Unauthorized: invalid_api_key","auth","身份验证",false,401],
     ["stream disconnected before completion: unexpected status 403 Forbidden: access denied","access","无权",false,403],
+    ["unexpected status 403 Forbidden: 模型服务拒绝授权（HTTP 403），请检查模型设置中的账号和密钥。, url: http://127.0.0.1:40279/v1/responses","forbidden","访问限制",false,403],
+    ["unexpected status 401 Unauthorized: 模型服务拒绝授权（HTTP 401），请检查模型设置中的账号和密钥。","auth","身份验证",false,401],
+    ["HTTP 403 Forbidden","forbidden","中转服务",false,403],
+    ["unexpected status 403 Forbidden: request blocked at relay","forbidden","访问限制",false,403],
+    ["unexpected status 403 Upstream Error: 模型服务拒绝了本次请求（HTTP 403）。请检查模型或中转服务的访问限制。","forbidden","中转服务",false,403],
+    ["unexpected status 403 Forbidden: 当前地区不可用（HTTP 403）。请查看模型服务的开放地区或切换模型。, url: http://127.0.0.1:37289/v1/responses","region","当前地区",false,403],
+    ["unexpected status 403 Forbidden: 模型服务的访问或内容策略拒绝了本次请求（HTTP 403）。请检查服务规则。, url: http://127.0.0.1:37289/v1/responses","policy","模型服务",false,403],
+    ["unexpected status 403 Forbidden: 当前模型暂无可用通道（HTTP 403）。请稍后再试或切换模型。, url: http://127.0.0.1:37289/v1/responses","channel","当前模型",false,403],
+    ["unexpected status 403 Forbidden: 上游拒绝了请求（HTTP 403），未说明具体访问限制。请在模型设置里对当前模型点「测试并同步」。, url: http://127.0.0.1:37289/v1/responses","unexplained","上游拒绝",false,403],
+    ["unexpected status 403 Forbidden: 模型服务可用额度不足（HTTP 403），请检查服务余额或切换模型。","quota","额度不足",false,403],
+    ["unexpected status 403 Forbidden: 模型服务已限流（HTTP 403），请稍后再试。","limit","请求过于频繁",false,403],
+    ["unexpected status 403 Forbidden: 身份验证失败（HTTP 403），请检查模型设置中的账号和密钥。","auth","身份验证",false,403],
+    ["unexpected status 403 Forbidden: 模型服务未开放当前模型（HTTP 403），请检查所选模型。","model","未开放当前模型",false,403],
+    ["unexpected status 403 Forbidden: 本次输入过长（HTTP 403），请缩小附件或分段发送。","size","输入过长",false,403],
+    ["unexpected status 403 Forbidden: 模型授权或服务条件已变化，请在模型服务中重新确认。","access","重新确认",false,403],
+    ["stream disconnected before completion: 模型服务已限流（HTTP 403），请稍后再试。","limit","请求过于频繁",false,403],
+    ["unexpected status 403 Forbidden: rate_limit_exceeded","limit","请求过于频繁",false,403],
+    ["unexpected status 403 Forbidden: invalid_api_key","auth","身份验证",false,403],
+    ["unexpected status 403 Forbidden: model_not_found","model","模型名称",false,403],
     ["HTTP 402 Payment Required","quota","额度",false,402],
     ["stream disconnected before completion: insufficient balance","quota","额度",false,0],
     ['unexpected status 429 Too Many Requests: {"error":{"code":"insufficient_quota"}}',"quota","额度",false,429],
     ["HTTP 429 Too Many Requests","limit","请求过于频繁",false,429],
     ["request timed out","timeout","超时",true,0],
+    ["unexpected status 524 Upstream Error: 模型服务暂不可用（上游 HTTP 524）。请检查服务状态并核对任务回执后再继续，本次请求未自动重发。","timeout","超时",true,524],
+    ["HTTP 524 Upstream Error","timeout","超时",true,524],
     ["HTTP 504 Gateway Timeout","timeout","超时",true,504],
     ["unexpected status 502 Bad Gateway: 模型服务返回 HTTP 502。请核对任务进度后继续。, url: http://127.0.0.1:1234/v1/responses","service","模型服务",true,502],
     ["HTTP 503 Service Unavailable","service","模型服务",true,503],
+    ["unexpected status 502 Bad Gateway: 模型服务返回的数据无法解析。请核对接口协议，本次请求未自动重发。","format","接口协议",false,502],
+    ["unexpected status 502 Bad Gateway: 无法解析模型服务地址，请检查网络或模型设置。","network","无法解析",false,502],
+    ["unexpected status 502 Bad Gateway: 无法与模型服务建立安全连接，请检查网络与证书。","network","证书",false,502],
+    ["unexpected status 502 Bad Gateway: 模型授权暂时未能完成，本条尚未发送。请检查网络和模型服务状态。","service","尚未发送",false,502],
+    ["unexpected status 400 Bad Request: 模型未接受本次输入，请核对当前附件和工具格式。","request","工具格式",false,400],
+    ["unexpected status 400 Bad Request: 当前模型不符合所选服务的要求，请在模型设置中重新选择。","model","重新选择",false,400],
+    ["unexpected status 503 Service Unavailable: 模型服务暂不可用（上游 HTTP 503）。请检查服务状态并核对任务回执后再继续，本次请求未自动重发。, url: https://private.invalid, request id: x1","service","未自动重发",true,503],
     ["unexpected status 429 Too Many Requests: 手机上的模型请求正在排队，本条尚未发出。请等待其他任务结束。","limit","尚未发出",false,429],
     ["unexpected status 502 Bad Gateway: 未能建立模型连接，本条尚未发出。请检查网络后继续。","service","尚未发出",false,502],
     ["unexpected status 503 Service Unavailable: 内置模型服务暂时不可用，无需个人充值。请核对任务进度，稍后继续或切换模型。","service","无需个人充值",false,503],
@@ -101,6 +129,7 @@ test("system errors keep the raw report behind an explicit local disclosure and 
     expect(view.props["data-codex-phone-interrupted"]==="").toBe(resumable);
     const [summary,original]=view.props.children;
     expect(summary).toContain(part);
+    if(status===403 || status>=500)expect(summary).toContain("HTTP "+status);
     expect(JSON.stringify(view)).not.toContain(message);
     const inspect=()=>original.type().props.children;
     const [button,raw]=inspect();
@@ -123,6 +152,32 @@ test("system errors keep the raw report behind an explicit local disclosure and 
     const {props}=render(jsx,"wrap-anywhere",parts,message);
     expect(props.children).toBe(parts);
     expect(props["data-codex-phone-interrupted"]).toBeUndefined();
+  }
+});
+
+test("generic 403 copy is distinct from an account denial and never echoes provider hints",()=>{
+  const i18n=require("../android/i18n.js");
+  const jsx=(type:unknown,props:any)=>({type,props});
+  for (const [lang,part] of [["zh-CN","中转服务"],["en-US","relay service"],["zh-TW","中轉服務"],["ja-JP","中継サービス"]]){
+    const api={errorLabel:(kind:string)=>i18n.errorLabel(kind,lang)};
+    const render=Function("globalThis","return ("+mobileSystemError+")")({__codexMobileI18n:api});
+    for(const suffix of ["","请重新登录 PRIVATE_TEXT","工具 PRIVATE_TEXT","尚未发送 PRIVATE_TEXT"]){
+      const raw="unexpected status 403 Forbidden: "+suffix;
+      const {props}=render(jsx,"wrap-anywhere",[raw],raw);
+      expect(props["data-codex-phone-problem"]).toBe("forbidden");
+      expect(props["data-codex-phone-interrupted"]).toBeUndefined();
+      const label=props.children[0];
+      expect(label).toContain(part);
+      if(lang==="zh-CN")expect(label).toBe("模型服务拒绝了本次请求（HTTP 403）。请检查模型或中转服务的访问限制。");
+      expect(JSON.stringify(props)).not.toContain("PRIVATE_TEXT");
+    }
+    for(const hint of ["尚未发出","尚未发送","无需个人充值","请重新登录","在模型服务中重新确认"]){
+      const raw="unexpected status 502 Bad Gateway: "+hint+" PRIVATE_TEXT";
+      const {props}=render(jsx,"wrap-anywhere",[raw],raw);
+      expect(props["data-codex-phone-problem"]).toBe("service");
+      expect(props.children[0]).toBe("HTTP 502 · "+api.errorLabel("service"));
+      expect(JSON.stringify(props)).not.toContain("PRIVATE_TEXT");
+    }
   }
 });
 

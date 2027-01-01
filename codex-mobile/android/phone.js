@@ -38,7 +38,7 @@
     community:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1a6.5 5 0 0 1 13 0v1M16 5a3.5 3.5 0 0 1 0 6.7M18 14a5 5 0 0 1 3.5 5v1"/>',
     star:'<polygon points="12 2.5 14.9 8.4 21.4 9.3 16.7 13.9 17.8 20.4 12 17.3 6.2 20.4 7.3 13.9 2.6 9.3 9.1 8.4 12 2.5"/>',
     reconnect:'<path d="M20 9a8.5 8.5 0 1 0 0 7M20 4v5h-5"/>',
-    offer:'<path d="M10 3c.9 5.5 2.5 7.1 8 8-5.5.9-7.1 2.5-8 8-.9-5.5-2.5-7.1-8-8 5.5-.9 7.1-2.5 8-8Z"/><path d="M19 2v5m-2.5-2.5h5M19 16v5m-2.5-2.5h5"/>',
+    offer:'<circle cx="12" cy="12" r="7.7" fill="currentColor" stroke="none" opacity=".16"/><ellipse cx="12" cy="12" rx="11.3" ry="4.75" transform="rotate(-36 12 12)" stroke-width="1.4"/><path d="M12 5.7Q12.9 11.1 18.3 12 12.9 12.9 12 18.3 11.1 12.9 5.7 12 11.1 11.1 12 5.7Z" fill="currentColor" stroke-width=".7"/><circle cx="18.7" cy="4.6" r="1.6" stroke="none" fill="currentColor"/>',
     dismiss:'<path d="m6 6 12 12M6 18 18 6"/>',
     arrow:'<path d="M12 20V4M5 11l7-7 7 7"/>',
     codexVoice:'<path class="skydive-mark" fill="currentColor" stroke="none" fill-rule="evenodd" d="M 511.74 76.27 C 580.36 57.96 656.61 75.72 710.44 129.55 C 764.28 183.39 782.04 259.64 763.73 328.26 L 763.73 328.27 C 813.90 378.54 836.64 453.46 816.94 527.00 C 797.24 600.54 740.08 654.04 671.49 672.50 L 671.49 672.50 C 653.04 741.08 599.54 798.24 526.00 817.94 C 452.46 837.64 377.54 814.90 327.27 764.73 L 327.27 764.73 C 258.64 783.04 182.39 765.28 128.56 711.45 C 74.72 657.61 56.96 581.36 75.27 512.74 L 75.27 512.74 C 25.10 462.46 2.36 387.55 22.06 314.01 C 41.76 240.47 98.92 186.96 167.51 168.51 L 167.51 168.51 C 185.96 99.92 239.46 42.77 313.01 23.06 C 386.55 3.35 461.46 26.10 511.74 76.27 Z M 337.58 287.59 C 309.75 277.98 283.34 305.63 292.50 334.76 L 366.52 569.59 C 376.71 601.87 419.46 604.28 432.91 573.34 L 474.36 477.92 L 565.52 434.55 C 595.09 420.47 592.80 375.73 561.95 365.06 L 337.58 287.59 Z"/>',
@@ -123,8 +123,9 @@
     ["指令过长，请分段发送","Instruction is too long. Send it in shorter parts."],
     ["连接已恢复，请先核对当前任务进度","Reconnected. Please check your current task progress."],
     ["指令未确认，请先核对屏幕。草稿已保留","Instruction not confirmed. Check the screen; your draft is kept."],
-    ["DeepSeek V4.1 Flash · 查看额度与优惠","DeepSeek V4.1 Flash · Credit & offers"],
-    ["不再显示模型服务推荐","Dismiss model offers"],
+    ["内置推荐","Featured model"],["查看价格","View pricing"],
+    ["单价低约 97%","~97% lower rates"],["对比官方标准 API 短文本价（未缓存）","vs. standard API rates for uncached short text"],
+    ["不再显示模型服务推荐","Hide model recommendations"],
     ["注意：无线调试配对后关闭 Wi-Fi 也可使用，无线调试一直保持连接状态。","Note: After pairing Wireless debugging, it stays connected even if you turn off Wi-Fi."],
   ]);
   const i18n=()=>window.__codexMobileI18n;
@@ -1132,7 +1133,7 @@
   }
   // The account, balance and consent stay in Android. Neither the CTA nor closing it
   // can claim a trial, select a route or charge an account.
-  const offerKey="DeepSeek V4.1 Flash · 查看额度与优惠";
+  const offerName="GPT-6.3 Astra";
   const homeGroup='[class~="group/home-composer-layout"] ';
   const homeGuide=homeGroup+'[data-solnext-home-guide]';
   const visibleHomeGuideSelector='[data-solnext-home-guide]:not([aria-hidden="true"]):not([inert])';
@@ -1391,23 +1392,47 @@
     if(!anchor?.isConnected){removeOffer(slot);return}
     const home=slot==="home";
     const inlineHome=home && anchor!==desktopHomeDetails;
-    const label=localLabel(offerKey,langForOffer);
-    if(old?.isConnected && old.dataset.offerLabel===label &&
+    const price=localLabel("查看价格",langForOffer);
+    const featured=localLabel("内置推荐",langForOffer);
+    const compareRates=/^(zh|en)(?:[-_]|$)/i.test(langForOffer);
+    const savings=compareRates?localLabel("单价低约 97%",langForOffer):"";
+    const basis=compareRates?localLabel("对比官方标准 API 短文本价（未缓存）",langForOffer):"";
+    const label=offerName+" · "+price;
+    if(old?.isConnected && old.dataset.offerLang===langForOffer &&
         (inlineHome?old.previousElementSibling===anchor:old.parentElement===anchor))return;
     removeOffer(slot);
     const row=document.createElement("div");
     row.dataset.phoneModelOffer=slot;
     row.dataset.offerLabel=label;
+    row.dataset.offerLang=langForOffer;
     const valid=()=>client===port && row===offerRows[slot] && row.isConnected &&
-      modelOffer===tier && !offerDismissed && !active && !preview && !busy && !browserSurfaces.size;
-    const open=button("offer",label,()=>{
+      modelOffer===tier && !offerDismissed && !active && !preview && !busy && !taskRunning && !browserSurfaces.size;
+    const description=[featured,offerName,savings,basis,price].filter(Boolean).join(" · ");
+    const open=button("offer",description,()=>{
       if(!valid() || (home && (location.pathname!=="/" || overlay())))return;
       if(!home && root.hasAttribute("data-codex-drawer-open"))window.__codexMobile?.closeIfOpen();
       post({type:"open",page:"models"});
     });
-    const title=document.createElement("span");
-    title.textContent=label;
-    open.append(title);
+    const copy=document.createElement("span");
+    copy.dataset.offerCopy="";
+    const title=document.createElement("bdi");
+    title.dir="ltr";
+    title.textContent=offerName;
+    const badge=document.createElement("span");
+    badge.dataset.offerBadge="";
+    badge.textContent=savings||featured;
+    const action=document.createElement("span");
+    action.dataset.offerPrice="";
+    action.textContent=price;
+    copy.append(badge,title,action);
+    if(compareRates){
+      row.dataset.offerComparison="";
+      const note=document.createElement("span");
+      note.dataset.offerBasis="";
+      note.textContent=basis;
+      copy.append(note);
+    }
+    open.append(copy);
     const dismiss=button("dismiss",localLabel("不再显示模型服务推荐",langForOffer),()=>{
       if(!valid())return;
       offerDismissed=true;
@@ -2439,7 +2464,7 @@
     const item=latestError();
     if(!item)return null;
     if(problemKind(item))return interruptedReply(item)?item:null;
-    return interruptedReply(item) || /^(?:unexpected status (?:502|503|504)\b|request timed out\b)/i.test(item.textContent.trim())?item:null;
+    return interruptedReply(item) || /^(?:unexpected status (?:502|503|504|524)\b|request timed out\b)/i.test(item.textContent.trim())?item:null;
   }
   function mountRecovery(){
     const item=latestError(), path=location.pathname;
@@ -2487,9 +2512,21 @@
       /^request timed out/i.test(error)?"chat_timeout":"chat_error";
     post({type:"chat-diagnostic",code,status});
     const recoverable=latestInterruption()===item;
-    if(recoverable)item.parentElement.append(button);
+    // A denied request needs a model check, never a replay. Open the existing
+    // native settings only for a trusted tap on the latest, unchanged card.
+    const configure=!recoverable && ["auth","access","forbidden","model","quota"].includes(kind);
+    if(configure){
+      button.textContent=localLabel("模型设置");
+      button.onclick=event=>{
+        if(!event.isTrusted || document.hidden || recovery?.button!==button || !visible(button) ||
+           path!==currentPath || path!==location.pathname || latestError()!==item ||
+           problemKind(item)!==kind || item.getAttribute("data-codex-phone-status")!==http)return;
+        post({type:"open",page:"models"});
+      };
+    }
+    if(recoverable || configure)item.parentElement.append(button);
     item.parentElement.append(diagnostics);
-    recovery={item,path,kind,http,recoverable:interruptedReply(item),button:recoverable?button:diagnostics,diagnostics};
+    recovery={item,path,kind,http,recoverable:interruptedReply(item),button:recoverable || configure?button:diagnostics,diagnostics};
   }
   function sync(mount=true) {
     if(!port||!document.body)return;

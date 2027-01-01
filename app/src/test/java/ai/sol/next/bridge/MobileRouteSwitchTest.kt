@@ -81,9 +81,12 @@ class MobileRouteSwitchTest {
             {"slug":"$model","default_reasoning_level":"$level","supported_reasoning_levels":[{"effort":"$offered"}]}
         """
         val rows = listOf(entry("a","xhigh","xhigh"), entry("b","off","off"), entry("c","high","none"),
-            entry("d","none","none"), entry("e","super","super"))
+            entry("d","none","none"), entry("e","super","super"), entry("astra","max","max"),
+            entry("unsupported","max","xhigh"), entry("speed","fast","fast"),
+            entry("priority","priority","priority"), entry("agent","ultra","ultra"),
+            entry("durable","persistent","persistent"))
         val defaults = MobileRouteSwitch.defaultEfforts("""{"models":[${rows.joinToString(",")}]}""")
-        assertEquals(mapOf("a" to "xhigh","d" to "none"), defaults)
+        assertEquals(mapOf("a" to "xhigh", "d" to "none", "astra" to "max"), defaults)
     }
 
     @Test fun onlyLatestRendererAcknowledgementCanCommitAndUpdateTheSameEndpoint() {

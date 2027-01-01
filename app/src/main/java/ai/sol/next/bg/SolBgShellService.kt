@@ -1405,7 +1405,8 @@ class SolBgShellService(
         if (!permitsInput(displayId)) return false
         if (!ownDisplay(displayId)) return false
         if (tracksFlat.size == 1 && tracksFlat[0] == SolTouchTimeline.MAGIC && totalDurationMs == 0L) return true
-        if (totalDurationMs == 0L && tracksFlat.contentEquals(intArrayOf(SolTouchTimeline.MAGIC, -2))) return true
+        if (totalDurationMs == 0L && tracksFlat.size == 2 && tracksFlat[0] == SolTouchTimeline.MAGIC &&
+            (tracksFlat[1] == -2 || tracksFlat[1] == -3)) return true
         val plan = SolTouchTimeline.decode(tracksFlat) ?: return false
         return playTimedTouch(displayId, plan)
     }
@@ -1415,7 +1416,10 @@ class SolBgShellService(
     ): Boolean {
         if (guard == null || !ownDisplay(displayId) || !permitsInput(displayId)) return false
         val plan = SolTouchTimeline.decode(tracksFlat) ?: return false
-        if (plan.rotation !in 0..3 || plan.paths.any { it.end > 1_200L }) return false
+        // A single continuous swipe may include a long press and several seconds of
+        // movement. Keep the existing limit for multi-finger and delayed starts.
+        val limit = if (plan.paths.singleOrNull()?.start == 0L) SolTouchTimeline.MAX_DURATION_MS else 1_200L
+        if (plan.rotation !in 0..3 || plan.paths.any { it.end > limit }) return false
         return playTimedTouch(displayId, plan, guard = guard)
     }
 

@@ -282,6 +282,35 @@ class MobileProviderStreamTest {
         assertFalse("private" in wire)
     }
 
+    @Test fun anthropicReusedIdChangesReplayOnlyAfterSuccessfulMessageStop() {
+        val replay = ToolReasoningCache().Route("owner", "https://example.invalid", "claude")
+        fun stream(body: String): String {
+            val out = ByteArrayOutputStream()
+            MobileProviderStream.forward(false, Buffer().writeUtf8(body), out, "claude", request,
+                ManagedResponsesStream.Delivery(), replay)
+            return out.toString("UTF-8")
+        }
+        val thought = """{"type":"thinking","thinking":"private-note","signature":"private-old"}"""
+        val previous = listOf(Json.parseToJsonElement(thought).jsonObject)
+        val sibling = """{"type":"tool_use","name":"clock","id":"tool_b","input":{}}"""
+        val signed = start + block(0, thought) + end(0) + block(1, firstTool) + end(1) +
+            block(2, sibling) + end(2) + reason("tool_use") + stop
+        val initial = stream(signed)
+        assertTrue("response.completed" in initial && "private-" !in initial)
+        assertEquals(previous, replay.restoreAnthropicThinking(listOf("tool_a")))
+
+        val pending = start + block(0, firstTool) + end(0) + reason("tool_use")
+        failed(stream(pending))
+        failed(stream(pending.replace("mcp__sol_bridge__inspect", "unknown") + stop))
+        failed(stream(signed.replace("private-old", "private-new").replace("clock", "unknown")))
+        assertEquals(previous, replay.restoreAnthropicThinking(listOf("tool_a")))
+        assertEquals(previous, replay.restoreAnthropicThinking(listOf("tool_b")))
+
+        assertTrue("response.completed" in stream(pending + stop))
+        assertNull(replay.restoreAnthropicThinking(listOf("tool_a")))
+        assertEquals(previous, replay.restoreAnthropicThinking(listOf("tool_b")))
+    }
+
     @Test fun anthropicTruncationErrorsAndInvalidArgumentsNeverReleaseTools() {
         val prefix = start + block(0, firstTool)
         val finish = reason("tool_use") + stop
@@ -294,6 +323,25 @@ class MobileProviderStreamTest {
         )) failed(forward(false, prefix + suffix))
     }
 
+    @Test fun geminiStreamingAndBufferedCallsAcceptExplicitEmptyDefaults() {
+        val body = gem("""{"functionCall":{"name":"clock","id":null,"args":{},"partialArgs":[],"willContinue":false}},
+            {"functionCall":{"name":"clock","id":"","args":{},"willContinue":false}},
+            {"functionCall":{"name":"clock","id":"known:3","args":{},"partialArgs":[]}}""".replace("\n", ""), "STOP")
+        val out = ByteArrayOutputStream()
+        MobileProviderStream.forwardGeminiJson(Json.parseToJsonElement(body.removePrefix("data: ")).jsonObject,
+            out, "gemini", request, ManagedResponsesStream.Delivery())
+        for (wire in listOf(out.toString("UTF-8"), forward(true, body))) {
+            val done = wire.lineSequence().filter { it.startsWith("data: ") }
+                .map { Json.parseToJsonElement(it.removePrefix("data: ")).jsonObject }
+                .single { it["type"] == JsonPrimitive("response.completed") }.getValue("response").jsonObject
+            val ids = done.getValue("output").jsonArray.map { it.jsonObject.getValue("call_id").jsonPrimitive.content }
+            assertEquals(3, ids.size)
+            assertEquals(3, ids.distinct().size)
+            assertTrue(ids.take(2).all { it.startsWith("call_") })
+            assertEquals("known:3", ids.last())
+        }
+    }
+
     @Test fun geminiErrorsTruncationOrSecondInvalidToolRejectEntireBatch() {
         val prefix = gem("""{"functionCall":{"name":"clock","args":{}}}""")
         for (suffix in listOf(
@@ -303,6 +351,10 @@ class MobileProviderStreamTest {
             gem("""{"functionCall":{"name":"unknown","args":{}}}""", "STOP"),
             gem("""{"functionCall":{"name":"clock","args":"private"}}""", "STOP"),
             gem("""{"functionCall":{"name":"clock","partialArgs":[],"willContinue":true}}""", "STOP"),
+            gem("""{"functionCall":{"name":"clock","args":{},"partialArgs":[{}],"willContinue":false}}""", "STOP"),
+            gem("""{"functionCall":{"name":"clock","args":{},"id":"bad id"}}""", "STOP"),
+            gem("""{"functionCall":{"name":"clock","args":{},"id":1}}""", "STOP"),
+            gem("""{"functionCall":{"name":"clock","args":{},"id":"a"}},{"functionCall":{"name":"clock","args":{},"id":"a"}}""", "STOP"),
             gem("", "STOP", """{"promptTokenCount":2147483647,"candidatesTokenCount":2}"""),
             gem("", "STOP").replace("private-id", "other"),
         )) failed(forward(true, prefix + suffix))

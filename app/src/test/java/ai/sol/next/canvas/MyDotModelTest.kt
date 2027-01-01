@@ -142,7 +142,7 @@ class MyDotModelTest {
         var label: String? = null
         var action: String? = null
         var events = 0
-        val reply = MyDotWire.read(wire, openai, managed = true, onDelta = { partial ->
+        val reply = MyDotWire.read(wire, openai, managedModel = "go-assistant", onDelta = { partial ->
             buffers += System.identityHashCode(partial)
             events++
             cursor.push(partial, speech::add)
@@ -192,7 +192,7 @@ class MyDotModelTest {
         val body = MyDotWire.payload(openai, "go-assistant", "", emptyList(), "hi")
         assertEquals(JsonPrimitive(true), body["stream"])
         assertEquals(setOf("model", "messages", "stream"), body.keys)
-        fun managed(wire: String) = MyDotWire.read(Buffer().writeUtf8(wire), openai, managed = true)
+        fun managed(wire: String) = MyDotWire.read(Buffer().writeUtf8(wire), openai, managedModel = "go-assistant")
         assertEquals("你好！", managed(stream))
         assertEquals("你好！", managed("\uFEFFretry: 500\n\nevent: chat.completion.chunk\n" +
             first.replace("],", "],\ndata: ").replace("\"choices\":[", "\"choices\":[\ndata: ") + last + usage + done))
@@ -207,6 +207,22 @@ class MyDotModelTest {
             first + last + usage + usage + done, first + last + first + usage + done,
             first + last + "data: {\"error\":{\"code\":\"completion_failed\"}}\n\n" + done,
         )) assertTrue("accepted invalid managed stream: $bad", runCatching { managed(bad) }.isFailure)
+    }
+
+    @Test fun selectedManagedAliasMustMatchJsonAndEveryStreamChunk() {
+        val alias = "go-glm-5.3-flash"
+        val sync = """{"model":"$alias","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":$stats}"""
+        val alternate = stream.replace("go-assistant", alias)
+        for (fast in listOf(true, false)) {
+            fun read(wire: String) = MyDotWire.read(Buffer().writeUtf8(wire), openai,
+                managedModel = alias, useDeltaFastPath = fast)
+            assertEquals("你好！", read(alternate))
+            assertEquals("ok", read(sync))
+            for (invalid in listOf(stream, sync.replace(alias, "go-assistant"),
+                alternate.replaceFirst(alias, "go-assistant"), alternate.replace(usage.replace("go-assistant", alias), usage))) {
+                assertTrue(runCatching { read(invalid) }.isFailure)
+            }
+        }
     }
 
     @Test fun textOnlyStreamsAcrossAllProtocolsDoNotExposeReasoning() {

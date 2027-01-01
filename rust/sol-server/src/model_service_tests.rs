@@ -21,6 +21,7 @@ const ROOT: &str = "/v1/models-service";
 const WEB: &str = "https://api.solnext.app";
 const LAUNCH: &str = "https://api.solnext.app/go/launch#";
 const GROUP: i64 = 42;
+const MEDIA_GROUP: i64 = 43;
 
 struct NativeUser {
     email: String,
@@ -28,6 +29,7 @@ struct NativeUser {
     opening_balance: Option<f64>,
     balance: f64,
     key: Option<String>,
+    media_key: Option<String>,
 }
 #[derive(Default)]
 struct Native {
@@ -98,6 +100,7 @@ async fn create_user(
         opening_balance,
         balance: opening_balance.unwrap_or(0.65),
         key: None,
+        media_key: None,
     });
     native(
         json!({"access_token":panel_token(db.users.len()),"user":{"id":db.users.len(),"email":email,"role":"user","balance":opening_balance.unwrap_or(0.65)}}),
@@ -125,11 +128,12 @@ async fn create_key(
     let i = owner(&headers, &db)?;
     db.keys += 1;
     let key = body["custom_key"].as_str().ok_or(StatusCode::BAD_REQUEST)?;
+    let media = body["group_id"] == MEDIA_GROUP && body["name"] == "codex go media";
     if !(16..=128).contains(&key.len())
         || !key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        || body["group_id"] != GROUP
+        || (!media && body["group_id"] != GROUP)
         || body["name"].as_str().is_none_or(str::is_empty)
         || body["ip_whitelist"]
             .as_array()
@@ -137,11 +141,23 @@ async fn create_key(
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    if db.users.iter().any(|u| u.key.as_deref() == Some(key)) || db.users[i].key.is_some() {
+    if db
+        .users
+        .iter()
+        .any(|u| u.key.as_deref() == Some(key) || u.media_key.as_deref() == Some(key))
+    {
         return Err(StatusCode::CONFLICT);
     }
-    db.users[i].key = Some(key.to_owned());
-    native(json!({"id":100+i,"key":key,"group_id":GROUP,"status":"active"}))
+    let slot = if media {
+        &mut db.users[i].media_key
+    } else {
+        &mut db.users[i].key
+    };
+    if slot.is_some() {
+        return Err(StatusCode::CONFLICT);
+    }
+    *slot = Some(key.to_owned());
+    native(json!({"id":100+i,"key":key,"group_id":body["group_id"],"status":"active"}))
 }
 async fn usage(State(state): State<Shared>, headers: HeaderMap) -> Reply {
     let key = bearer(&headers)?;
@@ -149,7 +165,7 @@ async fn usage(State(state): State<Shared>, headers: HeaderMap) -> Reply {
     let balance = db
         .users
         .iter()
-        .find(|u| u.key.as_deref() == Some(key))
+        .find(|u| u.key.as_deref() == Some(key) || u.media_key.as_deref() == Some(key))
         .map(|u| u.balance)
         .ok_or(StatusCode::UNAUTHORIZED)?;
     db.usage_calls += 1;
@@ -230,6 +246,17 @@ async fn fixture(since: i64) -> Fixture {
 }
 const FIXTURE_SESSION_TTL_MS: i64 = 2 * 60 * 60 * 1000;
 async fn with_mode(since: i64, manual: bool) -> Fixture {
+    with_catalog(since, manual, Default::default()).await
+}
+async fn with_catalog(since: i64, manual: bool, catalog: super::catalog::Catalog) -> Fixture {
+    with_directories(since, manual, catalog, Default::default()).await
+}
+async fn with_directories(
+    since: i64,
+    manual: bool,
+    catalog: super::catalog::Catalog,
+    media: super::media::Directory,
+) -> Fixture {
     let native = Shared::default();
     let peer = Router::new()
         .route("/api/v1/auth/register", post(create_user))
@@ -240,6 +267,15 @@ async fn with_mode(since: i64, manual: bool) -> Fixture {
         .route("/api/v1/usage/dashboard/snapshot-v2", get(native_usage))
         .route("/api/v1/keys", post(create_key))
         .route("/v1/usage", get(usage))
+        .route("/v1/images/generations", post(external_keys::mock_media))
+        .route("/v1/videos/generations", post(external_keys::mock_media))
+        .route("/v1/videos/sample_job", get(external_keys::mock_media))
+        .route(
+            "/v1/videos/sample_job/content",
+            get(external_keys::mock_media),
+        )
+        .route("/v1/tts", post(external_keys::mock_media))
+        .route("/v1/stt", post(external_keys::mock_media))
         .route("/api/v1/settings/public", get(settings))
         .route("/api/v1/payment/orders/my", get(native_orders))
         .with_state(native.clone());
@@ -272,6 +308,8 @@ async fn with_mode(since: i64, manual: bool) -> Fixture {
         db: pool,
         models: Some(Arc::new({
             let mut service = Service::fixture(origin, since);
+            service.catalog = catalog;
+            service.media = media;
             service.credit_state_dir = Some(markers.clone());
             if manual {
                 service.manual = Some(Manual {
@@ -354,6 +392,9 @@ async fn request(
         assert!(!text.contains(&u.password));
         assert!(!text.contains(&panel_token(i + 1)));
         if let Some(ref key) = u.key {
+            assert!(!text.contains(key.as_str()));
+        }
+        if let Some(ref key) = u.media_key {
             assert!(!text.contains(key.as_str()));
         }
     }
@@ -993,6 +1034,7 @@ mod external_keys {
 
     async fn listing(f: &Fixture, web: &str, eligible: bool) -> Vec<Value> {
         let view = request(f, KEYS, web, None, StatusCode::OK).await;
+        assert_eq!(view.as_object().unwrap().len(), 5);
         assert_eq!(view["eligible"], eligible);
         assert_eq!(view["limit"], 5);
         assert_eq!(view["base_url"], "https://api.solnext.app/v1");
@@ -1007,6 +1049,44 @@ mod external_keys {
             }
         }
         keys.clone()
+    }
+
+    async fn listing_v2(
+        f: &Fixture,
+        path: &str,
+        login: &str,
+        offset: Option<&str>,
+        expected: StatusCode,
+    ) -> Value {
+        let mut req = Request::get(format!("{ROOT}{path}"))
+            .header(header::AUTHORIZATION, format!("Bearer {login}"))
+            .header("X-Codex-Go-Keys", "2");
+        if path == KEYS {
+            req = req.header(header::ORIGIN, WEB);
+        }
+        if let Some(offset) = offset {
+            req = req.header("X-Codex-Go-Keys-Page", offset);
+        }
+        let response = f
+            .app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let bytes = to_bytes(response.into_body(), 128 * 1024).await.unwrap();
+        if !expected.is_success() {
+            return Value::Null;
+        }
+        let view: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(view.get("limit"), Some(&Value::Null));
+        assert_eq!(view["model"], MODEL);
+        assert_eq!(view["models"][0]["id"], MODEL);
+        assert_eq!(view["models"][0]["capability"], "chat");
+        assert!(!view.to_string().contains("sk-go-"));
+        assert_eq!(view.get("total").is_some(), offset.is_some());
+        view
     }
 
     async fn revoke(f: &Fixture, web: &str, created: &Value, expected: StatusCode) {
@@ -1151,11 +1231,11 @@ mod external_keys {
     }
 
     #[tokio::test]
-    async fn five_active_keys_per_account_and_revoking_frees_one_slot() {
+    async fn unlimited_keys_preserve_legacy_reads_and_independent_revocation() {
         let f = fixture(1).await;
-        let (_, web) = paid_user(&f).await;
+        let (app, web) = paid_user(&f).await;
         let mut keys = Vec::new();
-        for i in 1..=5 {
+        for i in 1..=16 {
             let item = create(&f, &web, &create_body(&format!("device {i}"))).await;
             assert!(
                 keys.iter()
@@ -1163,15 +1243,22 @@ mod external_keys {
             );
             keys.push(item);
         }
-        assert_eq!(listing(&f, &web, true).await.len(), 5);
-        request(
-            &f,
-            KEYS,
-            &web,
-            Some(create_body("overflow")),
-            StatusCode::CONFLICT,
-        )
-        .await;
+        let all = listing_v2(&f, KEYS, &web, None, StatusCode::OK).await;
+        let items = all["keys"].as_array().unwrap();
+        assert_eq!(items.len(), 16);
+        assert_eq!(listing(&f, &web, true).await, items[..5]);
+        for item in &keys {
+            assert!(items.iter().any(|other| other["id"] == item["id"]));
+            request(
+                &f,
+                MODELS,
+                item["key"].as_str().unwrap(),
+                None,
+                StatusCode::OK,
+            )
+            .await;
+        }
+        // Exhausting creation's anti-abuse bucket must not delay revocation.
         revoke(&f, &web, &keys[0], StatusCode::OK).await;
         denied_inference(
             &f,
@@ -1179,9 +1266,10 @@ mod external_keys {
             StatusCode::UNAUTHORIZED,
         )
         .await;
-        create(&f, &web, &create_body("replacement")).await;
-        let listed = listing(&f, &web, true).await;
-        assert_eq!(listed.len(), 5);
+        let page = listing_v2(&f, "/external-keys", &app, Some("0"), StatusCode::OK).await;
+        let listed = page["keys"].as_array().unwrap();
+        assert_eq!(page["total"], 15);
+        assert_eq!(listed.len(), 15);
         assert!(listed.iter().all(|k| k["id"] != keys[0]["id"]));
         request(
             &f,
@@ -1191,6 +1279,31 @@ mod external_keys {
             StatusCode::OK,
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn management_pages_use_a_stable_order_and_exclude_revoked_rows() {
+        let f = fixture(1).await;
+        let (app, web) = paid_user(&f).await;
+        let real = create(&f, &web, &create_body("real")).await;
+        // Seed a large, tied timestamp window without bypassing rate limits in production.
+        f.state.db.get().unwrap().execute_batch("
+          WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<103)
+          INSERT INTO model_external_keys(id,digest,uid,subject,sub2_user,label,suffix,request_id,created_at_ms)
+          SELECT printf('%032x',i),printf('%064x',i),uid,subject,sub2_user,label,suffix,printf('%032x',i),created_at_ms
+          FROM model_external_keys CROSS JOIN n;").unwrap();
+        revoke(&f, &web, &real, StatusCode::OK).await;
+        let first = listing_v2(&f, "/external-keys", &app, Some("0"), StatusCode::OK).await;
+        let last = listing_v2(&f, KEYS, &web, Some("100"), StatusCode::OK).await;
+        assert_eq!(first["total"], 103);
+        assert_eq!(last["total"], 103);
+        assert_eq!(first["keys"].as_array().unwrap().len(), 100);
+        assert_eq!(last["keys"].as_array().unwrap().len(), 3);
+        assert_eq!(first["keys"][99]["id"], format!("{:032x}", 100));
+        assert_eq!(last["keys"][0]["id"], format!("{:032x}", 101));
+        for bad in ["-100", "foo", "99", "100000000000000000000"] {
+            listing_v2(&f, KEYS, &web, Some(bad), StatusCode::BAD_REQUEST).await;
+        }
     }
 
     #[tokio::test]
@@ -1247,6 +1360,261 @@ mod external_keys {
 
     const PRIVATE_HOST: &str = "route-fixture.invalid";
 
+    pub(super) async fn mock_media(
+        State(peer): State<Shared>,
+        axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+        headers: HeaderMap,
+        data: axum::body::Bytes,
+    ) -> Result<Response, StatusCode> {
+        let key = bearer(&headers)?;
+        let mut native = peer.lock().unwrap();
+        let user = native
+            .users
+            .iter_mut()
+            .find(|u| u.media_key.as_deref() == Some(key))
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        let body = serde_json::from_slice::<Value>(&data).unwrap_or(Value::Null);
+        let response = match uri.path() {
+            "/v1/images/generations" if body["model"] == "pic" && body["n"] == 1 => {
+                Json(json!({"data":[{"b64_json":"YWJj","url":PRIVATE_HOST}],"debug":key}))
+                    .into_response()
+            }
+            "/v1/videos/generations" if body["model"] == "film" && body["resolution"] == "480p" => {
+                Json(json!({"request_id":"sample_job","private":key})).into_response()
+            }
+            "/v1/videos/sample_job" => {
+                return Ok(
+                    Json(json!({"status":"completed","video":{"url":PRIVATE_HOST}}))
+                        .into_response(),
+                );
+            }
+            "/v1/videos/sample_job/content" => {
+                return Ok(([(header::CONTENT_TYPE, "video/mp4")], "sample video").into_response());
+            }
+            "/v1/tts" if body["model"] == "voice" && body["text"] == "hello" => {
+                "ID3 sample".into_response()
+            }
+            "/v1/stt" if data.windows(9).any(|w| w == b"\r\nwords\r\n") => {
+                Json(json!({"text":"transcribed","private":key})).into_response()
+            }
+            _ => return Err(StatusCode::BAD_REQUEST),
+        };
+        if user.balance < 0.125 {
+            return Err(StatusCode::PAYMENT_REQUIRED);
+        }
+        user.balance -= 0.125;
+        Ok(response)
+    }
+
+    async fn with_media() -> Fixture {
+        let offers = json!([ALIAS, "go-example", "go-inactive"].map(|id| json!({
+            "id":id,"display_name":"Example","recommended":id=="go-example",
+            "available":id!="go-inactive","input_usd_per_million":"0.1","output_usd_per_million":"0.4"
+        })));
+        let models = [
+            ("go-pic", "image", "image"),
+            ("go-film", "video", "second"),
+            ("go-voice", "speech", "character"),
+            ("go-words", "transcription", "second"),
+            ("go-disabled", "image", "image"),
+        ]
+        .map(|(id, capability, unit)| {
+            json!({"id":id,"display_name":"Media",
+            "capability":capability,"unit":unit,"price_usd":"0.1",
+            "available":id!="go-disabled","recommended":false})
+        });
+        let media = json!({"group":MEDIA_GROUP,"models":models});
+        with_directories(
+            1,
+            true,
+            super::super::catalog::Catalog::parse(offers.to_string().as_bytes()).unwrap(),
+            super::super::media::Directory::parse(media.to_string().as_bytes()).unwrap(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn enabled_catalog_matches_management_and_external_model_lookup() {
+        let f = with_media().await;
+        let (_, web) = paid_user(&f).await;
+        let key = create(&f, &web, &create_body("client")).await;
+        let token = key["key"].as_str().unwrap();
+        let management = listing_v2(&f, KEYS, &web, None, StatusCode::OK).await;
+        let models = request(&f, MODELS, token, None, StatusCode::OK).await;
+        let items = models["data"].as_array().unwrap();
+        assert_eq!(items.len(), 7);
+        assert_eq!(management["models"].as_array().unwrap().len(), items.len());
+        assert_eq!(items[2]["id"], "go-example");
+        assert_eq!(items[2]["recommended"], true);
+        for (index, item) in items.iter().enumerate() {
+            for field in ["id", "display_name", "recommended", "capability"] {
+                assert_eq!(item[field], management["models"][index][field]);
+            }
+            let lookup = format!("{MODELS}/{}", item["id"].as_str().unwrap());
+            assert_eq!(
+                request(&f, &lookup, token, None, StatusCode::OK).await,
+                *item
+            );
+        }
+        for name in ["go-inactive", "go-disabled", INTERNAL_MODEL, "unknown"] {
+            assert!(!models.to_string().contains(name));
+            request(
+                &f,
+                &format!("{MODELS}/{name}"),
+                token,
+                None,
+                StatusCode::NOT_FOUND,
+            )
+            .await;
+            request(
+                &f,
+                CHAT,
+                token,
+                Some(synthetic_chat(name, "no", false)),
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+        }
+        request(
+            &f,
+            CHAT,
+            token,
+            Some(synthetic_chat("go-film", "no", false)),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        assert_eq!(f.native.lock().unwrap().keys, 1);
+    }
+
+    #[tokio::test]
+    async fn external_media_uses_the_owners_billing_group_and_revocation_checks() {
+        let f = with_media().await;
+        let (app, web) = paid_user(&f).await;
+        let issued = create(&f, &web, &create_body("client")).await;
+        let key = issued["key"].as_str().unwrap();
+        let ticket = request(&f, "/ticket", &app, Some(json!({})), StatusCode::OK).await;
+        let ticket = ticket["ticket"].as_str().unwrap();
+        let image_path = "/external/images/generations";
+        let image = json!({"model":"go-pic","prompt":"example"});
+        for wrong in [ticket, &app, &web] {
+            request(
+                &f,
+                image_path,
+                wrong,
+                Some(image.clone()),
+                StatusCode::UNAUTHORIZED,
+            )
+            .await;
+        }
+        request(
+            &f,
+            "/v1/images/generations",
+            key,
+            Some(image.clone()),
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
+        for model in ["go-disabled", "go-film", "go-example"] {
+            request(
+                &f,
+                image_path,
+                key,
+                Some(json!({"model":model,"prompt":"test"})),
+                StatusCode::FORBIDDEN,
+            )
+            .await;
+        }
+        assert_eq!(f.native.lock().unwrap().keys, 1);
+        f.native.lock().unwrap().users[0].balance = 1.0;
+        let reply = request(&f, image_path, key, Some(image.clone()), StatusCode::OK).await;
+        assert_eq!(
+            reply,
+            json!({"model":"go-pic","data":[{"b64_json":"YWJj"}]})
+        );
+        let video = request(
+            &f,
+            "/external/videos",
+            key,
+            Some(json!({"model":"go-film","prompt":"test","duration":5})),
+            StatusCode::OK,
+        )
+        .await;
+        let job = format!("/external/videos/{}", video["id"].as_str().unwrap());
+        let status = request(&f, &job, key, None, StatusCode::OK).await;
+        assert_eq!(status["status"], "completed");
+        assert!(!status.to_string().contains(PRIVATE_HOST));
+        request(
+            &f,
+            "/external/videos/sample_job",
+            key,
+            None,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        let content = Request::get(format!("{ROOT}{job}/content"))
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .body(Body::empty())
+            .unwrap();
+        let speech = Request::post(format!("{ROOT}/external/audio/speech"))
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"model":"go-voice","input":"hello"}).to_string(),
+            ))
+            .unwrap();
+        for (req, kind, output) in [
+            (content, "video/mp4", "sample video"),
+            (speech, "audio/mpeg", "ID3 sample"),
+        ] {
+            let response = f.app.clone().oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], kind);
+            assert_eq!(
+                to_bytes(response.into_body(), 1024).await.unwrap().as_ref(),
+                output.as_bytes()
+            );
+        }
+        let wav = format!("RIFF1234WAVE{}", "0".repeat(32));
+        let form = format!(
+            "--fixture\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\n\r\n{wav}\r\n--fixture\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngo-words\r\n--fixture--"
+        );
+        let req = Request::post(format!("{ROOT}/external/audio/transcriptions"))
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .header(
+                header::CONTENT_TYPE,
+                "multipart/form-data; boundary=fixture",
+            )
+            .body(Body::from(form))
+            .unwrap();
+        let response = f.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let words: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(words, json!({"text":"transcribed"}));
+        assert_eq!(f.native.lock().unwrap().users[0].balance, 0.5);
+        f.native.lock().unwrap().users[0].balance = 0.0;
+        request(
+            &f,
+            image_path,
+            key,
+            Some(image.clone()),
+            StatusCode::PAYMENT_REQUIRED,
+        )
+        .await;
+        revoke(&f, &web, &issued, StatusCode::OK).await;
+        request(&f, &job, key, None, StatusCode::UNAUTHORIZED).await;
+        request(&f, image_path, key, Some(image), StatusCode::UNAUTHORIZED).await;
+        request(
+            &f,
+            &job.replacen("/external/", "/v1/", 1),
+            ticket,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(f.native.lock().unwrap().keys, 2);
+    }
+
     // This mock accepts only the native key actually issued by /api/v1/keys.
     // Simulated unit charges are exact binary fractions, not a pricing rule.
     #[derive(Clone)]
@@ -1254,6 +1622,7 @@ mod external_keys {
         native: Shared,
         calls: Arc<Mutex<Vec<bool>>>,
         release: Arc<Notify>,
+        concurrent: Arc<tokio::sync::Barrier>,
     }
 
     async fn local_inference(
@@ -1268,8 +1637,14 @@ mod external_keys {
             .ok_or(StatusCode::BAD_REQUEST)?;
         peer.calls.lock().unwrap().push(stream);
         if headers.contains_key("x-fixture-user")
+            || headers.contains_key("x-api-key")
             || headers.contains_key(header::COOKIE)
-            || body["model"] != INTERNAL_MODEL
+            || body["model"]
+                != if prompt == "catalog" {
+                    "go-gpt-example"
+                } else {
+                    INTERNAL_MODEL
+                }
             || (stream && body["stream_options"]["include_usage"] != true)
         {
             return Err(StatusCode::BAD_REQUEST);
@@ -1292,7 +1667,12 @@ mod external_keys {
             }
             u.balance -= 0.125;
         }
-        let usage = json!({"prompt_tokens":9,"completion_tokens":5,"total_tokens":14,"provider":PRIVATE_HOST});
+        // No response can complete until all calls on one key reach the gateway.
+        if prompt == "parallel" {
+            peer.concurrent.wait().await;
+        }
+        let n = if prompt == "catalog" { 5073 } else { 9 };
+        let usage = json!({"prompt_tokens":n,"completion_tokens":5,"total_tokens":n+5,"provider":PRIVATE_HOST});
         let mut response = if stream {
             let (mut tx, rx) = tokio::io::duplex(1024);
             let (prefix, suffix) = if prompt == "private" {
@@ -1363,11 +1743,15 @@ mod external_keys {
                     .unwrap()
                     .starts_with("text/event-stream")
             );
-            while !bytes.windows(2).any(|sep| sep == b"\n\n") {
+            while !bytes
+                .windows("流式".len())
+                .any(|sep| sep == "流式".as_bytes())
+            {
                 bytes.extend_from_slice(&response.chunk().await.unwrap().unwrap());
             }
-            let event = std::str::from_utf8(&bytes).unwrap();
+            let event = String::from_utf8_lossy(&bytes);
             assert!(event.contains("流式") && !event.contains("[DONE]"));
+            assert!(!event.contains("response.completed") && !event.contains("message_stop"));
             gate.notify_one();
         }
         bytes.extend_from_slice(&response.bytes().await.unwrap());
@@ -1412,11 +1796,14 @@ mod external_keys {
             .unwrap();
         guard.set_nonblocking(true).unwrap();
         let local = tokio::net::TcpListener::from_std(guard.try_clone().unwrap()).unwrap();
-        let f = with_mode(1, true).await;
+        let entries=json!([ALIAS,"go-gpt-example"].map(|id|json!({"id":id,"display_name":"Example","recommended":false,"available":true,"input_usd_per_million":"0.1","output_usd_per_million":"0.4"})));
+        let offers = super::super::catalog::Catalog::parse(entries.to_string().as_bytes()).unwrap();
+        let f = with_catalog(1, true, offers).await;
         let peer = InferencePeer {
             native: f.native.clone(),
             calls: Default::default(),
             release: Default::default(),
+            concurrent: Arc::new(tokio::sync::Barrier::new(16)),
         };
         let upstream = Router::new()
             .route("/v1/chat/completions", post(local_inference))
@@ -1631,6 +2018,137 @@ mod external_keys {
         }
         assert_eq!(peer.calls.lock().unwrap().len(), 9);
         assert_eq!(f.native.lock().unwrap().keys, 1);
+        // App tickets keep their own admission policy, independent of external calls.
+        let mobile = |name: &str, stream| {
+            http.post(format!("{base}/v1/chat/completions"))
+                .bearer_auth(ticket["ticket"].as_str().unwrap())
+                .json(&synthetic_chat(name, "catalog", stream))
+        };
+        let denied = mobile("go-unknown", false).send().await.unwrap();
+        assert_eq!(denied.status(), StatusCode::BAD_REQUEST);
+        let new_chat = wire(
+            mobile("go-gpt-example", false),
+            StatusCode::OK,
+            &derived,
+            None,
+        )
+        .await;
+        assert_eq!(parse(&new_chat)["model"], "go-gpt-example");
+        assert_eq!(parse(&new_chat)["usage"]["prompt_tokens"], 5073);
+        let streamed = wire(
+            mobile("go-gpt-example", true),
+            StatusCode::OK,
+            &derived,
+            Some(&peer.release),
+        )
+        .await;
+        assert!(streamed.contains("go-gpt-example") && streamed.ends_with("data: [DONE]\n\n"));
+        assert_eq!(peer.calls.lock().unwrap().len(), 11);
+        let fresh = parse(&wire(issue(), StatusCode::CREATED, &derived, None).await);
+        let fresh_key = fresh["key"].as_str().unwrap();
+        let external = |model: &str, text: &str, stream| {
+            http.post(format!("{base}{CHAT}"))
+                .bearer_auth(fresh_key)
+                .json(&synthetic_chat(model, text, stream))
+        };
+        let catalog_reply = wire(
+            external("go-gpt-example", "catalog", false),
+            StatusCode::OK,
+            &derived,
+            None,
+        )
+        .await;
+        assert_eq!(parse(&catalog_reply)["model"], "go-gpt-example");
+        assert_eq!(parse(&catalog_reply)["usage"]["prompt_tokens"], 5073);
+        let catalog_stream = wire(
+            external("go-gpt-example", "catalog", true),
+            StatusCode::OK,
+            &derived,
+            Some(&peer.release),
+        )
+        .await;
+        assert!(
+            catalog_stream.contains("go-gpt-example")
+                && catalog_stream.ends_with("data: [DONE]\n\n")
+        );
+        f.native.lock().unwrap().users[0].balance = 4.0;
+        let mut pending = tokio::task::JoinSet::new();
+        for _ in 0..16 {
+            let req = external(ALIAS, "parallel", false);
+            pending.spawn(async move {
+                let reply = req.send().await.unwrap();
+                assert_eq!(reply.status(), StatusCode::OK);
+                assert_eq!(reply.json::<Value>().await.unwrap()["model"], ALIAS);
+            });
+        }
+        while let Some(done) = pending.join_next().await {
+            done.unwrap();
+        }
+        assert_eq!(peer.calls.lock().unwrap().len(), 29);
+        assert_eq!(f.native.lock().unwrap().users[0].balance, 2.0);
+        assert_eq!(f.native.lock().unwrap().keys, 1);
+        for path in ["responses", "messages"] {
+            let responses = path == "responses";
+            let post = || http.post(format!("{base}/external/{path}"));
+            let send = |token: &str, stream| {
+                if responses {
+                    post()
+                        .bearer_auth(token)
+                        .json(&json!({"model":MODEL,"input":"sync","stream":stream,"store":false}))
+                } else {
+                    post().header("x-api-key",token).json(&json!({"model":MODEL,"messages":[{"role":"user","content":"sync"}],"stream":stream,"max_tokens":64}))
+                }
+            };
+            wire(send(key, false), StatusCode::UNAUTHORIZED, &derived, None).await;
+            wire(
+                post()
+                    .bearer_auth(fresh_key)
+                    .header("x-api-key", fresh_key)
+                    .json(&json!({})),
+                StatusCode::UNAUTHORIZED,
+                &derived,
+                None,
+            )
+            .await;
+            let unsupported = if responses {
+                json!({"model":MODEL,"input":"sync","tools":[{"type":"web_search"}]})
+            } else {
+                json!({"model":MODEL,"messages":[{"role":"user","content":"sync"}],"max_tokens":64,"tools":[{"type":"web_search_20250305","name":"web_search"}]})
+            };
+            wire(
+                post().bearer_auth(fresh_key).json(&unsupported),
+                StatusCode::BAD_REQUEST,
+                &derived,
+                None,
+            )
+            .await;
+            let sync = wire(send(fresh_key, false), StatusCode::OK, &derived, None).await;
+            let parsed = parse(&sync);
+            assert_eq!(parsed["model"], MODEL);
+            assert_eq!(parsed["usage"]["output_tokens"], 5);
+            let terminal = if responses {
+                assert_eq!(parsed["output"][0]["content"][0]["text"], "同步成功");
+                assert_eq!(parsed["status"], "completed");
+                "event: response.completed\n"
+            } else {
+                assert_eq!(parsed["content"][0]["text"], "同步成功");
+                assert_eq!(parsed["stop_reason"], "end_turn");
+                "event: message_stop\n"
+            };
+            let live = wire(
+                send(fresh_key, true),
+                StatusCode::OK,
+                &derived,
+                Some(&peer.release),
+            )
+            .await;
+            assert_eq!(live.matches(terminal).count(), 1);
+            assert!(live.contains("成功") && !live.contains("[DONE]"));
+            assert!(!live.contains(fresh_key) && !sync.contains(fresh_key));
+        }
+        assert_eq!(peer.calls.lock().unwrap().len(), 33);
+        assert_eq!(f.native.lock().unwrap().users[0].balance, 1.5);
+        assert_eq!(f.native.lock().unwrap().keys, 1);
         app_task.abort();
         native_task.abort();
         drop(guard);
@@ -1640,7 +2158,12 @@ mod external_keys {
 #[tokio::test]
 async fn oversized_chat_is_a_static_413_before_auth_or_inference() {
     let f = fixture(0).await;
-    for path in ["/v1/chat/completions", "/external/chat/completions"] {
+    for path in [
+        "/v1/chat/completions",
+        "/external/chat/completions",
+        "/external/responses",
+        "/external/messages",
+    ] {
         let req = Request::post(format!("{ROOT}{path}"))
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from("x".repeat(super::proxy::MAX_BODY_BYTES + 1)))
@@ -1649,7 +2172,12 @@ async fn oversized_chat_is_a_static_413_before_auth_or_inference() {
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
         let data = to_bytes(response.into_body(), 512).await.unwrap();
         let json: Value = serde_json::from_slice(&data).unwrap();
-        assert_eq!(json["error"]["code"], "request_too_large");
+        let kind = if path == "/external/messages" {
+            "type"
+        } else {
+            "code"
+        };
+        assert_eq!(json["error"][kind], "request_too_large");
     }
     assert_eq!(f.native.lock().unwrap().usage_calls, 0);
 }

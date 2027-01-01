@@ -91,4 +91,52 @@ class MobileDockGeometryTest {
             }
         }
     }
+
+    @Test fun keyboardClampsButDoesNotScaleTheAnchorOrChangeTheDropLocation() {
+        dock.layout(DockArea(400, 540), 80, 80, true, 800)
+        assertEquals(248, dock.y)
+        dock.begin(330f, 250f)
+        assertTrue(dock.move(85f, 390f, 8))
+        assertEquals(DockPlacement.Release.SNAP, dock.release())
+        dock.layout(DockArea(400, 280), 80, 80, true, 800)
+        assertEquals(200, dock.y)
+        dock.layout(portrait, 80, 80, true, 800)
+        assertEquals(388, dock.y)
+        assertEquals(0, dock.x)
+    }
+
+    @Test fun interruptedSnapRestartsAtVisiblePixelAndRotationCancelsPendingClick() {
+        dock.begin(330f, 250f)
+        assertTrue(dock.move(160f, 250f, 8))
+        dock.release()
+        assertEquals(0, dock.snappedX)
+        dock.begin(90f, 250f, visibleX=80)
+        assertTrue(dock.move(120f, 250f, 8))
+        assertEquals(110, dock.x)
+        dock.layout(DockArea(800, 400), 80, 80, false)
+        assertEquals(DockPlacement.Release.IGNORE, dock.release())
+        assertEquals(0, dock.x)
+    }
+
+    @Test fun keyboardOnlyDragKeepsTheChosenHeightWhenKeyboardCloses() {
+        dock.layout(DockArea(400, 340), 80, 80, true, 800)
+        dock.begin(330f, 250f)
+        dock.move(330f, 168f, 8)
+        dock.release()
+        dock.layout(portrait, 80, 80, true)
+        assertEquals(166, dock.y)
+    }
+
+    @Test fun accessibilityMovementUsesTheSameAnchorAndNeverInterferesWithAPointer() {
+        assertTrue(dock.nudge(-1,1))
+        dock.layout(portrait, 80, 80, false)
+        assertEquals(0, dock.x)
+        assertEquals(408, dock.y)
+        dock.begin(15f, 425f)
+        assertFalse(dock.nudge(1,0))
+        assertEquals(DockPlacement.Release.CLICK, dock.release())
+        repeat(10) { dock.nudge(0,1) }
+        assertEquals(720, dock.y)
+        assertFalse(dock.nudge(0,1))
+    }
 }

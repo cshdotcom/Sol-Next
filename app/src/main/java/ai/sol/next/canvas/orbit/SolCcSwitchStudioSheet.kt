@@ -45,6 +45,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -93,7 +94,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -141,7 +145,7 @@ internal fun SolCcSwitchStudioSheet(
     onFinishSetup: () -> Unit = {},
 ) {
     val ed = rememberOrbitEditorialPalette(palette.isDark)
-    val canvasBg = if (palette.isDark) Color(0xFF141414) else Color.White
+    val canvasBg = palette.studioCanvas
     val solBackLabel = solTr("返回", "Back")
     val storesReady by produceState<Pair<SolCcSwitchStore, SolCcSwitchExtrasStore>?>(
         initialValue = null,
@@ -225,10 +229,61 @@ internal fun SolCcSwitchStudioSheet(
     )
 }
 
+private val OrbitPalette.studioCanvas: Color
+    get() = lerp(bg, blueContainer, if (isDark) 0.08f else 0.22f).copy(alpha = 1f)
+
+@Composable
+private fun StudioSectionTitle(title: String, icon: OrbitIconKind, palette: OrbitPalette) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Box(
+            Modifier.size(30.dp).clip(RoundedCornerShape(10.dp)).background(palette.blueContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            OrbitIcon(icon, palette.onBlueContainer, 17.dp)
+        }
+        Text(title, color = palette.ink,
+            style = SolType.Body.copy(fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold))
+    }
+}
+
+@Composable
+private fun StudioPanel(palette: OrbitPalette, content: @Composable () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = palette.surface,
+        border = BorderStroke(0.8.dp, palette.hairline),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun StudioChoice(label: String, chosen: Boolean, palette: OrbitPalette, onClick: () -> Unit) {
+    Surface(
+        modifier = Modifier.semantics { selected = chosen },
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (chosen) palette.blue else palette.surfaceHigh,
+    ) {
+        Text(
+            label, color = if (chosen) palette.onBlue else palette.ink2,
+            style = SolType.Caption.copy(fontSize = 12.5.sp, lineHeight = 18.sp,
+                fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp),
+        )
+    }
+}
+
 @Composable
 private fun specialistRoutingHint() = solTr(
-    "手动指定优先。只有一个可用配置时，未指定的专项共用它。有多个时，各专项自动匹配合适的模型，无匹配则保持未指定。只剩一个时恢复共用。实际能力取决于模型和服务商。",
-    "Manual choices take priority. Unassigned tasks share one available profile. With two or more, each task gets a suitable model or stays unassigned. Sharing resumes when one remains. Capabilities vary by model and provider.",
+    "优先使用手动指定的模型。未指定的用途会共用唯一可用的配置。有多个配置时，按用途自动匹配，没有合适的模型则留空。实际能力取决于模型和服务商。",
+    "Manual choices take priority. Other tasks share the only available profile. With multiple profiles, tasks use a suitable match or stay unassigned. Capabilities vary by model and provider.",
 )
 
 private fun usableProfileCount(state: SolCcSwitchStore.CcSwitchState) = state.profiles.count {
@@ -264,7 +319,7 @@ private fun SolCcSwitchStudioSheetLoaded(
     val subscription = codexSubscriptionSelected(app)
     val selectedService = managedChoice?.takeIf { !subscription && it.isCurrent(app) }
     val externalChat = subscription || selectedService != null
-    val serviceName = ai.sol.next.auth.SolModelServiceProtocol.DISPLAY_MODEL
+    val serviceName = selectedService?.displayName.orEmpty()
     val publicView = remember(ccState) { ccStore.toPublicView() }
     val singleAuto = remember(ccState) { SolCcSwitchStore.singleAutoUniversalProfile(ccState) }
     val configuredCount = remember(ccState) { usableProfileCount(ccState) }
@@ -417,14 +472,16 @@ private fun SolCcSwitchStudioSheetLoaded(
         }
     }
 
-    val canvasBg = if (palette.isDark) Color(0xFF141414) else Color.White
-    val cardBg = if (palette.isDark) Color(0xFF202020) else Color(0xFFF8F8F8)
-    val hairline = if (palette.isDark) Color(0x18FFFFFF) else Color(0x14181A1F)
+    val canvasBg = palette.studioCanvas
+    val cardBg = palette.surface
+    val hairline = palette.hairline
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(canvasBg)
+            .background(Brush.verticalGradient(listOf(
+                lerp(canvasBg, palette.blueContainer, 0.32f), canvasBg, canvasBg,
+            )))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -448,7 +505,8 @@ private fun SolCcSwitchStudioSheetLoaded(
                 Surface(
                     onClick = onDismiss,
                     shape = CircleShape,
-                    color = ed.segmentTrack,
+                    color = palette.surface,
+                    border = BorderStroke(0.75.dp, hairline),
                     modifier = Modifier.size(48.dp).semantics { contentDescription = solBackLabel },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -457,22 +515,28 @@ private fun SolCcSwitchStudioSheetLoaded(
                 }
                 Text(
                     text = solTr("模型设置", "Models"),
-                    style = SolType.Title.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+                    style = SolType.Title.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.ink,
                     modifier = Modifier.weight(1f),
                 )
                 if (activeTab == 0) {
                     Surface(
                         onClick = { addingNewProfile = true },
-                        shape = CircleShape,
-                        color = ed.obsidianBg,
+                        shape = RoundedCornerShape(15.dp),
+                        color = palette.blue,
                     ) {
-                        Text(
-                            text = solTr("添加模型配置", "Add profile"),
-                            style = SolType.Body.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
-                            color = ed.obsidianFg,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                        )
+                        Row(
+                            modifier = Modifier.heightIn(min = 42.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            OrbitIcon(OrbitIconKind.PLUS, palette.onBlue, 16.dp)
+                            Text(
+                                text = solTr("添加模型配置", "Add profile"),
+                                style = SolType.Body.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                                color = palette.onBlue,
+                            )
+                        }
                     }
                 }
             }
@@ -544,7 +608,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                 }
             }
 
-            HorizontalDivider(thickness = 0.5.dp, color = hairline, modifier = Modifier.padding(top = 6.dp))
+            Spacer(Modifier.height(2.dp))
 
             if (activeTab == 0) {
                 // Scope the account check to the tab. Recycling rows must not repeat a request.
@@ -599,7 +663,6 @@ private fun SolCcSwitchStudioSheetLoaded(
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             if (mobile) {
                                 serviceCard?.invoke()
-                                SolCommunityCard(app, palette)
                                 // Always offer a way out, even when the status service is offline.
                                 if (selectedService != null) {
                                     androidx.compose.material3.OutlinedButton(
@@ -609,6 +672,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                                         Text(solTr("切回自有模型", "Switch back to my own model"))
                                     }
                                 }
+                                SolCommunityCard(app, palette)
                             }
                             if (ccStorageFailed) {
                                 Surface(
@@ -676,15 +740,8 @@ private fun SolCcSwitchStudioSheetLoaded(
                             val routingReady = configuredCount > 0
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
-                                color = if (routingReady) {
-                                    if (palette.isDark) Color(0xFF17211C) else Color(0xFFF3FAF7)
-                                } else {
-                                    cardBg
-                                },
-                                border = BorderStroke(
-                                    width = if (routingReady) 0.9.dp else 0.7.dp,
-                                    color = if (routingReady) palette.green.copy(alpha = 0.45f) else hairline,
-                                ),
+                                color = cardBg,
+                                border = BorderStroke(0.75.dp, hairline),
                             ) {
                                 Column(
                                     modifier = Modifier.padding(14.dp),
@@ -695,11 +752,9 @@ private fun SolCcSwitchStudioSheetLoaded(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
-                                        Text(
-                                            text = solTr("专项模型选择", "Specialist models"),
-                                            style = SolType.Body.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
-                                            color = palette.ink,
-                                        )
+                                        Box(Modifier.weight(1f)) {
+                                            StudioSectionTitle(solTr("专项模型选择", "Specialist models"), OrbitIconKind.LAYERS, palette)
+                                        }
                                         Surface(
                                             shape = CircleShape,
                                             color = if (routingReady) palette.greenSoft else ed.segmentTrack,
@@ -714,7 +769,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                                     }
                                     Text(
                                         text = specialistRoutingHint(),
-                                        style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 16.5.sp),
+                                        style = SolType.Caption.copy(fontSize = 12.5.sp, lineHeight = 19.sp),
                                         color = palette.ink2,
                                     )
                                 }
@@ -730,12 +785,8 @@ private fun SolCcSwitchStudioSheetLoaded(
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                text = solTr("自动切换备用模型", "Use a backup model"),
-                                                style = SolType.Body.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
-                                                color = palette.ink,
-                                            )
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            StudioSectionTitle(solTr("自动切换备用模型", "Use a backup model"), OrbitIconKind.REFRESH, palette)
                                             Text(
                                                 text = if (externalChat)
                                                     solTr("仅适用于自有配置。当前对话不会自动切换到自有模型。", "This only applies to your profiles. The current chat will not switch to them automatically.")
@@ -743,8 +794,8 @@ private fun SolCcSwitchStudioSheetLoaded(
                                                     solTr("在下方配置卡片中选择要聚合的模型。对话中选哪家就用哪家，不会自动切换。", "Choose profiles below. Chats stay on the selected provider without automatic failover.")
                                                 else solTr("自有云模型新对话限流时，按顺序切到已授权的备用服务。已开始回复或超时不会重发。",
                                                     "Only new cloud chats can switch to opted-in backups on rate limits. No replay after output or a timeout."),
-                                                style = SolType.Micro.copy(fontSize = 11.5.sp),
-                                                color = palette.ink3,
+                                                style = SolType.Caption.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+                                                color = palette.ink2,
                                             )
                                         }
                                         Switch(
@@ -762,15 +813,12 @@ private fun SolCcSwitchStudioSheetLoaded(
                                             },
                                         )
                                     }
-                                    Row(
+                                    Column(
                                         modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        horizontalAlignment = Alignment.End,
                                     ) {
                                         Row(
-                                            Modifier
-                                                .weight(1f)
-                                                .horizontalScroll(rememberScrollState()),
+                                            Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
                                             listOf(
@@ -791,19 +839,20 @@ private fun SolCcSwitchStudioSheetLoaded(
                                                             }
                                                         }
                                                     },
-                                                    shape = CircleShape,
-                                                    color = if (sel) ed.obsidianBg else ed.segmentTrack,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier.weight(1f).semantics { selected = sel },
+                                                    color = if (sel) palette.blueContainer else ed.segmentTrack,
                                                 ) {
                                                     Text(
                                                         text = label,
                                                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                                                        color = if (sel) ed.obsidianFg else palette.ink,
-                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                        color = if (sel) palette.onBlueContainer else palette.ink2,
+                                                        textAlign = TextAlign.Center,
+                                                        modifier = Modifier.padding(horizontal = 3.dp, vertical = 10.dp),
                                                     )
                                                 }
                                             }
                                         }
-                                        Spacer(Modifier.width(6.dp))
                                         Surface(
                                             onClick = {
                                                 scope.launch {
@@ -821,7 +870,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                                                 }
                                             },
                                             shape = CircleShape,
-                                            color = ed.segmentTrack,
+                                            color = Color.Transparent,
                                         ) {
                                             Text(
                                                 text = solTr("重置熔断与状态", "Reset health"),
@@ -961,6 +1010,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                             // ── Provider Search & Filter Strip ──
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 StudioLabeledField(
+                                    leadingIcon = OrbitIconKind.SEARCH,
                                     label = solTr("筛选模型配置", "Filter profiles") + " · ${filteredProfiles.size}",
                                     value = profileQuery,
                                     onValueChange = { profileQuery = it },
@@ -969,7 +1019,7 @@ private fun SolCcSwitchStudioSheetLoaded(
                                     hairline = hairline,
                                 )
                                 Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     listOf(
@@ -980,14 +1030,16 @@ private fun SolCcSwitchStudioSheetLoaded(
                                         val sel = profileFilter == key
                                         Surface(
                                             onClick = { profileFilter = key },
-                                            shape = CircleShape,
-                                            color = if (sel) ed.obsidianBg else ed.segmentTrack,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.weight(1f).semantics { selected = sel },
+                                            color = if (sel) ed.obsidianBg else palette.surface,
                                         ) {
                                             Text(
                                                 text = label,
-                                                style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                                                style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
                                                 color = if (sel) ed.obsidianFg else palette.ink,
-                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
                                             )
                                         }
                                     }
@@ -1993,7 +2045,6 @@ private fun SolCcSwitchStudioSheetLoaded(
                 spec = spec,
                 palette = palette,
                 ed = ed,
-                canvasBg = canvasBg,
                 hairline = hairline,
                 onDismiss = {
                     focus.clearFocus(force = true)
@@ -2657,8 +2708,8 @@ private fun OfficialAccountLoginHubCard(
         if (categoryFilter == "all") otherProviders else otherProviders.filter { it.category == categoryFilter }
     }
 
-    val bannerBg = if (palette.isDark) Color(0xFF171E1B) else Color(0xFFF3FAF7)
-    val bannerBorder = if (chatGptSignedIn) Color(0xFF10A37F).copy(alpha = 0.55f) else hairline
+    val bannerBg = lerp(palette.surface, palette.greenSoft, 0.5f)
+    val bannerBorder = if (chatGptSignedIn) palette.green.copy(alpha = 0.3f) else hairline
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -2670,32 +2721,12 @@ private fun OfficialAccountLoginHubCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = solTr("官方账号与 API 接入", "Official Account & API Access"),
-                        style = SolType.Body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                        color = palette.ink,
-                    )
-                    Text(
-                        text = solTr(
-                            "ChatGPT 支持官方账号一键登录，其他服务可前往官方 API 页面接入",
-                            "Sign in to ChatGPT with one tap. Connect other providers through their official API pages.",
-                        ),
-                        style = SolType.Micro.copy(fontSize = 11.5.sp),
-                        color = palette.ink3,
-                    )
-                }
-            }
+            StudioSectionTitle(solTr("官方账号与 API 接入", "Accounts and API access"), OrbitIconKind.GRID_LIBRARY, palette)
 
             // ── Featured ChatGPT / OpenAI Official Login Banner ──
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = if (chatGptSignedIn) bannerBg else if (palette.isDark) Color(0xFF1A1B1F) else Color.White,
+                color = if (chatGptSignedIn) bannerBg else lerp(palette.surface, palette.surfaceHigh, 0.56f),
                 border = BorderStroke(if (chatGptSignedIn) 1.1.dp else 0.7.dp, bannerBorder),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -2726,24 +2757,20 @@ private fun OfficialAccountLoginHubCard(
                                     else solTr("工作区", "Workspace") + " · " + workspaceId.take(12)
                                 } else {
                                     solTr(
-                                        "浏览器一键登录，启动时检查官方 Skydive 访问权限",
-                                        "Sign in via browser. Skydive access is checked when you start a session.",
+                                        "通过浏览器登录，启动时检查 Skydive 权限。",
+                                        "Sign in through your browser. Skydive checks access at launch.",
                                     )
                                 },
                                 style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
-                                color = if (chatGptSignedIn) Color(0xFF0F8A6A) else palette.ink3,
+                                color = if (chatGptSignedIn) palette.green else palette.ink2,
                             )
                         }
-                        Surface(
+                        if (chatGptSignedIn) Surface(
                             shape = CircleShape,
-                            color = if (chatGptSignedIn) palette.greenSoft else ed.segmentTrack,
+                            color = palette.greenSoft,
                         ) {
                             Text(
-                                text = if (chatGptSignedIn) {
-                                    skydiveState.accountBadge()
-                                } else {
-                                    solTr("一键 OAuth", "1-Tap OAuth")
-                                },
+                                text = skydiveState.accountBadge(),
                                 style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
                                 color = if (chatGptSignedIn) palette.green else palette.ink2,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -2929,7 +2956,8 @@ private fun OfficialAccountLoginHubCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = solTr("更多官方 API 接入", "More Official API Providers"),
+                    modifier = Modifier.weight(1f),
+                    text = solTr("更多官方 API 接入", "More API providers"),
                     style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.ink2,
                 )
@@ -2942,7 +2970,7 @@ private fun OfficialAccountLoginHubCard(
                         text = if (expandedAll) {
                             solTr("收起列表", "Collapse")
                         } else {
-                            solTr("展开全部 15 家", "Show all 15")
+                            solTr("展开全部 ${otherProviders.size} 家", "Show all ${otherProviders.size}")
                         },
                         style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                         color = palette.ink,
@@ -2983,7 +3011,7 @@ private fun OfficialAccountLoginHubCard(
                         Surface(
                             onClick = { handleProviderTap(spec) },
                             shape = RoundedCornerShape(14.dp),
-                            color = if (palette.isDark) Color(0xFF1A1B1F) else Color.White,
+                            color = lerp(palette.surface, palette.surfaceHigh, 0.56f),
                             border = BorderStroke(
                                 width = if (connected) 1.dp else 0.7.dp,
                                 color = if (connected) palette.green.copy(alpha = 0.55f) else hairline,
@@ -3068,7 +3096,7 @@ private fun OfficialAccountLoginHubCard(
                                 Surface(
                                     onClick = { handleProviderTap(spec) },
                                     shape = RoundedCornerShape(14.dp),
-                                    color = if (palette.isDark) Color(0xFF1A1B1F) else Color.White,
+                                    color = lerp(palette.surface, palette.surfaceHigh, 0.56f),
                                     border = BorderStroke(
                                         width = if (connected) 1.dp else 0.7.dp,
                                         color = if (connected) palette.green.copy(alpha = 0.55f) else hairline,
@@ -3139,7 +3167,6 @@ private fun OfficialProviderLoginOverlay(
     spec: SolSubscriptionOAuthManager.SubscriptionProviderSpec,
     palette: OrbitPalette,
     ed: OrbitEditorialPalette,
-    canvasBg: Color,
     hairline: Color,
     onDismiss: () -> Unit,
     onSaved: (String) -> Unit,
@@ -3198,12 +3225,13 @@ private fun OfficialProviderLoginOverlay(
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = canvasBg,
+            shape = RoundedCornerShape(24.dp),
+            color = palette.surface,
             border = BorderStroke(0.8.dp, hairline),
             modifier = Modifier
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                .padding(18.dp)
+                .padding(14.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -3221,7 +3249,7 @@ private fun OfficialProviderLoginOverlay(
                 ) {
                     SolServiceBrandBadge(
                         brandId = inferProviderBrandId(spec.id, spec.baseUrl, spec.defaultModel),
-                        size = 36.dp,
+                        size = 42.dp,
                         isDark = palette.isDark,
                     )
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -3237,14 +3265,14 @@ private fun OfficialProviderLoginOverlay(
                         )
                     }
                     TextButton(onClick = onDismiss) {
-                        Text(solTr("关闭", "Close"), color = palette.ink3, fontSize = 12.5.sp)
+                        Text(solTr("关闭", "Close"), color = palette.blue, fontSize = 13.sp)
                     }
                 }
 
                 Text(
                     text = solTr(spec.subtitle, spec.subtitleEn),
-                    style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                    color = palette.ink3,
+                    style = SolType.Caption.copy(fontSize = 13.sp, lineHeight = 19.sp),
+                    color = palette.ink2,
                 )
 
                 Surface(
@@ -3265,12 +3293,15 @@ private fun OfficialProviderLoginOverlay(
                     color = palette.blueContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Box(
-                        modifier = Modifier.padding(vertical = 11.dp),
-                        contentAlignment = Alignment.Center,
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     ) {
+                        OrbitIcon(OrbitIconKind.POP_OUT, palette.onBlueContainer, 17.dp)
                         Text(
-                            text = solTr("打开官方 API 页面获取 Key / 令牌", "Get an API key or token from the official API page"),
+                            text = solTr("打开官方 API 页面获取 Key / 令牌", "Get a key or token from the provider"),
+                            textAlign = TextAlign.Center,
                             style = SolType.Body.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.onBlueContainer,
                         )
@@ -3308,16 +3339,16 @@ private fun OfficialProviderLoginOverlay(
                             text = if (showToken) solTr("隐藏", "Hide") else solTr("显示", "Show"),
                             style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                             color = palette.blue,
-                            modifier = Modifier.clickable { showToken = !showToken },
+                            modifier = Modifier.clickable { showToken = !showToken }.padding(horizontal = 8.dp, vertical = 12.dp),
                         )
                     }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(13.dp))
-                            .background(if (palette.isDark) Color(0xFF171B24) else Color(0xFFF3F5F8))
+                            .background(lerp(palette.surface, palette.surfaceHigh, 0.62f))
                             .border(0.7.dp, hairline, RoundedCornerShape(13.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 12.dp, vertical = 14.dp),
                     ) {
                         BasicTextField(
                             value = tokenDraft,
@@ -3326,7 +3357,7 @@ private fun OfficialProviderLoginOverlay(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
                             textStyle = SolType.Body.copy(fontSize = 13.5.sp, color = palette.ink),
-                            cursorBrush = SolidColor(palette.ink),
+                            cursorBrush = SolidColor(palette.blue),
                             modifier = Modifier.fillMaxWidth(),
                             decorationBox = { inner ->
                                 if (tokenDraft.isEmpty()) {
@@ -3538,12 +3569,20 @@ private fun CcSwitchProviderCard(
     onDelete: () -> Unit,
 ) {
     val isTrial = pv.id == SolTrialGatewayClient.TRIAL_PROFILE_ID
+    val degraded = pv.status == "degraded"
+    val statusColor = when {
+        degraded -> palette.red
+        pv.status == "ok" && pv.lastTtftMs != null -> palette.green
+        pv.hasKey || pv.isLocal -> palette.blue
+        else -> palette.ink3
+    }
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
         color = cardBg,
         border = BorderStroke(
-            width = if (pv.isActiveChat) 1.3.dp else 0.7.dp,
-            color = if (pv.isActiveChat) ed.obsidianBg else hairline,
+            width = if (pv.isActiveChat) 1.3.dp else 0.75.dp,
+            color = if (pv.isActiveChat) palette.blue.copy(alpha = 0.55f) else hairline,
         ),
     ) {
         Column(
@@ -3551,82 +3590,75 @@ private fun CcSwitchProviderCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (pv.hasKey) {
-                    Surface(shape = CircleShape, color = ed.segmentTrack) {
-                        Text(
-                            text = "#${pv.failoverPriority}",
-                            style = SolType.Micro.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                            color = palette.ink2,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                }
                 SolServiceBrandBadge(
                     brandId = inferProviderBrandId(pv.name, pv.baseUrl, pv.chatModel),
-                    size = 30.dp,
+                    size = 38.dp,
                     isDark = palette.isDark,
                 )
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when {
-                                pv.status == "degraded" -> palette.red
-                                pv.status == "ok" && pv.lastTtftMs != null -> Color(0xFF10B981)
-                                pv.hasKey || pv.isLocal -> Color(0xFF3B82F6)
-                                else -> Color(0xFF94A3B8)
-                            },
-                        ),
-                )
-                Text(
-                    text = pv.name,
-                    style = SolType.Body.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
-                    color = palette.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (pv.status == "degraded") {
-                    Text(solTr("上次测试失败", "Last test failed"), style = SolType.Micro, color = palette.red)
-                } else if (pv.lastTtftMs != null) {
-                    Surface(shape = CircleShape, color = palette.greenSoft) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = pv.name,
+                        style = SolType.Body.copy(fontSize = 15.5.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold),
+                        color = palette.ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(statusColor))
                         Text(
-                            text = "${pv.lastTtftMs} ms",
-                            style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
-                            color = palette.green,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            text = when {
+                                degraded -> solTr("上次测试失败", "Last test failed")
+                                pv.lastTtftMs != null -> "${pv.lastTtftMs} ms"
+                                pv.isLocal -> solTr("本地服务", "Local service")
+                                pv.hasKey -> solTr("已保存密钥", "Key saved")
+                                else -> solTr("未填密钥", "No API key")
+                            },
+                            style = SolType.Caption.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                            color = if (degraded || pv.lastTtftMs != null) statusColor else palette.ink2,
                         )
+                        if (pv.hasKey) {
+                            Text("#${pv.failoverPriority}", style = SolType.Caption, color = palette.ink3)
+                        }
                     }
                 }
-                Surface(shape = CircleShape, color = ed.segmentTrack) {
-                    Text(
-                        text = providerBadge(pv.kind, pv.protocol),
-                        style = SolType.Micro.copy(fontSize = 10.sp),
-                        color = palette.ink3,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
+                if (!isTrial) {
+                    Surface(onClick = onEdit, color = palette.surfaceHigh, shape = RoundedCornerShape(12.dp)) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            OrbitIcon(OrbitIconKind.EDIT, palette.ink2, 15.dp)
+                            Text(solTr("编辑", "Edit"), color = palette.ink2, style = SolType.Caption)
+                        }
+                    }
                 }
             }
-
             Text(
                 text = if (isPlaceholderOrTemplateUrl(pv.baseUrl)) solTr("请先配置接口地址", "Set up the endpoint")
-                    else displayCcEndpoint(pv.baseUrl) + "  ·  " + when {
-                        pv.isLocal -> solTr("本地服务", "Local service")
-                        pv.hasKey -> solTr("已保存密钥", "Key saved")
-                        else -> solTr("未填密钥", "No API key")
-                    },
-                style = SolType.Micro.copy(fontSize = 11.5.sp),
-                color = palette.ink3,
+                    else displayCcEndpoint(pv.baseUrl),
+                style = SolType.Caption.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                color = palette.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
-
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
             ) {
+                if (pv.isActiveChat) BadgeTag(solTr("当前对话", "Current chat"), true, ed, palette)
+                BadgeTag(providerBadge(pv.kind, pv.protocol), false, ed, palette)
+                if (degraded || pv.lastTtftMs != null) {
+                    BadgeTag(when {
+                        pv.isLocal -> solTr("本地服务", "Local service")
+                        pv.hasKey -> solTr("已保存密钥", "Key saved")
+                        else -> solTr("未填密钥", "No API key")
+                    }, false, ed, palette)
+                }
                 if (pv.isSourceCurrent) BadgeTag(solTr("桌面当前", "Desktop selection") + " · " + pv.sourceApp, false, ed, palette)
                 if (pv.endpoints.isNotEmpty()) BadgeTag(solTr("备用地址", "Alternates") + " · " + pv.endpoints.size, false, ed, palette)
                 if (pv.inFailoverQueue) BadgeTag(solTr("已加入备用队列", "In failover queue"), false, ed, palette)
@@ -3683,6 +3715,7 @@ private fun CcSwitchProviderCard(
             }
 
             if (!isTrial) {
+                HorizontalDivider(color = hairline, thickness = 0.75.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3720,12 +3753,6 @@ private fun CcSwitchProviderCard(
                         bg = ed.segmentTrack,
                         fg = palette.ink,
                         onClick = onCopyLink,
-                    )
-                    CompactUtilityPill(
-                        label = solTr("编辑", "Edit"),
-                        bg = ed.segmentTrack,
-                        fg = palette.ink,
-                        onClick = onEdit,
                     )
                     if (!pv.builtInRelay) {
                         CompactUtilityPill(
@@ -3798,11 +3825,13 @@ private fun CcEndpointOptions(
     val options = remember(primary, draft) { SolCcSwitchStore.safeImportedEndpoints(primary, draft.lines()) }
     val title = solTr("备用地址与故障切换", "Alternate URLs and failover")
     val count = options?.size ?: 0
-    Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Text(if (count == 0) title else "$title · $count", style = SolType.Micro,
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { expanded = !expanded }
+        .heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(if (count == 0) title else "$title · $count", style = SolType.Caption,
             color = palette.ink2, modifier = Modifier.weight(1f))
-        Text(if (expanded) solTr("收起", "Hide") else solTr("展开", "Show"), style = SolType.Micro, color = palette.ink)
+        Text(if (expanded) solTr("收起", "Hide") else solTr("展开", "Show"), style = SolType.Caption, color = palette.blue)
+        OrbitIcon(if (expanded) OrbitIconKind.CHEVRON_UP else OrbitIconKind.CHEVRON_DOWN, palette.blue, 15.dp)
     }
     if (!expanded) return
     StudioMultilineField(
@@ -3877,7 +3906,7 @@ private fun CcSwitchProfileEditorOverlay(
         mutableStateOf(initialThinkingEffort)
     }
     var customThinkingEffort by remember(existing?.id) {
-        mutableStateOf(initialThinkingEffort.takeUnless { it in commonThinkingEfforts }.orEmpty())
+        mutableStateOf(initialThinkingEffort.takeUnless { it in commonThinkingEfforts || it in setOf("persistent", "ultra") }.orEmpty())
     }
     var imageModel by remember(existing?.id) { mutableStateOf(existing?.imageModel ?: "") }
     var videoModel by remember(existing?.id) { mutableStateOf(existing?.videoModel ?: "") }
@@ -3943,7 +3972,13 @@ private fun CcSwitchProfileEditorOverlay(
     val needsModel = modelId.isBlank() && (purpose.isNotBlank() || !existing?.chatModel.isNullOrBlank() ||
         listOf(agentModel, visionModel, voiceModel, imageModel, videoModel).all { it.isBlank() })
     val selectedModelMetadata = fetchedModelMetadata.firstOrNull { it.id == modelId }
-    val reportedEfforts = selectedModelMetadata?.supportedLevels.orEmpty()
+    val editorWire = SolProviderGateway.resolveCodexWireProtocol(
+        baseUrl, SolProviderGateway.automaticProtocol(baseUrl, providerHint(kind, protocolHint), modelId),
+        modelId, selectedModelMetadata,
+    )
+    val reportedEfforts = SolProviderGateway.routeEfforts(
+        modelId, selectedModelMetadata, editorWire == SolProviderGateway.PROTO_OPENAI_RESPONSES,
+    )
     val effectiveEffort = selectedModelMetadata?.preferredEffort(thinkingEffort) ?: thinkingEffort
     val availableThinkingEfforts = when {
         reportedEfforts.isNotEmpty() -> reportedEfforts
@@ -4068,13 +4103,14 @@ private fun CcSwitchProfileEditorOverlay(
                 p.searchAliases + p.modelAliases + p.sourceClients).any { it.contains(query, ignoreCase = true) }
         }
     }
-    val bg = if (palette.isDark) Color(0xFF141414) else Color.White
-    val hairline = if (palette.isDark) Color(0x18FFFFFF) else Color(0x14181A1F)
+    val studio = remember(baseUrl) { ai.sol.next.bridge.AiStudioInference.isStudio(baseUrl) }
+    val bg = palette.studioCanvas
+    val hairline = palette.hairline
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0x99000000))
+            .background(Color(0x8A07122A))
             .clickable(onClick = onDismiss)
             .statusBarsPadding(),
         contentAlignment = Alignment.BottomCenter,
@@ -4083,567 +4119,582 @@ private fun CcSwitchProfileEditorOverlay(
             shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
             color = bg,
             modifier = Modifier
+                .widthIn(max = 640.dp)
                 .fillMaxWidth()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) {},
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = if (existing == null) solTr("添加模型配置", "Add profile") else solTr("编辑模型配置", "Edit profile"),
-                        style = SolType.Title.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
-                        color = palette.ink,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = solTr("取消", "Cancel"),
-                        style = SolType.Micro.copy(fontSize = 13.sp),
-                        color = palette.ink3,
-                        modifier = Modifier.clickable(onClick = onDismiss),
-                    )
-                }
-
-                Text(
-                    solTr("保存后用于", "Use this profile for"),
-                    style = SolType.Body.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                    color = palette.ink,
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    purposes.forEach { (slot, label) ->
-                        Surface(
-                            onClick = { purpose = slot; saveErrorMsg = null },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (slot == purpose) ed.obsidianBg else ed.segmentTrack,
+            BoxWithConstraints(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
+                // Keep Save within reach on phones. When the IME leaves very little height,
+                // let the whole sheet scroll so the controls cannot cover a focused field.
+                val pinSave = maxHeight >= 340.dp && LocalDensity.current.fontScale < 1.6f
+                val scroll = rememberScrollState()
+                Column(
+                    modifier = Modifier.fillMaxSize().then(if (pinSave) Modifier else Modifier.verticalScroll(scroll)),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().background(palette.surface).padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            Modifier.size(38.dp).clip(RoundedCornerShape(13.dp)).background(
+                                Brush.linearGradient(listOf(palette.blueContainer, palette.greenSoft)),
+                            ), contentAlignment = Alignment.Center,
                         ) {
-                            Text(label, color = if (slot == purpose) ed.obsidianFg else palette.ink,
-                                style = SolType.Micro.copy(fontSize = 12.sp),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp))
+                            OrbitIcon(OrbitIconKind.LAYERS, palette.onBlueContainer, 21.dp)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = if (existing == null) solTr("添加模型配置", "Add profile") else solTr("编辑模型配置", "Edit profile"),
+                                style = SolType.Title.copy(fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold),
+                                color = palette.ink,
+                            )
+                            Text(solTr("外接 API", "External API"), color = palette.ink2, style = SolType.Caption)
+                        }
+                        TextButton(onClick = onDismiss) {
+                            Text(solTr("取消", "Cancel"), color = palette.blue, style = SolType.Body.copy(fontSize = 14.sp))
                         }
                     }
-                }
-                if (purpose.isBlank()) {
-                    val editingActive = !externalChat && existing?.id == ccState.activeChatProfileId
-                    Text(
-                        when {
-                            editingActive -> solTr("此配置正在用于对话。保存后，对话将使用更新后的设置。", "This chat uses this profile. Saving updates its settings.")
-                            externalChat || configuredUserCount > 0 -> solTr("保留当前对话选择。未指定的专项会考虑此配置。", "Keeps your current chat model. Unassigned tasks can use this profile.")
-                            else -> solTr("首个可用模型会自动用于对话和未指定的用途。", "Your first model covers chat and unassigned tasks.")
-                        },
-                        style = SolType.Micro, color = palette.ink2,
-                    )
-                }
-                StudioLabeledField(
-                    label = solTr("服务预设", "Provider presets") + "  ${filteredPresets.size}",
-                    value = presetQuery,
-                    onValueChange = { presetQuery = it },
-                    placeholder = solTr("搜索名称、模型或接口地址", "Search name, model or URL"),
-                    palette = palette, hairline = hairline,
-                )
-                if (filteredPresets.isEmpty()) {
-                    Text(solTr("没有匹配的预设，可在下方手动填写", "No matches. Enter a custom profile below."),
-                        style = SolType.Micro, color = palette.ink3)
-                }
-                val presetScroll = androidx.compose.runtime.key(presetQuery) { androidx.compose.foundation.lazy.rememberLazyListState() }
-                LazyRow(state = presetScroll, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(filteredPresets.size) { index ->
-                        val preset = filteredPresets[index]
-                        val sel = selectedPreset == preset && baseUrl == preset.url
+                    HorizontalDivider(thickness = 0.75.dp, color = hairline)
+                    Column(
+                        modifier = Modifier.fillMaxWidth()
+                            .then(if (pinSave) Modifier.weight(1f).verticalScroll(scroll) else Modifier)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        StudioPanel(palette) {
+                            StudioSectionTitle(solTr("保存后用于", "Use this profile for"), OrbitIconKind.GRID_LIBRARY, palette)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                purposes.forEach { (slot, label) ->
+                                    StudioChoice(label, slot == purpose, palette) { purpose = slot; saveErrorMsg = null }
+                                }
+                            }
+                            if (purpose.isBlank()) {
+                                val editingActive = !externalChat && existing?.id == ccState.activeChatProfileId
+                                Text(
+                                    when {
+                                        editingActive -> solTr("此配置正在用于对话。保存后，对话将使用更新后的设置。", "This chat uses this profile. Saving updates its settings.")
+                                        externalChat || configuredUserCount > 0 -> solTr("保留当前对话选择。未指定的专项会考虑此配置。", "Keeps your current chat model. Unassigned tasks can use this profile.")
+                                        else -> solTr("首个可用模型会自动用于对话和未指定的用途。", "Your first model covers chat and unassigned tasks.")
+                                    },
+                                    style = SolType.Caption.copy(fontSize = 12.sp, lineHeight = 18.sp), color = palette.ink2,
+                                )
+                            }
+                        }
+                        StudioPanel(palette) {
+                            StudioSectionTitle(solTr("服务连接", "Provider connection"), OrbitIconKind.LAYERS, palette)
+                            StudioLabeledField(
+                                leadingIcon = OrbitIconKind.SEARCH,
+                                label = solTr("服务预设", "Provider presets") + "  ${filteredPresets.size}",
+                                value = presetQuery,
+                                onValueChange = { presetQuery = it },
+                                placeholder = solTr("搜索名称、模型或接口地址", "Search name, model or URL"),
+                                palette = palette, hairline = hairline,
+                            )
+                            if (filteredPresets.isEmpty()) {
+                                Text(solTr("没有匹配的预设，可在下方手动填写", "No matches. Enter a custom profile below."),
+                                    style = SolType.Micro, color = palette.ink3)
+                            }
+                            val presetScroll = androidx.compose.runtime.key(presetQuery) { androidx.compose.foundation.lazy.rememberLazyListState() }
+                            LazyRow(state = presetScroll, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(filteredPresets.size) { index ->
+                                    val preset = filteredPresets[index]
+                                    val sel = selectedPreset == preset && baseUrl == preset.url
+                                    Surface(
+                                        onClick = {
+                                            if (sel) return@Surface
+                                            val changedProvider = ccOrigin(baseUrl) != ccOrigin(preset.url)
+                                            apiKey = ""
+                                            kind = preset.kind
+                                            if (name.isBlank() || presets.any { it.label == name }) name = preset.label
+                                            changeEndpoint(preset.url, preset)
+                                            if ((purpose == "chat" || purpose == "all" || purpose.isBlank()) && (chatModel.isBlank() ||
+                                                    (changedProvider && presets.any { it.defaultChatModel == chatModel }))) {
+                                                chatModel = preset.defaultChatModel
+                                            }
+                                            saveErrorMsg = null
+                                            fetchStatusMsg = null
+                                        },
+                                        modifier = Modifier.semantics { selected = sel },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (sel) palette.blueContainer else palette.surface,
+                                        border = BorderStroke(if (sel) 1.3.dp else 0.8.dp, if (sel) palette.blue else palette.border),
+                                    ) {
+                                        Column(
+                                            Modifier.widthIn(min = 125.dp, max = 222.dp).padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                                SolServiceBrandBadge(
+                                                    inferProviderBrandId(preset.kind, preset.url, preset.defaultChatModel),
+                                                    size = 24.dp, isDark = palette.isDark,
+                                                )
+                                                Text(preset.label,
+                                                    style = SolType.Caption.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                                                    color = if (sel) palette.onBlueContainer else palette.ink)
+                                                if (sel) OrbitIcon(OrbitIconKind.CHECK, palette.blue, 14.dp)
+                                            }
+                                            val detail = preset.defaultChatModel.ifBlank { preset.url.toHttpUrlOrNull()?.host.orEmpty() }
+                                            if (detail.isNotBlank()) Text(detail, style = SolType.Micro,
+                                                color = if (sel) palette.onBlueContainer else palette.ink2)
+                                            if (preset.sourceClients.isNotEmpty()) {
+                                                val shownClients = preset.sourceClients.take(3).joinToString(" · ")
+                                                val remainingClients = preset.sourceClients.size - 3
+                                                Text(
+                                                    solTr("来源客户端 ", "Clients ") + shownClients +
+                                                        if (remainingClients > 0) " · +$remainingClients" else "",
+                                                    style = SolType.Micro.copy(fontSize = 10.sp),
+                                                    color = if (sel) palette.onBlueContainer else palette.ink2,
+                                                )
+                                            }
+                                            val modelFacts = buildList {
+                                                preset.modelMetadata?.contextWindow?.let { add(solTr("${it / 1000}K 上下文", "${it / 1000}K context")) }
+                                                preset.modelMetadata?.maxOutputTokens?.let { add(solTr("${it / 1000}K 输出", "${it / 1000}K output")) }
+                                                if ("image" in preset.modelMetadata?.inputModalities.orEmpty()) add(solTr("视觉", "Vision"))
+                                                if ("image" in preset.modelMetadata?.outputModalities.orEmpty()) add(solTr("生图", "Image output"))
+                                                if ("video" in preset.modelMetadata?.outputModalities.orEmpty()) add(solTr("视频输出", "Video output"))
+                                                if (preset.modelMetadata?.supportsReasoning == true) add(solTr("推理", "Reasoning"))
+                                            }.joinToString(" · ")
+                                            if (modelFacts.isNotBlank()) Text(
+                                                modelFacts,
+                                                style = SolType.Micro.copy(fontSize = 10.sp),
+                                                color = if (sel) palette.onBlueContainer else palette.ink2,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            selectedPreset?.takeIf { it.url == baseUrl }?.let { preset ->
+                                Text(solTr("已选择", "Selected") + " · " + preset.label,
+                                    style = SolType.Micro, color = palette.ink2)
+                            }
+
+                            StudioLabeledField(solTr("配置名称", "Profile name"), name, { name = it; saveErrorMsg = null }, solTr("例如，我的工作模型", "My work model"), palette = palette, hairline = hairline)
+                            StudioLabeledField(solTr("接口地址", "Base URL"), baseUrl, ::changeEndpoint, "https://.../v1", palette = palette, hairline = hairline)
+                            StudioLabeledField(
+                                label = when {
+                                    keyNeedsReplacement -> keyWarning
+                                    !existing?.apiKey.isNullOrBlank() -> solTr("API Key（留空保留原密钥）", "API Key (leave blank to keep existing)")
+                                    else -> solTr("API Key（本机私有服务可留空）", "API Key (optional for local)")
+                                },
+                                value = apiKey,
+                                onValueChange = { apiKey = it; fetchedModels = emptyList(); fetchedModelMetadata = emptyList(); catalogLoaded = false; saveErrorMsg = null; fetchStatusMsg = null },
+                                placeholder = "sk-...",
+                                secret = true,
+                                palette = palette,
+                                hairline = hairline,
+                            )
+                            CcEndpointOptions(
+                                baseUrl, endpointDraft, inQueue, palette, ed, hairline,
+                                onEdit = { endpointDraft = it; saveErrorMsg = null },
+                                onQueue = { inQueue = it },
+                                onSelect = { next, rest ->
+                                    changeEndpoint(next)
+                                    endpointDraft = rest
+                                },
+                            )
+                        }
+                        StudioPanel(palette) {
+                            StudioSectionTitle(solTr("模型与推理", "Model and reasoning"), OrbitIconKind.BRAIN, palette)
+                            val primaryLabel = purposes.firstOrNull { it.first == primarySlot }?.second ?: solTr("对话", "Chat")
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(Modifier.weight(1f)) {
+                                    StudioLabeledField(primaryLabel + solTr("模型", " model"), modelFor(primarySlot),
+                                        { setModel(primarySlot, it); saveErrorMsg = null }, solTr("留空自动选择", "Auto-select if blank"),
+                                        palette = palette, hairline = hairline)
+                                }
+                                Surface(
+                                    onClick = {
+                                        if (fetchingModels || savingProfile) return@Surface
+                                        val cleanBase = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
+                                        if (!validCcEndpoint(cleanBase)) {
+                                            fetchStatusMsg = false to message("请先填写有效的接口地址。", "Enter a valid endpoint first.")
+                                            return@Surface
+                                        }
+                                        val fetchKey = resolvedKey()
+                                        if (fetchKey.isBlank() && !SolCcSwitchStore.isLocalEndpoint(cleanBase)) {
+                                            fetchStatusMsg = false to message("请先填写 API Key。", "Enter an API key first.")
+                                            return@Surface
+                                        }
+                                        if (keyNeedsReplacement && fetchKey.isBlank()) {
+                                            fetchStatusMsg = false to keyWarning
+                                            return@Surface
+                                        }
+                                        val fetchProtocol = currentProtocol()
+                                        val start = revision
+                                        fetchingModels = true
+                                        fetchStatusMsg = null
+                                        scope.launch {
+                                            val res = loadCatalog(cleanBase, fetchKey, fetchProtocol)
+                                            fetchingModels = false
+                                            if (start !== revision || cleanBase != SolProviderGateway.normalizeGatewayBaseUrl(baseUrl) ||
+                                                fetchProtocol != currentProtocol() || fetchKey != resolvedKey()) return@launch
+                                            applyCatalog(res)
+                                            fetchStatusMsg = if (res.ok && res.models.isNotEmpty()) {
+                                                true to (message("已获取模型", "Models loaded") + " · ${res.models.size}")
+                                            } else false to catalogError(res.message)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = palette.blueContainer,
+                                    modifier = Modifier.padding(top = 22.dp),
+                                ) {
+                                    Text(
+                                        text = if (fetchingModels) solTr("获取中…", "Loading…") else solTr("获取模型", "Load models"),
+                                        style = SolType.Caption.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                                        color = palette.onBlueContainer,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 13.dp),
+                                    )
+                                }
+                            }
+
+                            fetchStatusMsg?.let { (ok, msg) ->
+                                Text(
+                                    text = msg,
+                                    style = SolType.Micro.copy(fontSize = 11.5.sp),
+                                    color = if (ok) palette.green else palette.red,
+                                )
+                            }
+
+                            if (studio && modelId.isNotEmpty()) {
+                                val active by app.settings.primaryRouteConfig.collectAsState()
+                                val otherId = SolProviderGateway.catalogId(active.model, active.baseUrl).takeIf {
+                                    !externalChat && primarySlot == "chat" && it.isNotEmpty() && it != modelId &&
+                                        ccOrigin(active.baseUrl) == ccOrigin(baseUrl)
+                                }
+                                if (otherId != null) {
+                                    Text(solTr(
+                                        "当前对话配置使用 $otherId。要切换到 $modelId，请选择「对话」后保存。",
+                                        "Chat currently uses $otherId. Choose Chat and save to use $modelId."),
+                                        style = SolType.Micro, color = palette.ink2)
+                                }
+                                if (modelId !in fetchedModels && fetchedModels.isNotEmpty()) {
+                                    Text(solTr("当前 ID 不在返回的目录中，请核对完整名称。手填的 ID 会原样保留。", "ID missing from the returned list. Check the exact name. Your entry will be kept."),
+                                        style = SolType.Micro, color = palette.ink2)
+                                } else if (otherId == null && fetchedModels.isEmpty()) {
+                                    Text(solTr("请使用 AI Studio 返回的完整模型 ID。可先获取模型再选择。", "Use the exact ID from AI Studio. Load models to select one."),
+                                        style = SolType.Micro, color = palette.ink2)
+                                }
+                            }
+                            if (fetchedModels.isNotEmpty()) {
+                                var modelQuery by remember(fetchedModels, primarySlot) { mutableStateOf("") }
+                                if (fetchedModels.size > 6) {
+                                    StudioLabeledField(solTr("筛选模型", "Filter models"), modelQuery, { modelQuery = it },
+                                        solTr("输入模型关键词", "Search models"), palette = palette, hairline = hairline)
+                                }
+                                val matches = remember(fetchedModels, modelQuery) {
+                                    fetchedModels.filter { it.contains(modelQuery.trim(), ignoreCase = true) }
+                                }
+                                if (matches.isEmpty()) Text(solTr("没有匹配的模型", "No matching models"), style = SolType.Micro, color = palette.ink2)
+                                val modelScroll = androidx.compose.runtime.key(modelQuery, primarySlot) { androidx.compose.foundation.lazy.rememberLazyListState() }
+                                LazyRow(state = modelScroll, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(matches.size) { index ->
+                                        val m = matches[index]
+                                        val sel = modelId == m
+                                        StudioChoice(m, sel, palette) { setModel(primarySlot, m); saveErrorMsg = null }
+                                    }
+                                }
+                            }
+                            selectedModelMetadata?.let { metadata ->
+                                val facts = buildList {
+                                    metadata.contextWindow?.let { size ->
+                                        val window = if (size >= 1_000_000) "${size / 100_000 / 10.0}M" else "${size / 1_000}K"
+                                        add(solTr("$window 上下文", "$window context"))
+                                    }
+                                    if ("image" in metadata.inputModalities) add(solTr("支持图片输入", "Image input"))
+                                    if (metadata.supportsReasoning == true) add(solTr("支持推理", "Reasoning"))
+                                    if (metadata.reasoningEfforts.isNotEmpty()) add(metadata.reasoningEfforts.joinToString(" / "))
+                                }
+                                if (facts.isNotEmpty()) {
+                                    Text(facts.joinToString(" · "), style = SolType.Micro, color = palette.ink2)
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    solTr("思考强度", "Thinking level"),
+                                    style = SolType.Body.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                                    color = palette.ink,
+                                )
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    availableThinkingEfforts.forEach { level ->
+                                        val label = modelEffortLabel(level)
+                                        StudioChoice(label, customThinkingEffort.isBlank() && effectiveEffort == level, palette) {
+                                            thinkingEffort = level
+                                            customThinkingEffort = ""
+                                            effortChosen = true
+                                            saveErrorMsg = null
+                                        }
+                                    }
+                                }
+                                if (selectedModelMetadata?.supportsPriority == true &&
+                                    editorWire in setOf(SolProviderGateway.PROTO_OPENAI_RESPONSES, SolProviderGateway.PROTO_OPENAI)) {
+                                    Text(solTr("此模型支持 Fast 优先处理。可在对话中选择，可能额外计费。",
+                                        "Fast is available in chat. Priority processing may cost extra."),
+                                        style = SolType.Caption, color = palette.ink2)
+                                }
+                                if (reportedEfforts.isNotEmpty() && customThinkingEffort.isBlank() && effectiveEffort != thinkingEffort) {
+                                    Text(
+                                        solTr("该模型将使用 $effectiveEffort 等级。", "This model will use $effectiveEffort."),
+                                        style = SolType.Micro,
+                                        color = palette.ink2,
+                                    )
+                                }
+                                if (selectedModelMetadata?.supportsReasoning == false) {
+                                    Text(
+                                        solTr("服务商报告此模型不支持思考等级。", "The provider reports that this model does not support adjustable reasoning."),
+                                        style = SolType.Micro,
+                                        color = palette.ink3,
+                                    )
+                                } else {
+                                    StudioLabeledField(
+                                        label = solTr("上游自定义等级（可选）", "Provider-specific value (optional)"),
+                                        value = customThinkingEffort,
+                                        onValueChange = { customThinkingEffort = it.take(64); effortChosen = true; saveErrorMsg = null },
+                                        placeholder = "reasoning level",
+                                        palette = palette,
+                                        hairline = hairline,
+                                    )
+                                }
+                                Text(
+                                    solTr("仅在当前模型支持该等级时生效。", "Used when the selected model supports the value."),
+                                    style = SolType.Micro,
+                                    color = palette.ink3,
+                                )
+                            }
+                        }
+                        StudioPanel(palette) {
+                            StudioSectionTitle(solTr("其他用途", "Other tasks"), OrbitIconKind.GRID_LIBRARY, palette)
+                            Text(
+                                text = specialistRoutingHint(),
+                                style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                                color = palette.ink3,
+                            )
+                            purposes.filter { it.first.isNotEmpty() && it.first != "all" && it.first != primarySlot }.chunked(2).forEach { pair ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    pair.forEach { (slot, label) ->
+                                        Box(Modifier.weight(1f)) {
+                                            StudioLabeledField(label + solTr("模型", " model"), modelFor(slot),
+                                                { setModel(slot, it); saveErrorMsg = null }, solTr("可选", "Optional"),
+                                                palette = palette, hairline = hairline)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.75.dp, color = hairline)
+                    Column(
+                        Modifier.fillMaxWidth().background(palette.surface).padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (!saveErrorMsg.isNullOrBlank()) {
+                            Text(
+                                text = saveErrorMsg!!,
+                                style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                                color = palette.red,
+                            )
+                        }
+
                         Surface(
+                            enabled = !savingProfile && !fetchingModels,
                             onClick = {
-                                if (sel) return@Surface
-                                val changedProvider = ccOrigin(baseUrl) != ccOrigin(preset.url)
-                                apiKey = ""
-                                kind = preset.kind
-                                if (name.isBlank() || presets.any { it.label == name }) name = preset.label
-                                changeEndpoint(preset.url, preset)
-                                if ((purpose == "chat" || purpose == "all" || purpose.isBlank()) && (chatModel.isBlank() ||
-                                        (changedProvider && presets.any { it.defaultChatModel == chatModel }))) {
-                                    chatModel = preset.defaultChatModel
+                                if (savingProfile || fetchingModels) return@Surface
+                                val cleanUrl = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
+                                if (!validCcEndpoint(cleanUrl)) {
+                                    saveErrorMsg = message("请使用真实的 HTTPS 地址，本机或局域网可用 HTTP。", "Use a real HTTPS endpoint. HTTP is allowed on local networks.")
+                                    return@Surface
+                                }
+                                val submitEndpoints = SolCcSwitchStore.safeImportedEndpoints(cleanUrl, endpointDraft.lines())
+                                if (submitEndpoints == null) {
+                                    saveErrorMsg = message("备用地址请每行填写一个，远程接口需使用 HTTPS，不能附带凭据或查询参数。", "Use one alternate per line. Use HTTPS for remote hosts and omit credentials and query parameters.")
+                                    return@Surface
+                                }
+                                val submitQueue = inQueue
+                                val preservedKey = resolvedKey()
+                                if (keyNeedsReplacement && preservedKey.isBlank()) {
+                                    saveErrorMsg = keyWarning
+                                    return@Surface
+                                }
+                                val isLocal = SolCcSwitchStore.isLocalEndpoint(cleanUrl)
+                                if (preservedKey.isBlank() && !isLocal) {
+                                    saveErrorMsg = message("请填写 API Key。本机或局域网服务可留空。", "Enter an API key. This is optional for local services.")
+                                    return@Surface
+                                }
+                                if (listOf(chatModel, agentModel, visionModel, voiceModel, imageModel, videoModel).any { id ->
+                                        id.trim().any { it.isISOControl() } || (studio && id.trim() == "models/")
+                                    }) {
+                                    saveErrorMsg = message("请检查模型 ID，不能包含换行或只有前缀。", "Check model IDs for line breaks or a missing name.")
+                                    return@Surface
+                                }
+                                if (catalogLoaded && modelId.isNotEmpty() && !selectableCustomChatModel(modelId, cleanUrl, fetchedModels)) {
+                                    saveErrorMsg = message("请从最新目录中选择可用模型，或重新获取模型。", "Choose a model from the current list or reload it.")
+                                    return@Surface
+                                }
+                                val submittedThinkingEffort = if (selectedModelMetadata?.supportsReasoning == false) "none"
+                                    else customThinkingEffort.trim().ifBlank { thinkingEffort }
+                                if (!submittedThinkingEffort.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}"))) {
+                                    saveErrorMsg = message(
+                                        "思考等级只能包含字母、数字、点、下划线或连字符。",
+                                        "Use only letters, digits, dots, underscores, or hyphens for the thinking level.",
+                                    )
+                                    return@Surface
+                                }
+                                if (customThinkingEffort.isNotBlank() && reportedEfforts.isNotEmpty() &&
+                                    selectedModelMetadata?.matchEffort(submittedThinkingEffort) == null) {
+                                    saveErrorMsg = message("自定义等级不在服务商目录中，请选择支持的等级。", "Choose a reasoning level supported by the provider.")
+                                    return@Surface
                                 }
                                 saveErrorMsg = null
-                                fetchStatusMsg = null
+                                savingProfile = true
+                                val submitPurpose = purpose
+                                val existingId = existing?.id
+                                val submitKind = kind
+                                val submitCategory = when {
+                                    purpose == "all" || (purpose == "chat" && existing != null && existing.category != "chat") -> "all"
+                                    else -> existing?.category ?: purpose.ifBlank { "all" }
+                                }
+                                val start = revision
+                                val guard = if (needsModel) ModelSetupGuard(app) else null
+                                val initialMode = currentProtocol()
+                                scope.launch {
+                                    // Only an explicit save can fetch the catalog. Do not probe on keystrokes
+                                    // or send chat messages to discover a model.
+                                    if (needsModel) {
+                                        val result = if (catalogLoaded) null else loadCatalog(cleanUrl, preservedKey, initialMode)
+                                        val options = result?.models ?: fetchedModels
+                                        val metadata = result?.modelMetadata ?: fetchedModelMetadata
+                                        val recommendation = withContext(Dispatchers.Default) {
+                                            ModelCatalogChoice.choose(cleanUrl, primarySlot, options, metadata)
+                                        }
+                                        if (start !== revision || !checkNotNull(guard).current() ||
+                                            cleanUrl != SolProviderGateway.normalizeGatewayBaseUrl(baseUrl) ||
+                                            initialMode != currentProtocol() || purpose != submitPurpose ||
+                                            modelFor(primarySlot).isNotBlank() || preservedKey != resolvedKey()) {
+                                            savingProfile = false
+                                            saveErrorMsg = message("配置已更改，请重新保存。", "Settings changed. Save again.")
+                                            return@launch
+                                        }
+                                        if (result != null) applyCatalog(result)
+                                        if (result?.ok == false || recommendation == null || preservedKey.isNotEmpty() && preservedKey in recommendation) {
+                                            savingProfile = false
+                                            saveErrorMsg = if (result?.ok == false) catalogError(result.message) else
+                                                message("没有匹配此用途的模型，请核对目录或填写模型 ID。", "No matching model. Check the list or enter a model ID.")
+                                            return@launch
+                                        }
+                                        setModel(primarySlot, recommendation)
+                                    }
+                                    val selectedId = SolProviderGateway.catalogId(modelFor(primarySlot), cleanUrl)
+                                    val facts = fetchedModelMetadata.firstOrNull { it.id == selectedId }
+                                    if (customThinkingEffort.isNotBlank() && !facts?.supportedLevels.isNullOrEmpty() &&
+                                        facts?.matchEffort(submittedThinkingEffort) == null) {
+                                        savingProfile = false
+                                        saveErrorMsg = message("请选择该模型支持的思考等级。", "Choose a thinking level supported by this model.")
+                                        return@launch
+                                    }
+                                    val submitName = name.ifBlank { cleanUrl.toHttpUrlOrNull()?.host ?: kind.uppercase() }
+                                    val submitProtocol = currentProtocol()
+                                    val submitChat = chatModel.trim()
+                                    val requestedEffort = ai.sol.next.settings.normalizeModelThinkingLevel(submittedThinkingEffort)
+                                    val submitThinkingEffort = if (needsModel && !effortChosen) {
+                                        ai.sol.next.superapp.ModelSetupAdvisor.recommendedEffort(cleanUrl, selectedId, fetchedModelMetadata)
+                                    } else {
+                                        facts?.matchEffort(submittedThinkingEffort) ?: facts?.preferredEffort(requestedEffort) ?: requestedEffort
+                                    }
+                                    val submitAgent = agentModel.trim()
+                                    val submitVision = visionModel.trim()
+                                    val submitVoice = voiceModel.trim()
+                                    val submitCatalog = fetchedModels.takeIf { catalogLoaded || selectedPreset != null }
+                                    val submitMetadata = fetchedModelMetadata.takeIf { catalogLoaded || selectedPreset != null }
+                                    val submitImage = imageModel.trim()
+                                    val submitVideo = videoModel.trim()
+                                    val previousService = app.activeManagedModel()
+                                    val (saved, persistErr) = withContext(Dispatchers.IO) {
+                                        val upserted = app.ccSwitch.upsertProfile(
+                                            id = existingId,
+                                            name = submitName,
+                                            kind = submitKind,
+                                            category = submitCategory,
+                                            baseUrl = cleanUrl,
+                                            protocol = submitProtocol,
+                                            apiKey = preservedKey,
+                                            chatModel = submitChat,
+                                            agentModel = submitAgent,
+                                            visionModel = submitVision,
+                                            voiceModel = submitVoice,
+                                            imageModel = submitImage,
+                                            videoModel = submitVideo,
+                                            activateFor = submitPurpose,
+                                            fetchedModels = submitCatalog,
+                                            modelMetadata = submitMetadata,
+                                            thinkingEffort = submitThinkingEffort,
+                                            endpoints = submitEndpoints,
+                                            inFailoverQueue = submitQueue,
+                                        )
+                                        val err = app.ccSwitch.lastPersistError.value
+                                        // Keep Settings custom profile mirror in sync when editing a `settings_*` route!
+                                        if (err.isNullOrBlank() && existingId?.startsWith("settings_") == true) {
+                                            val settingsProfileId = existingId.removePrefix("settings_")
+                                            val mirror = app.settings.customModelProfiles.value.firstOrNull { it.id == settingsProfileId }
+                                            app.settings.updateCustomModelProfile(
+                                                profileId = settingsProfileId,
+                                                displayName = upserted.name,
+                                                baseUrl = upserted.baseUrl,
+                                                modelId = upserted.chatModel,
+                                                apiKey = upserted.apiKey,
+                                                protocol = upserted.protocol,
+                                                effort = submitThinkingEffort,
+                                                authMode = mirror?.authMode ?: "api_key",
+                                                subscriptionProvider = mirror?.subscriptionProvider.orEmpty(),
+                                                cachedModels = submitCatalog,
+                                                modelMetadata = submitMetadata,
+                                                activateNow = submitPurpose == "chat" || submitPurpose == "all",
+                                            )
+                                        }
+                                        upserted to err
+                                    }
+                                    savingProfile = false
+                                    if (!persistErr.isNullOrBlank()) {
+                                        val err = message("保存失败，请重试", "Save failed. Try again.") + " ($persistErr)"
+                                        saveErrorMsg = err
+                                        onToast(err)
+                                        return@launch
+                                    }
+                                    if ((submitPurpose == "chat" || submitPurpose == "all") &&
+                                        SolCcSwitchStore.primaryModelId(saved).isNotBlank() &&
+                                        app.ccSwitch.isProfileConfigured(saved)) previousService?.let(app::clearManagedModel)
+                                    val effectiveMsg = if (submitPurpose.isBlank() && externalChat) {
+                                        message("已保存，当前对话选择不变", "Saved. Chat selection unchanged.")
+                                    } else if (app.ccSwitch.singleAutoProfile()?.id == saved.id && submitPurpose != "all") {
+                                        message("已保存，未指定的用途自动共用此模型", "Saved. Unassigned tasks now share this model.")
+                                    } else if (submitPurpose.isBlank() && usableProfileCount(app.ccSwitch.state.value) >= 2) {
+                                        message("已保存，未指定的专项按用途自动匹配", "Saved. Unassigned tasks use automatic matching.")
+                                    } else savedMessage
+                                    onSaved(if (needsModel) "$effectiveMsg · $selectedId" else effectiveMsg)
+                                }
                             },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (sel) ed.obsidianBg else ed.segmentTrack,
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (!savingProfile && !fetchingModels) palette.blue else palette.surfaceHigh,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
                         ) {
-                            Column(Modifier.widthIn(max = 230.dp).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                Text((if (sel) "✓ " else "") + preset.label,
-                                    style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                                    color = if (sel) ed.obsidianFg else palette.ink)
-                                val detail = preset.defaultChatModel.ifBlank { preset.url.toHttpUrlOrNull()?.host.orEmpty() }
-                                if (detail.isNotBlank()) Text(detail, style = SolType.Micro,
-                                    color = if (sel) ed.obsidianFg else palette.ink2)
-                                if (preset.sourceClients.isNotEmpty()) {
-                                    val shownClients = preset.sourceClients.take(3).joinToString(" · ")
-                                    val remainingClients = preset.sourceClients.size - 3
-                                    Text(
-                                        solTr("来源客户端 ", "Clients ") + shownClients +
-                                            if (remainingClients > 0) " · +$remainingClients" else "",
-                                        style = SolType.Micro.copy(fontSize = 10.sp),
-                                        color = if (sel) ed.obsidianFg else palette.ink3,
-                                    )
-                                }
-                                val modelFacts = buildList {
-                                    preset.modelMetadata?.contextWindow?.let { add("${it / 1000}K context") }
-                                    preset.modelMetadata?.maxOutputTokens?.let { add("${it / 1000}K output") }
-                                    if ("image" in preset.modelMetadata?.inputModalities.orEmpty()) add("Vision")
-                                    if ("image" in preset.modelMetadata?.outputModalities.orEmpty()) add("Image output")
-                                    if ("video" in preset.modelMetadata?.outputModalities.orEmpty()) add("Video output")
-                                    if (preset.modelMetadata?.supportsReasoning == true) add("Reasoning")
-                                }.joinToString(" · ")
-                                if (modelFacts.isNotBlank()) Text(
-                                    modelFacts,
-                                    style = SolType.Micro.copy(fontSize = 10.sp),
-                                    color = if (sel) ed.obsidianFg else palette.ink3,
-                                )
-                            }
-                        }
-                    }
-                }
-                selectedPreset?.takeIf { it.url == baseUrl }?.let { preset ->
-                    Text(solTr("已选择", "Selected") + " · " + preset.label,
-                        style = SolType.Micro, color = palette.ink2)
-                }
-
-                StudioLabeledField(solTr("配置名称", "Profile name"), name, { name = it; saveErrorMsg = null }, solTr("例如，我的工作模型", "My work model"), palette = palette, hairline = hairline)
-                StudioLabeledField(solTr("接口地址", "Base URL"), baseUrl, ::changeEndpoint, "https://.../v1", palette = palette, hairline = hairline)
-                CcEndpointOptions(
-                    baseUrl, endpointDraft, inQueue, palette, ed, hairline,
-                    onEdit = { endpointDraft = it; saveErrorMsg = null },
-                    onQueue = { inQueue = it },
-                    onSelect = { next, rest ->
-                        changeEndpoint(next)
-                        endpointDraft = rest
-                    },
-                )
-                StudioLabeledField(
-                    label = when {
-                        keyNeedsReplacement -> keyWarning
-                        !existing?.apiKey.isNullOrBlank() -> solTr("API Key（留空保留原密钥）", "API Key (leave blank to keep existing)")
-                        else -> solTr("API Key（本机私有服务可留空）", "API Key (optional for local)")
-                    },
-                    value = apiKey,
-                    onValueChange = { apiKey = it; fetchedModels = emptyList(); fetchedModelMetadata = emptyList(); catalogLoaded = false; saveErrorMsg = null; fetchStatusMsg = null },
-                    placeholder = "sk-...",
-                    secret = true,
-                    palette = palette,
-                    hairline = hairline,
-                )
-
-                val primaryLabel = purposes.firstOrNull { it.first == primarySlot }?.second ?: solTr("对话", "Chat")
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.weight(1f)) {
-                        StudioLabeledField(primaryLabel + solTr("模型", " model"), modelFor(primarySlot),
-                            { setModel(primarySlot, it); saveErrorMsg = null }, solTr("留空自动选择", "Auto-select if blank"),
-                            palette = palette, hairline = hairline)
-                    }
-                    Surface(
-                        onClick = {
-                            if (fetchingModels || savingProfile) return@Surface
-                            val cleanBase = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
-                            if (!validCcEndpoint(cleanBase)) {
-                                fetchStatusMsg = false to message("请先填写有效的接口地址。", "Enter a valid endpoint first.")
-                                return@Surface
-                            }
-                            val fetchKey = resolvedKey()
-                            if (fetchKey.isBlank() && !SolCcSwitchStore.isLocalEndpoint(cleanBase)) {
-                                fetchStatusMsg = false to message("请先填写 API Key。", "Enter an API key first.")
-                                return@Surface
-                            }
-                            if (keyNeedsReplacement && fetchKey.isBlank()) {
-                                fetchStatusMsg = false to keyWarning
-                                return@Surface
-                            }
-                            val fetchProtocol = currentProtocol()
-                            val start = revision
-                            fetchingModels = true
-                            fetchStatusMsg = null
-                            scope.launch {
-                                val res = loadCatalog(cleanBase, fetchKey, fetchProtocol)
-                                fetchingModels = false
-                                if (start !== revision || cleanBase != SolProviderGateway.normalizeGatewayBaseUrl(baseUrl) ||
-                                    fetchProtocol != currentProtocol() || fetchKey != resolvedKey()) return@launch
-                                applyCatalog(res)
-                                fetchStatusMsg = if (res.ok && res.models.isNotEmpty()) {
-                                    true to (message("已获取模型", "Models loaded") + " · ${res.models.size}")
-                                } else false to catalogError(res.message)
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = ed.segmentTrack,
-                        modifier = Modifier.padding(top = 18.dp),
-                    ) {
-                        Text(
-                            text = if (fetchingModels) solTr("获取中…", "Loading…") else solTr("获取模型", "Load models"),
-                            style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                            color = palette.ink,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                        )
-                    }
-                }
-
-                fetchStatusMsg?.let { (ok, msg) ->
-                    Text(
-                        text = msg,
-                        style = SolType.Micro.copy(fontSize = 11.5.sp),
-                        color = if (ok) palette.green else palette.red,
-                    )
-                }
-
-                val studio = remember(baseUrl) { ai.sol.next.bridge.AiStudioInference.isStudio(baseUrl) }
-                if (studio && modelId.isNotEmpty()) {
-                    val active by app.settings.primaryRouteConfig.collectAsState()
-                    val otherId = SolProviderGateway.catalogId(active.model, active.baseUrl).takeIf {
-                        !externalChat && primarySlot == "chat" && it.isNotEmpty() && it != modelId &&
-                            ccOrigin(active.baseUrl) == ccOrigin(baseUrl)
-                    }
-                    if (otherId != null) {
-                        Text(solTr(
-                            "当前对话配置使用 $otherId。要切换到 $modelId，请选择「对话」后保存。",
-                            "Chat currently uses $otherId. Choose Chat and save to use $modelId."),
-                            style = SolType.Micro, color = palette.ink2)
-                    }
-                    if (modelId !in fetchedModels && fetchedModels.isNotEmpty()) {
-                        Text(solTr("当前 ID 不在返回的目录中，请核对完整名称。手填的 ID 会原样保留。", "ID missing from the returned list. Check the exact name. Your entry will be kept."),
-                            style = SolType.Micro, color = palette.ink2)
-                    } else if (otherId == null && fetchedModels.isEmpty()) {
-                        Text(solTr("请使用 AI Studio 返回的完整模型 ID。可先获取模型再选择。", "Use the exact ID from AI Studio. Load models to select one."),
-                            style = SolType.Micro, color = palette.ink2)
-                    }
-                }
-                if (fetchedModels.isNotEmpty()) {
-                    var modelQuery by remember(fetchedModels, primarySlot) { mutableStateOf("") }
-                    if (fetchedModels.size > 6) {
-                        StudioLabeledField(solTr("筛选模型", "Filter models"), modelQuery, { modelQuery = it },
-                            solTr("输入模型关键词", "Search models"), palette = palette, hairline = hairline)
-                    }
-                    val matches = remember(fetchedModels, modelQuery) {
-                        fetchedModels.filter { it.contains(modelQuery.trim(), ignoreCase = true) }
-                    }
-                    if (matches.isEmpty()) Text(solTr("没有匹配的模型", "No matching models"), style = SolType.Micro, color = palette.ink2)
-                    val modelScroll = androidx.compose.runtime.key(modelQuery, primarySlot) { androidx.compose.foundation.lazy.rememberLazyListState() }
-                    LazyRow(state = modelScroll, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(matches.size) { index ->
-                            val m = matches[index]
-                            val sel = modelId == m
-                            Surface(
-                                onClick = { setModel(primarySlot, m); saveErrorMsg = null },
-                                shape = CircleShape,
-                                color = if (sel) ed.obsidianBg else ed.segmentTrack,
-                            ) {
+                            Box(Modifier.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
                                 Text(
-                                    text = m,
-                                    style = SolType.Micro.copy(fontSize = 11.sp),
-                                    color = if (sel) ed.obsidianFg else palette.ink,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    text = when {
+                                        savingProfile && needsModel -> solTr("正在匹配模型…", "Finding a model…")
+                                        savingProfile -> solTr("保存中…", "Saving…")
+                                        needsModel -> solTr("自动配置并保存", "Auto-select and save")
+                                        purpose.isBlank() -> solTr("保存配置", "Save profile")
+                                        else -> solTr("保存并用于", "Save for") + " · " + selectedLabel
+                                    },
+                                    style = SolType.Body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                                    color = if (!savingProfile && !fetchingModels) palette.onBlue else palette.ink3,
+                                    textAlign = TextAlign.Center,
                                 )
                             }
                         }
-                    }
-                }
-                selectedModelMetadata?.let { metadata ->
-                    val facts = buildList {
-                        metadata.contextWindow?.let { size ->
-                            add(if (size >= 1_000_000) "${size / 100_000 / 10.0}M context" else "${size / 1_000}K context")
-                        }
-                        if ("image" in metadata.inputModalities) add(solTr("支持图片输入", "Image input"))
-                        if (metadata.supportsReasoning == true) add(solTr("支持推理", "Reasoning"))
-                        if (metadata.reasoningEfforts.isNotEmpty()) add(metadata.reasoningEfforts.joinToString(" / "))
-                    }
-                    if (facts.isNotEmpty()) {
-                        Text(facts.joinToString(" · "), style = SolType.Micro, color = palette.ink2)
-                    }
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        solTr("思考强度", "Thinking level"),
-                        style = SolType.Body.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                        color = palette.ink,
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        availableThinkingEfforts.forEach { level ->
-                            val label = when (level) {
-                                "none" -> solTr("关闭", "None")
-                                "minimal" -> solTr("极轻", "Minimal")
-                                "low" -> solTr("快速", "Fast")
-                                "medium" -> solTr("均衡", "Balanced")
-                                "high" -> solTr("深度", "High")
-                                "xhigh" -> "XHigh"
-                                else -> level
-                            }
-                            Surface(
-                                onClick = { thinkingEffort = level; customThinkingEffort = ""; effortChosen = true; saveErrorMsg = null },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (customThinkingEffort.isBlank() && effectiveEffort == level) ed.obsidianBg else ed.segmentTrack,
-                            ) {
-                                Text(
-                                    label,
-                                    style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                                    color = if (customThinkingEffort.isBlank() && effectiveEffort == level) ed.obsidianFg else palette.ink,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                )
-                            }
-                        }
-                    }
-                    if (reportedEfforts.isNotEmpty() && customThinkingEffort.isBlank() && effectiveEffort != thinkingEffort) {
-                        Text(
-                            solTr("该模型将使用 $effectiveEffort 等级。", "This model will use $effectiveEffort."),
-                            style = SolType.Micro,
-                            color = palette.ink2,
-                        )
-                    }
-                    if (selectedModelMetadata?.supportsReasoning == false) {
-                        Text(
-                            solTr("服务商报告此模型不支持思考等级。", "The provider reports that this model does not support adjustable reasoning."),
-                            style = SolType.Micro,
-                            color = palette.ink3,
-                        )
-                    } else {
-                        StudioLabeledField(
-                            label = solTr("上游自定义等级（可选）", "Provider-specific value (optional)"),
-                            value = customThinkingEffort,
-                            onValueChange = { customThinkingEffort = it.take(64); effortChosen = true; saveErrorMsg = null },
-                            placeholder = "reasoning level",
-                            palette = palette,
-                            hairline = hairline,
-                        )
-                    }
-                    Text(
-                        solTr("仅在当前模型支持该等级时生效。", "Used when the selected model supports the value."),
-                        style = SolType.Micro,
-                        color = palette.ink3,
-                    )
-                }
-
-                Text(
-                    text = specialistRoutingHint(),
-                    style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                    color = palette.ink3,
-                )
-                purposes.filter { it.first.isNotEmpty() && it.first != "all" && it.first != primarySlot }.chunked(2).forEach { pair ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        pair.forEach { (slot, label) ->
-                            Box(Modifier.weight(1f)) {
-                                StudioLabeledField(label + solTr("模型", " model"), modelFor(slot),
-                                    { setModel(slot, it); saveErrorMsg = null }, solTr("可选", "Optional"),
-                                    palette = palette, hairline = hairline)
-                            }
-                        }
-                    }
-                }
-
-                if (!saveErrorMsg.isNullOrBlank()) {
-                    Text(
-                        text = saveErrorMsg!!,
-                        style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                        color = palette.red,
-                    )
-                }
-
-                Surface(
-                    enabled = !savingProfile && !fetchingModels,
-                    onClick = {
-                        if (savingProfile || fetchingModels) return@Surface
-                        val cleanUrl = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
-                        if (!validCcEndpoint(cleanUrl)) {
-                            saveErrorMsg = message("请使用真实的 HTTPS 地址，本机或局域网可用 HTTP。", "Use a real HTTPS endpoint. HTTP is allowed on local networks.")
-                            return@Surface
-                        }
-                        val submitEndpoints = SolCcSwitchStore.safeImportedEndpoints(cleanUrl, endpointDraft.lines())
-                        if (submitEndpoints == null) {
-                            saveErrorMsg = message("备用地址请每行填写一个，远程接口需使用 HTTPS，不能附带凭据或查询参数。", "Use one alternate per line. Use HTTPS for remote hosts and omit credentials and query parameters.")
-                            return@Surface
-                        }
-                        val submitQueue = inQueue
-                        val preservedKey = resolvedKey()
-                        if (keyNeedsReplacement && preservedKey.isBlank()) {
-                            saveErrorMsg = keyWarning
-                            return@Surface
-                        }
-                        val isLocal = SolCcSwitchStore.isLocalEndpoint(cleanUrl)
-                        if (preservedKey.isBlank() && !isLocal) {
-                            saveErrorMsg = message("请填写 API Key。本机或局域网服务可留空。", "Enter an API key. This is optional for local services.")
-                            return@Surface
-                        }
-                        if (listOf(chatModel, agentModel, visionModel, voiceModel, imageModel, videoModel).any { id ->
-                                id.trim().any { it.isISOControl() } || (studio && id.trim() == "models/")
-                            }) {
-                            saveErrorMsg = message("请检查模型 ID，不能包含换行或只有前缀。", "Check model IDs for line breaks or a missing name.")
-                            return@Surface
-                        }
-                        if (catalogLoaded && modelId.isNotEmpty() && !SolProviderGateway.selectableModel(modelId, cleanUrl, fetchedModels)) {
-                            saveErrorMsg = message("请从最新目录中选择可用模型，或重新获取模型。", "Choose a model from the current list or reload it.")
-                            return@Surface
-                        }
-                        val submittedThinkingEffort = if (selectedModelMetadata?.supportsReasoning == false) "none"
-                            else customThinkingEffort.trim().ifBlank { thinkingEffort }
-                        if (!submittedThinkingEffort.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}"))) {
-                            saveErrorMsg = message(
-                                "思考等级只能包含字母、数字、点、下划线或连字符。",
-                                "Use only letters, digits, dots, underscores, or hyphens for the thinking level.",
-                            )
-                            return@Surface
-                        }
-                        if (customThinkingEffort.isNotBlank() && reportedEfforts.isNotEmpty() &&
-                            selectedModelMetadata?.matchEffort(submittedThinkingEffort) == null) {
-                            saveErrorMsg = message("自定义等级不在服务商目录中，请选择支持的等级。", "Choose a reasoning level supported by the provider.")
-                            return@Surface
-                        }
-                        saveErrorMsg = null
-                        savingProfile = true
-                        val submitPurpose = purpose
-                        val existingId = existing?.id
-                        val submitKind = kind
-                        val submitCategory = when {
-                            purpose == "all" || (purpose == "chat" && existing != null && existing.category != "chat") -> "all"
-                            else -> existing?.category ?: purpose.ifBlank { "all" }
-                        }
-                        val start = revision
-                        val guard = if (needsModel) ModelSetupGuard(app) else null
-                        val initialMode = currentProtocol()
-                        scope.launch {
-                            // Only an explicit save can fetch the catalog. Do not probe on keystrokes
-                            // or send chat messages to discover a model.
-                            if (needsModel) {
-                                val result = if (catalogLoaded) null else loadCatalog(cleanUrl, preservedKey, initialMode)
-                                val options = result?.models ?: fetchedModels
-                                val metadata = result?.modelMetadata ?: fetchedModelMetadata
-                                val recommendation = withContext(Dispatchers.Default) {
-                                    ModelCatalogChoice.choose(cleanUrl, primarySlot, options, metadata)
-                                }
-                                if (start !== revision || !checkNotNull(guard).current() ||
-                                    cleanUrl != SolProviderGateway.normalizeGatewayBaseUrl(baseUrl) ||
-                                    initialMode != currentProtocol() || purpose != submitPurpose ||
-                                    modelFor(primarySlot).isNotBlank() || preservedKey != resolvedKey()) {
-                                    savingProfile = false
-                                    saveErrorMsg = message("配置已更改，请重新保存。", "Settings changed. Save again.")
-                                    return@launch
-                                }
-                                if (result != null) applyCatalog(result)
-                                if (result?.ok == false || recommendation == null || preservedKey.isNotEmpty() && preservedKey in recommendation) {
-                                    savingProfile = false
-                                    saveErrorMsg = if (result?.ok == false) catalogError(result.message) else
-                                        message("没有匹配此用途的模型，请核对目录或填写模型 ID。", "No matching model. Check the list or enter a model ID.")
-                                    return@launch
-                                }
-                                setModel(primarySlot, recommendation)
-                            }
-                            val selectedId = SolProviderGateway.catalogId(modelFor(primarySlot), cleanUrl)
-                            val facts = fetchedModelMetadata.firstOrNull { it.id == selectedId }
-                            if (customThinkingEffort.isNotBlank() && !facts?.supportedLevels.isNullOrEmpty() &&
-                                facts?.matchEffort(submittedThinkingEffort) == null) {
-                                savingProfile = false
-                                saveErrorMsg = message("请选择该模型支持的思考等级。", "Choose a thinking level supported by this model.")
-                                return@launch
-                            }
-                            val submitName = name.ifBlank { cleanUrl.toHttpUrlOrNull()?.host ?: kind.uppercase() }
-                            val submitProtocol = currentProtocol()
-                            val submitChat = chatModel.trim()
-                            val requestedEffort = ai.sol.next.settings.normalizeModelThinkingLevel(submittedThinkingEffort)
-                            val submitThinkingEffort = if (needsModel && !effortChosen) {
-                                ai.sol.next.superapp.ModelSetupAdvisor.recommendedEffort(cleanUrl, selectedId, fetchedModelMetadata)
-                            } else {
-                                facts?.matchEffort(submittedThinkingEffort) ?: facts?.preferredEffort(requestedEffort) ?: requestedEffort
-                            }
-                            val submitAgent = agentModel.trim()
-                            val submitVision = visionModel.trim()
-                            val submitVoice = voiceModel.trim()
-                            val submitCatalog = fetchedModels.takeIf { catalogLoaded || selectedPreset != null }
-                            val submitMetadata = fetchedModelMetadata.takeIf { catalogLoaded || selectedPreset != null }
-                            val submitImage = imageModel.trim()
-                            val submitVideo = videoModel.trim()
-                            val previousService = app.activeManagedModel()
-                            val (saved, persistErr) = withContext(Dispatchers.IO) {
-                                val upserted = app.ccSwitch.upsertProfile(
-                                    id = existingId,
-                                    name = submitName,
-                                    kind = submitKind,
-                                    category = submitCategory,
-                                    baseUrl = cleanUrl,
-                                    protocol = submitProtocol,
-                                    apiKey = preservedKey,
-                                    chatModel = submitChat,
-                                    agentModel = submitAgent,
-                                    visionModel = submitVision,
-                                    voiceModel = submitVoice,
-                                    imageModel = submitImage,
-                                    videoModel = submitVideo,
-                                    activateFor = submitPurpose,
-                                    fetchedModels = submitCatalog,
-                                    modelMetadata = submitMetadata,
-                                    thinkingEffort = submitThinkingEffort,
-                                    endpoints = submitEndpoints,
-                                    inFailoverQueue = submitQueue,
-                                )
-                                val err = app.ccSwitch.lastPersistError.value
-                                // Keep Settings custom profile mirror in sync when editing a `settings_*` route!
-                                if (err.isNullOrBlank() && existingId?.startsWith("settings_") == true) {
-                                    val settingsProfileId = existingId.removePrefix("settings_")
-                                    val mirror = app.settings.customModelProfiles.value.firstOrNull { it.id == settingsProfileId }
-                                    app.settings.updateCustomModelProfile(
-                                        profileId = settingsProfileId,
-                                        displayName = upserted.name,
-                                        baseUrl = upserted.baseUrl,
-                                        modelId = upserted.chatModel,
-                                        apiKey = upserted.apiKey,
-                                        protocol = upserted.protocol,
-                                        effort = submitThinkingEffort,
-                                        authMode = mirror?.authMode ?: "api_key",
-                                        subscriptionProvider = mirror?.subscriptionProvider.orEmpty(),
-                                        cachedModels = submitCatalog,
-                                        modelMetadata = submitMetadata,
-                                        activateNow = submitPurpose == "chat" || submitPurpose == "all",
-                                    )
-                                }
-                                upserted to err
-                            }
-                            savingProfile = false
-                            if (!persistErr.isNullOrBlank()) {
-                                val err = message("保存失败，请重试", "Save failed. Try again.") + " ($persistErr)"
-                                saveErrorMsg = err
-                                onToast(err)
-                                return@launch
-                            }
-                            if ((submitPurpose == "chat" || submitPurpose == "all") &&
-                                SolCcSwitchStore.primaryModelId(saved).isNotBlank() &&
-                                app.ccSwitch.isProfileConfigured(saved)) previousService?.let(app::clearManagedModel)
-                            val effectiveMsg = if (submitPurpose.isBlank() && externalChat) {
-                                message("已保存，当前对话选择不变", "Saved. Chat selection unchanged.")
-                            } else if (app.ccSwitch.singleAutoProfile()?.id == saved.id && submitPurpose != "all") {
-                                message("已保存，未指定的用途自动共用此模型", "Saved. Unassigned tasks now share this model.")
-                            } else if (submitPurpose.isBlank() && usableProfileCount(app.ccSwitch.state.value) >= 2) {
-                                message("已保存，未指定的专项按用途自动匹配", "Saved. Unassigned tasks use automatic matching.")
-                            } else savedMessage
-                            onSaved(if (needsModel) "$effectiveMsg · $selectedId" else effectiveMsg)
-                        }
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (!savingProfile) ed.obsidianBg else ed.segmentTrack,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Box(Modifier.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = when {
-                                savingProfile && needsModel -> solTr("正在匹配模型…", "Finding a model…")
-                                savingProfile -> solTr("保存中…", "Saving…")
-                                needsModel -> solTr("自动配置并保存", "Auto-select and save")
-                                purpose.isBlank() -> solTr("保存配置", "Save profile")
-                                else -> solTr("保存并用于", "Save for") + " · " + selectedLabel
-                            },
-                            style = SolType.Body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                            color = if (!savingProfile) ed.obsidianFg else palette.ink3,
-                        )
                     }
                 }
             }
@@ -4668,7 +4719,7 @@ internal fun CodexSubscriptionChoice(app: SolNextApp, palette: OrbitPalette, onT
         label = if (selected) solTr("当前对话使用 ChatGPT 订阅", "Using ChatGPT subscription")
             else solTr("对话使用 ChatGPT 订阅", "Use ChatGPT subscription for chat"),
         bg = if (selected) palette.greenSoft else palette.blue,
-        fg = if (selected) palette.green else Color.White,
+        fg = if (selected) palette.green else palette.onBlue,
         modifier = Modifier.fillMaxWidth(),
         enabled = !selected,
     ) {
@@ -4718,14 +4769,14 @@ private fun BadgeTag(
 ) {
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = if (active) ed.obsidianBg else ed.segmentTrack,
+        color = if (active) palette.blueContainer else ed.segmentTrack,
     ) {
         Text(
             text = text,
-            style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
-            color = if (active) ed.obsidianFg else palette.ink2,
+            style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
+            color = if (active) palette.onBlueContainer else palette.ink2,
             maxLines = 1,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
         )
     }
 }
@@ -4807,46 +4858,56 @@ private fun StudioLabeledField(
     singleLine: Boolean = true,
     palette: OrbitPalette,
     hairline: Color,
+    leadingIcon: OrbitIconKind? = null,
 ) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(13.dp)
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(
             text = label,
-            style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+            style = SolType.Caption.copy(fontSize = 12.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium),
             color = palette.ink2,
         )
-        Box(
+        BasicTextField(
+            value = value,
+            onValueChange = { if (!readOnly) onValueChange(it) },
+            readOnly = readOnly,
+            singleLine = singleLine,
+            maxLines = if (singleLine) 1 else 4,
+            keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text),
+            visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+            textStyle = SolType.Body.copy(fontSize = 14.sp, lineHeight = 20.sp, color = if (readOnly) palette.ink3 else palette.ink),
+            cursorBrush = SolidColor(palette.blue),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(13.dp))
-                .background(if (palette.isDark) Color(0xFF171B24) else Color(0xFFF3F5F8))
-                .border(0.7.dp, hairline, RoundedCornerShape(13.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-        ) {
-            BasicTextField(
-                value = value,
-                onValueChange = { if (!readOnly) onValueChange(it) },
-                readOnly = readOnly,
-                singleLine = singleLine,
-                maxLines = if (singleLine) 1 else 4,
-                keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text),
-                visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-                textStyle = SolType.Body.copy(fontSize = 13.5.sp, color = if (readOnly) palette.ink3 else palette.ink),
-                cursorBrush = SolidColor(palette.ink),
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
-                decorationBox = { inner ->
-                    if (value.isEmpty()) {
-                        Text(
-                            text = placeholder,
-                            style = SolType.Body.copy(fontSize = 13.sp),
-                            color = palette.ink3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                .onFocusChanged { focused = it.isFocused }
+                .semantics { contentDescription = label },
+            decorationBox = { inner ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .clip(shape)
+                        .background(if (focused) palette.surface else lerp(palette.surface, palette.surfaceHigh, 0.62f))
+                        .border(if (focused) 1.4.dp else 0.8.dp, if (focused) palette.blue else hairline, shape)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    leadingIcon?.let { OrbitIcon(it, if (focused) palette.blue else palette.ink3, 17.dp) }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty()) {
+                            Text(
+                                text = placeholder,
+                                style = SolType.Body.copy(fontSize = 13.sp, lineHeight = 20.sp),
+                                color = palette.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        inner()
                     }
-                    inner()
-                },
-            )
-        }
+                }
+            },
+        )
     }
 }
 
@@ -4871,7 +4932,7 @@ private fun StudioMultilineField(
                 .fillMaxWidth()
                 .heightIn(min = minHeightDp.dp, max = 180.dp)
                 .clip(RoundedCornerShape(13.dp))
-                .background(if (palette.isDark) Color(0xFF171B24) else Color(0xFFF3F5F8))
+                .background(lerp(palette.surface, palette.surfaceHigh, 0.62f))
                 .border(0.7.dp, hairline, RoundedCornerShape(13.dp))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {

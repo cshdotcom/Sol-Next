@@ -1,3 +1,75 @@
+## v0.3.9 (Build 1130) — 2027-01-01
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1130)
+
+- 【新增】悬浮窗可为每个虚拟屏分别保留草稿，按回车即可补充指令。
+- 【优化】拖动和预览更流畅，虚拟屏操作响应更快，手动接管更及时。
+- 【修复】修复悬浮窗键盘偶尔不弹出、切屏误触及部分操作重复执行的问题。
+
+- [Added] Keep a separate draft for each virtual screen in the floating window. Press Enter to send a follow-up.
+- [Improved] Smoother dragging and previews, faster virtual screen controls and more responsive manual takeover.
+- [Fixed] Fixed keyboard focus issues, accidental taps when switching screens and some actions running twice.
+
+## v0.3.9 (Build 1129) — 2027-01-01
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1129)
+
+- 【新增】应用内可查看模型用量、管理密钥和邀请好友。悬浮窗支持实时语音、静音和接管。
+- 【优化】模型按能力分类，单价清楚展示，常用功能更容易找到。
+- 【修复】修复看板首次加载偶发失败、部分语言单价栏显示不准确的问题。
+
+- [Added] Check usage, manage keys and invite friends in the app. Use live voice, mute or take over from the floating window.
+- [Improved] Compare model capabilities and unit rates at a glance.
+- [Fixed] Fixed an intermittent dashboard loading issue and incorrect price column labels in some languages.
+
+## v0.3.9 (Build 1128) — 2026-12-31
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1128)
+
+- 【新增】内置模型服务新增对话、生图和视频模型，可在模型设置中查看价格。
+- 【优化】自动选择适合当前模型的连接方式，减少重复配置。
+- 【修复】修复部分模型连接失败、回复中断和测试结果不准确的问题。
+
+- [Added] Explore built-in chat, image and video models and see prices in Model Settings.
+- [Improved] Codex Go picks a connection for each model so you spend less time on setup.
+- [Fixed] Fixed connection failures, interrupted replies and inaccurate test results for some models.
+
+## v0.3.9 (Build 1127) — 2026-12-31
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1127)
+
+- 【新增】AI 模型配置助手支持直接填写自定义模型。
+- 【优化】自动匹配可用的连接方式，减少重复尝试。
+- 【修复】修复部分模型切换后无法跟随共享画面变化的问题。
+
+- [Added] You can now enter a custom model directly in the AI model setup assistant.
+- [Improved] The assistant remembers which connection worked to reduce repeated attempts.
+- [Fixed] Fixed an issue where some models stopped following shared screen changes after a switch.
+
+## v0.3.9 (Build 1126) — 2026-12-31
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1126)
+
+- 【新增】模型服务异常时，可查看更具体的原因和处理建议。
+- 【优化】自动适配不同模型，连续对话和工具调用更顺畅。
+- 【修复】修复部分对话中断、错误提示不准确和任务重复执行的问题。
+
+- [Added] Clearer guidance when a model service is unavailable.
+- [Improved] Smoother conversations and tool use across different models.
+- [Fixed] Resolved some interrupted replies, misleading error messages and repeated actions.
+
+## v0.3.9 (Build 1125) — 2026-12-31
+
+[Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1125)
+
+- 【新增】更多模型可直接调用手机、浏览器和已连接的插件工具。
+- 【优化】自动适配不同模型的工具调用方式，连续执行任务时更准确地接续上一步。
+- 【修复】解决部分工具找不到、同名工具混淆、操作结果缺失时被误判为成功的问题。
+
+- [Added] More models can use phone, browser, and connected plugin tools directly.
+- [Improved] Codex Go adapts to how each model uses tools and keeps track of results across multi-step tasks.
+- [Fixed] Resolved missing tools, ambiguity between tools with the same name, and missing results being reported as successful.
+
 ## v0.3.9 (Build 1124) — 2026-12-31
 
 [Android ARM64 发布页与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1124)

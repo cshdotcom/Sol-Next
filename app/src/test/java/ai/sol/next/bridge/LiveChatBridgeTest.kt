@@ -92,10 +92,12 @@ class LiveChatBridgeTest {
     }
 
     @Test fun textOnlyStillGetsRealEvidenceAndDoesNotReceiveToolPixels() {
-        val wire = send("""{"role":"user","content":"当前页面"},""" + shot(2), model = "deepseek-chat")
-        assertFalse(png in wire.toString())
-        assertTrue("OCR状态2" in wire.toString())
-        assertTrue("image=omitted" in wire.toString())
+        val input = """{"role":"user","content":"当前页面"},""" + shot(2)
+        for (wire in listOf(send(input, model = "deepseek-chat"), send(input, true, "go-glm-5.3-flash"))) {
+            assertFalse(png in wire.toString())
+            assertTrue("OCR状态2" in wire.toString())
+            assertTrue("image=omitted" in wire.toString())
+        }
         assertFalse(ChatAttachments.supportsToolImages("deepseek-chat", protocolDefault = true))
     }
 

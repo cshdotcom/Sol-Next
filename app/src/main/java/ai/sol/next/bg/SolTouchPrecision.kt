@@ -287,3 +287,61 @@ object SolAntiFlingSwipe {
         return vd.injectSwipeNorm(x1, y1, x2, y2, dur)
     }
 }
+
+/**
+ * A swipe chooses its transport before DOWN. No fallback after any dispatch, even when
+ * Binder did not return an acknowledgement. The legacy path uses the same display FIFO
+ * and handoff barrier as live manual input.
+ */
+internal class SkydiveSwipeStream(
+    private val cancelServo: () -> Unit,
+    private val send: (state: Int, x: Float, y: Float) -> Unit,
+) {
+    // Only accessed inside ServoInputEpoch's per-display IO section.
+    private enum class Contact { SERVO, HELD, FINISHED }
+    private var contact = Contact.SERVO
+    val input = ServoInputEpoch {
+        val previous = contact
+        contact = Contact.SERVO
+        when (previous) {
+            Contact.SERVO -> cancelServo()
+            // Keep CANCEL on the same ordered one-way channel as DOWN and MOVE.
+            Contact.HELD -> { runCatching { send(3, 0f, 0f) } }
+            Contact.FINISHED -> Unit
+        }
+    }
+
+    fun dispatch(
+        plan: SolTouchTimeline.Plan, owns: () -> Boolean, guarded: Boolean,
+        extended: () -> Boolean, submit: (stillOwned: () -> Boolean) -> Boolean, refreshHz: () -> Int,
+    ): Boolean {
+        val path = plan.paths.singleOrNull() ?: return false
+        if (path.points.size < 2 || path.start != 0L || path.end !in 1L..SolTouchTimeline.MAX_DURATION_MS) return false
+        if (!owns()) return false
+        val lease = input.start() ?: return false
+        fun current() = lease.valid() && owns()
+        try {
+            // A very quick manual takeover and handback can fit between two callbacks.
+            // The revoked generation must stay revoked even after the screen is free.
+            if (guarded && (path.end <= 1_200L || extended())) return current() && submit(::current)
+            return SolTouchTimeline.playRealtime(plan, ::current, refreshHz()) { event ->
+                // The lease closes or drains on every exit, including a failed DOWN.
+                val state = when (event.kind) {
+                    SolTouchTimeline.Kind.DOWN -> 0
+                    SolTouchTimeline.Kind.MOVE -> 1
+                    SolTouchTimeline.Kind.UP -> 2
+                    SolTouchTimeline.Kind.CANCEL -> return@playRealtime true
+                }
+                val point = event.fingers.single().point
+                current() && lease.send {
+                    contact = Contact.HELD
+                    send(state, point.x, point.y)
+                    if (state == 2) contact = Contact.FINISHED
+                    true
+                }
+            }
+        } finally {
+            lease.close()
+        }
+    }
+}

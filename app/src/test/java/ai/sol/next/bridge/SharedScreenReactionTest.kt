@@ -5,6 +5,7 @@ import ai.sol.next.auth.SolModelServiceProtocol as Service
 import ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel
 import ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute
 import ai.sol.next.core.net.SolMeshClient.PrimaryRouteSnapshot
+import ai.sol.next.core.net.SolProviderGateway as Gateway
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -27,6 +28,22 @@ class SharedScreenReactionTest {
     @Test fun trialSupportsImagesButUnknownTextProvidersDoNot() {
         assertTrue(SharedScreenReaction.supportsImages(trial))
         assertFalse(SharedScreenReaction.supportsImages(route(custom.copy(model = "text-only-unknown"))))
+    }
+
+    @Test fun automaticChatRetainsLiveReactionAfterSavingAProfile() {
+        fun automatic(url: String, model: String = custom.model) = route(custom.copy(
+            model = model, baseUrl = Gateway.normalizeGatewayBaseUrl(url),
+            protocol = Gateway.automaticProtocol(url, modelId = model),
+        ))
+        val chat = automatic("https://relay.invalid/v1/chat/completions")
+        assertTrue(SharedScreenReaction.supported(chat))
+        assertTrue(SharedScreenReaction.supportsImages(chat))
+        val text = automatic("https://api.deepseek.com/v1", "deepseek-chat")
+        assertTrue(SharedScreenReaction.supported(text))
+        assertFalse(SharedScreenReaction.supportsImages(text))
+        assertFalse(SharedScreenReaction.supported(automatic("http://relay.invalid/v1/chat/completions")))
+        assertFalse(SharedScreenReaction.supported(automatic("https://relay.invalid/v1/responses")))
+        assertFalse(SharedScreenReaction.supported(automatic("https://api.anthropic.com/v1/messages")))
     }
 
     @Test fun studioUsesSelectedNativeOrCompatibleRouteForScreenUpdates() {

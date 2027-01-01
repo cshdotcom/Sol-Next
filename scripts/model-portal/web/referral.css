@@ -1,0 +1,83 @@
+/* Copyright 2026 重阳. SPDX-License-Identifier: Apache-2.0 */
+#go-referral {
+  --grf-ink:#172637; --grf-muted:#47596c; --grf-accent:#006754; --grf-button:#fff;
+  --grf-line:#d9e6e4; --grf-tint:#eaf7f3; --grf-bg:#fff; --grf-danger:#a52b33;
+  display:block; box-sizing:border-box; margin:-8px 0 16px; max-width:100%;
+  border:1px solid var(--grf-line); border-radius:16px; background:var(--grf-bg);
+  color:var(--grf-ink); overflow-wrap:anywhere; font-variant-numeric:tabular-nums;
+  font:400 14px/1.48 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",system-ui,sans-serif;
+}
+#details #go-referral {margin:8px 0 12px}
+.dark #go-referral {
+  --grf-ink:#f0f8fa; --grf-muted:#b7c9d7; --grf-accent:#87ead2; --grf-button:#102b2b;
+  --grf-line:#374a51; --grf-tint:#143631; --grf-bg:#17212e; --grf-danger:#ffb2b5;
+}
+@media(prefers-color-scheme:dark) {
+  #details #go-referral {
+    --grf-ink:#f0f8fa; --grf-muted:#b7c9d7; --grf-accent:#87ead2; --grf-button:#102b2b;
+    --grf-line:#374a51; --grf-tint:#143631; --grf-bg:#17212e; --grf-danger:#ffb2b5;
+  }
+}
+#go-referral * {box-sizing:border-box;min-width:0}
+#go-referral [hidden], #go-referral .grf-status:empty {display:none}
+#go-referral summary, #go-referral .grf-head, #go-referral .grf-copy,
+#go-referral .grf-item, #go-referral .grf-create {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px;
+}
+#go-referral summary {list-style:none;padding:11px 14px;min-height:46px;cursor:pointer;border-radius:inherit}
+#go-referral summary::-webkit-details-marker {display:none}
+#go-referral strong {font-weight:650}
+#go-referral .grf-caption {font-size:12px;font-weight:600;color:var(--grf-accent)}
+#go-referral .grf-caption::after {
+  content:"";display:inline-block;width:6px;height:6px;border:solid;border-width:0 1.5px 1.5px 0;
+  transform:rotate(45deg);margin:0 3px 3px 8px;
+}
+#go-referral[open] .grf-caption::after {transform:rotate(225deg);margin-bottom:0}
+#go-referral .grf-body {padding:12px 14px;border-top:1px solid var(--grf-line)}
+#go-referral p {margin:4px 0 8px;font:inherit;font-size:13px;color:var(--grf-muted)}
+#go-referral p.grf-intro {margin-top:0;color:var(--grf-ink)}
+#go-referral p.grf-status {padding:8px 10px;background:var(--grf-tint);border-radius:10px;color:var(--grf-accent)}
+#go-referral :is(button,input) {
+  font:inherit; color:var(--grf-ink); background:var(--grf-bg); border:1px solid var(--grf-line);
+  min-height:42px; border-radius:10px; padding:7px 11px; touch-action:manipulation;
+}
+#go-referral button {cursor:pointer;color:var(--grf-accent);font-size:13px;font-weight:600}
+#go-referral button:hover:not(:disabled) {border-color:currentColor}
+#go-referral button:disabled {cursor:wait;opacity:.6}
+#go-referral button.grf-primary {background:var(--grf-accent);color:var(--grf-button);border-color:transparent}
+#go-referral :is(button,input,summary):focus-visible {outline:3px solid var(--grf-accent);outline-offset:2px}
+#go-referral .grf-create {align-items:flex-end}
+#go-referral label {flex:1 1 140px;color:var(--grf-muted);font-size:13px}
+#go-referral input {display:block;width:100%;margin-top:5px;font-size:16px}
+#go-referral input::placeholder {color:var(--grf-muted)}
+#go-referral .grf-field {flex:1 1 128px}
+#go-referral .grf-field span {display:block;color:var(--grf-muted);font-size:12px}
+#go-referral code {display:block;font:13px/1.55 ui-monospace,monospace;white-space:normal;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
+#go-referral .grf-copy, #go-referral .grf-item, #go-referral .grf-head {border-top:1px solid var(--grf-line);padding:8px 0}
+#go-referral .grf-head {margin-top:8px}
+#go-referral .grf-confirm {flex:1 0 100%;padding:6px 0}
+#go-referral .grf-confirm button {margin:0 8px 4px 0}
+@media(max-width:430px) {
+  #go-referral .grf-create > * {flex-basis:100%}
+  #go-referral .grf-body {padding-inline:12px}
+}
+#go-referral summary {min-height:64px;padding:12px clamp(14px,4vw,22px)}
+#go-referral .grf-heading strong {display:block;font-size:15px}
+#go-referral .grf-subtitle {display:block;margin-top:2px;color:var(--grf-muted);font-size:12px}
+#go-referral .grf-caption {margin-left:auto;font-size:13px}
+#go-referral .grf-body {padding:15px clamp(14px,4vw,22px)}
+#go-referral .grf-content {max-width:760px}
+#go-referral .grf-content .grf-intro {color:var(--grf-ink);line-height:1.65}
+#go-referral .grf-copy {gap:6px 8px}
+#go-referral .grf-field code {color:var(--grf-ink)}
+#go-referral .grf-head {margin-top:18px}
+#go-referral :is(button,input) {min-height:44px}
+#go-referral .grf-stats {display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:12px 14px;margin:14px 0 8px;background:var(--grf-tint);border-radius:12px}
+#go-referral .grf-stats span {color:var(--grf-muted);font-size:12px}
+#go-referral .grf-stats strong {display:block;font-size:20px;color:var(--grf-accent)}
+#go-referral .grf-copy {border-top:0;padding:4px 0 14px}
+#go-referral .grf-copy .grf-field {flex-basis:240px}
+#go-referral .grf-binding,#go-referral p.grf-linked {border-top:1px solid var(--grf-line);padding-top:14px}
+#go-referral .grf-history {max-height:360px;overflow:auto}
+#go-referral .grf-refund {color:var(--grf-danger)}
+#go-referral .grf-reward {color:var(--grf-accent)}

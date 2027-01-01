@@ -2585,7 +2585,7 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
             setPadding(dp(12), dp(8), dp(12), dp(8))
             background = roundedBg(t.blueSoft, t.blueSoft, 18)
             setOnClickListener {
-                app.voiceSpeaker.speak(currentReportText, force = true)
+                app.voiceSpeaker.speakAloud(currentReportText)
             }
         }
         val spacer = View(service).apply {

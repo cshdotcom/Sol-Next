@@ -21,6 +21,16 @@ class MobileDiagnosticsTest {
     private fun add(at: Long, code: String, user: String? = owner, status: Int = 0, attempt: Int = 0) =
         store.add(root, user, checkNotNull(event(at, 1117, 35, code, status, attempt)))
 
+    @Test fun distinguishesRefusalCategoriesWithoutAcceptingProviderText() {
+        val categories = ai.sol.next.bridge.ResponsesRelayPolicy.Refusal.entries.map { it.diagnostic } + "chat_refused"
+        for (category in categories) add(now, category, status = 403)
+        add(now, "chat_timeout", status = 524)
+        val report = store.preview(root, owner, now)
+        for (category in categories) assertTrue(report.contains("$category http=403"))
+        assertTrue(report.contains("chat_timeout http=524"))
+        assertNull(event(now, 1125, 37, "chat_refused confidential", 403))
+    }
+
     @Test fun filtersUnknownCodesAndMalformedOrInjectedRows() {
         for (v in listOf("", "CHAT_HTTP", "chat_http\nretry", "chat_timeout ", "https://example.invalid", "file.kt", "Bearer secret")) {
             assertNull(event(now, 1117, 35, v))

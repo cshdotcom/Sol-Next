@@ -84,6 +84,10 @@ internal class SharedControlProbe(
         private var dragging = false
         private var held = false
         private var dirty = false
+        var positions: Random = Random.Default
+        @Volatile var downs = 0
+        @Volatile var ups = 0
+        @Volatile var errorPx = 0f
         var signal = 0L
         var firstDraw = 0L
         var down = 0L
@@ -102,8 +106,8 @@ internal class SharedControlProbe(
             moveCount = 0
             held = false
             dragging = drag
-            x = if (drag) 0.21f else Random.nextInt(18, 83) / 100f
-            y = Random.nextInt(22, 79) / 100f
+            x = if (drag) 0.21f else positions.nextInt(18, 83) / 100f
+            y = positions.nextInt(22, 79) / 100f
             ink = Ink.TARGET
             down = 0L
             up = 0L
@@ -144,10 +148,13 @@ internal class SharedControlProbe(
         override fun onTouchEvent(e: MotionEvent): Boolean {
             if (expectedDisplay != null && (display?.displayId != expectedDisplay || !privateFocus)) return false
             val now = SystemClock.uptimeMillis()
-            fun inside() = abs(e.x - x * width) < radius && abs(e.y - y * height) < radius
+            fun offset() = kotlin.math.hypot(e.x - x * width, e.y - y * height)
+            fun inside() = offset() < radius
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    downs++
                     if (held || ink != Ink.TARGET || !inside()) return false
+                    errorPx = offset()
                     held = true
                     requestUnbufferedDispatch(e)
                     down = now
@@ -166,7 +173,9 @@ internal class SharedControlProbe(
                     }
                 }
                 MotionEvent.ACTION_UP -> {
+                    ups++
                     if (!held) return false
+                    if (!dragging) errorPx = maxOf(errorPx, offset())
                     held = false
                     up = now
                     terminal = true
@@ -337,7 +346,7 @@ internal class SharedControlProbe(
         Log.i("SolFpsProbe", "$name $value")
     }
 
-    suspend fun run(trials: Int, result: Bundle) {
+    suspend fun run(trials: Int, result: Bundle, sustained: Boolean = false) {
         require(trials in 1..100)
         if (system) {
             check(BuildConfig.DEBUG && Build.MODEL.startsWith("sdk_gphone") && Build.VERSION.SDK_INT >= 35)
@@ -349,6 +358,8 @@ internal class SharedControlProbe(
             board = Board(dialog.context, if (system) vd.displayId else null, vd.sharedTargetHz, animated)
             if (system) dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+            // Identical random sequence in sustained comparisons, fresh targets in short runs.
+            if (sustained) board.positions = Random(0x5EED)
             dialog.setContentView(board)
             board.requestFocus()
         }
@@ -360,9 +371,14 @@ internal class SharedControlProbe(
         val detection = mutableListOf<Long>()
         val down = mutableListOf<Long>()
         val up = mutableListOf<Long>()
+        val offsets = mutableListOf<Float>()
         val effect = mutableListOf<Long>()
         val visual = mutableListOf<Long>()
-        repeat(trials) { i ->
+        val started = SystemClock.elapsedRealtime()
+        var confirmed = 0
+        var withinMinute = 0
+        while (if (sustained) SystemClock.elapsedRealtime() - started < 60_000 else confirmed < trials) {
+            val i = confirmed
             val seen = target(false)
             val outcome = vd.cliTapOnce((seen.x * 999).roundToInt(), (seen.y * 999).roundToInt(),
                 true, vd.inputWidth, vd.inputHeight) { dialog.display.isValid && !vd.isSecureProtected }
@@ -371,13 +387,23 @@ internal class SharedControlProbe(
             }
             val ack = observe(Ink.ACCEPT, seen.epoch)
             check(abs(ack.x - seen.x) < 0.05f && abs(ack.y - seen.y) < 0.05f)
+            check(board.downs == i + 1 && board.ups == i + 1 && board.cancel == 0L) {
+                "Extra, missing or cancelled touch down=${board.downs} up=${board.ups} at $i"
+            }
+            offsets += board.errorPx
             detection += seen.observed - board.signal
             down += board.down - board.signal
             up += board.up - board.signal
             effect += ack.observed - board.signal
             visual += ack.observed - board.up
+            confirmed++
+            if (SystemClock.elapsedRealtime() - started <= 60_000) withinMinute++
         }
-        report(result, "control", "adapter=$adapter trials=$trials " +
+        val elapsed = SystemClock.elapsedRealtime() - started
+        offsets.sort()
+        report(result, "precision", "width=${board.width} height=${board.height} downs=${board.downs} ups=${board.ups} " +
+            "p50_px=${offsets[(confirmed - 1) / 2]} p95_px=${offsets[(confirmed * 95 - 1) / 100]} max_px=${offsets.last()}")
+        report(result, "control", "adapter=$adapter trials=$confirmed elapsed_ms=$elapsed first_minute=$withinMinute " +
             listOf(stats("detect", detection), stats("down", down), stats("up", up),
                 stats("effect", effect), stats("release_to_effect", visual)).joinToString(" "))
         swipe(result, false)

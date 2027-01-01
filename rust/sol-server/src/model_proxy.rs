@@ -80,6 +80,7 @@ fn transport_error(error: reqwest::Error) -> ProxyError {
 
 // Deliberately no Debug or Serialize for request and completion payloads.
 pub struct Prepared {
+    catalog_route: bool,
     private: Option<PrivateRoute>,
     pub max_input_tokens: u64,
     pub max_output_tokens: u64,
@@ -376,6 +377,17 @@ fn align_tool_hints(original: &str, tools: &HashSet<String>) -> String {
     instructions
 }
 
+/// Only called after the account service resolves an enabled catalog entry.
+/// The loopback billing gateway maps these public names to provider models.
+pub(super) fn prepare_catalog(body: Value, alias: &str, limit: u64) -> Result<Prepared> {
+    let mut request = prepare(body, alias, limit)?;
+    request.catalog_route = true;
+    // Provider tool templates and system prompts can add thousands of tokens
+    // even for a short message. Keep a bounded allowance only on catalog routes.
+    request.max_input_tokens += 7168;
+    Ok(request)
+}
+
 /// Also cap the raw HTTP request body at MAX_BODY_BYTES before deserialization.
 /// The reservation ceiling is a byte-based safety margin, not a token quote.
 /// Actual usage outside either bound fails closed before settlement.
@@ -430,10 +442,17 @@ pub fn prepare(mut body: Value, public_alias: &str, max_output_tokens: u64) -> R
         }
     }
     if let Some(effort) = body.get("reasoning_effort") {
-        require(matches!(
-            effort.as_str(),
-            Some("none" | "minimal" | "low" | "medium" | "high" | "xhigh")
-        ))?;
+        match (public_alias, effort.as_str()) {
+            // Automatic selection is a client setting, not a provider effort.
+            ("go-gpt-6.3-astra", Some("auto")) => {
+                body.as_object_mut()
+                    .ok_or(INVALID)?
+                    .remove("reasoning_effort");
+            }
+            ("go-gpt-6.3-astra", Some("max")) => (),
+            (_, Some("none" | "minimal" | "low" | "medium" | "high" | "xhigh")) => (),
+            _ => return Err(INVALID),
+        }
     }
     if let Some(stop) = body.get("stop") {
         require(
@@ -480,6 +499,7 @@ pub fn prepare(mut body: Value, public_alias: &str, max_output_tokens: u64) -> R
     body[key] = Value::from(limit);
     let tool_count = body["tools"].as_array().map_or(0, Vec::len);
     Ok(Prepared {
+        catalog_route: false,
         private: None,
         max_input_tokens: bytes as u64
             + 1024
@@ -757,6 +777,7 @@ struct Decoder<'a> {
     finished: bool,
     has_text: bool,
     usage: Option<Usage>,
+    provisional_usage: Option<Usage>,
     produced: usize,
     retained: usize,
     payload: Vec<u8>,
@@ -1022,6 +1043,30 @@ impl Decoder<'_> {
         let raw: Value = serde_json::from_slice(data).map_err(|_| rejected())?;
         valid(raw.is_object() && raw["error"].is_null())?;
         if self.request.stream {
+            // Some Responses relays add a local assistant/whitespace prelude with
+            // a temporary resp- ID before the first upstream resp_ event.
+            // Ignore only this empty prelude, never a content or tool fragment.
+            let delta = &raw["choices"][0]["delta"];
+            if self.request.catalog_route
+                && self.upstream_id.is_none()
+                && raw["id"].as_str().is_some_and(|id| id.starts_with("resp-"))
+                && raw["usage"].is_null()
+                && raw["choices"].as_array().is_some_and(|a| a.len() == 1)
+                && raw["choices"][0]["finish_reason"].is_null()
+                && raw["choices"][0]["error"].is_null()
+                && raw["choices"][0].get("index").is_none_or(|v| v == 0)
+                && delta
+                    .as_object()
+                    .is_some_and(|d| d.keys().all(|k| matches!(k.as_str(), "role" | "content")))
+                && (delta["role"].is_null() || delta["role"] == "assistant")
+                && (delta["content"].is_null()
+                    || delta["content"]
+                        .as_str()
+                        .is_some_and(|s| s.trim().is_empty()))
+            {
+                bind_identity(&mut self.upstream_model, &raw["model"])?;
+                return Ok(());
+            }
             bind_identity(&mut self.upstream_id, &raw["id"])?;
             bind_identity(&mut self.upstream_model, &raw["model"])?;
         }
@@ -1048,9 +1093,19 @@ impl Decoder<'_> {
         let mut event = json!({"id":self.public_id, "object":kind, "created":self.created,
             "model":self.request.alias, "choices":clean_choices});
         if !raw["usage"].is_null() {
-            valid(self.finished)?;
             let repeated = self.usage.is_some();
-            event["usage"] = self.usage(&raw["usage"])?;
+            let counts = self.usage(&raw["usage"])?;
+            if let Some(prior) = self.provisional_usage {
+                valid(Some(prior) == self.usage)?;
+            }
+            // A few relays include final counts on the tool fragment AND the
+            // stop frame. Require matching final counts and emit them once.
+            if !self.finished {
+                valid(self.request.catalog_route && self.request.stream && !self.calls.is_empty())?;
+                self.provisional_usage = self.usage.take();
+            } else {
+                event["usage"] = counts;
+            }
             // Some gateways repeat the final counts after the stop chunk.
             // Only validated empty usage trailers may follow the finish.
             // Emit exactly one accounting record.
@@ -1097,6 +1152,7 @@ fn decoder(request: &Prepared) -> Decoder<'_> {
         finished: false,
         has_text: false,
         usage: None,
+        provisional_usage: None,
         produced: 0,
         retained: 0,
         payload: Vec::new(),
@@ -1370,7 +1426,7 @@ fn check_sub2_response(status: StatusCode) -> Result<()> {
 
 // Sub2 also returns 403 for a depleted wallet. Only classify the specific
 // loopback billing envelope. A key/permission failure is not a request to pay.
-fn sub2_credit_exhausted(body: &[u8]) -> bool {
+pub(super) fn sub2_credit_exhausted(body: &[u8]) -> bool {
     let Ok(envelope) = serde_json::from_slice::<Value>(body) else {
         return false;
     };
@@ -1432,7 +1488,8 @@ async fn open(
     api_key: &str,
 ) -> Result<reqwest::Response> {
     if upstream_model.is_empty()
-        || upstream_model == request.alias
+        || (upstream_model == request.alias
+            && !(request.catalog_route && endpoint == SUB2_LOOPBACK))
         || upstream_model.len() > 256
         || upstream_model.chars().any(char::is_control)
         || api_key.is_empty()
@@ -1853,6 +1910,35 @@ mod tests {
     }
 
     #[test]
+    fn astra_reasoning_effort_is_preserved_or_omitted_on_the_wire() {
+        const ASTRA: &str = "go-gpt-6.3-astra";
+        for stream in [false, true] {
+            let mut input = request(stream);
+            input["model"] = json!(ASTRA);
+            for effort in ["low", "medium", "high", "xhigh", "max", "auto"] {
+                input["reasoning_effort"] = json!(effort);
+                let mut req = prepare_catalog(input.clone(), ASTRA, 120).unwrap();
+                let wire: Value =
+                    serde_json::from_slice(&upstream_body(&mut req, ASTRA).unwrap()).unwrap();
+                if effort == "auto" {
+                    assert!(wire.get("reasoning_effort").is_none());
+                } else {
+                    assert_eq!(wire["reasoning_effort"], effort);
+                }
+            }
+            for invalid in [json!("ultra"), json!("persistent"), json!("fast"), json!(1)] {
+                input["reasoning_effort"] = invalid;
+                assert!(prepare_catalog(input.clone(), ASTRA, 120).is_err());
+            }
+            for effort in ["auto", "max"] {
+                let mut other = request(stream);
+                other["reasoning_effort"] = json!(effort);
+                assert!(prepare_catalog(other, PUBLIC, 120).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn hints_follow_actual_tool_catalog_without_modifying_chat_or_custom_system_prompts() {
         let legacy = "before\n## Planning\ncall update_plan\n## Task execution\nedits\n## `update_plan`\nsteps";
         let allowed = HashSet::from(["exec_command".to_owned()]);
@@ -2204,6 +2290,38 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn catalog_empty_prelude_does_not_bind_synthetic_identity() {
+        let ready = || prepare_catalog(request(true), PUBLIC, 120).unwrap();
+        let prefix = json!({"id":"resp-placeholder","choices":[{"delta":{"role":"assistant"}}]});
+        let end = json!({"id":"resp_final","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":1}});
+        let wire =
+            |c: &Value| format!("data: {prefix}\n\ndata: {c}\n\ndata: {end}\n\ndata: [DONE]\n\n");
+        let mut event = json!({"id":"resp-placeholder","choices":[{"delta":{"content":" "}}]});
+        assert!(simulated(ready(), wire(&event).as_bytes()).is_ok());
+        event["choices"][0]["delta"]["content"] = json!("real");
+        assert!(simulated(ready(), wire(&event).as_bytes()).is_err());
+    }
+
+    #[tokio::test]
+    async fn early_tool_usage_is_not_a_finish_and_must_match_final_counts() {
+        let ready = || prepare_catalog(request(true), PUBLIC, 120).unwrap();
+        let usage = json!({"prompt_tokens":9,"completion_tokens":5});
+        let tool = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"inspect","arguments":"{}"}}]}}],"usage":usage});
+        let mut end = json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":usage});
+        let wire = |e: &Value| format!("data: {tool}\n\ndata: {e}\n\ndata: [DONE]\n\n");
+        assert_eq!(
+            body(simulated(ready(), wire(&end).as_bytes()).unwrap())
+                .await
+                .matches("\"usage\":")
+                .count(),
+            1
+        );
+        end["usage"]["completion_tokens"] = json!(40);
+        assert!(simulated(ready(), wire(&end).as_bytes()).is_err());
+        end["usage"] = Value::Null;
+        assert!(simulated(ready(), wire(&end).as_bytes()).is_err());
+    }
     #[tokio::test]
     async fn repeated_final_usage_is_emitted_once_and_bound_to_one_response() {
         let counts = json!({"prompt_tokens":9,"completion_tokens":5,"total_tokens":14,

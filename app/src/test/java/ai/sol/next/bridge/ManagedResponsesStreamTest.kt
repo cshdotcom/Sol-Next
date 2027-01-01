@@ -62,9 +62,9 @@ class ManagedResponsesStreamTest {
         }.toString(),
     )
 
-    private fun forward(input: String, request: JsonObject? = null): String {
+    private fun forward(input: String, request: JsonObject? = null, model: String = Service.CLI_MODEL): String {
         val out = ByteArrayOutputStream()
-        ManagedResponsesStream.forward(Buffer().writeUtf8(input), out, Service.CLI_MODEL, request)
+        ManagedResponsesStream.forward(Buffer().writeUtf8(input), out, model, request)
         return out.toString("UTF-8")
     }
 
@@ -530,6 +530,27 @@ class ManagedResponsesStreamTest {
         }
     }
 
+    @Test fun duplicateToolArgumentDoesNotReleaseAnyCallInTheBatch() {
+        val calls = call(0, "a", "inspect", "{}") +
+            call(1, "b", "inspect", """{"target":{"x":1,""") +
+            call(1, null, null, """"\u0078":2}}""") + chunk("{}", "tool_calls")
+        assertFailed(chat(calls + done))
+        assertFailed(forward(calls + usage, chatRequest))
+    }
+
+    @Test fun toolFragmentErrorsDoNotReleaseEarlierCalls() {
+        val first = call(0, "a", "inspect", "{}")
+        val function = """"name":"inspect","arguments":"{}""""
+        for (field in listOf(""""error":{"message":"private"}""",
+                """"incomplete_details":{"reason":"length"}""", """"status":"failed"""")) {
+            for (part in listOf("""$field,"function":{$function}""", """"function":{$function,$field}""")) {
+                val calls = first + chunk("""{"tool_calls":[{"index":1,"id":"b","type":"function",$part}]}""", "tool_calls")
+                assertFailed(chat(calls + done))
+                assertFailed(forward(calls + usage, chatRequest))
+            }
+        }
+    }
+
     private fun assertFailed(wire: String) {
         assertEquals(1, wire.split("HTTP/1.1").size - 1)
         val stream = events(wire)
@@ -540,6 +561,27 @@ class ManagedResponsesStreamTest {
         assertFalse("custom_tool_call" in wire)
         assertFalse("\"type\":\"function_call\"" in wire)
         assertFalse("private" in wire)
+    }
+
+    @Test fun selectedManagedAliasGuardsFastTextAndToolCompletion() {
+        val alias = "go-glm-5.3-flash"
+        fun alternate(part: String) = part.replace(Service.MODEL, alias)
+        val text = chunk("""{"content":"hello"}""")
+        val tools = call(0, "call_a", "inspect", "{}") + chunk("{}", "tool_calls")
+        val legacy = forward(text + tools + usage, chatRequest, "deepseek-v4.1-flash")
+        assertEquals("response.completed", events(legacy).last().type())
+        val good = forward(alternate(text + tools) + usage, chatRequest, alias)
+        val success = events(good)
+        assertEquals("response.completed", success.last().type())
+        assertEquals(JsonPrimitive(alias), success.last().getValue("response").jsonObject["model"])
+        assertEquals(1, success.count { it.type() == "response.function_call_arguments.done" })
+        assertThrows(IOException::class.java) { forward(text + usage, chatRequest, alias) }
+        assertThrows(IOException::class.java) { forward(alternate(text) + usage, chatRequest) }
+        assertFailed(forward(alternate(role) + text + alternate(tools) + usage, chatRequest, alias))
+        assertFailed(forward(alternate(text) + tools + usage, chatRequest, alias))
+        val legacyUsage = usage.replace("\"choices\":", "\"model\":\"go-assistant\",\"choices\":")
+        assertFailed(forward(alternate(text + tools) + legacyUsage, chatRequest, alias))
+        assertFailed(forward((text + tools).replace("\"model\":\"go-assistant\",", "") + usage, chatRequest, alias))
     }
 
     @Test fun incompleteOrInvalidBatchNeverReleasesAnyTool() {

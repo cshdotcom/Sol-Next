@@ -182,6 +182,13 @@ test("native model selection needs a single local composer and a matching commit
   const anotherHome=mount("local",false,true);
   expect(calls).toBe(5);
   expect([...ctx.__codexMobilePickers][0].current.settings).toEqual({model:"home",reasoningEffort:"medium"});
+  for (const blocked of ["fast", "priority", "ultrafast", "ultra", "persistent", "smart", "MAX"]) {
+    expect(await ctx.__codexApplyMobileModel("astra",blocked,"/",()=>alive)).toBe(false);
+  }
+  expect(calls).toBe(5);
+  expect(await ctx.__codexApplyMobileModel("astra","max","/",()=>alive)).toBe(true);
+  expect([...ctx.__codexMobilePickers][0].current.settings).toEqual({model:"astra",reasoningEffort:"max"});
+  expect(saved).toBe("astra");
   anotherHome();
 });
 

@@ -5,7 +5,6 @@ import ai.sol.next.SolNextApp
 import ai.sol.next.auth.ModelServiceSelection
 import ai.sol.next.auth.ModelServiceUnavailable
 import ai.sol.next.auth.SolAccountAuthManager.SolUserAccount
-import ai.sol.next.auth.SolModelServiceProtocol as Service
 import ai.sol.next.auth.SolTrialGatewayClient.TrialState
 import ai.sol.next.bridge.ManagedChatRoute
 import ai.sol.next.canvas.MyDotWire
@@ -79,8 +78,7 @@ internal class UniversalSkydiveModelSession(
             val chosen = selected?.routeSnapshot
             if (consent != null) {
                 require(consent.matchesAccount(owner))
-                require(selected != null && ManagedChatRoute.isManaged(selected) &&
-                    selected.candidate.profileId == ManagedChatRoute.profile(consent))
+                require(selected != null && ManagedChatRoute.matches(selected, consent))
                 return checkNotNull(chosen)
             }
             require(selected == null || !ManagedChatRoute.isManaged(selected))
@@ -156,8 +154,9 @@ internal class UniversalSkydiveModelSession(
         val consent = selection.consent
         val metered = route.isBuiltInCharity || route.baseUrl.trimEnd('/').endsWith("/v2/trial/v1")
         val protocol = if (consent != null) Gateway.PROTO_OPENAI else MyDotWire.protocol(route)
-        val model = if (consent != null) Service.MODEL else route.model
-        val capabilityModel = if (consent != null) Service.CLI_MODEL else route.model
+        val model = consent?.model ?: route.model
+        val capabilityModel = if (consent != null) ManagedChatRoute.capabilityModel(checkNotNull(selection.selected))
+            else route.model
         val secrets = listOfNotNull(route.apiKey, selection.owner?.sessionToken, selection.trial?.sessionToken)
             .filter(String::isNotBlank).distinct()
         // The endpoint identifies the provider, and protocol is part of the actual image wire
@@ -169,7 +168,7 @@ internal class UniversalSkydiveModelSession(
             require(route.model.isNotBlank() && route.model.length <= 200 && route.model.none(Char::isISOControl))
             require(secrets.none { it in route.baseUrl || it in route.model })
             val name = when {
-                consent != null -> Service.DISPLAY_MODEL
+                consent != null -> consent.displayName
                 metered -> "免费额度"
                 route == selection.selected?.routeSnapshot -> selection.selected.candidate.displayName.ifBlank { route.model }
                 else -> route.model
@@ -321,7 +320,7 @@ internal class UniversalSkydiveModelSession(
         check(current())
         val reply = when {
             bound.consent != null -> transport.managed(bound.consent, body) { source ->
-                MyDotWire.read(source, bound.protocol, bound.secrets, managed = true, onDelta = delta,
+                MyDotWire.read(source, bound.protocol, bound.secrets, managedModel = bound.model, onDelta = delta,
                     active = { binding.get() === bound })
             }
             bound.metered -> {

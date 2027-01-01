@@ -100,21 +100,39 @@ class SolWebModelCatalogTest {
         for (native in listOf(true, false)) {
             val model = if (native) "gpt-6.3-astra" else "relay-1"
             val metadata = SolProviderGateway.ModelMetadata(model, reasoningEfforts = levels + listOf(" bad value", " HIGH "))
-            for (level in levels + "none") {
+            val advertised = if (native) levels else levels - "persistent"
+            for (level in advertised + "none") {
                 val expected = if (level == "none") "off" else level
                 val entry = providerEntry(metadata, level, native)
-                assertEquals(levels, options(entry))
+                assertEquals(advertised, options(entry))
                 assertEquals(JsonPrimitive(expected), entry["default_reasoning_level"])
                 val req = buildJsonObject { put("reasoning", buildJsonObject { put("effort", level) }) }
-                assertEquals(expected, SolWebModelCatalog.chatEffort(req, model, "high", metadata))
+                assertEquals(expected.takeUnless { it == "persistent" }, SolWebModelCatalog.chatEffort(req, model, "high", metadata))
                 val response = SolWebModelCatalog.nativeRequest(req, model, true, metadata)
-                assertEquals(JsonPrimitive(expected), response.getValue("reasoning").jsonObject["effort"])
+                if (expected == "persistent") assertFalse("reasoning" in response)
+                else assertEquals(JsonPrimitive(expected), response.getValue("reasoning").jsonObject["effort"])
             }
             val single = providerEntry(metadata.copy(reasoningEfforts = listOf("low")), "high", native)
             assertEquals(JsonPrimitive(false), single["supports_reasoning_effort_updates"])
         }
         assertEquals(JsonPrimitive("vendor.deep"), catalog("custom", "vendor.deep")["default_reasoning_level"])
         assertEquals(JsonPrimitive("vendor.deep"), translate("custom", null, "vendor.deep")["reasoning_effort"])
+    }
+
+    @Test fun fastRequiresAPerModelOfferAndExplicitSelection() {
+        val model = "gpt-6.3-astra"
+        val metadata = SolProviderGateway.ModelMetadata(model, supportsPriority = true)
+        val disabled = metadata.copy(supportsPriority = false)
+        val request = buildJsonObject { put("input", "test"); put("service_tier", "priority") }
+        val standard = JsonObject(request - "service_tier")
+        assertFalse("service_tiers" in providerEntry(disabled, "high", true))
+        assertEquals(JsonNull, providerEntry(metadata, "high", true)["default_service_tier"])
+        assertFalse("service_tier" in SolWebModelCatalog.nativeRequest(request, model, true, disabled))
+        assertFalse("service_tier" in SolWebModelCatalog.nativeRequest(standard, model, true, metadata))
+        assertEquals(JsonPrimitive("priority"), SolWebModelCatalog.nativeRequest(request, model, true, metadata)["service_tier"])
+        val chat = SolEmbeddedAgentRuntime.translateResponsesRequestToChat(request, model, "high", modelMetadata = metadata)
+        assertEquals(JsonPrimitive("priority"), chat["service_tier"])
+        assertFalse("service_tier" in ManagedChatRoute.payload(request, "high", "go-gpt-6.3-astra"))
     }
 
     @Test fun textOnlyAndReasoningDisabledOverrideKnownModelAndProtocolDefaults() {
@@ -230,7 +248,7 @@ class SolWebModelCatalogTest {
     }
 
     @Test fun astraUsesTheShippedCliProfileEvenWithARelayAlias() {
-        val expected = listOf("low", "medium", "high", "xhigh", "max", "ultra", "persistent")
+        val expected = listOf("low", "medium", "high", "xhigh", "max", "persistent")
         for (model in listOf("gpt-6.3-astra", "relay/GPT-6.3-Astra:fast", "6.3 Astra", "GPT 6.3 Astra")) {
             val entry = catalog(model, "auto", native = true)
             assertEquals(model, expected, options(entry))
@@ -253,7 +271,8 @@ class SolWebModelCatalogTest {
             val request = buildJsonObject { put("reasoning", reasoning) }
             val payload = SolWebModelCatalog.nativeRequest(request, model, binding.supportsReasoning)
             assertEquals(JsonPrimitive(model), payload["model"])
-            assertEquals(reasoning, payload["reasoning"])
+            if (level == "persistent") assertFalse("reasoning" in payload)
+            else assertEquals(reasoning, payload["reasoning"])
         }
         assertFalse("persistent" in options(catalog("gpt-6.2-astra", "medium", native = true)))
         assertEquals("xhigh", bind("gpt-5.5", "ultra", native = true, chat = false).defaultEffort)
@@ -271,6 +290,18 @@ class SolWebModelCatalogTest {
             val entry = catalog(slug, level, native = true)
             val expected = buildMap<String, JsonElement> {
                 putAll(profile)
+                remove("service_tiers")
+                remove("default_service_tier")
+                remove("additional_speed_tiers")
+                val levels = profile["supported_reasoning_levels"] as? JsonArray
+                if (levels != null) {
+                    put("supported_reasoning_levels", JsonArray(levels.filterNot {
+                        it.jsonObject["effort"] == JsonPrimitive("ultra")
+                    }.map { level ->
+                        if (slug != "gpt-6.3-astra") level else
+                            JsonObject(level.jsonObject + ("description" to JsonPrimitive("由服务商模型目录提供")))
+                    }))
+                }
                 if (profile["tool_mode"] == JsonPrimitive("code_mode_only")) {
                     put("tool_mode", JsonPrimitive("direct"))
                     put("use_responses_lite", JsonPrimitive(false))
@@ -289,20 +320,21 @@ class SolWebModelCatalogTest {
     @Test fun explicitChatAndResponsesFallbackSendAllAdjustableEfforts() {
         for (model in listOf("gpt-6.3-astra", "6.3 Astra", "vendor/GPT-6.3-Astra:fast", "gpt-6.2-sol")) {
             val entry = catalog(model, "auto")
-            assertEquals(model, fullLevels, options(entry))
+            val astra = SolProviderGateway.canonicalAstraModelId(model) == "gpt-6.3-astra"
+            val expected = if (astra) listOf("low", "medium", "high", "xhigh", "max") else fullLevels
+            assertEquals(model, expected, options(entry))
             assertEquals(JsonPrimitive("high"), entry["default_reasoning_level"])
-            for (level in fullLevels) {
+            for (level in expected) {
                 val body = translate(model, level, "medium")
                 assertEquals(JsonPrimitive(model), body["model"])
                 assertEquals(JsonPrimitive(level), body["reasoning_effort"])
             }
-            for (level in listOf("xhigh", "max", "ultra")) {
-                assertEquals(JsonPrimitive("xhigh"), translate(model, level, "low")["reasoning_effort"])
-            }
+            assertFalse("reasoning_effort" in translate(model, "ultra", "low"))
+            assertFalse("reasoning_effort" in translate(model, "auto", "low"))
             assertFalse("reasoning_effort" in translate(model, "high", ""))
             assertFalse("reasoning_effort" in translate(model, "unexpected", "medium"))
         }
-        assertEquals(JsonPrimitive("high"), translate("gpt-6.3-astra", "persistent", "low")["reasoning_effort"])
+        assertFalse("reasoning_effort" in translate("gpt-6.3-astra", "persistent", "low"))
         assertFalse("reasoning_effort" in translate("gpt-6.2-astra", "persistent", "low"))
     }
 
@@ -351,7 +383,7 @@ class SolWebModelCatalogTest {
     }
 
     @Test fun utilityModelsAndDisabledAdaptersRemainLockedToNone() {
-        assertTrue("ultra" in options(catalog("gpt-6.3-astra", "high", native = true)))
+        assertFalse("ultra" in options(catalog("gpt-6.3-astra", "high", native = true)))
         assertEquals(listOf("none"), options(catalog("gpt-6.3-astra", "high", chat = false)))
         assertEquals(listOf("none"), options(catalog("gpt-5", "low", chat = false)))
 

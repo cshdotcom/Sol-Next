@@ -5,6 +5,11 @@
 
 package ai.sol.next.os
 
+import ai.sol.next.SolNextApp
+import ai.sol.next.auth.ManagedMediaSelection
+import ai.sol.next.superapp.managedVoice
+import ai.sol.next.superapp.synthesizeAudio
+import ai.sol.next.voice.SolFreeCloudVoiceClient
 import ai.sol.next.voice.SolCloudAsrClient
 import ai.sol.next.voice.SolLocalNeuralTts
 import ai.sol.next.voice.SolRealtimeVoiceConfig
@@ -30,6 +35,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -330,7 +336,7 @@ class SolVoiceSpeaker(
 
     /** Explicit read-aloud helper that always speaks even when ambient auto-TTS is off. */
     fun speakAloud(rawMarkdown: String, onDone: (() -> Unit)? = null) {
-        speak(rawMarkdown, force = true, onDone = onDone)
+        speakInternal(rawMarkdown, force = true, speedOverride = null, onDone = onDone, allowManaged = true)
     }
 
     /**
@@ -348,6 +354,11 @@ class SolVoiceSpeaker(
         force: Boolean = false,
         speedOverride: Float? = null,
         onDone: (() -> Unit)? = null,
+    ) = speakInternal(rawMarkdown, force, speedOverride, onDone, allowManaged = false)
+
+    // Background alerts, notification readouts and navigation never opt in to paid synthesis.
+    private fun speakInternal(
+        rawMarkdown: String, force: Boolean, speedOverride: Float?, onDone: (() -> Unit)?, allowManaged: Boolean,
     ) {
         val safeDone = onceCallback(onDone)
         if (isShutdown || (!force && !_enabled.value)) {
@@ -362,10 +373,12 @@ class SolVoiceSpeaker(
         SolLocalNeuralTts.stopActivePreview()
         _previewingSid.value = null
         val rtCfg = realtimeVoiceConfig()
-        if (rtCfg != null && rtCfg.hasCloudTtsConfigured) {
+        val managed = if (allowManaged) (appContext as? SolNextApp)?.managedVoice("speech") else null
+        if (rtCfg != null && (managed != null || rtCfg.hasCloudTtsConfigured)) {
             speakWithOptionalCloudTts(
                 text = clean,
                 cfg = rtCfg,
+                managed = managed,
                 onDone = safeDone,
                 preferEnglish = false,
                 sidOverride = SolLocalNeuralTts.USE_PREFERRED_SID,
@@ -466,6 +479,7 @@ class SolVoiceSpeaker(
         preferEnglish: Boolean,
         sidOverride: Int,
         speedOverride: Float?,
+        managed: ManagedMediaSelection? = null,
     ) {
         stopSystemOnly()
         stopCloudOnly()
@@ -475,6 +489,17 @@ class SolVoiceSpeaker(
         cloudJob = cloudScope.launch {
             var handedOffToSystem = false
             try {
+                if (managed != null) {
+                    val app = appContext as SolNextApp
+                    for (chunk in SolFreeCloudVoiceClient.splitForSynthesis(text.take(MAX_SPOKEN_CHARS))) {
+                        if (!isActive || isShutdown || cloudGen.get() != gen) break
+                        val bytes = managed.synthesizeAudio(app, chunk)
+                        if (!isActive || isShutdown || cloudGen.get() != gen || !managed.isCurrent(app)) break
+                        acquireDuckFocus()
+                        if (!playMediaBytes(bytes, gen)) break
+                    }
+                    return@launch
+                }
                 val effectiveSid = if (sidOverride >= 0) {
                     SolLocalNeuralTts.normalizeVoiceSid(sidOverride)
                 } else {
@@ -513,6 +538,9 @@ class SolVoiceSpeaker(
                 }
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (error: Exception) {
+                if (managed == null) throw error
+                android.util.Log.w("SolVoiceSpeaker", "Managed speech stopped: " + error.javaClass.simpleName)
             } finally {
                 if (!handedOffToSystem) {
                     if (doneCallbacks.isEmpty() && cloudGen.get() == gen) {

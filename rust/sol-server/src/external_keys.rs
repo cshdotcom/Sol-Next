@@ -6,8 +6,15 @@ use axum::http::header;
 use rusqlite::TransactionBehavior;
 use std::os::unix::fs::MetadataExt;
 
+#[path = "external_protocol.rs"]
+mod protocol;
+use protocol::Format;
+
 const MODEL: &str = "deepseek-v4.1-flash";
-const LIMIT: i64 = 5;
+// Older apps validate an exact five-field response and reject larger lists.
+// This affects only their read window. All clients may create more keys.
+const LEGACY_WINDOW: i64 = 5;
+const PAGE_SIZE: i64 = 100;
 const PREFIX: &str = "sk-go-";
 const DOMAIN: &str = "inference-external-v1";
 const BASE: &str = "https://api.solnext.app/v1";
@@ -24,6 +31,8 @@ pub(super) fn init(c: &Connection) -> rusqlite::Result<()> {
           CHECK ((digest IS NULL) = (revoked_at_ms IS NOT NULL))
         );
         CREATE INDEX IF NOT EXISTS model_external_active ON model_external_keys(subject,revoked_at_ms);
+        CREATE INDEX IF NOT EXISTS model_external_listing
+          ON model_external_keys(subject,sub2_user,created_at_ms DESC,id) WHERE revoked_at_ms IS NULL;
         CREATE TRIGGER IF NOT EXISTS model_external_delete BEFORE DELETE ON users BEGIN
             DELETE FROM model_external_keys WHERE uid=OLD.uid;
         END;
@@ -116,6 +125,99 @@ fn require_current(c: &Connection, id: &Identity, cfg: &Service, ttl: i64) -> Ap
     cfg.check_preview(&id.uid)
 }
 
+fn available_models(cfg: &Service) -> impl Iterator<Item = PublicModel<'_>> {
+    std::iter::once(PublicModel {
+        id: MODEL,
+        display_name: "DeepSeek V4.1 Flash",
+        capability: "chat",
+        recommended: false,
+    })
+    .chain(cfg.catalog.available())
+    .chain(cfg.media.available())
+}
+
+enum Listing {
+    Legacy,
+    All,
+    Page(i64),
+}
+impl Listing {
+    fn parse(headers: &HeaderMap) -> ApiResult<Self> {
+        let mut version = headers.get_all("x-codex-go-keys").iter();
+        let mut page = headers.get_all("x-codex-go-keys-page").iter();
+        let result = match (version.next(), page.next()) {
+            (None, None) => Self::Legacy,
+            (Some(v), None) if v == "2" => Self::All,
+            (Some(v), Some(raw)) if v == "2" => {
+                let offset = raw
+                    .to_str()
+                    .ok()
+                    .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .filter(|n| n % PAGE_SIZE == 0)
+                    .ok_or_else(invalid)?;
+                Self::Page(offset)
+            }
+            _ => return Err(invalid()),
+        };
+        if version.next().is_some() || page.next().is_some() {
+            return Err(invalid());
+        }
+        Ok(result)
+    }
+
+    fn read(
+        &self,
+        tx: &Connection,
+        subject: &str,
+        user: i64,
+        eligible: bool,
+        cfg: &Service,
+    ) -> ApiResult<Response> {
+        let (count, offset) = match self {
+            Self::Legacy => (LEGACY_WINDOW, 0),
+            Self::All => (-1, 0),
+            Self::Page(offset) => (PAGE_SIZE, *offset),
+        };
+        let mut stmt = tx
+            .prepare(
+                "SELECT id,label,suffix,created_at_ms FROM model_external_keys
+            WHERE subject=?1 AND sub2_user=?2 AND revoked_at_ms IS NULL
+            ORDER BY created_at_ms DESC,id LIMIT ?3 OFFSET ?4",
+            )
+            .map_err(|_| internal())?;
+        let keys = stmt
+            .query_map(params![subject, user, count, offset], |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?,
+                    "suffix": r.get::<_, String>(2)?, "created_at_ms": r.get::<_, i64>(3)?
+                }))
+            })
+            .map_err(|_| internal())?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| internal())?;
+        let mut data = json!({"eligible":eligible,"limit":null,"base_url":BASE,"model":MODEL});
+        data["keys"] = Value::Array(keys);
+        if matches!(self, Self::Legacy) {
+            data["limit"] = json!(LEGACY_WINDOW);
+        } else {
+            data["models"] = json!(available_models(cfg).collect::<Vec<_>>());
+        }
+        if matches!(self, Self::Page(_)) {
+            let total: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM model_external_keys
+                WHERE subject=?1 AND sub2_user=?2 AND revoked_at_ms IS NULL",
+                    params![subject, user],
+                    |r| r.get(0),
+                )
+                .map_err(|_| internal())?;
+            data["total"] = json!(total);
+        }
+        Ok(Json(data).into_response())
+    }
+}
+
 pub(super) async fn app(
     State(s): State<AppState>,
     method: Method,
@@ -141,6 +243,7 @@ pub(super) async fn manage(
     if h.get_all(header::AUTHORIZATION).iter().count() != 1 || body.len() > 2048 {
         return Err(invalid());
     }
+    let listing = Listing::parse(&h)?;
     let change = if method == Method::POST {
         if !h
             .get(header::CONTENT_TYPE)
@@ -161,7 +264,11 @@ pub(super) async fn manage(
             Change::Revoke { id } if hex_id(id, 32) => (),
             _ => return Err(invalid()),
         }
-        throttle(s, &id.uid, "external_key_change", 16., 0.15)?;
+        let scope = match &op {
+            Change::Create { .. } => "external_key_create",
+            Change::Revoke { .. } => "external_key_revoke",
+        };
+        throttle(s, &id.uid, scope, 16., 0.15)?;
         Some(op)
     } else if method == Method::GET && body.is_empty() {
         throttle(s, &id.uid, "external_key_list", 24., 1.)?;
@@ -175,21 +282,10 @@ pub(super) async fn manage(
         let mode=if change.is_some(){TransactionBehavior::Immediate}else{TransactionBehavior::Deferred};
         let tx=c.transaction_with_behavior(mode).map_err(|_|internal())?;
         require_current(&tx,&id,&cfg,ttl)?;
-        let active=params![id.subject,user];
         let result=match change{
-            None=>{
-                let mut stmt=tx.prepare("SELECT id,label,suffix,created_at_ms FROM model_external_keys
-                   WHERE subject=?1 AND sub2_user=?2 AND revoked_at_ms IS NULL ORDER BY created_at_ms DESC,id").map_err(|_|internal())?;
-                let keys=stmt.query_map(active,|r| Ok(json!({"id":r.get::<_,String>(0)?,
-                        "name":r.get::<_,String>(1)?,"suffix":r.get::<_,String>(2)?,
-                        "created_at_ms":r.get::<_,i64>(3)?})))
-                    .map_err(|_|internal())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|_|internal())?;
-                Json(json!({"eligible":eligible,"keys":keys,"limit":LIMIT,"base_url":BASE,"model":MODEL})).into_response()
-            }
+            None=>listing.read(&tx,&id.subject,user,eligible,&cfg)?,
             Some(Change::Create{name,request_id})=>{
                 if !eligible{return Err(denied())}
-                let used:i64=tx.query_row("SELECT COUNT(*) FROM model_external_keys WHERE subject=?1 AND sub2_user=?2 AND revoked_at_ms IS NULL",active,|r|r.get(0)).map_err(|_|internal())?;
-                if used>=LIMIT {return Err(conflict())}
                 let name=name.trim();
                 let mut raw=Zeroizing::new(String::from(PREFIX));
                 raw.push_str(&Zeroizing::new(random_token()?));
@@ -216,18 +312,35 @@ pub(super) async fn manage(
     }).await
 }
 
-async fn authenticate(s: &AppState, h: &HeaderMap) -> ApiResult<Zeroizing<String>> {
+pub(super) async fn authenticate(s: &AppState, h: &HeaderMap) -> ApiResult<BillingAccount> {
+    authenticate_for(s, h, Format::Chat).await
+}
+
+async fn authenticate_for(
+    s: &AppState,
+    h: &HeaderMap,
+    format: Format,
+) -> ApiResult<BillingAccount> {
     let cfg = enabled(s)?;
-    if h.get_all(header::AUTHORIZATION).iter().count() != 1 {
-        return Err(invalid_key());
-    }
-    let token = Zeroizing::new(auth::extract_bearer_token(h).ok_or_else(invalid_key)?);
+    let token = if let Some(value) = h.get("x-api-key") {
+        if format != Format::Messages
+            || h.contains_key(header::AUTHORIZATION)
+            || h.get_all("x-api-key").iter().count() != 1
+        {
+            return Err(invalid_key());
+        }
+        Zeroizing::new(value.to_str().map_err(|_| invalid_key())?.to_owned())
+    } else {
+        if h.get_all(header::AUTHORIZATION).iter().count() != 1 {
+            return Err(invalid_key());
+        }
+        Zeroizing::new(auth::extract_bearer_token(h).ok_or_else(invalid_key)?)
+    };
     if !token.strip_prefix(PREFIX).is_some_and(|v| hex_id(v, 64)) {
         return Err(invalid_key());
     }
     let digest = cfg.derive(DOMAIN, &token);
-    let identity_cfg = cfg.clone();
-    let (uid, subject) = blocking(s.db.clone(), move |c| {
+    blocking(s.db.clone(), move |c| {
         let row = c
             .query_row(
                 "SELECT k.uid,k.subject,k.sub2_user,u.created_at_ms,coalesce(e.gen,'')
@@ -253,22 +366,21 @@ async fn authenticate(s: &AppState, h: &HeaderMap) -> ApiResult<Zeroizing<String
         if subject != auth::sha256_hex(&format!("sub2-v1|{uid}|{created}|{generation}")) {
             return Err(invalid_key());
         }
-        identity_cfg.check_preview(&uid)?;
-        if !paid(identity_cfg.credit_state_dir.as_deref(), user) {
+        cfg.check_preview(&uid)?;
+        if !paid(cfg.credit_state_dir.as_deref(), user) {
             return Err(api_error(
                 StatusCode::FORBIDDEN,
                 "paid_account_required",
                 "A verified top-up is required. Check the account in codex go.",
             ));
         }
-        Ok((uid, subject))
+        Ok(BillingAccount { subject, user })
     })
-    .await?;
-    throttle(s, &uid, "model_run", 12., 2.)?;
-    Ok(cfg.inference_key(&subject))
+    .await
 }
-fn catalog_entry() -> Value {
-    json!({"id":MODEL,"object":"model","created":1797206400,"owned_by":"codex-go"})
+fn catalog_entry(model: PublicModel<'_>) -> Value {
+    json!({"id":model.id,"object":"model","created":1797206400,"owned_by":"codex-go",
+           "display_name":model.display_name,"capability":model.capability,"recommended":model.recommended})
 }
 pub(super) async fn models(
     State(s): State<AppState>,
@@ -278,12 +390,32 @@ pub(super) async fn models(
     if uri.query().is_some() {
         return Err(invalid());
     }
-    let _ = authenticate(&s, &h).await?;
-    if uri.path().ends_with("/models") {
-        Ok(Json(json!({"object":"list","data":[catalog_entry()]})))
-    } else {
-        Ok(Json(catalog_entry()))
+    authenticate(&s, &h).await?;
+    let cfg = enabled(&s)?;
+    let data: Vec<_> = available_models(&cfg).map(catalog_entry).collect();
+    Ok(Json(json!({"object":"list","data":data})))
+}
+pub(super) async fn model(
+    State(s): State<AppState>,
+    OriginalUri(uri): OriginalUri,
+    Path(id): Path<String>,
+    h: HeaderMap,
+) -> ApiResult<Json<Value>> {
+    if uri.query().is_some() {
+        return Err(invalid());
     }
+    authenticate(&s, &h).await?;
+    let cfg = enabled(&s)?;
+    available_models(&cfg)
+        .find(|model| model.id == id)
+        .map(|model| Json(catalog_entry(model)))
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::NOT_FOUND,
+                "model_not_found",
+                "Select an available model from /v1/models.",
+            )
+        })
 }
 fn request_too_large() -> ApiError {
     api_error(
@@ -298,6 +430,24 @@ pub(super) async fn chat(
     h: HeaderMap,
     body: Result<Bytes, axum::extract::rejection::BytesRejection>,
 ) -> ApiResult<Response> {
+    let format = match uri.path().rsplit('/').next() {
+        Some("responses") => Format::Responses,
+        Some("messages") => Format::Messages,
+        Some("completions") => Format::Chat,
+        _ => return Err(invalid()),
+    };
+    complete(&s, &h, format, uri.query().is_some(), body)
+        .await
+        .map_err(|e| format.error(e))
+}
+
+async fn complete(
+    s: &AppState,
+    h: &HeaderMap,
+    format: Format,
+    has_query: bool,
+    body: Result<Bytes, axum::extract::rejection::BytesRejection>,
+) -> ApiResult<Response> {
     let body = body.map_err(|e| {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
             request_too_large()
@@ -305,16 +455,17 @@ pub(super) async fn chat(
             invalid()
         }
     })?;
-    if uri.query().is_some() {
+    if has_query {
         return Err(invalid());
     }
-    let key = authenticate(&s, &h).await?;
-    let cfg = enabled(&s)?;
+    let account = authenticate_for(s, h, format).await?;
+    let cfg = enabled(s)?;
+    let key = cfg.inference_key(&account.subject);
     let bad = || {
         api_error(
             StatusCode::BAD_REQUEST,
             "invalid_request_error",
-            "Select deepseek-v4.1-flash and send a valid Chat Completions request.",
+            "Select a chat model from /v1/models and send a supported request.",
         )
     };
     let mut data: Value = serde_json::from_slice(&body).map_err(|_| bad())?;
@@ -330,14 +481,27 @@ pub(super) async fn chat(
             fields.remove("store");
         }
     }
-    let prepared = proxy::prepare(data, MODEL, cfg.limit).map_err(|e| {
-        if e.status == StatusCode::PAYLOAD_TOO_LARGE {
+    let data = format.input(data)?;
+    let model = data["model"].as_str().ok_or_else(bad)?.to_owned();
+    let parallel = data["parallel_tool_calls"].as_bool().unwrap_or(true);
+    // Keep the legacy public name on replies. Additional models go through
+    // the same allowlist and usage validation as the app's managed chat.
+    let (prepared, backend) = if data["model"] == MODEL {
+        proxy::prepare(data, MODEL, cfg.limit)
+            .map(|request| (request, INTERNAL_MODEL))
+            .map_err(|e| error(e.status, e.code))
+    } else {
+        prepare_chat(&cfg, data)
+    }
+    .map_err(|(status, _)| {
+        if status == StatusCode::PAYLOAD_TOO_LARGE {
             request_too_large()
         } else {
             bad()
         }
     })?;
-    inference(prepared, &key)
+    let stream = prepared.is_stream();
+    let response = inference_with_model(prepared, &key, backend)
         .await
         .map_err(|(status, Json(details))| {
             let (kind, message) = match status.as_u16() {
@@ -355,15 +519,13 @@ pub(super) async fn chat(
                     "rate_limit_exceeded",
                     "Too many requests. Please wait before retrying.",
                 ),
-                400 => (
-                    "invalid_request_error",
-                    "Unsupported Chat Completions request.",
-                ),
+                400 => ("invalid_request_error", "Unsupported model request."),
                 _ => (
                     "model_unavailable",
                     "The model did not return a usable response.",
                 ),
             };
             api_error(status, kind, message)
-        })
+        })?;
+    format.output(response, model, parallel, stream).await
 }

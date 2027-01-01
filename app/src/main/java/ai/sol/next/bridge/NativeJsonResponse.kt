@@ -26,17 +26,20 @@ internal object NativeJsonResponse {
         check(call.isNotBlank() && calls.add(call))
         val name = checkNotNull(item.string("name"))
         val namespace = item.string("namespace")
+        check(namespace != null || (item["namespace"] ?: JsonNull) == JsonNull)
         val tools = request["tools"] as? JsonArray ?: error("missing tools")
-        val group = if (namespace == null) tools else {
+        val custom = item.string("type") == "custom_tool_call"
+        val kind = if (custom) "custom" else "function"
+        fun matches(tool: JsonObject) = tool.string("name") == name && tool.string("type") == kind
+        // An explicit "functions" namespace is the CLI's top-level spelling.
+        val flat = namespace.isNullOrEmpty() || namespace == "functions"
+        val group = if (flat && tools.any { it is JsonObject && matches(it) }) tools else {
             val parent = tools.filterIsInstance<JsonObject>().single {
-                it.string("type") == "namespace" && it.string("name") == namespace
+                it.string("type") == "namespace" && it.string("name") == (if (flat) "functions" else namespace)
             }
             parent.getValue("tools") as JsonArray
         }
-        val custom = item.string("type") == "custom_tool_call"
-        val schema = group.filterIsInstance<JsonObject>().single {
-            it.string("name") == name && it.string("type") == (if (custom) "custom" else "function")
-        }
+        val schema = group.filterIsInstance<JsonObject>().single(::matches)
         if (custom) {
             check(item.string("input") != null)
         } else {
@@ -73,12 +76,12 @@ internal object NativeJsonResponse {
         val id = checkNotNull(response.string("id"))
         check(id.isNotBlank() && id.length <= 512)
         val output = response.getValue("output") as JsonArray
-        val repair = NativeScreenResponse.forRequest(request)
+        val repair = NativeScreenResponse.forStream(request)
         val ids = mutableSetOf<String>()
         val calls = mutableSetOf<String>()
         var visible = false
         val items = output.map { entry ->
-            val item = repair?.repair(entry as JsonObject) ?: (entry as JsonObject)
+            val item = repair.repair(entry as JsonObject)
             item.finished()
             item.string("id")?.let { check(it.isNotBlank() && ids.add(it)) }
             when (item.string("type")) {
@@ -101,6 +104,7 @@ internal object NativeJsonResponse {
             item
         }
         check(visible || calls.isNotEmpty())
+        check(calls.size <= 1 || request["parallel_tool_calls"] != JsonPrimitive(false))
         val wire = Buffer()
         fun emit(kind: String, fields: JsonObjectBuilder.() -> Unit) {
             val data = buildJsonObject { put("type", kind); fields() }

@@ -1,8 +1,8 @@
 # Build the Android ARM64 release · 从源码构建 Android 正式版
 
-[Download the Build 1124 source ZIP](https://github.com/chongyangzhang92-hub/codex-go/archive/refs/tags/v0.3.9-build.1124.zip) · [中文说明](#中文说明) · [Source archives and licenses](../codex-mobile/upstream/README.md)
+[Download the Build 1130 source ZIP](https://github.com/chongyangzhang92-hub/codex-go/archive/refs/tags/v0.3.9-build.1130.zip) · [中文说明](#中文说明) · [Source archives and licenses](../codex-mobile/upstream/README.md)
 
-The release tag `v0.3.9-build.1124` includes the Android build scripts and source. Extract the ZIP to a new directory. You can also use a checkout of the source tag. Neither method needs a GitHub account, Git LFS, local project configuration, a private server, or the publisher's signing credentials.
+The release tag `v0.3.9-build.1130` includes the Android build scripts and source. Extract the ZIP to a new directory. You can also use a checkout of the source tag. Neither method needs a GitHub account, Git LFS, local project configuration, a private server, or the publisher's signing credentials.
 
 The default build works without a previous Android APK, a local desktop installation or personal plugin folders. It downloads third-party components, including a compiled desktop renderer. The original Electron renderer source is not part of this repository. Check the licenses below before using or distributing a build.
 
@@ -78,7 +78,7 @@ The signed public release uses package `ai.sol.next`. A local key produces a dif
 
 ## 中文说明
 
-下载本页顶部的源码 ZIP 并解压。1124 正式版标签包含安卓源码和构建脚本。准备 JDK 17、Node 24、npm、Rust、Android SDK 和上面列出的命令行工具，设置 `JAVA_HOME` 和 `ANDROID_HOME`，按上面的 `sdkmanager`、`rustup` 命令安装对应组件。在解压后的根目录运行以下命令。
+下载本页顶部的源码 ZIP 并解压。1130 正式版标签包含安卓源码和构建脚本。准备 JDK 17、Node 24、npm、Rust、Android SDK 和上面列出的命令行工具，设置 `JAVA_HOME` 和 `ANDROID_HOME`，按上面的 `sdkmanager`、`rustup` 命令安装对应组件。在解压后的根目录运行以下命令。
 
 ```bash
 bash scripts/build-public-android.sh --test

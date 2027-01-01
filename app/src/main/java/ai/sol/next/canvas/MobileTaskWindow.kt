@@ -2,11 +2,15 @@
 package ai.sol.next.canvas
 
 import ai.sol.next.SolNextApp
+import ai.sol.next.superapp.managedVoice
 import ai.sol.next.bg.SolMultiVirtualScreenPool.PoolSnapshot
+import ai.sol.next.bg.mobileGuidanceRejection
+import ai.sol.next.bg.matchesTarget
 import ai.sol.next.canvas.orbit.SolImeFocusHelper
 import ai.sol.next.os.SolPermissionBootstrap
 import ai.sol.next.os.SolOsAccessibilityService
 import ai.sol.next.superapp.SolCcSwitchStore.ProviderProfile
+import android.animation.ValueAnimator
 import android.app.AppOpsManager
 import android.app.KeyguardManager
 import android.content.*
@@ -98,11 +102,11 @@ internal class DockVisibility {
         return true
     }
 
-    fun visible(state: DockState) = enabled && (!foreground || showInApp || state.sharing || state.control)
+    fun visible(state: DockState) = enabled && (!foreground || showInApp || state.sharing || state.control || state.liveVoice.active)
 }
 
-// A folded or detached overlay has no screen picker or count. Subscribe only
-// while those controls are visible, and render the current list on opening.
+// Subscribe only while the picker or an explicitly followed compact task is
+// visible. No frame or task text is retained in the metadata observer.
 internal class DockScreenObserver {
     private var observation: Job? = null
     private var current = emptyList<DockScreen>()
@@ -148,6 +152,8 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
     private val keys=app.getSystemService(KeyguardManager::class.java)
     private val keyboard=app.getSystemService(InputMethodManager::class.java)
     private val voice=MobileDockVoice(app)
+    private val skydive=DockSkydiveVoice(app)
+    private var permissionTarget:DockScreen?=null
     private var conversation:MobileLiveTalk?=null
     private var spokenJob:Job?=null
     private val chat=MobileShareChat(app)
@@ -168,10 +174,37 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
     private var attached=false
     private val dock=DockPlacement()
     private var touchSlop=0
+    private var settling:ValueAnimator?=null
+    private fun cancelSnap() {
+        val animator=settling
+        settling=null
+        animator?.cancel()
+    }
+    private val drafts=DockDrafts()
+    private var foldedSource: java.lang.ref.WeakReference<kotlinx.coroutines.flow.StateFlow<*>>? = null
+    private fun framesFor(screen: DockScreen): kotlinx.coroutines.flow.StateFlow<*>? {
+        val pool = app.vscreenPool
+        val slot = pool.snapshot.value.slots.firstOrNull(screen::owns) ?: return null
+        return if (slot.isSecureProtected) null else pool.pipSource(slot)?.frames
+    }
+    private var restoringDraft=false
+    private var appliedLayout:DockLayout?=null
     private var frameQueued=false
+    private val moveFrame=Runnable {
+        frameQueued=false
+        if(attached && dock.dragging)place()
+    }
+    private fun endMotion() {
+        cancelSnap()
+        dock.cancel()
+        if(frameQueued)ui.removeCallbacks(moveFrame)
+        frameQueued=false
+        appliedLayout=null
+    }
     private var compactCommit=0L
     private var generation=0
     private var inputRevision=0L
+    private var guidancePending=false
     private val owner=app.auth.account.value?.takeIf { it.uid.isNotBlank() }?.let{it.uid to it.loggedInAtMs}
     private val lp=LP(LP.WRAP_CONTENT,LP.WRAP_CONTENT,LP.TYPE_APPLICATION_OVERLAY,
         LP.FLAG_NOT_FOCUSABLE or LP.FLAG_NOT_TOUCH_MODAL or LP.FLAG_HARDWARE_ACCELERATED,
@@ -188,8 +221,16 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
     private val window=lazy {
         MobileFloatView(overlayContext,::action,{ go(true,it) },::drag){
             inputRevision++
-            if(attached && state.open && (lp.flags and LP.FLAG_SECURE)==0 && !hiddenForFrame) draw()
+            if (!restoringDraft) drafts.edited()
+            if(!restoringDraft && attached && state.open && (lp.flags and LP.FLAG_SECURE)==0 && !hiddenForFrame) draw()
         }.apply {
+            onMonitor=::monitor
+            onNudge={dx,dy->
+                if(attached && ownsSession() && !lock && dock.nudge(dx,dy)) {
+                    this@MobileTaskWindow.draw()
+                    true
+                } else false
+            }
             onAreaChanged={
                 if(attached && dock.area!=availableArea(windows))this@MobileTaskWindow.draw()
             }
@@ -198,7 +239,7 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
                 override fun onViewDetachedFromWindow(v:View) {
                     if(!attached)return
                     // The system removed our only stop control (e.g. overlay permission revoked).
-                    attached=false;dock.cancel();frameQueued=false;compactCommit++
+                    attached=false;endMotion();compactCommit++
                     hideIme()
                     windowUnavailable()
                 }
@@ -281,13 +322,34 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
                 }
             }
             launch {
+                skydive.state.collect { voiceState ->
+                    if(!ownsSession() || voiceState==state.liveVoice)return@collect
+                    if(voiceState.active && (lock || !attached || !visibility.enabled || keys.isKeyguardLocked ||
+                        !SolPermissionBootstrap.hasMicrophonePermission(app))) {
+                        skydive.stop()
+                        return@collect
+                    }
+                    // The voice service can allocate a display after connection. Only its
+                    // exact lease may drive this preview, never the latest focused display.
+                    val viewing=state.open && voiceState.active && voiceState.target!=null
+                    state=state.copy(liveVoice=voiceState,grid=state.grid || viewing)
+                    if(attached) {
+                        voiceState.error?.takeIf { it.isNotBlank() }?.let(::message)
+                        draw()
+                    }
+                }
+            }
+            launch {
                 MobileScreenShare.active.collect { live ->
                     if(!valid())return@collect
                     if(live && (state.control || control.active.value || !app.settings.floatingCapsule.value ||
                         !SolPermissionBootstrap.hasOverlayPermission(app))) {
                         MobileScreenShare.stop()
                     } else if(live) {
-                        if(!state.sharing) silence()
+                        if(!state.sharing) {
+                            if(state.liveVoice.active)skydive.stop()
+                            silence()
+                        }
                         visibility.update(app.session.appInForeground.value,true)
                         set(state.copy(sharing=true,open=true,confirm=false,grid=false,status="",answer="",
                             marked=null,rawStatus=false,statusKind=DockStatusKind.NONE))
@@ -300,6 +362,7 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
             coroutineContext.cancelChildren()
             runCatching { ops.stopWatchingMode(permissionListener) }
             detach();reset()
+            skydive.close()
             runCatching{app.unregisterReceiver(guard)}
             app.unregisterComponentCallbacks(config)
         }
@@ -310,10 +373,18 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
         if(lock || !SolPermissionBootstrap.hasWorkspaceAccess(app))return
         app.settings.setFloatingCapsule(true)
         visibility.open(app.session.appInForeground.value)
-        set(state.copy(open=true))
+        // A permission grant only reopens the selected destination. Never start the mic here.
+        val destination=permissionTarget
+        permissionTarget=null
+        if(destination!=null) {
+            val screens=dockScreens(app.vscreenPool.snapshot.value.slots)
+            set(state.copy(open=true,grid=true,screens=screens,monitor=screens.firstOrNull(destination::sameTarget),tracked=null))
+        } else set(state.copy(open=true))
     }
     private fun set(next:DockState){state=next;draw()}
     private fun reset(){
+        permissionTarget=null
+        skydive.stop()
         screenObserver.hide()
         generation++;job?.cancel();job=null
         control.stop()
@@ -323,17 +394,20 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
         selectedApp=null
         returning.value=null
         state=DockState();visibility.hideInApp();hiddenForFrame=false
+        foldedSource=null
+        drafts.reset()
         if(window.isInitialized())ui.input.text?.clear()
     }
     private fun detach(){
         screenObserver.hide()
         if(!attached)return
-        attached=false;dock.cancel();frameQueued=false;compactCommit++
+        attached=false;endMotion();compactCommit++
         hideIme()
         runCatching{windows.removeViewImmediate(ui)}
         lp.flags=lp.flags or LP.FLAG_NOT_FOCUSABLE
     }
     private fun windowUnavailable(){
+        if(state.liveVoice.active || skydive.state.value.active)skydive.stop()
         detach()
         if(state.control || state.sharing) reset()
         else if(state.voiceActive || state.speaking){
@@ -351,13 +425,33 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
             !SolPermissionBootstrap.hasWorkspaceAccess(app) || keys.isKeyguardLocked)){
             windowUnavailable();return
         }
-        if(state.showScreenPicker && !hiddenForFrame) {
+        if((state.showScreenPicker || state.tracked!=null) && !hiddenForFrame) {
             val screens = screenObserver.show(work,app.vscreenPool.snapshot) { next ->
-                if(attached && state.showScreenPicker && !hiddenForFrame &&
-                    (state.grid || state.screens.size != next.size))draw()
+                if(attached && !hiddenForFrame && (state.tracked!=null ||
+                    state.showScreenPicker && (state.grid || state.screens.size != next.size)))draw()
             }
             if(state.screens != screens) state=state.copy(screens=screens)
         } else screenObserver.hide()
+        val tracked=state.resolveFolded(foldedSource?.get(), ::framesFor)
+        if(tracked==null)foldedSource=null
+        if(state.tracked!=tracked) {
+            state=state.copy(tracked=tracked)
+            if(tracked==null && !state.showScreenPicker)screenObserver.hide()
+        }
+        val selected=if(hiddenForFrame) null else ui.live.resolveMonitor(state,app.vscreenPool)
+        if(state.monitor!=selected) {
+            if(selected?.guidance!=true)hideIme()
+            state=state.copy(monitor=selected)
+        }
+        if(selected==null)ui.live.clear()
+        drafts.switch(selected,state.screens) { ui.input.text.toString() }?.let { text ->
+            hideIme()
+            restoringDraft=true
+            try {
+                ui.input.setText(text)
+                ui.input.setSelection(ui.input.length())
+            } finally { restoringDraft=false }
+        }
         ui.bind(state)
         ui.visibility=if(hiddenForFrame)View.INVISIBLE else View.VISIBLE
         // Never remove protection from a surface still showing the previous panel.
@@ -383,40 +477,73 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
         ui.measureWithin(area)
         lp.width=ui.measuredWidth
         lp.height=ui.measuredHeight
-        dock.layout(area,lp.width,lp.height,state.open)
+        cancelSnap()
+        dock.layout(area,lp.width,lp.height,state.open,ui.fullHeight)
         place()
+        // Start borrowing frames only after the secure window attributes are installed.
+        if(selected!=null && attached)ui.live.watch(work,app.vscreenPool,selected) {
+            attached && !lock && !hiddenForFrame && (lp.flags and LP.FLAG_SECURE)!=0 &&
+                ownsSession() && state.monitor?.sameTarget(selected)==true
+        }
     }
-    private fun place(){
-        lp.x=dock.x
+    private fun place(x:Int=dock.x){
+        lp.x=x
         lp.y=dock.y
+        val request=DockLayout(lp.x,lp.y,lp.width,lp.height,lp.flags)
+        if(attached && appliedLayout==request)return
         runCatching {
             if(attached)windows.updateViewLayout(ui,lp)
             else { windows.addView(ui,lp);attached=true }
+            appliedLayout=request
         }.onFailure { windowUnavailable() }
     }
+    private fun snap() {
+        val from=dock.x
+        val to=dock.snappedX
+        if(from==to || !ValueAnimator.areAnimatorsEnabled() || state.needsStop) {
+            draw()
+            return
+        }
+        val animator=ValueAnimator.ofInt(from,to)
+        settling=animator
+        animator.duration=155L
+        animator.interpolator=android.view.animation.DecelerateInterpolator()
+        animator.addUpdateListener { frame ->
+            if(attached && settling===frame)place(frame.animatedValue as Int)
+        }
+        animator.addListener(object:android.animation.AnimatorListenerAdapter(){
+            override fun onAnimationEnd(animation:android.animation.Animator) {
+                if(settling!==animation)return
+                settling=null
+                if(attached)draw()
+            }
+        })
+        animator.start()
+    }
+
     private fun drag(view:View,event:MotionEvent):Boolean {
         when(event.actionMasked){
             MotionEvent.ACTION_DOWN -> {
                 touchSlop=ViewConfiguration.get(view.context).scaledTouchSlop
-                dock.begin(event.rawX,event.rawY)
+                cancelSnap()
+                dock.begin(event.rawX,event.rawY,lp.x)
             }
             MotionEvent.ACTION_MOVE -> if(dock.move(event.rawX,event.rawY,touchSlop) && !frameQueued){
                 frameQueued=true
-                ui.postOnAnimation {
-                    frameQueued=false
-                    if(attached && dock.dragging)place()
-                }
+                ui.postOnAnimation(moveFrame)
             }
             MotionEvent.ACTION_UP -> {
                 // Some short swipes have no intermediate MOVE before the finger lifts.
                 dock.move(event.rawX,event.rawY,touchSlop)
                 when(dock.release()){
                     DockPlacement.Release.CLICK -> if(attached && view.isShown)view.performClick()
-                    DockPlacement.Release.SNAP -> draw()
+                    DockPlacement.Release.SNAP -> snap()
                     DockPlacement.Release.IGNORE -> Unit
                 }
             }
-            MotionEvent.ACTION_POINTER_DOWN,MotionEvent.ACTION_CANCEL -> if(dock.cancel())draw()
+            MotionEvent.ACTION_POINTER_DOWN,MotionEvent.ACTION_CANCEL -> {
+                if(dock.cancel() || dock.x!=dock.snappedX)draw()
+            }
         }
         return true
     }
@@ -433,7 +560,10 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
     private fun fold(){
         hideIme()
         selectedApp=null
-        state=state.copy(open=false,confirm=false,grid=false,freefall=state.freefall && state.control)
+        val tracked=state.currentMonitor()?.takeIf { it.active && !state.needsStop }
+        foldedSource=tracked?.let(::framesFor)?.let { java.lang.ref.WeakReference(it) }
+        state=state.copy(open=false,confirm=false,grid=false,freefall=state.freefall && state.control,
+            monitor=null,tracked=tracked)
         if(foreground&&!state.sharing&&!state.control&&!state.voiceActive&&!state.working)visibility.hideInApp()
     }
     private fun silence(){
@@ -468,7 +598,7 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
     private fun go(tasks:Boolean=false,screen:DockScreen?=null,page:String="",draft:String="",
                    microphone:DockVoiceRequest?=null){
         if(state.control || !attached || lock || !ownsSession())return
-        if(screen!=null && app.vscreenPool.snapshot.value.slots.none(screen::matches)){
+        if(screen!=null && app.vscreenPool.snapshot.value.slots.none(screen::owns)){
             set(state.copy(status="虚拟屏已更换，请重新选择"));return
         }
         val handoff=DockReturn(tasks,screen,draft,page)
@@ -664,7 +794,7 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
         silence()
         val config=app.realtimeVoicePrefs.state.value
         val profile=app.ccSwitch.explicitModuleProfile("voice")
-        if(!offerSponsoredSpeech(config,app.ccSwitch.state.value,profile)) {
+        if(app.managedVoice("transcription") != null || !offerSponsoredSpeech(config,app.ccSwitch.state.value,profile)) {
             beginVoice(request,null)
             return
         }
@@ -756,6 +886,106 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
             set(state.copy(open=true,working=false,control=false,freefall=false,answer=ai.sol.next.i18n.SolLabels.show("已停止接管"),status="",rawStatus=false,statusKind=DockStatusKind.PAUSED))
         }
     }
+    private fun monitor(action:DockMonitorAction,target:DockScreen) {
+        if(!ownsSession() || lock || !attached || hiddenForFrame || keys.isKeyguardLocked ||
+            !SolPermissionBootstrap.hasOverlayPermission(app) || !state.grid ||
+            !state.showScreenPicker || state.sharing || state.working)return
+        if(action!=DockMonitorAction.WATCH && ui.live.resolveMonitor(state,app.vscreenPool)?.sameTarget(target)!=true)return
+        if(state.liveVoice.active && action!=DockMonitorAction.STOP && action!=DockMonitorAction.TAKE)return
+        if(action==DockMonitorAction.BACK) {
+            hideIme()
+            set(state.copy(monitor=null))
+            return
+        }
+        val pool=app.vscreenPool
+        val slot=pool.snapshot.value.slots.firstOrNull(target::matches)
+        val now=slot?.let { dockScreens(listOf(it)).singleOrNull() }
+        if(slot==null || now==null || !target.sameTarget(now) || target.active!=now.active) {
+            message("任务已变化，请重新确认")
+            draw()
+            return
+        }
+        when(action) {
+            DockMonitorAction.WATCH -> {
+                if(state.monitor!=null || state.voiceActive || state.speaking)return
+                hideIme()
+                set(state.copy(monitor=now))
+            }
+            DockMonitorAction.STOP -> {
+                if(!now.active)return
+                if(state.liveVoice.active)skydive.stop()
+                if(!pool.stopSlotTask(slot.id,slot).first)message("任务已变化，请重新确认")
+                // Keep this monitor open. The observer publishes the actual terminal state.
+            }
+            DockMonitorAction.TAKE -> {
+                if(!now.active || now.manual)return
+                if(state.liveVoice.active)skydive.stop()
+                if(!pool.setHumanTakeover(slot.id,true,slot).first) {
+                    message("任务已变化，请重新确认")
+                    return
+                }
+                val manual=pool.snapshot.value.slots.firstOrNull { it.id==slot.id }?.let(now::afterTakeover)
+                if(manual!=null)go(tasks=true,screen=manual)
+                else { message("虚拟屏已更换，请重新选择");draw() }
+            }
+            DockMonitorAction.GUIDE -> {
+                if(guidancePending || state.voiceActive || !now.guidance || !target.guidance)return
+                val text=ui.input.text.toString().trim()
+                slot.mobileGuidanceRejection(text)?.let { message(it);return }
+                val revision=inputRevision
+                val sent=drafts.version
+                guidancePending=true
+                work.launch {
+                    try {
+                        val key=withContext(Dispatchers.IO) { pool.controlKey(slot.id) }
+                        if(!attached || lock || !ownsSession() || inputRevision!=revision ||
+                            state.currentMonitor()?.sameTarget(target)!=true || state.voiceActive)return@launch
+                        val ok=key!=null && withContext(Dispatchers.IO) {
+                            val current=pool.snapshot.value.slots.firstOrNull(target::matches)
+                            current?.matchesTarget(slot)==true && valid() && pool.controlSteer(slot.id,key,text,slot)
+                        }
+                        if(!ownsSession() || lock)return@launch
+                        if(ok && drafts.delivered(sent))ui.input.text.clear()
+                        if(attached)message(if(ok)"已发送补充指令" else "当前操作已变化，指令未发送")
+                    } catch(e:CancellationException){throw e}
+                      catch(_:Exception){if(ownsSession() && attached)message("当前操作已变化，指令未发送")}
+                    finally { guidancePending=false }
+                }
+            }
+            DockMonitorAction.BACK -> Unit
+        }
+    }
+
+    private fun startSkydive(){
+        if(!state.canStartSkydive || skydive.state.value.active || keys.isKeyguardLocked)return
+        val selected=state.monitor
+        if(selected!=null) {
+            val latest=dockScreens(app.vscreenPool.snapshot.value.slots).firstOrNull(selected::sameTarget)
+            if(latest==null || latest.active!=selected.active || latest.manual || latest.waiting || latest.shielded) {
+                message("任务已变化，请重新确认")
+                return
+            }
+        }
+        if(!SolPermissionBootstrap.hasMicrophonePermission(app)){
+            go(page="microphone")
+            if(returning.value?.page=="microphone")permissionTarget=selected
+            return
+        }
+        permissionTarget=null
+        hideIme()
+        silence()
+        if(MobileLiveTalk.busy() || activeMic!=null) {
+            message("请先结束另一段语音")
+            return
+        }
+        val before=skydive.state.value
+        if(!skydive.start(selected)) {
+            // Identical rejections are conflated by StateFlow. Still acknowledge every tap.
+            val rejected=skydive.state.value
+            if(rejected==before || rejected.error.isNullOrBlank())message(rejected.error ?: "语音暂不可用")
+        }
+    }
+
     private fun action(a:DockAction){
         if(!ownsSession() || lock || !attached)return
         if(!SolPermissionBootstrap.hasOverlayPermission(app)) { detach();reset();return }
@@ -764,7 +994,13 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
             releaseControl();return
         }
         when(a){
-            DockAction.OPEN -> set(state.copy(open=true))
+            DockAction.SKYDIVE -> startSkydive()
+            DockAction.MUTE -> if(state.liveVoice.active)skydive.mute(!state.liveVoice.muted)
+            DockAction.HANGUP -> skydive.stop()
+            DockAction.OPEN -> {
+                val tracked=state.currentTracked() ?: state.liveVoice.target?.takeIf { state.liveVoice.active }
+                set(state.copy(open=true,monitor=tracked,grid=tracked!=null,tracked=null))
+            }
             DockAction.FOLD -> {fold();draw()}
             DockAction.DISMISS -> {
                 if(state.needsStop || state.confirm)return
@@ -773,6 +1009,9 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
                 detach();reset()
             }
             DockAction.INPUT -> {
+                if(!state.open || state.liveVoice.active || state.grid && state.monitor?.guidance!=true)return
+                if(ui.input.hasFocus() && ui.input.hasWindowFocus() && keyboard.isActive(ui.input) &&
+                    SolImeFocusHelper.isImeVisible(ui.input) && !state.voiceActive && !state.speaking)return
                 if(state.voiceActive||state.speaking){silence();state=state.copy(status="")}
                 lp.flags=lp.flags and LP.FLAG_NOT_FOCUSABLE.inv()
                 draw()
@@ -817,17 +1056,31 @@ internal class MobileTaskWindow(private val app:SolNextApp) {
                 else -> {silence();selectedApp=null;set(state.copy(confirm=!state.confirm,freefall=false,status="",grid=false))}
             }
             DockAction.STOP -> when {
+                state.liveVoice.active -> skydive.stop()
+                state.monitor?.active==true && !state.needsStop ->
+                    state.monitor?.let { monitor(DockMonitorAction.STOP,it) }
+                state.tracked!=null && !state.needsStop -> {
+                    val target=state.currentTracked() ?: return
+                    val pool=app.vscreenPool
+                    val slot=pool.snapshot.value.slots.firstOrNull(target::matches)
+                    if(slot==null || !target.canStop(slot) || !pool.stopSlotTask(target.key,slot).first)
+                        message("任务已变化，请重新确认")
+                }
                 state.control -> releaseControl()
                 state.sharing -> endShare()
                 else -> {silence();set(state.copy(status=""))}
             }
-            DockAction.SCREENS -> set(state.copy(grid=!state.grid,confirm=false))
+            DockAction.SCREENS -> {
+                hideIme()
+                set(state.copy(grid=!state.grid,confirm=false))
+            }
             DockAction.TASK -> go(true)
             DockAction.CHAT -> go()
             DockAction.SEND -> send()
         }
     }
     private fun send(){
+        if(state.grid)return
         val text=ui.input.text.toString().trim()
         if(text.isEmpty()||state.voiceActive)return
         silence()

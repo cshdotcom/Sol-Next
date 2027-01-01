@@ -440,7 +440,7 @@ class SolEmbeddedTransportTest {
             assertEquals("text/event-stream", request.header("Accept"))
             assertTrue(request.body!!.isOneShot())
             val posted = okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8()
-            assertEquals(JsonObject(req + ("model" to JsonPrimitive(route.model))), Json.parseToJsonElement(posted))
+            assertEquals(JsonObject((req - "reasoning") + ("model" to JsonPrimitive(route.model))), Json.parseToJsonElement(posted))
             response(200, body.toResponseBody())
         })
         assertEquals(body, out.toString("UTF-8").substringAfter("\r\n\r\n"))

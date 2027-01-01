@@ -5,10 +5,16 @@
 
 package ai.sol.next.superapp
 
+import ai.sol.next.SolNextApp
+import ai.sol.next.auth.ManagedMediaSelection
+import ai.sol.next.auth.activeManagedMedia
+import ai.sol.next.auth.managedMediaRequest
 import ai.sol.next.core.net.SolSharedHttp
 import android.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -67,6 +73,7 @@ import java.util.concurrent.TimeUnit
 class SolMediaGenEngine(
     private val ccSwitch: SolCcSwitchStore,
     private val fileAssistant: SolFileAssistantManager,
+    private val app: SolNextApp? = null,
 ) {
     @Serializable
     data class MediaGenResult(
@@ -141,12 +148,88 @@ class SolMediaGenEngine(
             .build()
     }
 
+    private suspend fun managedGeneration(
+        selection: ManagedMediaSelection, prompt: String, body: okhttp3.RequestBody,
+        onProgress: suspend (String) -> Unit,
+    ): MediaGenResult {
+        val owner = checkNotNull(app)
+        val model = selection.model
+        val image = model.capability == "image"
+        val provider = "codex go"
+        var temp: File? = null
+        return try {
+            onProgress("正在使用 ${model.displayName} 生成${if (image) "图片" else "视频"}…")
+            val result = owner.managedMediaRequest(selection, body) {
+                ManagedMediaWire.response(it, model.id, image)
+            }
+            val job = currentCoroutineContext()
+            fun current(): Boolean {
+                job.ensureActive()
+                return selection.isCurrent(owner)
+            }
+            check(current())
+            val media = if (image) {
+                val first = (result["data"].asArr()?.singleOrNull()).asObj() ?: result
+                val base64 = first["b64_json"].asStr()
+                if (!base64.isNullOrBlank()) {
+                    val decoded = checkNotNull(decodeBase64Image(base64))
+                    val bytes = decoded.bytes
+                    require(bytes.size in 12..MAX_IMAGE_DOWNLOAD_BYTES.toInt())
+                    when {
+                        bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte() -> decoded.copy(ext = "jpg", mime = "image/jpeg")
+                        bytes.decodeToString(0, 4) == "RIFF" && bytes.decodeToString(8, 12) == "WEBP" ->
+                            decoded.copy(ext = "webp", mime = "image/webp")
+                        bytes[0] == 0x89.toByte() && bytes.decodeToString(1, 4) == "PNG" -> decoded.copy(ext = "png", mime = "image/png")
+                        else -> error("Invalid image format")
+                    }
+                } else {
+                    val url = ManagedMediaWire.publicUrl(checkNotNull(first["url"].asStr()))
+                    downloadMediaToTempFile(url, "image", "png", "image/png", managedCurrent = ::current)
+                }
+            } else {
+                val asset = ManagedMediaWire.videoAsset(result, ::current) { id ->
+                    owner.managedMediaRequest(selection, null, id) { ManagedMediaWire.response(it, model.id) }
+                }
+                when (asset) {
+                    is ManagedMediaWire.VideoAsset.Public ->
+                        downloadMediaToTempFile(asset.url, "video", "mp4", "video/mp4", managedCurrent = ::current)
+                    is ManagedMediaWire.VideoAsset.Content -> {
+                        val file = File.createTempFile(".tmp_sol_video_", ".part", fileAssistant.folderDir("videos"))
+                        temp = file
+                        owner.managedMediaRequest(selection, null, asset.id, videoContent = true) { response ->
+                            file.outputStream().use { output ->
+                                ManagedMediaWire.copyVideo(response, output, MAX_VIDEO_DOWNLOAD_BYTES, ::current)
+                            }
+                        }
+                        DownloadedMedia.TempFile(file, "mp4", "video/mp4")
+                    }
+                }
+            }
+            temp = (media as? DownloadedMedia.TempFile)?.file
+            check(current())
+            if (image) saveImageMediaResult(media, prompt, model.displayName, provider)
+            else saveVideoMediaResult(media as DownloadedMedia.TempFile, prompt, model.displayName, provider)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            MediaGenResult(false, model.capability, message = "未收到可用的生成结果，请核对模型服务和用量。本次没有自动重发。",
+                modelUsed = model.displayName, providerUsed = provider)
+        } finally {
+            temp?.delete()
+        }
+    }
+
     suspend fun generateImage(
         prompt: String,
         size: String = "1024x1024",
         aspectRatioHint: String = "",
         onProgress: suspend (String) -> Unit = {},
     ): MediaGenResult = withContext(Dispatchers.IO) {
+        app?.activeManagedMedia("image")?.let { selected ->
+            if (prompt.isBlank()) return@withContext MediaGenResult(false, "image", message = "请输入图片描述。")
+            return@withContext managedGeneration(selected, prompt, ManagedMediaWire.image(
+                selected.model.id, prompt, resolveImageSize(size, aspectRatioHint)), onProgress)
+        }
         val profile = ccSwitch.activeImageProfile()
         if (profile == null || (profile.apiKey.isBlank() && !SolCcSwitchStore.isLocalEndpoint(profile.baseUrl))) {
             return@withContext MediaGenResult(
@@ -270,6 +353,11 @@ class SolMediaGenEngine(
         aspectRatioHint: String = "9:16",
         onProgress: suspend (String) -> Unit = {},
     ): MediaGenResult = withContext(Dispatchers.IO) {
+        app?.activeManagedMedia("video")?.let { selected ->
+            if (prompt.isBlank()) return@withContext MediaGenResult(false, "video", message = "请输入视频描述。")
+            return@withContext managedGeneration(selected, prompt, ManagedMediaWire.video(
+                selected.model.id, prompt, durationSec, aspectRatioHint), onProgress)
+        }
         val profile = ccSwitch.activeVideoProfile()
         if (profile == null || (profile.apiKey.isBlank() && !SolCcSwitchStore.isLocalEndpoint(profile.baseUrl))) {
             return@withContext MediaGenResult(
@@ -1145,6 +1233,7 @@ class SolMediaGenEngine(
         authKey: String = "",
         extraHeaders: Map<String, String> = emptyMap(),
         allowedAuthOrigin: String = "",
+        managedCurrent: (() -> Boolean)? = null,
     ): DownloadedMedia.TempFile {
         val originHttpUrl = allowedAuthOrigin.trim().toHttpUrlOrNull()
         val allowConfiguredLocalOrigin = originHttpUrl != null && SolCcSwitchStore.isLocalEndpoint(allowedAuthOrigin)
@@ -1156,6 +1245,10 @@ class SolMediaGenEngine(
         val tmpFile = File(targetDir, ".tmp_sol_${expectedKind}_${UUID.randomUUID().toString().replace("-", "").take(10)}.part")
         try {
             for (hop in 0..MAX_DOWNLOAD_REDIRECTS) {
+                if (managedCurrent != null) {
+                    check(managedCurrent())
+                    ManagedMediaWire.publicUrl(currentUrl.toString())
+                }
                 val scheme = currentUrl.scheme.lowercase(Locale.ROOT)
                 if (scheme != "https" && scheme != "http") {
                     throw SecurityException("SSRF 安全策略已拦截非法下载协议：$scheme")
@@ -1210,12 +1303,17 @@ class SolMediaGenEngine(
                         throw IllegalStateException("媒体体积超过 ${capMb}MB 安全上限")
                     }
                     var totalBytes = 0L
+                    var nextCheck = 0L
                     val headSample = ByteArray(512)
                     var headLen = 0
                     body.byteStream().use { input ->
                         FileOutputStream(tmpFile).use { out ->
                             val buf = ByteArray(32 * 1024)
                             while (true) {
+                                if (managedCurrent != null && totalBytes >= nextCheck) {
+                                    check(managedCurrent())
+                                    nextCheck = totalBytes + 1024L * 1024L
+                                }
                                 val n = input.read(buf)
                                 if (n <= 0) break
                                 if (headLen < headSample.size) {

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>模型 API 控制台 · Codex Go</title>
+<link rel="stylesheet" href="/go/start.css">
+<script defer src="/go/start.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><svg width="35" height="35" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="currentColor"/><path d="M14 11 7 18l7 7m8-14 7 7-7 7M20 9l-4 18" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Codex Go</div>
+  <button id="language" type="button" lang="en"><svg class="line" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>English</span></button>
+</header>
+<main>
+  <section class="intro">
+    <h1 data-t="headline">模型 API 控制台</h1>
+    <p data-t="intro">免安装，登录即可查看单价、用量和余额。首次充值核账后，可为不同工具创建 API 密钥。</p>
+    <div class="routes" aria-hidden="true">
+      <svg viewBox="0 0 430 116">
+        <defs>
+          <linearGradient id="flow"><stop stop-color="currentColor" stop-opacity=".23"/><stop offset="1" stop-color="currentColor"/></linearGradient>
+          <path id="branch" d="M25 58H70C141 58 112 17 182 17H218"/>
+        </defs>
+        <g stroke="url(#flow)" fill="none" stroke-width="2"><use href="#branch"/><use href="#branch" transform="translate(0 116) scale(1 -1)"/><path d="M25 58H218" stroke="currentColor" opacity=".68"/></g>
+        <rect x="1" y="36" width="62" height="44" rx="12" fill="currentColor"/>
+        <path d="m17 50 8 8-8 8m14-1h14" fill="none" stroke="var(--panel)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+        <g fill="currentColor"><circle cx="218" cy="17" r="3.8"/><circle cx="218" cy="58" r="3.8"/><circle cx="218" cy="99" r="3.8"/></g>
+        <g fill="var(--ink)"><text x="235" y="22">/chat/completions</text><text x="235" y="63">/images/generations</text><text x="235" y="104">/videos</text></g>
+      </svg>
+    </div>
+    <div class="endpoint">
+      <div><span data-t="base">API 基础地址</span><code id="url">https://api.solnext.app/v1</code></div>
+      <button type="button" id="copy"><svg class="line" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5a2 2 0 0 0-2-2H6a3 3 0 0 0-3 3v7a2 2 0 0 0 2 2"/></svg><span data-t="copy" aria-live="polite">复制</span></button>
+    </div>
+  </section>
+  <section class="panel" aria-labelledby="title">
+    <h2 id="title" tabindex="-1">登录 Codex Go</h2>
+    <div id="switch"><span data-t="noAccount">还没有账号？</span> <button type="button" id="toggle">注册账号</button></div>
+    <p id="account" hidden></p>
+    <p id="instructions" hidden></p>
+    <form id="entry" method="post" novalidate>
+      <fieldset id="fields" disabled>
+        <div id="credentials">
+          <label for="identifier" data-t="identifier">账号</label>
+          <input type="text" id="identifier" autocomplete="username" maxlength="120" autocapitalize="none" spellcheck="false" required>
+          <label for="password" data-t="password">密码</label>
+          <div class="password"><input id="password" type="password" autocomplete="current-password" required>
+            <button type="button" id="reveal" aria-pressed="false">
+              <svg class="line" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12q10-16 20 0-10 16-20 0Z"/><circle cx="12" cy="12" r="3"/><path id="strike" d="m4 4 16 16"/></svg>
+            </button>
+          </div>
+          <div id="repeat" hidden><label for="confirm" data-t="confirm">确认密码</label><input id="confirm" type="password" autocomplete="new-password"></div>
+        </div>
+        <details id="invitation"><summary data-t="invite">邀请码（选填）</summary>
+          <label class="visually-hidden" for="code" data-t="invite"></label>
+          <input id="code" type="text" maxlength="12" autocapitalize="characters" autocomplete="off" spellcheck="false">
+        </details>
+        <div class="legal" id="legal">
+          <input id="agree" type="checkbox" required>
+          <div><label for="agree" data-t="agree">我已阅读并同意</label> <button type="button" id="terms" data-t="terms">用户服务协议</button> <span data-t="and">和</span> <a id="privacy" href="https://solnext.app/privacy.html?lang=zh" rel="noopener noreferrer" target="_blank" data-t="privacy">隐私政策</a></div>
+        </div>
+        <p id="notice" role="alert" hidden></p>
+        <button type="submit" id="submit"><span>登录</span><svg class="line" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+        <button type="button" id="skip" data-t="skip" hidden>跳过，直接进入看板</button>
+        <button type="button" id="logout" data-t="logout" hidden>退出登录</button>
+      </fieldset>
+      <noscript>Please enable JavaScript to sign in. 请启用 JavaScript 后登录。</noscript>
+    </form>
+  </section>
+</main>
+<footer><span>© Codex Go</span><span data-t="session">此页面不会保存登录凭据</span></footer>
+<dialog id="policy" aria-labelledby="policyTitle">
+  <h2 data-t="terms" id="policyTitle"></h2>
+  <div id="termsCopy"></div>
+  <button type="button" id="close" data-t="close">关闭</button>
+</dialog>
+</body>
+</html>

@@ -61,6 +61,12 @@ class SolExternalKeysTest {
             assertFalse(req.toString().contains(label))
         }
         assertEquals("GET", list.method)
+        assertEquals("2", list.header("X-Codex-Go-Keys"))
+        assertEquals("0", list.header("X-Codex-Go-Keys-Page"))
+        for (request in listOf(create, revoke)) {
+            assertNull(request.header("X-Codex-Go-Keys"))
+            assertNull(request.header("X-Codex-Go-Keys-Page"))
+        }
         assertNull(list.body)
         val data = mutation(create)
         assertEquals(setOf("action", "name", "request_id"), data.keys)
@@ -130,6 +136,74 @@ class SolExternalKeysTest {
         for (invalid in listOf(JsonNull, JsonArray(listOf(issued)), JsonArray(listOf(entry, entry)), JsonArray(six))) {
             unavailable { wire.listing(listing.change("keys", invalid)) }
         }
+    }
+
+    private fun model(capability: String, id: String = "go-demo") = buildJsonObject {
+        put("id", id)
+        put("display_name", "Demo 2.0")
+        put("recommended", capability == "chat")
+        put("capability", capability)
+    }
+
+    private fun page(size: Int) = listing
+        .change("model", JsonPrimitive("go-demo"))
+        .change("models", JsonArray(listOf("chat", "image", "video", "speech", "transcription").map { model(it) }))
+        .change("limit", JsonNull)
+        .change("keys", JsonArray(List(size) { entry.change("id", JsonPrimitive(it.toString(16).padStart(32, '0'))) }))
+
+    @Test fun versionTwoUsesTheServerCatalogAndSupportsMoreThanFiveKeys() {
+        val reply = wire.listing(page(130))
+        assertEquals(130, reply.total)
+        assertNull(reply.limit)
+        assertFalse(reply.atLimit)
+        assertFalse(reply.hasNext)
+        assertEquals("go-demo", reply.model)
+        assertEquals(5, reply.models.size)
+        assertEquals("Demo 2.0", reply.models.first().displayName)
+        assertTrue(reply.models.first().recommended)
+        assertFalse(reply.models.last().recommended)
+        val expired = wire.listing(page(13).change("eligible", JsonPrimitive(false)))
+        assertFalse(expired.eligible)
+        assertEquals(13, expired.keys.size)
+    }
+
+    @Test fun keyPagesUseAnOffsetHeaderAndValidateTheirSize() {
+        val request = wire.request(ExternalKeyAction.LIST, offset = 100)
+        assertEquals("100", request.header("X-Codex-Go-Keys-Page"))
+        assertNull(request.url.query)
+        for (offset in listOf(-100, 1, 99)) {
+            assertThrows(ExternalKeyInvalid::class.java) { wire.request(ExternalKeyAction.LIST, offset = offset) }
+        }
+        assertThrows(ExternalKeyInvalid::class.java) { wire.request(ExternalKeyAction.REVOKE, id, 100) }
+        val total = JsonPrimitive(103)
+        assertTrue(wire.listing(page(100).change("total", total)).hasNext)
+        val tail = wire.listing(page(3).change("total", total), 100)
+        assertEquals(100, tail.offset)
+        assertEquals(103, tail.total)
+        assertFalse(tail.hasNext)
+        val empty = wire.listing(page(0).change("total", JsonPrimitive(100)), 100)
+        assertTrue(empty.keys.isEmpty())
+        unavailable { wire.listing(page(4).change("total", total), 100) }
+        unavailable { wire.listing(page(0).change("total", JsonPrimitive("0"))) }
+        unavailable { wire.listing(page(0).change("total", JsonPrimitive(-1))) }
+        unavailable { wire.listing(page(0), 100) }
+    }
+
+    @Test fun versionTwoRejectsUnexpectedSecretsMalformedCatalogsAndDuplicateIdsPerCapability() {
+        val data = page(1)
+        val chat = model("chat")
+        for (bad in listOf(
+            chat, model("unknown"), model("image", secret),
+            chat.change("key", JsonPrimitive(secret)),
+            chat.change("recommended", JsonPrimitive("true")),
+            chat.change("display_name", JsonPrimitive("secret\ntext")),
+            chat.change("display_name", JsonPrimitive(secret)),
+        )) unavailable { wire.listing(data.change("models", JsonArray(listOf(chat, bad)))) }
+        unavailable { wire.listing(data.change("models", JsonArray(listOf(model("image"))))) }
+        unavailable { wire.listing(data.change("limit", JsonPrimitive(5))) }
+        unavailable { wire.listing(data.change("base_url", JsonPrimitive("https://untrusted.invalid/v1"))) }
+        unavailable { wire.listing(data.change("keys", JsonArray(listOf(issued)))) }
+        unavailable { wire.listing(data.change("keys", JsonArray(listOf(entry, entry)))) }
     }
 
     @Test fun badMetadataFailsClosedOnListAndCreateWithoutEchoingData() {

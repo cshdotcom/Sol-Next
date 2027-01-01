@@ -136,7 +136,8 @@ class SolVirtualDisplay(
     calibration:ai.sol.next.os.TouchCalibration?=null,
     internal val measurementOnly:Boolean=false,
 ) {
-    internal val servoInput = ServoInputEpoch { releaseTouchFrame() }
+    private val swipeStream = SkydiveSwipeStream(::releaseTouchFrame, ::sendLiveSwipeSample)
+    internal val servoInput = swipeStream.input
     internal val adaptiveInput=if(ai.sol.next.os.TouchAdaptationPolicy.ADAPTIVE_CALIBRATION_ENABLED) calibration?.let { VirtualInputProfile(it,dpi) } else null
     private fun inputMap(vp:SolDisplayGeometry.RenderAndInputViewport,kind:VirtualInputProfile.Kind)=
         if(ai.sol.next.os.TouchAdaptationPolicy.ADAPTIVE_CALIBRATION_ENABLED) adaptiveInput?.map(vp.inputWidth,vp.inputHeight,vp.rotation,kind) else null
@@ -519,6 +520,7 @@ class SolVirtualDisplay(
         expectedTransition: (() -> Boolean)? = null,
         controlsChanged: (() -> Boolean)? = null,
         sequenceBeforeDispatch: Long? = null,
+        stillOwned: (() -> Boolean)? = null,
     ): SkydiveFrameGrid.SettleResult {
         boostPreview(maxOf(1_600L, maxWaitMs + 800L))
         return SkydiveFrameGrid.awaitSettle(
@@ -535,7 +537,7 @@ class SolVirtualDisplay(
             controlsChanged = controlsChanged,
             sequenceBeforeDispatch = sequenceBeforeDispatch,
             requestImmediateFrame = ::requestImmediateFrame,
-            isDestroyed = { destroyed || removedBySystem.get() },
+            isDestroyed = { destroyed || removedBySystem.get() || stillOwned?.invoke() == false },
             nowMs = { SystemClock.uptimeMillis() },
         )
     }
@@ -3341,6 +3343,12 @@ class SolVirtualDisplay(
             .getOrDefault(false)
     }
 
+    // Older guarded helpers accept only 1.2 s. The probe cannot decode to a touch.
+    private val longGuardedSwipeAvailable by lazy {
+        runCatching { shell.injectMultiTouch(displayId, intArrayOf(SolTouchTimeline.MAGIC, -3), 0L) }
+            .getOrDefault(false)
+    }
+
     private fun sendTimedPacket(
         packet: IntArray, duration: Long, vp: SolDisplayGeometry.RenderAndInputViewport,
         canStart: (() -> Boolean)?, stillOwned: (() -> Boolean)?,
@@ -3349,7 +3357,8 @@ class SolVirtualDisplay(
             return canStart?.invoke() != false && vp == liveInputViewport() &&
                 shell.injectMultiTouch(displayId, packet, duration)
         }
-        if (!guardedInputAvailable || duration !in 1..1200 || canStart?.invoke() != true) return false
+        if (!guardedInputAvailable || duration !in 1L..SolTouchTimeline.MAX_DURATION_MS ||
+            (duration > 1_200L && !longGuardedSwipeAvailable) || canStart?.invoke() != true) return false
         // Never compare the original pixels mid-drag. This gesture changes them.
         // The helper calls back just before each event and cancels on revocation.
         val guard = object : ISolInputGuard.Stub() {
@@ -3820,6 +3829,28 @@ class SolVirtualDisplay(
             evenIntervals = evenIntervals)
     }
 
+    private fun sendLiveSwipeSample(state: Int, x: Float, y: Float) {
+        shell.commitMultiTouchFrame(displayId, intArrayOf(0), floatArrayOf(x), floatArrayOf(y),
+            intArrayOf(state), 1, multiTouchSeq.incrementAndGet())
+    }
+
+    /** One CLI/voice gesture. Pin the viewport and retain ownership until the final UP. */
+    internal fun injectSkydiveSwipe(
+        points: List<Pair<Int, Int>>, durationMs: Long, holdMs: Long, settleMs: Long,
+        evenIntervals: Boolean, current: () -> Boolean,
+    ): Boolean {
+        if (displayId <= 0 || !current() || !aliveCached || isSecureProtected ||
+            points.size !in 2..SolTouchTimeline.MAX_POINTS ||
+            points.any { it.first !in 0..999 || it.second !in 0..999 }) return false
+        val vp = currentViewport(forceShellPoll = false)
+        val pixels = points.map { (x, y) -> normToPx(x, vp.inputWidth) to normToPx(y, vp.inputHeight) }
+        fun owns() = aliveCached && !isSecureProtected && vp == liveInputViewport() && current()
+        val tail = if (settleMs == 0L && durationMs >= 160L &&
+            points.size + (if (holdMs > 0) 1 else 0) < SolTouchTimeline.MAX_POINTS) 18L else settleMs
+        return sendDrag(vp, pixels, holdMs, durationMs, tail, canStart = ::owns, stillOwned = ::owns,
+            evenIntervals = evenIntervals, skydive = true)
+    }
+
     // Timed helpers interpolate the original, pixel-accurate anchor points. Older helpers
     // get an interpolated stroke before DOWN; neither path replays an interrupted gesture.
     private fun sendDrag(
@@ -3829,12 +3860,13 @@ class SolVirtualDisplay(
         canStart: (() -> Boolean)? = null,
         stillOwned: (() -> Boolean)? = null,
         evenIntervals: Boolean = false,
+        skydive: Boolean = false,
     ):Boolean {
         val anchors=DragPath.plan(pixels,hold,move,settle,evenIntervals) ?: return false
         if(destroyed || removedBySystem.get() || vp!=liveInputViewport() ||
             pixels.any { (x,y)->x !in 0 until vp.inputWidth || y !in 0 until vp.inputHeight })return false
         if (!alreadyMarked) notifyActivityInteraction()
-        if(timedInputAvailable) {
+        if(skydive || timedInputAvailable) {
             val correction=inputMap(vp,VirtualInputProfile.Kind.PATH)
             val rawTimed=anchors.times.indices.map { i->
                 ComplexTouchGeometry.TimedPoint(anchors.xs[i].toFloat(),anchors.ys[i].toFloat(),anchors.times[i])
@@ -3854,7 +3886,13 @@ class SolVirtualDisplay(
                 0L,anchors.times.last(),markers)
             if(vp!=liveInputViewport())return false
             return dispatchPointer({ SolPointerEvents.show(displayId,listOf(track)) }) {
-                sendTimedPacket(packet, anchors.times.last(), vp, canStart, stillOwned) && !destroyed && vp==liveInputViewport()
+                val sent = if (skydive) swipeStream.dispatch(
+                    plan, checkNotNull(stillOwned), timedInputAvailable && guardedInputAvailable,
+                    extended = { longGuardedSwipeAvailable },
+                    submit = { owner -> sendTimedPacket(packet, anchors.times.last(), vp, owner, owner) },
+                    refreshHz = ::displayCadenceHz,
+                ) else sendTimedPacket(packet, anchors.times.last(), vp, canStart, stillOwned)
+                sent && !destroyed && vp == liveInputViewport()
             }
         }
         if (stillOwned != null || canStart != null) return false

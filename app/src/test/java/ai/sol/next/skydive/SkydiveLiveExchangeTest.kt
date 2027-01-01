@@ -46,6 +46,22 @@ class SkydiveLiveExchangeTest {
         SkydiveLiveVideoChannel(backend, "https://test.invalid", "dummy", "model", "system", this)
             .also { assertTrue(it.connect()) }
 
+    @Test fun lastSmallChangeIsPacedDuringWorkWithoutStreamingIdleNoise() = runBlocking {
+        for (backend in LiveVideoBackend.entries) {
+            val socket = Socket()
+            val channel = socket.open(backend)
+            val interval = if (backend == LiveVideoBackend.OPENAI_REALTIME) 200L else 333L
+            assertTrue(channel.maybePushFrame(1000, 1, 64, true, true) { "YQ==" })
+            assertFalse(channel.maybePushFrame(1100, 2, 1, false, false) { error("idle noise") })
+            assertEquals(interval - 100, channel.remainingFrameDelay(1100, 2, 1, false, true))
+            assertFalse(channel.maybePushFrame(1100, 2, 1, false, true) { error("too soon") })
+            assertTrue(channel.maybePushFrame(1000 + interval, 2, 1, false, true) { "Yg==" })
+            assertFalse(channel.maybePushFrame(2200, 2, 1, false, true) { error("duplicate") })
+            assertFalse(channel.maybePushFrame(2300, 3, 0, false, true) { error("unchanged") })
+            channel.close()
+        }
+    }
+
     @Test fun newestFrameCarriesForwardDirtyRegionAndDropsRevokedLease() = runBlocking {
         val queue = LiveFrameQueue<Any>()
         val owner = Any()

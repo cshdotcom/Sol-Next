@@ -5,6 +5,8 @@
 
 package ai.sol.next.skydive
 
+import ai.sol.next.canvas.DockSkydiveVoice
+
 import ai.sol.next.R
 import ai.sol.next.os.SolA11yImeInjector
 import ai.sol.next.os.SolOsAccessibilityService
@@ -161,9 +163,11 @@ class SolOfficialSkydiveService : Service() {
             task: String = "",
             slotId: String? = null,
             muted: Boolean = false,
+            dockId: String? = null,
         ) {
             val intent = Intent(context, SolOfficialSkydiveService::class.java)
                 .putExtra(EXTRA_TASK, task)
+                .putExtra(DockSkydiveVoice.EXTRA, dockId)
                 .putExtra(EXTRA_USE_VIRTUAL_SCREEN, true)
                 .putExtra(EXTRA_MUTED, muted)
             if (!slotId.isNullOrBlank()) {
@@ -350,6 +354,7 @@ class SolOfficialSkydiveService : Service() {
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = end("屏幕已锁定，官方 Skydive 会话结束")
     }
+    private var dockTicket: String? = null
 
     override fun onBind(intent: Intent?) = null
 
@@ -386,7 +391,9 @@ class SolOfficialSkydiveService : Service() {
             intent?.getParcelableExtra(EXTRA_PROJECTION)
         }
         val voice = task.isNullOrEmpty()
-        val initialMuted = voice && intent?.getBooleanExtra(EXTRA_MUTED, false) == true
+        val ticket = intent?.getStringExtra(DockSkydiveVoice.EXTRA)
+        val initialMuted = ticket?.let(DockSkydiveVoice::initialMute)
+            ?: (voice && intent?.getBooleanExtra(EXTRA_MUTED, false) == true)
         val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             when {
                 useVirtualScreen && voice -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -399,12 +406,20 @@ class SolOfficialSkydiveService : Service() {
         } else {
             if (useVirtualScreen) 0 else ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         }
-        runCatching {
+        val foreground = runCatching {
             if (serviceType != 0) startForeground(NOTIFICATION_ID, note, serviceType)
             else startForeground(NOTIFICATION_ID, note)
         }.onFailure { runCatching { startForeground(NOTIFICATION_ID, note) } }
 
         if (active != null) return START_NOT_STICKY
+        dockTicket = ticket
+        if (!DockSkydiveVoice.attach(this, ticket, requestedSlotId) ||
+            ticket != null && (!voice || !useVirtualScreen || foreground.isFailure)) {
+            DockSkydiveVoice.released(this, "语音服务不可用，请返回应用后重试")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         // Stop Universal Skydive first so mic and virtual-screen HUD never collide.
         SolUniversalSkydiveService.stop(this)
         sessionId = sessionSequence.incrementAndGet()
@@ -419,6 +434,7 @@ class SolOfficialSkydiveService : Service() {
         if (useVirtualScreen) {
             if (solApp == null || task == null || !solApp.bgHelper.connected.value) {
                 val failMsg = "请先连接无线调试以启用虚拟屏实时语音"
+                DockSkydiveVoice.released(this, failMsg)
                 _state.update {
                     it.copy(
                         active = false,
@@ -508,6 +524,10 @@ class SolOfficialSkydiveService : Service() {
                     }.getOrNull()
                 }
                 if (active !== this@SolOfficialSkydiveService) return@launch
+                if (ticket != null && !DockSkydiveVoice.bound(this@SolOfficialSkydiveService, ticket)) {
+                    end("任务或对话已变化，已结束语音", allowUniversalFallback = false)
+                    return@launch
+                }
                 if (bound == null || !solApp.vscreenPool.ownsSkydiveDisplay(bound.first, bound.second)) {
                     end(
                         reason = if (requestedSlotId != null) {
@@ -672,6 +692,7 @@ class SolOfficialSkydiveService : Service() {
     private fun ownsDisplay(): Boolean {
         val vd = boundVd ?: return false
         val id = boundSlotId ?: return false
+        if (dockTicket?.let { DockSkydiveVoice.bound(this, it) } == false) return false
         return !slotHumanTakenOver && (application as? ai.sol.next.SolNextApp)?.vscreenPool?.ownsSkydiveDisplay(id, vd) == true
     }
 
@@ -1003,7 +1024,7 @@ class SolOfficialSkydiveService : Service() {
         if (active !== this) return
         val startTimer = lastSessionActivityAtMs == 0L
         lastSessionActivityAtMs = SystemClock.elapsedRealtime()
-        if (startTimer) main.postDelayed(idleTimeoutTask, SolOfficialSessionIdlePolicy.IDLE_TIMEOUT_MS)
+        if (startTimer && dockTicket == null) main.postDelayed(idleTimeoutTask, SolOfficialSessionIdlePolicy.IDLE_TIMEOUT_MS)
     }
 
     private fun dispatchOnVirtualDisplay(method: String, params: JSONObject, done: (Boolean) -> Unit) {
@@ -1091,9 +1112,9 @@ class SolOfficialSkydiveService : Service() {
         if (virtualTaskArg.isNotEmpty() && method != "skydive_cursor") taskActionStarted = true
         serviceScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val solApp = application as? ai.sol.next.SolNextApp
-            fun canAct() = active === this@SolOfficialSkydiveService && boundVd === vd &&
-                generation == epoch && !slotHumanTakenOver && vd.aliveCached && !vd.isSecureProtected &&
-                (slotIdCheck != null && solApp?.vscreenPool?.ownsSkydiveDisplay(slotIdCheck, vd) == true)
+            val dispatch = coroutineContext[kotlinx.coroutines.Job]
+            fun canAct() = dispatch?.isActive == true && active === this@SolOfficialSkydiveService &&
+                boundVd === vd && boundSlotId == slotIdCheck && generation == epoch && ownsDisplay()
             var diagnostic = ""
             fun verified(outcome: ai.sol.next.bg.SkydiveActionOutcome): Boolean {
                 if (!outcome.changed) diagnostic = outcome.mode
@@ -1345,6 +1366,10 @@ class SolOfficialSkydiveService : Service() {
 
     private fun stopAndReconnectAfterWorkspaceSwitch(): Boolean {
         if (active !== this) return false
+        if (dockTicket != null) {
+            end("工作区已变更，请重新开启语音", allowUniversalFallback = false)
+            return false
+        }
         val wasMuted = microphone?.muted ?: _state.value.muted
         val boundDisplaySlotId = boundSlotId
         val boundDisplay = boundVd
@@ -1460,7 +1485,7 @@ class SolOfficialSkydiveService : Service() {
         val retiringDisplay = boundVd
         val app = application as? ai.sol.next.SolNextApp
         val subscription = app?.settings?.usesCodexSubscription(app.auth.account.value?.uid.orEmpty()) == true
-        val eligibleFallback = allowUniversalFallback && !subscription && !taskActionStarted && !slotHumanTakenOver &&
+        val eligibleFallback = dockTicket == null && allowUniversalFallback && !subscription && !taskActionStarted && !slotHumanTakenOver &&
             (retiringDisplay == null || ownsDisplay())
         generation = -1L
         boundVd = null
@@ -1485,6 +1510,7 @@ class SolOfficialSkydiveService : Service() {
         val pendingTask = virtualTaskArg
         // Keep the official result independent of whether the other service can start.
         val ended = _state.value.ended(reason, timedOut)
+        DockSkydiveVoice.released(this, ended.lastError)
         _state.value = ended
         val message = ended.statusText
         lastSpectrumZero = true

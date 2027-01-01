@@ -1,0 +1,102 @@
+:root {
+  --canvas:#f5f9f8; --panel:#fff; --ink:#142c33; --muted:#50646a; --edge:#d6e4e1;
+  --accent:#006754; --action:#006754; --hover:#005443; --tint:#e5f5ee; --error:#a62817;
+  --shadow:0 20px 65px #1538300b,0 2px 5px #15383007;
+  font:400 16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",system-ui,sans-serif;
+  color:var(--ink); background:var(--canvas);
+}
+@media (prefers-color-scheme:dark) {
+  :root {--canvas:#10191f; --panel:#17242b; --ink:#eaf7f6; --muted:#aec3c9; --edge:#33474d;
+    --accent:#86ebce; --action:#08775f; --hover:#0b6a56; --error:#ffad9f; --tint:#193a34; --shadow:none}
+}
+* {box-sizing:border-box}
+[hidden] {display:none!important}
+body {margin:0; min-height:100vh; min-height:100svh; display:flex; flex-direction:column}
+header,main,footer {width:min(1100px,90%); margin-inline:auto}
+header,footer,.brand,button,.endpoint {display:flex; align-items:center; justify-content:space-between}
+header {padding:28px 0}
+.brand {gap:10px;font-size:21px;font-weight:720;letter-spacing:-.7px}
+.brand svg {color:var(--action)}
+.line {width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button,input {font:inherit; color:inherit}
+button,a,summary {cursor:pointer; touch-action:manipulation; color:var(--accent); font-weight:600}
+button {border:0;background:none; padding:0; gap:7px; justify-content:center}
+a {text-decoration:none}
+button:disabled {cursor:progress}
+button:focus-visible,summary:focus-visible,a:focus-visible,input:focus-visible {outline:3px solid var(--accent);outline-offset:3px}
+button:hover:not(:disabled),a:hover,summary:hover {text-decoration:underline;text-underline-offset:3px}
+#language,#copy {min-height:42px;font-size:14px}
+#language {color:var(--muted);padding-inline:9px}
+main {flex:1;display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(364px,442px);gap:clamp(38px,8vw,124px);padding:32px 18px 46px}
+h1,h2,p {margin:0;text-wrap:pretty}
+h1 {font-size:clamp(36px,4.15vw,56px);line-height:1.12;letter-spacing:-.048em;font-weight:730}
+.intro {min-width:0}
+.intro p {color:var(--muted);max-width:26em;font-size:clamp(16px,1.47vw,19px);line-height:1.7;margin-top:18px}
+.routes {color:var(--accent);margin:38px 0;width:min(100%,436px)}
+.routes svg {width:100%;display:block}
+.routes text,code {font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.routes text {font-size:15px}
+.endpoint {max-width:440px;gap:10px;flex-wrap:wrap;border-top:1px solid var(--edge);padding-top:16px}
+.endpoint div {min-width:0}
+.endpoint div span {display:block;color:var(--muted);font-size:13px;margin-bottom:1px}
+code {font-size:15px;letter-spacing:-.02em;word-break:break-all;user-select:all}
+#copy {padding:0 12px;border-radius:10px;background:var(--tint);font-size:13px}
+.panel,dialog {border:1px solid var(--edge);background:var(--panel);box-shadow:var(--shadow);border-radius:24px;padding:clamp(24px,3.05vw,40px);color:var(--ink);min-width:0}
+h2 {font-size:26px;line-height:1.35;font-weight:680;letter-spacing:-.035em}
+h2:focus {outline:none}
+#switch,#account,#instructions {font-size:14px;color:var(--muted);margin-top:8px}
+#account {overflow-wrap:anywhere}
+#instructions {margin-top:18px;line-height:1.75}
+#toggle,#terms {display:inline;min-height:24px;text-align:inherit}
+fieldset {border:0;min-width:0;padding:0;margin:0}
+#credentials label {display:block;font-weight:550;font-size:14px;margin:19px 0 7px}
+input:not([type=checkbox]) {height:49px;border:1px solid var(--edge);background:var(--panel);border-radius:12px;padding:0 13px;width:100%;min-width:0;font-size:16px}
+input::placeholder {color:var(--muted);opacity:.8;font-size:14px}
+input[aria-invalid=true] {border-color:var(--error)}
+.password {position:relative}
+input#password {padding-right:46px}
+#reveal {position:absolute;right:1px;top:1px;height:47px;width:44px;color:var(--muted)}
+#reveal[aria-pressed=false] #strike {display:none}
+#invitation {margin-top:14px}
+#invitation summary {font-size:14px;min-height:32px;line-height:32px}
+#invitation[open] summary {margin-bottom:5px}
+#code {letter-spacing:.06em}
+.legal {display:flex;gap:8px;align-items:baseline;color:var(--muted);font-size:13px;line-height:1.65;margin-top:12px}
+.legal label {cursor:pointer}
+#privacy,#terms {white-space:nowrap}
+input[type=checkbox] {accent-color:var(--action);margin:0;position:relative;top:3px;width:17px;height:17px;flex-shrink:0}
+#submit,#close {min-height:50px;letter-spacing:.005em;color:#fff;background:var(--action);border-radius:13px;width:100%;margin-top:21px;padding:10px;gap:12px}
+#submit:hover:not(:disabled),#close:hover {background:var(--hover);text-decoration:none}
+#submit:disabled {opacity:.76}
+#skip,#logout {width:100%;margin-top:7px;font-size:14px;min-height:39px}
+#logout {font-weight:500;color:var(--muted)}
+#notice {margin-top:14px;font-size:14px;color:var(--error)}
+dialog {margin:auto;width:min(95%,550px);max-height:85svh;border-radius:19px}
+dialog::backdrop {background:#0d202969}
+#termsCopy p {font-size:14px;color:var(--muted);margin-top:13px;line-height:1.75}
+footer {font-size:12px;color:var(--muted);padding:24px 0;gap:9px;flex-wrap:wrap}
+.visually-hidden {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+@media (max-width:840px){
+  header,footer {width:min(90%,600px);padding:17px 0}
+  main {width:min(92%,475px);display:flex;flex-direction:column;gap:20px;justify-content:center;padding:12px 0 20px}
+  main>* {width:100%}
+  .routes {display:none}
+  h1 {font-size:clamp(27px,7.4vw,36px)}
+  .intro {display:contents}
+  .intro p {margin:-10px 4px 0;max-width:none;font-size:14px}
+  .intro h1 {width:100%;padding:0 4px}
+  .endpoint {order:3;border:0;padding:0 5px;max-width:none;gap:6px}
+  .panel {padding:22px;border-radius:20px}
+  code {font-size:13px}
+  h2 {font-size:22px}
+  .brand {font-size:19px}
+  .brand svg {width:30px;height:30px}
+  #credentials label {margin:14px 0 5px}
+  #copy {background:none;padding:0 2px}
+  #copy svg {width:16px}
+}
+@media (max-width:355px) {
+  .panel {padding:17px}
+  code {font-size:12px}
+  #copy {gap:4px}
+}

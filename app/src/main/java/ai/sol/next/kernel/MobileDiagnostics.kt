@@ -117,6 +117,8 @@ internal class DiagnosticJournal {
         private const val MAX_ROWS = 80
         private const val MAX_SIZE = 16_384
         private val codes = setOf("chat_interrupted", "chat_timeout", "chat_http", "chat_error", "model_http",
+            "chat_refused", "chat_quota", "chat_rate_limit", "chat_auth", "chat_model", "chat_size",
+            "chat_region", "chat_policy", "chat_channel",
             "model_network", "browser_error", "screen_error", "runtime_error", "voice_error", "app_exit", "retry", "recovered")
         val abnormal = setOf(Cause.JAVA_CRASH, Cause.NATIVE_CRASH, Cause.NOT_RESPONDING, Cause.LOW_MEMORY, Cause.MEMORY_LIMIT)
 

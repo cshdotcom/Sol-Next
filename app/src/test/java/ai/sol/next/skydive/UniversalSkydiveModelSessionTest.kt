@@ -296,6 +296,27 @@ class UniversalSkydiveModelSessionTest {
         }
     }
 
+    @Test fun managedTextAliasSendsOnlyScreenTextAndStopsOnModelSwitch() = runBlocking {
+        val choice = ModelServiceSelection("A", 42, "go-glm-5.3-flash", "GLM 5.3 Flash")
+        val route = selected(ManagedChatRoute.snapshot(choice), ManagedChatRoute.profile(choice), choice.displayName)
+        var active = Selection(route, owner, choice)
+        val probe = Probe().apply { managedWire = sse().replace(Service.MODEL, choice.model) }
+        val session = UniversalSkydiveModelSession({ active }, probe)
+        assertEquals(choice.displayName, session.open())
+        assertFalse(session.supportsImage)
+        assertStreams(session)
+        assertPrompt(probe.bodies.single(), false)
+        assertEquals(JsonPrimitive(choice.model), Json.parseToJsonElement(probe.bodies.single()).jsonObject["model"])
+        assertEquals(listOf(choice), probe.managedChoices)
+        active = Selection(managed, owner, consent)
+        assertFalse(session.current())
+        assertTrue(runCatching { session.decide(system, screen, null) }.isFailure)
+        assertEquals(1, probe.managedChoices.size)
+        assertTrue(probe.directRoutes.isEmpty() && probe.meteredRoutes.isEmpty())
+        assertEquals(Service.DISPLAY_MODEL, session.open())
+        assertTrue(session.supportsImage)
+    }
+
     @Test fun charityAndTrialMeterExclusivelyAndCannotFallThroughToByok() = runBlocking {
         val charity = byok.copy(baseUrl = "https://charity.example.invalid/v1", apiKey = "synthetic-charity-key",
             model = "deepseek-flash", isBuiltInCharity = true, suppressCloudFallback = false)

@@ -6,6 +6,9 @@
 package ai.sol.next.voice
 
 import ai.sol.next.SolNextApp
+import ai.sol.next.auth.ManagedMediaSelection
+import ai.sol.next.superapp.managedVoice
+import ai.sol.next.superapp.transcribeAudio
 import ai.sol.next.session.StreamRenderBuffer
 import ai.sol.next.skydive.SkydiveVoiceRecoveryPolicy
 import ai.sol.next.calls.CallVoiceProtocol
@@ -184,6 +187,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
         val label: String,
         val provider: SolAsrProvider = SolAsrProvider.CUSTOM_OPENAI_COMPAT,
         val language: String = "zh",
+        val managed: ManagedMediaSelection? = null,
     ) {
         val fingerprint: String get() = "${provider.id}#$baseUrl#${apiKey.hashCode()}"
 
@@ -648,8 +652,10 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             )
         val realtime = if (hasExplicitCustomRealtime) resolveRealtimeTarget() else null
         val hasModelApi = runCatching { app.hasVoiceTextModelApi() }.getOrDefault(false)
-        val hasBuiltInFreeCloud = !forceLocalOnly && voiceCfg.useBuiltInFreeCloudVoice
-        val hasBuiltInVoice = onDeviceProReady || hasBuiltInFreeCloud || SolCloudAsrEngine.isAvailable(app) || SolLocalNeuralTts.isAvailable(app)
+        val cloud = if (!forceLocalOnly) resolveCloudAsrTarget() else null
+        val hasBuiltInFreeCloud = !forceLocalOnly && voiceCfg.useBuiltInFreeCloudVoice && cloud?.managed == null
+        val hasBuiltInVoice = onDeviceProReady || cloud?.managed != null || hasBuiltInFreeCloud ||
+            SolCloudAsrEngine.isAvailable(app) || SolLocalNeuralTts.isAvailable(app)
         if (!hasBuiltInVoice && SolVoiceTiers.shouldBlockZeroKeyPreflight(realtime != null, hasModelApi)) {
             stop()
             showVoiceError(
@@ -681,7 +687,6 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
         lastCascadeFailure = null
         lastCascadeDetail = ""
         silentTurns = 0
-        val cloud = if (!forceLocalOnly) resolveCloudAsrTarget() else null
         cloudTarget = cloud
         // When Supercharged On-Device SenseVoice-Small Pro is installed, live voice immediately prefers
         // SolLocalNeuralAsr (Rust 2024 Fbank + live pseudo-streaming partials + Hotwords + Emotion sync)
@@ -692,6 +697,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 SolVoiceTier.SYSTEM_RECOGNIZER,
             )
             forceLocalOnly -> listOf(SolVoiceTier.SYSTEM_RECOGNIZER)
+            cloud?.managed != null && realtime == null -> listOf(SolVoiceTier.CLOUD_ASR)
             onDeviceProReady -> buildList {
                 if (realtime != null && voiceCfg.engineMode == SolVoiceEngineMode.CUSTOM_REALTIME_API) {
                     add(SolVoiceTier.REALTIME_S2S)
@@ -988,6 +994,12 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 language = dedicated.language,
             )
             if (t.fingerprint !in unsupportedCloudTargets) return t
+        }
+        app.managedVoice("transcription")?.let { selection ->
+            return CloudAsrTarget(
+                baseUrl = "", apiKey = "", chatModel = "", preferredModel = selection.model.id,
+                label = selection.model.displayName, managed = selection,
+            )
         }
         // 3. Auto-reuse allowlisted audio-capable BYOK LLM key (OpenAI / Groq / SiliconFlow / Gemini / DashScope)
         val key = app.settings.customApiKey.value.trim()
@@ -2234,7 +2246,12 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, error.javaClass.simpleName)
             }
             if (token != runToken.get()) return@launch
-            val result = if (cloudResult is SolAsrResult.Failure && SolSenseVoiceModelManager.isReady(app)) {
+            if (target.managed != null && (!target.managed.isCurrent(app) ||
+                    cloudResult is SolAsrResult.Failure && cloudResult.kind != SolAsrResult.Kind.EMPTY)) {
+                showVoiceError("语音识别已暂停", "请核对当前账号和语音模型。本次没有自动重发。", false)
+                return@launch
+            }
+            val result = if (target.managed == null && cloudResult is SolAsrResult.Failure && SolSenseVoiceModelManager.isReady(app)) {
                 val decoded = runCatching { localNeuralAsr.transcribePcm16(voicePcm16(audio), allowCloudFallback = false) }.getOrNull()
                 if (decoded.isNullOrBlank()) cloudResult else SolAsrResult.Text(decoded, "offline")
             } else cloudResult
@@ -2270,7 +2287,12 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
         }
     }
 
-    private fun transcribeVoiceTurn(wav: ByteArray, target: CloudAsrTarget): SolAsrResult {
+    private suspend fun transcribeVoiceTurn(wav: ByteArray, target: CloudAsrTarget): SolAsrResult {
+        target.managed?.let { selection ->
+            val text = selection.transcribeAudio(app, wav)
+            return if (text.isBlank()) SolAsrResult.Failure(SolAsrResult.Kind.EMPTY)
+            else SolAsrResult.Text(text, target.label)
+        }
         return if (target.provider != SolAsrProvider.SYSTEM_NATIVE && target.preferredModel.isNotBlank()) {
             cloudAsrEngine.transcribeWithProvider(wav, target.toVoiceAsrConfig())
         } else {

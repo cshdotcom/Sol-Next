@@ -2494,7 +2494,7 @@ class SolGroundedAgent(
                         continue@rounds
                     }
                     if (skipScopedOrFused(tc, tcIdx in fusedConsumedIndices, messages)) continue
-                    val args = canonicalizeToolArgs(tc.name, parseArgs(tc.argumentsJson))
+                    val args = canonicalizeToolArgs(tc.name, parseArgs(tc.argumentsJson, tc.name))
                     send(buildPhaseProgressEvent(tc.name, args, stepTimeline.size, goalChecklist))
 
                     if (!uiActionExecutedInRound && (tc.name == "ui_click" || tc.name == "ui_tap_sequence")) {
@@ -7210,7 +7210,7 @@ class SolGroundedAgent(
                 return null
             }
             for (step in steps) {
-                val stepArgs = parseArgs(step.argsJson)
+                val stepArgs = parseArgs(step.argsJson, step.tool)
                 when (step.tool) {
                     "os_tap" -> {
                         val x = stepArgs.int("x") ?: continue
@@ -8167,7 +8167,7 @@ class SolGroundedAgent(
      * 2. Drops orphan `role="tool"` messages that do not immediately match a pending `tool_call_id`
      *    from the preceding `assistant(toolCalls)` turn (prevents HTTP 400 `tool_call_id not found`).
      * 3. Ensures every `assistant(toolCalls)` block is closed by matching `role="tool"` results before
-     *    any subsequent `user` / `assistant` message (synthesizes minimal ack if truncated).
+     *    any subsequent `user` / `assistant` message (marks genuinely missing results as unknown).
      * 4. Merges consecutive `role="user"` messages into a single turn (prevents HTTP 400 alternation errors).
      */
     internal fun sanitizeMessageTopology(
@@ -8177,16 +8177,20 @@ class SolGroundedAgent(
         val out = ArrayList<SolMeshClient.ChatMessage>(raw.size)
         val pendingToolIds = LinkedHashSet<String>()
 
+        // Screenshots can arrive between parallel tool results. Hold their user
+        // blocks until this batch closes, without borrowing IDs from a later turn.
+        val deferredUsers = mutableListOf<SolMeshClient.ChatMessage>()
         fun closeDanglingToolCalls() {
-            if (pendingToolIds.isEmpty()) return
             for (missingId in pendingToolIds) {
                 out += SolMeshClient.ChatMessage(
                     role = "tool",
                     toolCallId = missingId,
-                    content = "ok",
+                    content = SolMeshClient.MISSING_TOOL_RESULT,
                 )
             }
             pendingToolIds.clear()
+            deferredUsers.forEach { appendUserMessageMerged(out, it) }
+            deferredUsers.clear()
         }
 
         for (msg in raw) {
@@ -8215,22 +8219,8 @@ class SolGroundedAgent(
                     }
                 }
                 "user" -> {
-                    closeDanglingToolCalls()
-                    if (out.lastOrNull()?.role.equals("user", ignoreCase = true)) {
-                        val prev = out.last()
-                        val mergedContent = when {
-                            prev.content.isBlank() -> msg.content
-                            msg.content.isBlank() -> prev.content
-                            else -> "${prev.content}\n\n${msg.content}"
-                        }
-                        out[out.lastIndex] = prev.copy(
-                            content = mergedContent,
-                            imageBase64Png = msg.imageBase64Png ?: prev.imageBase64Png,
-                            imageMime = if (msg.imageBase64Png != null) msg.imageMime else prev.imageMime,
-                        )
-                    } else {
-                        out += msg
-                    }
+                    if (pendingToolIds.isNotEmpty() || deferredUsers.isNotEmpty()) deferredUsers += msg
+                    else appendUserMessageMerged(out, msg)
                 }
                 else -> {
                     closeDanglingToolCalls()
@@ -8289,13 +8279,13 @@ class SolGroundedAgent(
             }
             if (mapped.isNotEmpty()) return mapped
         }
-        val cleaned = ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(raw)
+        val cleaned = ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTagsOutsideJson(raw)
         val matches = XML_TOOL_CALL_REGEX.findAll(cleaned).toList()
             .ifEmpty { FENCED_JSON_TOOL_REGEX.findAll(cleaned).toList() }
         if (matches.isEmpty()) return emptyList()
         val out = mutableListOf<SolMeshClient.ToolCall>()
         matches.forEachIndexed { idx, m ->
-            val repaired = ai.sol.next.core.net.SolUniversalModelAdapter.repairToolArgsJson(m.groupValues[1])
+            val repaired = ai.sol.next.core.net.SolUniversalModelAdapter.repairToolArgsJson(m.groupValues[1], toolName = "")
             val obj = runCatching { json.parseToJsonElement(repaired) as? JsonObject }.getOrNull() ?: return@forEachIndexed
             val rawName = obj.str("name").ifBlank { obj.str("tool") }.ifBlank { obj.str("op") }
             val argsObj = (obj["arguments"] as? JsonObject)
@@ -8303,7 +8293,7 @@ class SolGroundedAgent(
                 ?: (obj["parameters"] as? JsonObject)
                 ?: runCatching {
                     val s = obj.str("arguments").ifBlank { obj.str("args") }
-                    if (s.startsWith("{")) json.parseToJsonElement(ai.sol.next.core.net.SolUniversalModelAdapter.repairToolArgsJson(s)) as? JsonObject else null
+                    if (s.startsWith("{")) json.parseToJsonElement(ai.sol.next.core.net.SolUniversalModelAdapter.repairToolArgsJson(s, rawName)) as? JsonObject else null
                 }.getOrNull()
                 ?: buildJsonObject {
                     obj.forEach { (k, v) -> if (k !in setOf("name", "tool", "arguments", "args", "parameters")) put(k, v) }
@@ -8774,8 +8764,8 @@ class SolGroundedAgent(
         )
     }
 
-    private fun parseArgs(raw: String): JsonObject {
-        val healed = ai.sol.next.core.net.SolUniversalModelAdapter.repairToolArgsJson(raw)
+    private fun parseArgs(raw: String, toolName: String = ""): JsonObject {
+        val healed = ai.sol.next.core.net.SolUniversalModelAdapter.repairToolArgsJson(raw, toolName)
         return runCatching { json.parseToJsonElement(healed) as? JsonObject }.getOrNull() ?: JsonObject(emptyMap())
     }
 
@@ -9301,7 +9291,7 @@ class SolGroundedAgent(
         while (scanIdx < toolCalls.size && out.size < 12) {
             val candTc = toolCalls[scanIdx]
             if (candTc.name != "ui_click") break
-            val candArgs = canonicalizeToolArgs("ui_click", parseArgs(candTc.argumentsJson))
+            val candArgs = canonicalizeToolArgs("ui_click", parseArgs(candTc.argumentsJson, "ui_click"))
             val isPlainCoordClick = candArgs.bool("long_press") != true &&
                 candArgs.elementId("id") == null &&
                 candArgs.normCoord("x", beforeSnap?.widthPx ?: 0) != null &&
@@ -9871,7 +9861,7 @@ class SolGroundedAgent(
         for (st in stepsToReplay) {
             currentCoroutineContext().ensureActive()
             pauseGate?.invoke()
-            val stArgs = parseArgs(st.argsJson)
+            val stArgs = parseArgs(st.argsJson, st.tool)
             val stPolicy = sensitivePolicyProvider()
             // Capture live snapshot FIRST so step id / (x,y) and live screenText are resolved BEFORE
             // SolSensitiveGuard evaluation — blocking stale or hidden payment buttons during RSI replay!
@@ -10510,7 +10500,7 @@ class SolGroundedAgent(
             onErrorResult = { _, err -> ToolExecResult(ok = false, output = "并发工具异常：${err.message?.take(100)}") },
             executor = { tc ->
                 pauseGate?.invoke()
-                val parsedArgs = canonicalizeToolArgs(tc.name, parseArgs(tc.argumentsJson))
+                val parsedArgs = canonicalizeToolArgs(tc.name, parseArgs(tc.argumentsJson, tc.name))
                 executeTool(
                     name = tc.name,
                     args = parsedArgs,

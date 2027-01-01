@@ -3,7 +3,6 @@ package ai.sol.next.canvas
 
 import ai.sol.next.SolNextApp
 import ai.sol.next.auth.ModelServiceUnavailable
-import ai.sol.next.auth.SolModelServiceProtocol
 import ai.sol.next.bridge.ManagedChatRoute
 import ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute
 import ai.sol.next.core.net.SolMeshClient.PrimaryRouteSnapshot
@@ -104,7 +103,7 @@ internal class MyDotModel(private val app: SolNextApp) {
             try {
                 val protocol = if (consent != null) Gateway.PROTO_OPENAI else MyDotWire.protocol(snap)
                 val body = MyDotWire.payload(
-                    protocol, if (consent == null) snap.model else SolModelServiceProtocol.MODEL,
+                    protocol, consent?.model ?: snap.model,
                     instructions, context, text,
                 )
                 val privateValues = listOf(owner.sessionToken, snap.apiKey).filter { it.length >= 6 }
@@ -114,7 +113,7 @@ internal class MyDotModel(private val app: SolNextApp) {
                 val result = if (consent != null) {
                     app.managedModelClient(consent).chat(consent, body) { source ->
                         MyDotWire.read(
-                            source, protocol, privateValues, managed = true, active = { job.isActive },
+                            source, protocol, privateValues, managedModel = consent.model, active = { job.isActive },
                         )
                     }
                 } else {
@@ -379,11 +378,11 @@ internal object MyDotWire {
     /** [onDelta] borrows the cumulative text on the reader thread. Never retain it beyond this callback. */
     fun read(
         source: BufferedSource, protocol: String, secrets: List<String> = emptyList(),
-        managed: Boolean = false, mime: String? = null, onDelta: ((CharSequence) -> Unit)? = null,
+        managedModel: String? = null, mime: String? = null, onDelta: ((CharSequence) -> Unit)? = null,
         active: () -> Boolean = { true },
         useDeltaFastPath: Boolean = true,
     ): String {
-        require(active() && (!managed || protocol == Gateway.PROTO_OPENAI))
+        require(active() && (managedModel == null || protocol == Gateway.PROTO_OPENAI))
         if (source.rangeEquals(0, utf8Bom)) source.skip(utf8Bom.size.toLong())
         var prefix = 0L
         val peek = source.peek()
@@ -396,17 +395,19 @@ internal object MyDotWire {
             require(mime == null || mime == "application/json")
             require(!source.request(MAX_BYTES + 1))
             val obj = Json.parseToJsonElement(source.readByteArray().decodeToString(throwOnInvalidSequence = true)).jsonObject
-            single(obj, protocol).also { if (managed) require(it.second != null && managedUsage(obj)) }
+            single(obj, protocol).also {
+                if (managedModel != null) require(it.second != null && managedUsage(obj, managedModel))
+            }
         } else {
             require(mime == null || mime == "text/event-stream")
-            Stream(protocol, managed, secrets, onDelta, useDeltaFastPath).consume(source, active)
+            Stream(protocol, managedModel, secrets, onDelta, useDeltaFastPath).consume(source, active)
         }
         require(active())
         return finish(reply, stop, protocol, secrets)
     }
 
-    private fun managedUsage(obj: JsonObject): Boolean {
-        require(obj.string("model") == SolModelServiceProtocol.MODEL)
+    private fun managedUsage(obj: JsonObject, expectedModel: String): Boolean {
+        require(obj.string("model") == expectedModel)
         val usage = obj["usage"]?.takeUnless { it == JsonNull }?.jsonObject ?: return false
         fun count(field: String): Long {
             val n = usage.getValue(field).jsonPrimitive
@@ -419,7 +420,7 @@ internal object MyDotWire {
 
     private class Stream(
         private val protocol: String,
-        private val managed: Boolean,
+        private val managedModel: String?,
         private val secrets: List<String> = emptyList(),
         private val onDelta: ((CharSequence) -> Unit)? = null,
         private val useDeltaFastPath: Boolean = true,
@@ -504,7 +505,7 @@ internal object MyDotWire {
                 it == "message" || (protocol == Gateway.PROTO_OPENAI && it == "chat.completion.chunk")
             }
             if (raw.length - from == 6 && raw.startsWith("[DONE]", from)) {
-                require(protocol == Gateway.PROTO_OPENAI && named == null && stop != null && (!managed || usage))
+                require(protocol == Gateway.PROTO_OPENAI && named == null && stop != null && (managedModel == null || usage))
                 return true
             }
             if (useDeltaFastPath && fields.scan(raw, from) && acceptPlainTextDelta(event, named)) return false
@@ -566,7 +567,7 @@ internal object MyDotWire {
             if (!f[0].absentOrNull && f[0].string != "chat.completion.chunk") return false
             if (f[5].present && (f[5].isString || f[5].scalar != "0")) return false
             if (!f[7].absentOrNull || (!f[8].absentOrNull && f[8].string != "assistant")) return false
-            if (managed && f[2].string != SolModelServiceProtocol.MODEL) return false
+            if (managedModel != null && f[2].string != managedModel) return false
             if (!f[1].absentOrNull) {
                 val upstream = f[1].string ?: return false
                 if (id != null && id != upstream) return false
@@ -645,7 +646,7 @@ internal object MyDotWire {
                 stop = choice.string("finish_reason")
                 require(stop == null || stop == "stop" || stop == "length")
             }
-            usage = if (managed) managedUsage(obj) else obj["usage"] is JsonObject && stop != null
+            usage = if (managedModel != null) managedUsage(obj, managedModel) else obj["usage"] is JsonObject && stop != null
             require(choices.isNotEmpty() || usage)
             require(!usage || stop != null)
         }

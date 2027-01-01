@@ -123,8 +123,59 @@ class ManagedRecoveryTest {
         }
         n = 0
         val changed = runCatching { beforeManagedSend<Unit>(true, { false }) { n++; throw UnsentManagedRequest() } }
-        assertTrue(changed.exceptionOrNull() is ModelServiceDenied)
+        assertTrue(changed.exceptionOrNull() is ManagedContextChanged)
         assertEquals(0, n)
+    }
+
+    @Test fun staleTaskNeverClearsConsentSharedByOtherTurns() {
+        val changed = ManagedContextChanged()
+        for (failure in listOf(
+            managedFailure(changed),
+            managedFailure(ModelServiceUnavailable.stream(changed)),
+            managedFailure(ModelServiceDenied(), contextCurrent = false),
+            managedFailure(ModelServiceDenied(needsLogin = true), contextCurrent = false),
+            managedFailure(ModelServiceOfferChanged(), contextCurrent = false),
+            managedFailure(ModelServiceUnavailable.http(503), contextCurrent = false),
+        )) {
+            assertEquals(409, failure.code)
+            assertEquals("turn_ended", failure.type)
+            assertFalse(failure.clearConsent)
+        }
+        for ((error, expected) in listOf(
+            ModelServiceDenied() to 403, ModelServiceDenied(needsLogin = true) to 401,
+            ModelServiceOfferChanged() to 403,
+        )) {
+            val failure = managedFailure(error, contextCurrent = true)
+            assertEquals(expected, failure.code)
+            assertTrue(failure.clearConsent)
+        }
+        assertFalse(managedFailure(ModelServiceUnavailable.http(503)).clearConsent)
+    }
+
+    @Test fun changedContextStopsBeforeOrDuringAdmissionAndBeforeReconnect() = runTest {
+        var current = false
+        var sends = 0
+        val queue = ManagedAdmission({ currentTime }) { wait -> delay(wait); current = false }
+        suspend fun enqueue() = runCatching { queue.run({ current }) { sends++ } }
+        assertTrue(enqueue().exceptionOrNull() is ManagedContextChanged)
+        current = true
+        repeat(12) { enqueue().getOrThrow() }
+        assertTrue(enqueue().exceptionOrNull() is ManagedContextChanged)
+        assertEquals(12, sends)
+
+        current = true
+        val failed = runCatching {
+            beforeManagedSend<Unit>(true, { current }) {
+                sends++
+                current = false
+                throw UnsentManagedRequest()
+            }
+        }
+        assertTrue(failed.exceptionOrNull() is ManagedContextChanged)
+        assertEquals(13, sends)
+        // Status and key management keep their original login error handling.
+        val status = runCatching { beforeManagedSend(false, { false }) { fail() } }
+        assertTrue(status.exceptionOrNull() is ModelServiceDenied)
     }
 
     @Test fun slowReconnectOrSchedulerPauseUsesTheSameBudget() {
@@ -220,7 +271,7 @@ class ManagedRecoveryTest {
         }
         runCurrent()
         active = false
-        assertTrue(changed.await().exceptionOrNull() is ModelServiceDenied)
+        assertTrue(changed.await().exceptionOrNull() is ManagedContextChanged)
         assertEquals(1, n)
     }
 

@@ -168,13 +168,13 @@ class NativeComputerUseProtocolTest {
         val status = function("${android}__status")
         val stop = function("${android}__stop")
         for (declaration in listOf(group, flat)) {
-            val raw = obj("""{"tools":[$status,$declaration,$stop],"tool_choice":$status}""")
+            val raw = obj("""{"tools":[$status,$declaration,$stop],"tool_choice":"auto"}""")
             val updated = requireNotNull(protocol.requestWithComputer(raw))
             assertEquals(listOf(obj(status), obj(stop), obj("""{"type":"computer"}""")),
                 updated.getValue("tools").jsonArray.toList())
             assertEquals(raw["tool_choice"], updated["tool_choice"])
             for (choice in listOf(
-                flat, JsonPrimitive("${android}__computer").toString(), function("computer"),
+                status, JsonPrimitive("none").toString(), flat, JsonPrimitive("${android}__computer").toString(), function("computer"),
                 """{"type":"function","namespace":"$android","name":"computer"}""",
                 """{"type":"function","function":{"name":"${android}__computer"}}""",
                 """{"type":"allowed_tools","tools":[$flat]}""",

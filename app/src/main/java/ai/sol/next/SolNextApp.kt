@@ -144,7 +144,7 @@ class SolNextApp : Application() {
     }
 
     val mediaGen: ai.sol.next.superapp.SolMediaGenEngine by lazy {
-        ai.sol.next.superapp.SolMediaGenEngine(ccSwitch, fileAssistant)
+        ai.sol.next.superapp.SolMediaGenEngine(ccSwitch, fileAssistant, this)
     }
 
     val socialPublisher: ai.sol.next.superapp.SolSocialMediaPublishEngine by lazy {

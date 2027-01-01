@@ -48,7 +48,8 @@ class MyDotSkydiveWireTest {
             val deltas = mutableListOf<String>()
             val failure = runCatching {
                 MyDotWire.read(Buffer().writeUtf8(body), protocol, listOf(alias.apiKey),
-                    managed = protocol == Gateway.PROTO_OPENAI, onDelta = { deltas += it.toString() })
+                    managedModel = "go-assistant".takeIf { protocol == Gateway.PROTO_OPENAI },
+                    onDelta = { deltas += it.toString() })
             }.exceptionOrNull() as ModelServiceUnavailable
             assertTrue(failure.rejectedPayload)
             assertFalse(failure.transientStream)

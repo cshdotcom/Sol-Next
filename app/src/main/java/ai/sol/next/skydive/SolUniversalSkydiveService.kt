@@ -5,8 +5,12 @@
 
 package ai.sol.next.skydive
 
+import ai.sol.next.canvas.DockSkydiveVoice
+
 import ai.sol.next.R
 import ai.sol.next.SolNextApp
+import ai.sol.next.superapp.managedVoice
+import ai.sol.next.superapp.transcribeAudio
 import ai.sol.next.canvas.MobileVoicePreRoll
 import ai.sol.next.bg.SkydiveActionPolicy
 import ai.sol.next.bg.SolShellUiTree
@@ -191,6 +195,7 @@ internal fun verifiedUniversalTextReadback(actual: String?, expected: String?, i
  * with **zero ChatGPT Pro account required**.
  */
 class SolUniversalSkydiveService : Service() {
+    private var dockTicket: String? = null
 
     companion object {
         const val ACTION_STOP = "ai.sol.next.skydive.UNIVERSAL_STOP"
@@ -216,11 +221,13 @@ class SolUniversalSkydiveService : Service() {
         val voiceLevels: StateFlow<List<Float>> = _voiceLevels.asStateFlow()
 
         /** Starts Universal Skydive directly on a background Virtual Screen (zero MediaProjection popup, Display 0 stays free). */
-        fun startOnVirtualScreen(context: Context, task: String = "", slotId: String? = null, muted: Boolean = false) {
+        fun startOnVirtualScreen(context: Context, task: String = "", slotId: String? = null, muted: Boolean = false,
+                                 dockId: String? = null) {
             val intent = Intent(context, SolUniversalSkydiveService::class.java)
                 .putExtra(EXTRA_TASK, task)
                 .putExtra(EXTRA_USE_VIRTUAL_SCREEN, true)
                 .putExtra(EXTRA_RESUME_SLOT, slotId)
+                .putExtra(DockSkydiveVoice.EXTRA, dockId)
                 .putExtra(EXTRA_MUTED, muted)
             context.startForegroundService(intent)
         }
@@ -398,7 +405,7 @@ class SolUniversalSkydiveService : Service() {
         } else {
             if (projectionIntent != null) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
         }
-        runCatching {
+        val foreground = runCatching {
             if (serviceType != 0) startForeground(NOTIFICATION_ID, buildNote("codex go · 正在启动 Skydive…"), serviceType)
             else startForeground(NOTIFICATION_ID, buildNote("codex go · 正在启动 Skydive…"))
         }.onFailure {
@@ -409,6 +416,7 @@ class SolUniversalSkydiveService : Service() {
         }
 
         fun abortStart(error: String): Int {
+            DockSkydiveVoice.released(this, error)
             _state.value = SolUniversalSkydiveState(active = false, statusText = error, lastError = error)
             main.post { Toast.makeText(applicationContext, error, Toast.LENGTH_LONG).show() }
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -419,6 +427,11 @@ class SolUniversalSkydiveService : Service() {
         if (active != null) {
             return START_NOT_STICKY
         }
+        dockTicket = intent?.getStringExtra(DockSkydiveVoice.EXTRA)
+        if (!DockSkydiveVoice.attach(this, dockTicket, resumeSlot))
+            return abortStart("语音会话已变化，请重新开启")
+        if (dockTicket != null && (!voiceMode || !useVirtualScreen || foreground.isFailure))
+            return abortStart("系统限制了后台录音，请返回应用后重试")
         val nextApp = application as? SolNextApp
         val access = SolOsAccessibilityService.instance
         if (nextApp == null) {
@@ -451,7 +464,8 @@ class SolUniversalSkydiveService : Service() {
 
         active = this
         closed = false
-        muted = voiceMode && intent?.getBooleanExtra(EXTRA_MUTED, false) == true
+        muted = dockTicket?.let(DockSkydiveVoice::initialMute)
+            ?: (voiceMode && intent?.getBooleanExtra(EXTRA_MUTED, false) == true)
         reader = SolVoiceTts(app, communicationMode = voiceMode).also { it.warmUp() }
         recognizer = SpokenRecognizer(app)
         scope.launch {
@@ -506,6 +520,10 @@ class SolUniversalSkydiveService : Service() {
                         }.getOrNull()
                     }
                     if (closed) return@launch
+                    if (dockTicket?.let { DockSkydiveVoice.bound(this@SolUniversalSkydiveService, it) } == false) {
+                        end("任务或对话已变化，已结束语音")
+                        return@launch
+                    }
                     if (bound == null || !app.vscreenPool.ownsSkydiveDisplay(bound.first, bound.second)) {
                         end(if (resumeSlot != null) "原虚拟屏已不可用，已停止接管" else "无法创建虚拟屏，请检查无线调试连接")
                         return@launch
@@ -595,6 +613,7 @@ class SolUniversalSkydiveService : Service() {
     }
 
     private fun touchSessionActivity() {
+        if (dockTicket != null) return
         lastSessionActivityMs = SystemClock.elapsedRealtime()
         val arm = {
             if (!closed) {
@@ -787,7 +806,9 @@ class SolUniversalSkydiveService : Service() {
                             nowMs = now, frameEpoch = next.epoch, diffCells = next.cells,
                             majorChange = next.major, turnActive = active,
                             eligible = { job?.isActive == true && queue.valid(next) && available() &&
-                                liveVideoChannel === channel && vision?.current() == true },
+                                liveVideoChannel === channel && vision?.current() == true &&
+                                dockTicket?.let { DockSkydiveVoice.bound(this@SolUniversalSkydiveService, it) } != false &&
+                                boundSlotId?.let { app.vscreenPool.ownsSkydiveDisplay(it, vd) } == true },
                             onBackpressure = { deferred = queue.defer(next) },
                         ) {
                             val bmp = vd.latestPreviewBitmapCopy() ?: return@maybePushFrame null
@@ -816,8 +837,9 @@ class SolUniversalSkydiveService : Service() {
                 )
                 val channel = liveVideoChannel
                 if (channel != null && channel.isReady && available()) {
-                    if (transition.diffCells >= 2 || transition.majorChange || queue.pending() ||
-                        channel.needsHeartbeat(nowMs, _state.value.busy || speechInFlight)) {
+                    val active = _state.value.busy || speechInFlight
+                    if (SkydiveLiveVideoProtocol.observesChange(transition.diffCells, transition.majorChange, active) ||
+                        queue.pending() || channel.needsHeartbeat(nowMs, active)) {
                         queue.offer(channel, epoch, transition.diffCells, transition.majorChange)
                     }
                 }
@@ -886,7 +908,10 @@ class SolUniversalSkydiveService : Service() {
 
     private fun enqueueHandoff(goal: String, text: String, snap: SolSpatialScreenMap.Snapshot?): Boolean {
         val owner = handoffOwner?.takeIf { it == currentOwner() }
-        val queued = owner != null && CodexVoiceHandoffs.enqueue(owner, buildCodexHandoffPayload(goal, text, snap))
+        val queued = owner != null && buildCodexHandoffPayload(goal, text, snap).let { payload ->
+            dockTicket?.let { DockSkydiveVoice.enqueue(this, it, payload) }
+                ?: CodexVoiceHandoffs.enqueue(owner, payload)
+        }
         val summary = when {
             queued -> "内容已排队，等待同步到 Codex 对话框。"
             owner != null && CodexVoiceHandoffs.pending.value.size >= CodexVoiceHandoffs.CAPACITY ->
@@ -957,6 +982,10 @@ class SolUniversalSkydiveService : Service() {
         captureGeneration++
         speakerChecks.invalidate()
         if (value) {
+            if (dockTicket != null) {
+                routeGeneration++
+                stopActiveRecorder()
+            }
             stopObserving()
             continuationJob?.cancel()
             stitcher.reset()
@@ -1731,7 +1760,8 @@ class SolUniversalSkydiveService : Service() {
         goal: String,
         expectedGeneration: Long,
     ): Boolean {
-        fun current() = !closed && expectedGeneration == generation && !slotHumanTakenOver && vision?.current() == true
+        fun current() = !closed && expectedGeneration == generation && !slotHumanTakenOver && vision?.current() == true &&
+            dockTicket?.let { DockSkydiveVoice.bound(this@SolUniversalSkydiveService, it) } != false
         fun reject(message: String): Boolean {
             lastActionDiagnostic = message
             return false
@@ -1986,6 +2016,7 @@ class SolUniversalSkydiveService : Service() {
             val slotId = boundSlotId ?: return@withContext false
             val job = currentCoroutineContext()[Job]
             fun canAct() = job?.isActive == true && !closed && !slotHumanTakenOver && boundVd === vd &&
+                dockTicket?.let { DockSkydiveVoice.bound(this@SolUniversalSkydiveService, it) } != false &&
                 app.vscreenPool.ownsSkydiveDisplay(slotId, vd) && vision?.current() == true
             fun verified(out: ai.sol.next.bg.SkydiveActionOutcome): Boolean {
                 if (!out.changed) lastActionDiagnostic = when {
@@ -2248,7 +2279,7 @@ class SolUniversalSkydiveService : Service() {
         // SolMeshClient throttles this probe and sends no provider credential.
         app.appScope.launch(Dispatchers.IO) {
             runCatching { app.mesh.warmConnections() }
-            if (app.realtimeVoicePrefs.state.value.useBuiltInFreeCloudVoice) {
+            if (app.realtimeVoicePrefs.state.value.useBuiltInFreeCloudVoice && app.managedVoice("transcription") == null) {
                 runCatching { SolFreeCloudVoice.warmConnection() }
             }
         }
@@ -2302,6 +2333,25 @@ class SolUniversalSkydiveService : Service() {
                             (out?.result as? SolAsrResult.Text)?.text?.trim().orEmpty()
                         }
                         cloudText.ifBlank { transcribeWithInstalledSenseVoice(pcm) }
+                    },
+                )
+                return@launch
+            }
+
+            val managed = app.managedVoice("transcription")
+            if (managed != null) {
+                val idle = "实时语音监听中（${managed.model.displayName}）· 请直接开口"
+                val grant = app.ccSwitch.state.value.managedMedia
+                val account = app.auth.account.value
+                _state.update { it.copy(statusText = idle, lastError = null) }
+                runPcmCaptureLoop(
+                    idleStatus = idle,
+                    shouldExit = { app.ccSwitch.state.value.managedMedia != grant || app.auth.account.value != account },
+                    transcribe = { pcm ->
+                        val capture = captureGeneration
+                        check(!closed && !muted && managed.isCurrent(app))
+                        val text = managed.transcribeAudio(app, encodePcm16ToWav(pcm))
+                        text.takeIf { !closed && !muted && capture == captureGeneration && managed.isCurrent(app) }.orEmpty()
                     },
                 )
                 return@launch
@@ -2527,6 +2577,10 @@ class SolUniversalSkydiveService : Service() {
                 val lastReadMs = java.util.concurrent.atomic.AtomicLong(SystemClock.elapsedRealtime())
                 val zeroBands = DoubleArray(SolVoiceSpectrum.BANDS)
                 while (!closed && !shouldExit() && currentCoroutineContext().isActive) {
+                    if (muted && dockTicket != null) {
+                        delay(100)
+                        continue
+                    }
                     val recorderRoute = routeGeneration
                     val minBuf = runCatching { AudioRecord.getMinBufferSize(
                         rate,
@@ -2913,6 +2967,7 @@ class SolUniversalSkydiveService : Service() {
     }
 
     private fun handleVoiceTranscript(raw: String, overlap: Overlap, acknowledge: Boolean = true) {
+        if (dockTicket?.let { DockSkydiveVoice.bound(this, it) } == false) return
         if (raw.isBlank() || closed || muted) return
         val text = runCatching { SolAsrHotwordCorrector.correct(raw, context = app) }.getOrDefault(raw).trim()
         if (text.isBlank()) return
@@ -3323,6 +3378,7 @@ class SolUniversalSkydiveService : Service() {
         overlays = null
         SolSkydiveWidget.refresh(this)
         val message = reason ?: "全模型 Skydive 会话已结束"
+        DockSkydiveVoice.released(this, reason?.takeUnless { timedOut })
         _state.value = SolUniversalSkydiveState(
             active = false,
             voiceMode = _state.value.voiceMode,

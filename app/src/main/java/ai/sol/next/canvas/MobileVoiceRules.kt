@@ -251,6 +251,14 @@ internal object MobileVoiceRules {
         }
     }
 
+    // A matching display source is additional proof provided by the dock.
+    // This is for keeping a call alive only, never authorizing speech or input.
+    fun sameCall(now:SlotView, original:SlotView, sourceVerified:Boolean):Boolean {
+        if(now.previewEpoch==original.previewEpoch)return sameTurn(now,original)
+        return sourceVerified && now.previewEpoch>original.previewEpoch &&
+            sameTurn(now,original.copy(previewEpoch=now.previewEpoch))
+    }
+
     fun sameTurn(now:SlotView, original:SlotView) = now.matchesTarget(original) &&
         now.backendMode == "shell_vd" && now.displayId > 0 && now.taskActive == original.taskActive &&
         !now.isSecureProtected && !now.waitingForConfirmation && !original.isSecureProtected &&

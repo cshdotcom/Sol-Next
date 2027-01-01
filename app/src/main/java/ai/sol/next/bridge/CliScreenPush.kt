@@ -58,7 +58,7 @@ internal class CliScreenPush(
         }
 
         fun managedPayload(model: String): JsonObject {
-            val chat = ManagedChatRoute.payload(snapshot(model), "none")
+            val chat = ManagedChatRoute.payload(snapshot(model), "none", model)
             return JsonObject(chat + mapOf(
                 "max_tokens" to JsonPrimitive(64), "reasoning_effort" to JsonPrimitive("none"),
                 "stream_options" to buildJsonObject { put("include_usage", true) },

@@ -2,6 +2,7 @@
 package ai.sol.next.bridge
 
 import ai.sol.next.core.json.SseJsonDeltaFastPath
+import ai.sol.next.core.net.SolMeshClient
 import java.io.OutputStream
 import java.util.UUID
 import kotlinx.serialization.json.*
@@ -332,14 +333,15 @@ internal object MobileProviderStream {
                 }
                 "message_stop" -> {
                     check(stopped && block == null)
-                    if (replay != null && toolCallIds.isNotEmpty() && signedThinkingBlocks.isNotEmpty()) {
-                        replay.rememberAnthropicThinking(toolCallIds, signedThinkingBlocks.toList())
-                    }
                     val cached = counts.count("cache_read_input_tokens")
                     val input = counts.count("input_tokens")?.let {
                         it.toLong() + (cached ?: 0) + (counts.count("cache_creation_input_tokens") ?: 0)
                     }
                     finish(input, counts.count("output_tokens")?.toLong(), cached)
+                    // Only a validated, completed tool batch may replace or clear previous signatures.
+                    if (replay != null && toolCallIds.isNotEmpty()) {
+                        replay.rememberAnthropicThinking(toolCallIds, signedThinkingBlocks.toList())
+                    }
                 }
                 else -> error("event")
             }
@@ -414,9 +416,7 @@ internal object MobileProviderStream {
                 }
                 part.string("text")?.let { text(it) }
                 part["functionCall"]?.jsonObject?.let { call ->
-                    // This route requests complete functionCall objects, never partial arguments.
-                    check("partialArgs" !in call && "willContinue" !in call)
-                    val id = call.string("id") ?: "call_${UUID.randomUUID()}"
+                    val id = SolMeshClient.completeGeminiCallId(call) ?: "call_${UUID.randomUUID()}"
                     // A signature belongs to this exact part. In a parallel
                     // batch only the first call normally has one.
                     val toolIndex = toolStart(id, checkNotNull(call.string("name")), partSig)

@@ -197,9 +197,18 @@ object SolProviderGateway {
         val outputModalities: List<String> = emptyList(),
         val supportsGenerateContent: Boolean? = null,
         val supportsTools: Boolean? = null,
-        /** Only a declared OpenAI operation. Never an endpoint URL, provider label or model-name guess. */
+        /** Only a declared operation. Never an endpoint URL, provider label or model-name guess. */
         val advertisedWire: String? = null,
+        /** An explicit priority tier on this exact provider model, never a user preference. */
+        val supportsPriority: Boolean = false,
     ) {
+        val advertisedProtocol: String? get() = when (advertisedWire) {
+            PROTO_OPENAI_RESPONSES, PROTO_OPENAI -> advertisedWire
+            "messages.create" -> PROTO_ANTHROPIC
+            "models.generateContent" -> PROTO_GEMINI
+            else -> null
+        }
+
         val supportedLevels: List<String>
             get() = if (supportsReasoning == false) emptyList() else reasoningEfforts.mapNotNull(::validEffort).distinct()
 
@@ -213,7 +222,6 @@ object SolProviderGateway {
                 "low", "fast", "lowest" -> listOf("low", "fast", "lowest")
                 "medium", "balanced", "med" -> listOf("medium", "balanced", "med")
                 "high", "deep" -> listOf("high", "deep")
-                "max", "ultra", "persistent" -> listOf("xhigh")
                 else -> emptyList()
             }
             return aliases.firstOrNull { it in levels }
@@ -578,6 +586,17 @@ object SolProviderGateway {
 
     fun isAstraReasoningModel(modelId: String): Boolean = canonicalAstraModelId(modelId) != null
 
+    /** Persistent is an execution mode on Responses, never a Chat Completions effort. */
+    fun routeEfforts(model: String, metadata: ModelMetadata?, responses: Boolean): List<String> {
+        if (metadata?.supportsReasoning == false) return emptyList()
+        val astra = canonicalAstraModelId(model) == "gpt-6.3-astra"
+        val reported = metadata?.supportedLevels.orEmpty()
+        val levels = if (reported.isNotEmpty()) reported else if (astra) {
+            listOf("low", "medium", "high", "xhigh", "max", "persistent")
+        } else emptyList()
+        return levels.filter { it != "persistent" || responses && astra }
+    }
+
     private val CHAT_ONLY_CODEX_HOSTS = setOf(
         "api.groq.com",
         "api.deepseek.com",
@@ -630,7 +649,7 @@ object SolProviderGateway {
     ): String = resolveCodexWireProtocol(baseUrl, explicitProtocol, modelId, null)
 
     /** Catalog evidence is valid only for this exact model on the caller's current profile.
-     * A declared OpenAI operation can override a provider-wide guess, never an explicit
+     * A declared operation can override a provider-wide guess, never an explicit
      * method, a native authentication contract, or a managed account route. */
     fun resolveCodexWireProtocol(
         baseUrl: String,
@@ -655,13 +674,20 @@ object SolProviderGateway {
         val path = target.encodedPath.trimEnd('/')
         if ((host == "api.solnext.app" && path == "/v1/models-service/v1") ||
             path.endsWith("/v2/trial/v1")) return PROTO_OPENAI
-        val advertised = modelMetadata?.advertisedWire
+        val advertised = modelMetadata?.advertisedProtocol
         if (modelMetadata != null && advertised != null &&
-            (advertised == PROTO_OPENAI_RESPONSES || advertised == PROTO_OPENAI) &&
             host != "api.openai.com" && host != "chatgpt.com" && host != "chat.openai.com" &&
             host != "generativelanguage.googleapis.com" && modelId.isNotBlank() &&
             catalogId(modelMetadata.id, baseUrl) == catalogId(modelId, baseUrl)) {
-            return advertised
+            // A native declaration is useful on mixed gateways only when the existing
+            // adapter can address exactly this model on the configured API base.
+            when (advertised) {
+                PROTO_ANTHROPIC -> if (path.endsWith("/v1") && host !in CHAT_ONLY_CODEX_HOSTS) return advertised
+                PROTO_GEMINI -> if (host !in CHAT_ONLY_CODEX_HOSTS && !path.endsWith("/openai") &&
+                    (path.endsWith("/v1") || path.endsWith("/v1beta")) &&
+                    modelId.removePrefix("models/").matches(Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{0,179}"))) return advertised
+                else -> return advertised
+            }
         }
         if (host in CHAT_ONLY_CODEX_HOSTS) return PROTO_OPENAI
         if (host == "api.cloudflare.com" && path.endsWith("/ai/v1")) return PROTO_OPENAI
@@ -1351,7 +1377,7 @@ object SolProviderGateway {
     private fun catalogEntryId(entry: JsonElement, baseUrl: String): String? {
         fun id(field: JsonElement?) = (field as? JsonPrimitive)?.contentOrNull
             ?.let { catalogId(it, baseUrl) }?.takeIf(String::isNotBlank)
-        return if (entry is JsonObject) id(entry["id"]) ?: id(entry["name"]) else id(entry)
+        return if (entry is JsonObject) id(entry["id"]) ?: id(entry["slug"]) ?: id(entry["name"]) else id(entry)
     }
 
     /** Parses OpenAI / New API / Sub2API / Anthropic / Ollama `/models` JSON payloads cleanly. */
@@ -1380,48 +1406,118 @@ object SolProviderGateway {
         }.getOrDefault(emptyList())
     }
 
+    private val endpointFields = listOf("supported_endpoints", "supported_endpoint_types", "supported_apis",
+        "supported_protocols", "endpoints", "supportedEndpoints", "supportedEndpointTypes", "supportedApis",
+        "supportedProtocols")
+    private val operationFlags = mapOf(
+        "supports_responses" to PROTO_OPENAI_RESPONSES, "supportsResponses" to PROTO_OPENAI_RESPONSES,
+        "supports_responses_api" to PROTO_OPENAI_RESPONSES, "supportsResponsesApi" to PROTO_OPENAI_RESPONSES,
+        "supports_chat_completions" to PROTO_OPENAI, "supportsChatCompletions" to PROTO_OPENAI,
+    )
+    private val methodFields = listOf("method", "http_method", "httpMethod")
+    private val descriptorFields = listOf("path", "endpoint", "type", "protocol")
+
+    private fun JsonObject.isOperationMap(): Boolean =
+        "url" !in this && "base_url" !in this && "baseUrl" !in this &&
+            this["enabled"]?.let { it == JsonPrimitive(true) } != false &&
+            this["supported"]?.let { it == JsonPrimitive(true) } != false &&
+            methodFields.none { it in this } && descriptorFields.none { it in this }
+
+    /** Read operation names only. Never substitute a catalog-supplied URL for the configured gateway. */
+    private fun catalogOperation(raw: String): String? {
+        if (raw.length > 64) return null
+        val text = raw.trim().lowercase(Locale.ROOT)
+        val operation = if (text.startsWith("post /")) text.removePrefix("post ") else text
+        return when (operation.removeSuffix("/").replace('_', '-')) {
+            "messages.create", "anthropic-messages", "/v1/messages", "v1/messages", "/messages" -> "messages.create"
+            "models.generatecontent", "generatecontent", "gemini-generate-content" -> "models.generateContent"
+            "responses", "responses.create", "responses-api", "openai-responses", "openai-response",
+            "openai-responses-api", "/responses", "v1/responses", "/v1/responses" -> PROTO_OPENAI_RESPONSES
+            "chat-completions", "chat.completions", "chat.completions.create", "chat completions",
+            "openai-chat-completions", "chat/completions", "/chat/completions", "v1/chat/completions",
+            "/v1/chat/completions" -> PROTO_OPENAI
+            else -> null
+        }
+    }
+
+    private fun advertisedWire(item: JsonObject): String? {
+        var responses: Boolean? = null
+        var chat: Boolean? = null
+        var messages: Boolean? = null
+        var generateContent: Boolean? = null
+        // A negative flag invalidates a conflicting advertisement, but never proves the other wire.
+        fun observe(wire: String?, enabled: Boolean) {
+            when (wire) {
+                PROTO_OPENAI_RESPONSES -> responses = enabled && responses != false
+                PROTO_OPENAI -> chat = enabled && chat != false
+                "messages.create" -> messages = enabled && messages != false
+                "models.generateContent" -> generateContent = enabled && generateContent != false
+            }
+        }
+        fun descriptor(row: JsonObject, keyedWire: String? = null) {
+            if ("url" in row || "base_url" in row || "baseUrl" in row) return
+            for (key in methodFields) {
+                val method = row[key] ?: continue
+                if (method !is JsonPrimitive || !method.content.equals("POST", ignoreCase = true)) return
+            }
+            var wire = keyedWire
+            for (key in descriptorFields) {
+                val field = row[key] ?: continue
+                val operation = (field as? JsonPrimitive)?.contentOrNull?.let(::catalogOperation)
+                if (operation == null) {
+                    if (key == "path" || key == "endpoint") return
+                    continue
+                }
+                if (wire != null && wire != operation) return
+                wire = operation
+            }
+            if (wire == null) return
+            if (keyedWire != null && "enabled" !in row && "supported" !in row) return
+            observe(wire, row["enabled"]?.let { it == JsonPrimitive(true) } != false &&
+                row["supported"]?.let { it == JsonPrimitive(true) } != false)
+        }
+        fun capabilityMap(row: JsonObject) {
+            for ((name, value) in row) {
+                val wire = catalogOperation(name) ?: continue
+                when (value) {
+                    is JsonObject -> descriptor(value, wire)
+                    is JsonPrimitive -> if (!value.isString) value.booleanOrNull?.let { observe(wire, it) }
+                    else -> Unit
+                }
+            }
+        }
+        fun entry(value: JsonElement) {
+            when (value) {
+                is JsonPrimitive -> if (value.isString) observe(catalogOperation(value.content), true)
+                is JsonObject -> if (value.isOperationMap()) capabilityMap(value) else descriptor(value)
+                else -> Unit
+            }
+        }
+        val capabilities = (item["capabilities"] as? JsonObject)?.takeIf { it.isOperationMap() }
+        if (capabilities != null) capabilityMap(capabilities)
+        for (row in listOfNotNull(item, capabilities)) {
+            for ((field, wire) in operationFlags) {
+                val flag = row[field] as? JsonPrimitive ?: continue
+                if (!flag.isString) flag.booleanOrNull?.let { observe(wire, it) }
+            }
+            for (field in endpointFields) {
+                val value = row[field] ?: continue
+                if (value is JsonArray) value.forEach(::entry) else entry(value)
+            }
+        }
+        return when {
+            responses == true -> PROTO_OPENAI_RESPONSES
+            chat == true -> PROTO_OPENAI
+            messages == true && generateContent != true -> "messages.create"
+            generateContent == true && messages != true -> "models.generateContent"
+            else -> null
+        }
+    }
+
     /** Retains conservative capability facts from common OpenAI-compatible model catalogs. */
     fun parseModelMetadataResponse(rawJson: String, baseUrl: String = ""): List<ModelMetadata> {
         if (rawJson.isBlank()) return emptyList()
         val studio = baseUrl.toHttpUrlOrNull()?.isStudioOrigin() == true
-        val endpointFields = listOf("supported_endpoints", "supported_endpoint_types", "supported_apis", "endpoints",
-            "supportedEndpoints", "supportedEndpointTypes", "supportedApis")
-        fun advertisedWire(item: JsonObject): String? {
-            var preferred: String? = null
-            fun observe(raw: String) {
-                if (raw.length > 64 || preferred == PROTO_OPENAI_RESPONSES) return
-                when (raw.trim().lowercase(Locale.ROOT).replace('_', '-')) {
-                    "responses", "responses-api", "openai-responses", "openai-response", "openai-responses-api",
-                    "/responses", "v1/responses", "/v1/responses" -> preferred = PROTO_OPENAI_RESPONSES
-                    "chat-completions", "chat.completions", "chat completions", "openai-chat-completions",
-                    "chat/completions", "/chat/completions", "v1/chat/completions", "/v1/chat/completions" ->
-                        preferred = PROTO_OPENAI
-                }
-            }
-            fun entry(value: JsonElement) {
-                when (value) {
-                    is JsonPrimitive -> if (value.isString) observe(value.content)
-                    is JsonObject -> {
-                        // Accept capability maps with explicit true values, or enabled descriptors.
-                        if (value["enabled"]?.let { it != JsonPrimitive(true) } == true ||
-                            value["supported"]?.let { it != JsonPrimitive(true) } == true) return
-                        for ((key, field) in value) {
-                            if (field == JsonPrimitive(true)) observe(key)
-                            if (key == "type" || key == "path" || key == "endpoint") {
-                                if (field is JsonPrimitive && field.isString) observe(field.content)
-                            }
-                        }
-                    }
-                    else -> Unit
-                }
-            }
-            for (field in endpointFields) {
-                val value = item[field] ?: continue
-                if (value is JsonArray) value.forEach(::entry) else entry(value)
-                if (preferred == PROTO_OPENAI_RESPONSES) break
-            }
-            return preferred
-        }
         return runCatching {
             val root = lenientJson.parseToJsonElement(rawJson)
             val arr = when (root) {
@@ -1477,9 +1573,12 @@ object SolProviderGateway {
                     ?: true.takeIf { "tools" in params || "tool_choice" in params }
                 val levelsRaw = (item["supported_reasoning_levels"] as? JsonArray)
                     ?: (item["reasoning_efforts"] as? JsonArray)
+                    ?: (item["supported_reasoning_efforts"] as? JsonArray)
+                    ?: (item["supportedReasoningEfforts"] as? JsonArray)
                 val levels = levelsRaw?.mapNotNull { entry ->
                     val value = if (entry is JsonObject) {
-                        (entry["effort"] as? JsonPrimitive)?.contentOrNull
+                        ((entry["effort"] ?: entry["reasoningEffort"] ?: entry["reasoning_effort"]) as? JsonPrimitive)
+                            ?.takeIf { it.isString }?.content
                     } else (entry as? JsonPrimitive)?.contentOrNull
                     value?.let(::validEffort)
                 }?.distinct().orEmpty()
@@ -1495,12 +1594,18 @@ object SolProviderGateway {
                 val generateContent = if (studio) (item["supportedGenerationMethods"] as? JsonArray)?.any {
                     (it as? JsonPrimitive)?.contentOrNull.equals("generateContent", ignoreCase = true)
                 } else null
+                // A fast-looking model name, default or generic parameter is not a tier offer.
+                val tiers = (item["service_tiers"] ?: item["serviceTiers"] ?: item["supported_service_tiers"]) as? JsonArray
+                val priority = if (tiers != null) tiers.any { tier ->
+                    tier == JsonPrimitive("priority") || tier is JsonObject && tier["id"] == JsonPrimitive("priority") &&
+                        tier["available"] != JsonPrimitive(false) && tier["enabled"] != JsonPrimitive(false)
+                } else (item["additional_speed_tiers"] as? JsonArray)?.contains(JsonPrimitive("fast")) == true
                 val wire = advertisedWire(item)
-                if (context == null && maxOutput == null && input.isEmpty() && reasoning == null && levels.isEmpty() &&
+                if (!priority && context == null && maxOutput == null && input.isEmpty() && reasoning == null && levels.isEmpty() &&
                     generateContent == null && output.isEmpty() && tools == null && wire == null) null
                 else ModelMetadata(id, context, maxOutput, input, reasoning, if (reasoning == false) emptyList() else levels,
                     outputModalities = output, supportsGenerateContent = generateContent, supportsTools = tools,
-                    advertisedWire = wire)
+                    advertisedWire = wire, supportsPriority = priority)
             }.distinctBy(ModelMetadata::id)
         }.getOrDefault(emptyList())
     }

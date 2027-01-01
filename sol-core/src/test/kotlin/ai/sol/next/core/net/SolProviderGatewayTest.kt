@@ -280,6 +280,86 @@ class SolProviderGatewayTest {
         assertEquals(false, byId.getValue("native").supportsTools)
     }
 
+    @Test fun perModelOperationDescriptorsAndFlagsSelectTheFirstWireWithoutChangingAuth() {
+        val g = SolProviderGateway
+        val base = "https://gateway.invalid/v1"
+        val result = g.readCatalog(Request.Builder().url("$base/models").build(), base) {
+            reply(it, """{"data":[
+                {"id":"a/x","capabilities":{"supported_protocols":["chat.completions.create"],"tools":true}},
+                {"id":"b/x","supportedProtocols":[{"protocol":"openai_responses"}]},
+                {"id":"post","endpoints":["POST /v1/chat/completions/"]},
+                {"id":"method","endpoints":[{"method":"GET","path":"/v1/responses"},
+                    {"httpMethod":"post","path":"/v1/chat/completions"}]},
+                {"id":"flags","supportsResponsesApi":true,"supports_chat_completions":true},
+                {"id":"map","capabilities":{"responses":{"enabled":false},"chat_completions":{"supported":true}}},
+                {"id":"nested","capabilities":{"endpoints":{"/v1/responses":{"enabled":true}}}},
+                {"id":"conflict","supported_endpoints":["responses","chat.completions"],
+                    "capabilities":{"supports_responses":false}}
+            ]}""")
+        }
+        assertTrue(result.ok)
+        val byId = result.modelMetadata.associateBy { it.id }
+        assertEquals(result.models.toSet(), byId.keys)
+        for (id in listOf("a/x", "post", "method", "map", "conflict")) {
+            assertEquals(id, g.PROTO_OPENAI, g.resolveCodexWireProtocol(base, g.PROTO_AUTO, id, byId.getValue(id)))
+        }
+        for (id in listOf("b/x", "flags", "nested")) {
+            assertEquals(id, g.PROTO_OPENAI_RESPONSES, byId.getValue(id).advertisedWire)
+        }
+        val a = byId.getValue("a/x")
+        assertEquals(true, a.supportsTools)
+        assertEquals(g.PROTO_OPENAI_RESPONSES, g.resolveCodexWireProtocol(base, g.PROTO_AUTO, "b/x", a))
+        assertEquals(g.PROTO_ANTHROPIC, g.resolveCodexWireProtocol("$base/messages", g.PROTO_AUTO, "a/x", a))
+        assertEquals(g.PROTO_OPENAI_RESPONSES, g.resolveCodexWireProtocol(base, g.PROTO_AUTO_RESPONSES, "a/x", a))
+    }
+
+    @Test fun malformedDescriptorsAndNegativeFlagsDoNotEstablishAnOperation() {
+        val metadata = SolProviderGateway.parseModelMetadataResponse("""
+            {"models":[
+                {"id":"get","endpoints":[{"method":"GET","path":"/v1/responses"}]},
+                {"id":"mixed","endpoints":[{"type":"responses","path":"/v1/chat/completions"}]},
+                {"id":"bad","endpoints":[{"http_method":null,"path":"/v1/chat/completions"}]},
+                {"id":"map-get","endpoints":{"httpMethod":"GET","responses":true}},
+                {"id":"inactive","capabilities":{"enabled":false,"supported_protocols":["chat_completions"]}},
+                {"id":"foreign","endpoints":[{"type":"responses","url":"https://foreign.invalid/v1/responses"}]},
+                {"id":"path","supported_protocols":["POST https://foreign.invalid/v1/chat/completions","GET /v1/responses"]},
+                {"id":"names","capabilities":{"protocol":"openai","responses":"true","chat_completions":{"cost":1}}},
+                {"id":"labels","supported_protocols":["openai","chat","anthropic","gemini"]},
+                {"id":"disabled","supports_responses":false,"capabilities":{"endpoints":["responses"]}},
+                {"id":"unknown","supports_chat_completions":"true","capabilities":{"supportsResponses":false}}
+            ]}
+        """.trimIndent())
+        assertEquals(emptyList<SolProviderGateway.ModelMetadata>(), metadata)
+    }
+
+    @Test fun mixedGatewayUsesExactOperationsNotVendorNamesOrForeignPaths() {
+        val g = SolProviderGateway
+        val base = "https://relay.invalid/a/v1"
+        val facts = g.parseModelMetadataResponse("""
+            {"data":[
+                {"id":"one","supported_endpoints":[{"method":"POST","path":"/v1/messages"}]},
+                {"id":"two","supported_apis":["models.generateContent"]},
+                {"id":"three","supported_endpoints":["messages.create","chat.completions","responses"]},
+                {"id":"both","supported_apis":["models.generateContent","messages.create"]},
+                {"id":"foreign","supported_endpoints":["https://wrong.invalid/v1/messages"]},
+                {"id":"team/two","supported_protocols":["generateContent"]}
+            ]}
+        """.trimIndent(), base).associateBy { it.id }
+        fun wire(model: String, mode: String = g.PROTO_AUTO, id: String = model, url: String = base) =
+            g.resolveCodexWireProtocol(url, mode, model, facts[id])
+        for (mode in listOf(g.PROTO_AUTO, g.PROTO_NEWAPI, g.PROTO_SUB2API)) {
+            assertEquals(g.PROTO_ANTHROPIC, wire("one", mode))
+            assertEquals(g.PROTO_GEMINI, wire("two", mode))
+            for (key in listOf("three", "both", "foreign", "team/two"))
+                assertEquals(g.PROTO_OPENAI_RESPONSES, wire(key, mode))
+            assertEquals(g.PROTO_OPENAI_RESPONSES, wire("two", mode, id = "one"))
+            assertEquals(g.PROTO_OPENAI_RESPONSES, wire("one", mode, url = "https://api.openai.com/v1"))
+            assertEquals(g.PROTO_OPENAI, wire("two", mode, url = "https://api.solnext.app/v1/models-service/v1"))
+        }
+        assertEquals(g.PROTO_OPENAI, wire("one", g.PROTO_OPENAI))
+        assertEquals(g.PROTO_OPENAI_RESPONSES, wire("two", g.PROTO_AUTO_RESPONSES))
+    }
+
     @Test fun ambiguousCatalogHintsAndForeignUrlsNeverSelectOrPersistATransport() {
         val byId = SolProviderGateway.parseModelMetadataResponse("""
             {"models":[
@@ -338,9 +418,24 @@ class SolProviderGatewayTest {
         val vision = parsed.first { it.id == "vision-fallback" }
         assertEquals(listOf("text"), vision.inputModalities)
         assertEquals("off", vision.matchEffort("none"))
-        assertEquals("xhigh", vision.matchEffort("max"))
+        assertEquals(null, vision.matchEffort("max"))
         assertEquals("persistent", vision.matchEffort("persistent"))
     }
+    @Test fun priorityNeedsAnExplicitOfferNotAnAliasOrDefault() {
+        val rows = SolProviderGateway.parseModelMetadataResponse("""{"models":[
+            {"slug":"demo","service_tiers":[{"id":"priority","name":"Fast"}]},
+            {"id":"chat","supported_service_tiers":["priority"]},
+            {"id":"legacy","additional_speed_tiers":["fast"]},
+            {"id":"off","supports_tools":true,"service_tiers":[{"id":"priority","available":false}]},
+            {"id":"fast","default_service_tier":"priority","supported_parameters":["service_tier"]},
+            {"id":"vendor","supportedReasoningEfforts":[{"reasoningEffort":"max"}]}
+        ]}""").associateBy { it.id }
+        for (id in listOf("demo","chat","legacy")) assertTrue(rows.getValue(id).supportsPriority)
+        assertFalse(rows.getValue("off").supportsPriority)
+        assertFalse(rows["fast"]?.supportsPriority == true)
+        assertEquals(listOf("max"), rows.getValue("vendor").supportedLevels)
+    }
+
     @Test fun officialCatalogUsesOnlyTheSelectedWireAuthentication() {
         fun headers(base: String) = SolProviderGateway.catalogRequest(
             ("https://" + base + "/models").toHttpUrl(), "fixture", "auto",

@@ -103,6 +103,20 @@ internal object CustomSetup {
             }
             if (hints.isNotEmpty() && !put("preference", hints.joinToString(" "))) return null
         }
+        return parseFields(fields)
+    }
+
+    // Keep typed fields separate. A pasted newline in an ID must never be parsed
+    // as another endpoint or credential.
+    fun fromFields(url: String, key: String, model: String): Draft? {
+        val fields = mapOf("url" to url.trim(), "key" to key.trim(), "model" to model.trim())
+        if (!validModel(fields.getValue("model"))) return null
+        return parseFields(fields)
+    }
+
+    fun keylessLocal(base: String): Boolean = base.toHttpUrlOrNull()?.host in loopback
+
+    private fun parseFields(fields: Map<String, String>): Draft? {
         val raw = fields["url"]?.trimEnd('/') ?: return null
         val native = nativePath.find(raw)
         val endpoint = if (native == null) raw else raw.substring(0, native.range.first)

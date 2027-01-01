@@ -65,6 +65,11 @@ internal class MobileTaskVoice(
     private val feedback:(String)->Unit,
     private val ended:(String)->Unit,
     private val onLevels:(List<Float>)->Unit = {},
+    private val overlayValid: (() -> Boolean)? = null,
+    private val phoneApproved: Boolean = MobileLiveTalk.usesPhone(profile),
+    private val sponsored: SponsoredSpeech? = null,
+    private val onSpeaking: (Boolean) -> Unit = {},
+    private val onTarget: (SlotView) -> Unit = {},
 ) {
     companion object {
         /** Builds a concise spoken screen summary for non-ChatGPT / local OCR screen inspection. */
@@ -95,7 +100,10 @@ internal class MobileTaskVoice(
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private val user=app.auth.account.value?.let { it.uid to it.loggedInAtMs }
     private val thread=app.conversations.activeThreadId.value
-    private var expected=target
+    // The call may span a rotation. Gestures, observations and speech already in
+    // flight retain their original preview epoch and must pass the strict check.
+    private val voiceFrames=if(overlayValid!=null)pool.pipSource(target)?.frames else null
+    @Volatile private var expected=target
     private var key:String?=null
     private var changing=false
     private var ownPause=false
@@ -119,28 +127,73 @@ internal class MobileTaskVoice(
         lookJob?.cancel()
         lookJob = null
     }
-    private val voice=MobileLiveTalk(app,profile,MobileLiveTalk.usesPhone(profile),::valid,
+    @Volatile private var muted = false
+    private var verified = false
+    private var voice = newVoice()
+    private fun newVoice() = MobileLiveTalk(app,profile,phoneApproved,{ !muted && valid() },
         feedback,::heard,::end,onAnswer=::answerLook,onBeginning={
             speechStart=current()
             retireLook()
             pacer.speech(now(), 4_000)
-        },onLevels=onLevels,
+        },onLevels=onLevels,sponsored=sponsored, dockTask=overlayValid != null,
+        onPartial = if (overlayValid == null) null else { _ ->
+            onSpeaking(false)
+            feedback("正在听")
+        },
         // Scope this to a pending handoff or an active visual question, never
         // to the lifetime of the worker or an unanswered socket token.
         awaitingReply = { !closed && (busy || lookJob?.isActive == true) })
     private fun now()=SystemClock.elapsedRealtime()
     private fun current()=pool.snapshot.value.slots.firstOrNull { it.id==target.id }
     private fun bound(v:SlotView)=v.id==target.id && v.displayId==target.displayId && v.displayId>0 &&
-        v.previewEpoch==target.previewEpoch && v.backendMode=="shell_vd" && !v.isSecureProtected &&
+        (v.previewEpoch==target.previewEpoch || voiceFrames!=null && pool.pipSource(v)?.frames===voiceFrames) &&
+        v.backendMode=="shell_vd" && !v.isSecureProtected &&
         !v.waitingForConfirmation
     private fun valid():Boolean {
         val v=current() ?: return false
         return !closed && bound(v) && user!=null && user==app.auth.account.value?.let { it.uid to it.loggedInAtMs } &&
             thread==app.conversations.activeThreadId.value && app.bgHelper.connected.value &&
-            app.session.appInForeground.value && (changing || MobileVoiceRules.sameTurn(v,expected))
+            (overlayValid?.invoke() ?: app.session.appInForeground.value) &&
+            (changing || MobileVoiceRules.sameCall(v,expected,voiceFrames!=null))
     }
 
-    fun start() {
+    fun currentForDock(): Boolean {
+        if(overlayValid==null || !valid())return false
+        val next=current() ?: return false
+        if(!changing && next.previewEpoch!=expected.previewEpoch) {
+            if(!bound(next) || !MobileVoiceRules.sameCall(next,expected,voiceFrames!=null))return false
+            retireLook()
+            delta=MobileFrameDelta()
+            lastFrame=0L
+            expected=next
+            onTarget(next)
+        }
+        return true
+    }
+
+    /** Release capture (including any queued ASR) on mute. Keep the same
+     * worker capability, including a pause made by this user in this call. */
+    fun mute(value: Boolean) {
+        if (closed || muted == value) return
+        muted = value
+        if (value) {
+            guidance.clear()
+            retireLook()
+            speechStart = null
+            voice.close()
+            onSpeaking(false)
+            lastFrame = 0
+            delta = MobileFrameDelta()
+        } else {
+            if (!valid()) return end("任务已变化，已结束语音")
+            voice = newVoice()
+            if (verified) voice.start()
+        }
+    }
+
+    fun start(initiallyMuted: Boolean = false) {
+        muted = initiallyMuted
+        if (muted) voice.close()
         feedback("正在核验虚拟屏…")
         scope.launch {
             if (!valid()) return@launch end("任务或屏幕已变化，请重新选择")
@@ -148,7 +201,8 @@ internal class MobileTaskVoice(
                 key=withContext(Dispatchers.IO) { runCatching { pool.controlKey(target.id) }.getOrNull() }
                 if (key==null || !valid()) return@launch end("请回到发起任务的对话开启语音")
             } else if (!target.canReceiveTask(target)) return@launch end("当前屏幕还不能接收任务")
-            voice.start()
+            verified = true
+            if (!muted) voice.start()
             while (isActive) {
                 if (!valid()) return@launch end("任务已结束或屏幕已变化，已关闭语音")
                 val wait = if (!voice.streaming || key==null || controlChanging || expected.humanTakeover)
@@ -167,7 +221,12 @@ internal class MobileTaskVoice(
             }
         }
     }
-    private fun say(text:String) { feedback(text); voice.speak(text) }
+    private fun say(text:String) {
+        if (muted || !valid()) return
+        feedback(if (overlayValid == null) text else "正在回答")
+        onSpeaking(true)
+        voice.speak(text) { onSpeaking(false) }
+    }
     private fun end(text:String) {
         if (closed) return
         close()
@@ -182,6 +241,8 @@ internal class MobileTaskVoice(
     }
 
     private fun heard(text:String) {
+        if (muted || !valid()) return
+        onSpeaking(false)
         val slot=current() ?: return end("屏幕已关闭")
         val first=speechStart
         speechStart=null
@@ -251,14 +312,14 @@ internal class MobileTaskVoice(
         retireLook()
         running=kind
         changing=kind==MobileUtterance.PAUSE || kind==MobileUtterance.RESUME || capability==null
-        feedback(text.take(80))
+        feedback(if (overlayValid == null) text.take(80) else "正在核对当前任务")
         scope.launch {
             try {
                 var newKey:String?=null
                 val accepted=withContext(Dispatchers.IO) {
                     ensureActive()
                     val latest=current()
-                    if (!valid() || latest==null || !MobileVoiceRules.sameTurn(latest,slot) ||
+                    if (muted || !valid() || latest==null || !MobileVoiceRules.sameTurn(latest,slot) ||
                         (kind==MobileUtterance.STEER && guidance.priority!=null)) false
                     else when(kind) {
                         MobileUtterance.STOP -> capability!=null && pool.controlStop(slot.id,capability,slot)
@@ -286,6 +347,7 @@ internal class MobileTaskVoice(
                         !valid() || current()?.let { MobileVoiceRules.sameTurn(it,next) }!=true)
                         return@launch end("已发送，任务状态变化，语音已关闭")
                     expected=next
+                    onTarget(next)
                     key=expectedKey
                     ownPause=next.humanTakeover
                     lastFrame=0L
@@ -295,7 +357,8 @@ internal class MobileTaskVoice(
                 feedback(when(kind) {
                     MobileUtterance.PAUSE -> "已暂停 · 说「继续执行」交回"
                     MobileUtterance.RESUME -> "已交回 · 可以继续补充"
-                    else -> (if(capability==null)"已发送 · " else "已补充 · ")+text.take(65)
+                    else -> if (overlayValid != null) "已发送补充指令"
+                        else (if(capability==null)"已发送 · " else "已补充 · ")+text.take(65)
                 })
             } catch (e:CancellationException) { throw e }
               catch (_:Exception) { end("未能核实操作，已停止语音，请查看任务状态") }

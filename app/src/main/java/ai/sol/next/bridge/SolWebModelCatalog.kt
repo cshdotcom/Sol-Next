@@ -195,24 +195,36 @@ internal object SolWebModelCatalog {
             ?.contentOrNull?.takeIf { it.isNotBlank() }
         val known = isKnownReasoningModel(model)
         val rawEffort = (turn ?: fallback).trim().lowercase(Locale.ROOT)
+        if (rawEffort == "persistent") return null
+        if (rawEffort == "auto") {
+            // Keep the legacy default for existing configured routes. A per-turn Auto
+            // selection must leave effort absent, including on the managed Astra path.
+            return "high".takeIf { turn == null && known && !SolProviderGateway.isAstraReasoningModel(model) }
+        }
         if (modelMetadata != null && modelMetadata.supportedLevels.isNotEmpty()) {
-            return modelMetadata.matchEffort(rawEffort) ?: modelMetadata.preferredEffort(fallback)
+            return modelMetadata.matchEffort(rawEffort)?.takeUnless { it == "persistent" }
+        }
+        if (SolProviderGateway.canonicalAstraModelId(model) == "gpt-6.3-astra") {
+            return rawEffort.takeIf { it in SolProviderGateway.routeEfforts(model, null, responses = false) }
         }
         return when (rawEffort) {
             "none", "off" -> if (turn != null && known) "none" else null
-            "auto" -> if (known) "high" else null
             "minimal" -> "minimal"
             "low" -> "low"
             "medium" -> "medium"
             "high" -> "high"
-            "xhigh", "max", "ultra" -> "xhigh"
-            "persistent" -> "high".takeIf { SolProviderGateway.canonicalAstraModelId(model) == "gpt-6.3-astra" }
+            "xhigh" -> "xhigh"
+            "ultra" -> null
+            "max" -> "xhigh"
             // An arbitrary per-turn value is only valid when explicitly configured.
             else -> rawEffort.takeIf {
                 it == fallback.trim().lowercase(Locale.ROOT) && it.matches(Regex("[a-z0-9][a-z0-9._-]{0,63}"))
             }
         }
     }
+
+    fun priorityRequested(request: JsonObject, metadata: SolProviderGateway.ModelMetadata?): Boolean =
+        metadata?.supportsPriority == true && request["service_tier"] == JsonPrimitive("priority")
 
     // Forward reasoning on supported models; strip reasoning on utility models or when an unknown
     // model is left at its default "none" effort so standard Responses backends never choke on it.
@@ -227,12 +239,19 @@ internal object SolWebModelCatalog {
         val reported = modelMetadata?.takeIf { it.supportedLevels.isNotEmpty() }
         val body = request.toMutableMap()
         body["model"] = JsonPrimitive(model)
+        // Never let the desktop's remembered Fast preference leak onto a new route.
+        if (!priorityRequested(request, modelMetadata)) body.remove("service_tier")
         val limit = modelMetadata?.outputLimit()
         val requested = (request["max_output_tokens"] as? JsonPrimitive)?.longOrNull
         if (limit != null && requested != null && requested > limit) body["max_output_tokens"] = JsonPrimitive(limit)
         when {
             !supportsReasoning || modelMetadata?.supportsReasoning == false || isNonReasoningUtilityModel(model) ->
                 body.remove("reasoning")
+            effort == "persistent" || effort == "auto" ||
+                (effort == "ultra" && reported == null) -> {
+                val rest = reasoning.orEmpty() - "effort"
+                if (rest.isEmpty()) body.remove("reasoning") else body["reasoning"] = JsonObject(rest)
+            }
             effort != null && reported != null -> {
                 val match = reported.matchEffort(effort)
                 if (match == null) body.remove("reasoning")
@@ -317,8 +336,11 @@ internal object SolWebModelCatalog {
         val explicitlySupportsReasoning = spec.modelMetadata?.supportsReasoning
         val canAdjustEffort = (spec.chatCompletions || spec.nativeResponses || spec.nativeThinking) &&
             !isUtility && explicitlySupportsReasoning != false
-        val provider = spec.modelMetadata?.takeIf { canAdjustEffort && it.supportedLevels.isNotEmpty() }
-        val providerLevels = provider?.supportedLevels.orEmpty()
+        val providerLevels = if (canAdjustEffort) {
+            SolProviderGateway.routeEfforts(model, spec.modelMetadata, spec.nativeResponses)
+        } else emptyList()
+        val provider = if (providerLevels.isEmpty()) null else
+            SolProviderGateway.ModelMetadata(model, reasoningEfforts = providerLevels)
         val customLevel = SolProviderGateway.validEffort(spec.effort)?.takeIf {
             upstream == null && it !in fullAdjustableLevels && it !in setOf("off", "auto", "max", "ultra", "persistent")
         }
@@ -476,8 +498,33 @@ internal object SolWebModelCatalog {
                     if (desktop) add(JsonPrimitive("request_user_input_async"))
                 })
             }
+        // Bundled CLI templates describe OpenAI's own service, not a compatible gateway.
+        // Only a fresh, model-specific offer can authorize the Fast control on a BYOK route.
+        val safe = entry.toMutableMap()
+        safe.remove("default_service_tier")
+        safe.remove("service_tiers")
+        safe.remove("additional_speed_tiers")
+        if (spec.modelMetadata?.supportsPriority == true && (spec.nativeResponses || spec.chatCompletions) && !isUtility) {
+            safe["service_tiers"] = buildJsonArray {
+                add(buildJsonObject {
+                    put("id", "priority")
+                    put("name", "Fast")
+                    put("description", "Priority processing. Extra charges may apply.")
+                })
+            }
+            safe["additional_speed_tiers"] = JsonArray(listOf(JsonPrimitive("fast")))
+            safe["default_service_tier"] = JsonNull
+        }
+        if (provider == null && upstream != null) {
+            val levels = safe["supported_reasoning_levels"] as? JsonArray
+            if (levels != null) {
+                safe["supported_reasoning_levels"] = JsonArray(levels.filterNot {
+                    it.jsonObject["effort"] == JsonPrimitive("ultra")
+                })
+            }
+        }
         return BuiltEntry(
-            json = entry,
+            json = JsonObject(safe),
             defaultEffort = default,
             supportsReasoning = when {
                 providerLevels.isNotEmpty() -> true

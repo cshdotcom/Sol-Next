@@ -701,7 +701,8 @@ internal fun Instrumentation.verifySharedFps(options: Bundle, result: Bundle) {
                     val start = SystemClock.uptimeMillis()
                     val stop: Long
                     try {
-                        probe.run(options.getString("sharedControlTrials", "20").toInt(), result)
+                        probe.run(options.getString("sharedControlTrials", "20").toInt(), result,
+                            sustained = options.getString("sharedControlMinute") == "true")
                         stop = SystemClock.uptimeMillis()
                     } finally {
                         output.controls = null

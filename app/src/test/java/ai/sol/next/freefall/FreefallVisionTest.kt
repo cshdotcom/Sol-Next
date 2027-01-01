@@ -119,6 +119,29 @@ class FreefallVisionTest {
         assertEquals(1, calls)
     }
 
+    @Test fun managedTextModelCannotReceiveScreensOrUseAnotherModelsReply() = runBlocking {
+        val choice = ModelServiceSelection("A", 42, "go-glm-5.3-flash", "GLM 5.3 Flash")
+        val route = selected(ManagedChatRoute.snapshot(choice), choice.displayName, ManagedChatRoute.profile(choice))
+        val session = FreefallModelBinding(owner, route, choice)
+        assertEquals(choice.displayName, session.name)
+        assertFalse(session.supportsImage)
+        assertTrue(runCatching { FreefallModelBinding(owner, route, consent) }.isFailure)
+        var calls = 0
+        suspend fun send(image: String?, response: String) =
+            session.decide(system, user, image, { true }) { actual, body, consume ->
+                calls++
+                assertSame(choice, actual)
+                assertEquals(JsonPrimitive(choice.model), body["model"])
+                consume(Buffer().writeUtf8(response))
+            }
+        val wire = sse.replace(Service.MODEL, choice.model)
+        assertTrue(runCatching { send(frame(), wire) }.isFailure)
+        assertEquals(0, calls)
+        assertEquals("WAIT", send(null, wire))
+        assertTrue(runCatching { send(null, sse) }.isFailure)
+        assertEquals(2, calls)
+    }
+
     @Test fun eachProtocolKeepsImageInTheUserMessageAndSupportsIntentionalTextOnly() {
         for (protocol in listOf(Gateway.PROTO_OPENAI, Gateway.PROTO_OPENAI_RESPONSES,
             Gateway.PROTO_ANTHROPIC, Gateway.PROTO_GEMINI)) {

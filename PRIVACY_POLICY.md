@@ -2,7 +2,7 @@
 
 [Read the full privacy notice for codex go on Android](https://solnext.app/privacy.html?lang=en) · [查看当前版本的完整中文隐私说明](https://solnext.app/privacy.html?lang=zh)
 
-## Android v0.3.9 · Build 1124 · December 27, 2026
+## Android v0.3.9 · Build 1128 · December 31, 2026
 
 The public Android app requires a codex go account even if you use your own model. This login is separate from your ChatGPT or other model provider account. You can choose a model in CC Switch or opt in to the hosted chat service. Device permissions and voice settings are separate choices.
 
@@ -18,6 +18,8 @@ While the home or sign-in screen is open, the Android app periodically checks dl
 
 **The current chat.** The app automatically sends recognized messages to the current chat. Your chosen model receives the transcript and generates the reply under its usual terms. A remote model may also receive a screenshot when you ask about a shared screen.
 
+**Managed model requests.** When you choose a built-in model, Codex Go routes your request through its billing gateway and a third-party relay to the selected model service. The request can include the conversation, attachments, tool results and task screenshots. You can switch to your own provider in Model Settings.
+
 **Other voice services.** If you choose a separate voice model, its provider may receive audio for transcription or text for readout. Speech processing depends on your settings, device support and service availability. Even when the phone handles speech processing, a remote chat model can receive the transcript.
 
 **Floating window.** With an empty message box, voice can send questions during screen sharing or instructions during control. Otherwise, dictation fills in the message box for review. A speech service, including DeepSeek via codex go, may receive audio for transcription before you confirm sending the text.
@@ -32,7 +34,7 @@ While the home or sign-in screen is open, the Android app periodically checks dl
 
 Deleting your app account does not automatically delete your community account or posts. For requests about community data, [contact us](https://solnext.app/privacy.html?lang=en#contact) and specify your community username. Never send your password.
 
-## 安卓 v0.3.9 · Build 1124 · 2026 年 12 月 27 日
+## 安卓 v0.3.9 · Build 1128 · 2026 年 12 月 31 日
 
 安卓公开版需要登录 codex go 账号，使用自配模型也要登录。应用账号与 ChatGPT 或其他模型服务账号相互独立。你可以通过 CC Switch 自行配置模型，也可以自愿开通托管对话服务。设备权限和语音设置可分别选择。
 

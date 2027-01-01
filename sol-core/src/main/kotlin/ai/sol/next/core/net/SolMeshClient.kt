@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -45,6 +46,8 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.ByteString
+import okio.ByteString.Companion.encodeUtf8
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.DatagramPacket
@@ -121,6 +124,24 @@ class SolMeshClient(
     class ModelPolicyException : IllegalStateException("模型不可用或服务返回的型号与当前选择不符，已停止调用。请核对服务商和模型名称。")
 
     companion object {
+        internal const val MISSING_TOOL_RESULT =
+            """{"error":"Tool result unavailable. Execution status unknown. Check the current state before retrying."}"""
+
+        private val geminiCallId = Regex("[A-Za-z0-9_.:/+@-]{1,192}")
+
+        /** Native and CLI Gemini adapters accept only complete calls. Some relays
+         * explicitly emit empty default fields. Null means the caller must allocate an ID. */
+        fun completeGeminiCallId(call: JsonObject): String? {
+            val continuing = call["willContinue"]
+            val partial = call["partialArgs"]
+            require(continuing == null || continuing == JsonPrimitive(false)) { "Partial Gemini tool call" }
+            require(partial == null || partial is JsonArray && partial.isEmpty()) { "Partial Gemini tool arguments" }
+            val id = call["id"]
+            if (id == null || id is JsonNull || id == JsonPrimitive("")) return null
+            require(id is JsonPrimitive && id.isString && geminiCallId.matches(id.content)) { "Invalid Gemini tool call ID" }
+            return id.content
+        }
+
         const val MISSING_API_KEY_MESSAGE =
             "尚未配置模型 API Key：请在「设置 → 模型 API」填入任意 OpenAI 兼容服务的 Key（DeepSeek / OpenAI / Claude / Gemini / 通义千问 / 硅基流动 / OpenRouter 等），保存后立即可用，无需重启。"
 
@@ -730,7 +751,9 @@ class SolMeshClient(
         @Volatile var supportsAnthropicPromptCache: Boolean = true,
     )
 
-    private val endpointCaps = java.util.concurrent.ConcurrentHashMap<String, EndpointCapabilities>()
+    // A relay can expose different tools, protocols and limits per credential.
+    private data class CapabilityKey(val base: String, val model: String, val protocol: String, val credential: ByteString)
+    private val endpointCaps = java.util.concurrent.ConcurrentHashMap<CapabilityKey, EndpointCapabilities>()
     /** Bounded cache of Gemini 3 `extra_content` / `thought_signature` by toolCallId so Turn 2+ calls preserve signatures. */
     private val toolCallExtraContentCache = java.util.concurrent.ConcurrentHashMap<String, JsonObject>()
     /** Bounded cache of Anthropic extended thinking `(thinkingText, signature)` by toolCallId for Turn 2+ tool loops. */
@@ -844,8 +867,13 @@ class SolMeshClient(
         )
     }
 
-    private fun capsFor(baseUrl: String, model: String): EndpointCapabilities =
-        endpointCaps.computeIfAbsent("$baseUrl|$model") { defaultCapsFor(model, baseUrl) }
+    private fun capsFor(baseUrl: String, model: String, protocol: String, token: String): EndpointCapabilities {
+        val key = CapabilityKey(baseUrl, model, SolProviderGateway.normalizeProtocol(protocol), token.encodeUtf8().sha256())
+        return endpointCaps.computeIfAbsent(key) { defaultCapsFor(model, baseUrl) }
+    }
+
+    private fun capsFor(route: ChatRouteCandidate) =
+        capsFor(route.baseUrl, route.model, route.protocol, route.bearerToken)
 
     /** Returns the active primary node baseUrl, or `""` if not configured. */
     fun activePrimaryBaseUrl(): String =
@@ -867,7 +895,8 @@ class SolMeshClient(
             (effectiveBase.isBlank() || normalizeBaseUrl(effectiveBase).equals(normalizeBaseUrl(primary.baseUrl), ignoreCase = true))
         val effectiveModel = if (sameAsPrimary) primary!!.model else cleanModel
         return if (effectiveBase.isNotBlank()) {
-            capsFor(effectiveBase, effectiveModel).supportsVision
+            if (sameAsPrimary) capsFor(checkNotNull(primary)).supportsVision
+            else defaultCapsFor(effectiveModel, effectiveBase).supportsVision
         } else {
             !isKnownTextOnlyModel(effectiveModel, effectiveBase)
         }
@@ -1085,7 +1114,7 @@ class SolMeshClient(
             cleanAlias != GB10_FALLBACK_MODEL
         if (canUsePrimary) {
             val effectiveModel = selectedModel
-            val caps = capsFor(resolvedBase, effectiveModel)
+            val caps = capsFor(resolvedBase, effectiveModel, snapshot.protocol, resolvedKey)
             val isKeylessLocalCandidate = snapshot.allowKeylessLocal && resolvedKey.isBlank()
             out += ChatRouteCandidate(
                 label = when {
@@ -1118,7 +1147,7 @@ class SolMeshClient(
                 if (!backupSnap.isBuiltInCharity && bBase.isNotBlank() && (bKey.isNotBlank() || backupSnap.allowKeylessLocal) &&
                     out.none { it.baseUrl == bBase && it.model == bModel && it.bearerToken == bKey }
                 ) {
-                    val bCaps = capsFor(bBase, bModel)
+                    val bCaps = capsFor(bBase, bModel, backupSnap.protocol, bKey)
                     out += ChatRouteCandidate(
                         label = "hybrid-backup-${idx + 1}",
                         baseUrl = bBase,
@@ -1158,7 +1187,7 @@ class SolMeshClient(
             extraHedgeEndpointsProvider?.invoke().orEmpty().forEachIndexed { idx, (rawBase, key, model) ->
                 val base = normalizeBaseUrl(rawBase)
                 val mdl = model.trim().ifEmpty { resolvedModel }
-                val caps = capsFor(base, mdl)
+                val caps = capsFor(base, mdl, SolProviderGateway.PROTO_AUTO, key.trim())
                 if (base.isNotBlank() && out.none { it.baseUrl == base && it.model == mdl }) {
                     out += ChatRouteCandidate(
                         label = "hedge-arm-${idx + 2}",
@@ -1516,7 +1545,7 @@ class SolMeshClient(
     ): Long = withContext(Dispatchers.IO) {
         val cand = buildChatCandidates(modelAlias, reasoningEffort).firstOrNull() ?: return@withContext -1L
         if (isAnthropicNativeEndpoint(cand.baseUrl, cand.protocol) || isGeminiNativeEndpoint(cand.baseUrl, cand.protocol, cand.model)) return@withContext -1L
-        val caps = capsFor(cand.baseUrl, cand.model)
+        val caps = capsFor(cand)
         // Byte-for-byte prefix alignment with TriSystemOrchestrator (single immutable system prompt + coreToolDefinitions)
         // and reasoning_effort="none" so KV warmup finishes in ~250ms with 100% server-side prefix match!
         val messages = applyActiveSystemPrompt(
@@ -1619,7 +1648,7 @@ class SolMeshClient(
         if (base.isBlank() || (key.isBlank() && !isLocalNoKeyOk)) {
             return@withContext false to "尚未填写 API Key，请先填入你的模型 API Key"
         }
-        val caps = capsFor(base, model)
+        val caps = capsFor(base, model, snap.protocol, key)
         if (isAnthropicNativeEndpoint(base, snap.protocol)) {
             val pingBody = buildJsonObject {
                 put("model", model)
@@ -2108,7 +2137,7 @@ class SolMeshClient(
                         // Universal 4-Pass HTTP 400 Capability Self-Healer for ALL BYOK & local providers:
                         // Learns offending parameters ONCE into `endpointCaps` so Turn 2..N pay ZERO repeat 400s,
                         // and breaks immediately if a pass changes zero capability bits.
-                        val caps = capsFor(cand.baseUrl, cand.model)
+                        val caps = capsFor(cand)
                         var curCand = cand
                         var curMsgs = effectiveMessages
                         var curToolChoice = toolChoice
@@ -2736,7 +2765,7 @@ class SolMeshClient(
         onFirstPayload: (() -> Unit)? = null,
         maxTokens: Int? = null,
     ): StreamCompletion {
-        val caps = capsFor(cand.baseUrl, cand.model)
+        val caps = capsFor(cand)
         // Universal Text-Model Multimodal Empowerment: if target model is pure text-only and messages contain
         // images/screenshots/video contact sheets, transparently distill them into rich spatial+OCR+scene text!
         val effectiveMessages = if (!caps.supportsVision && messages.any { it.imageBatch.isNotEmpty() || (visionDistiller != null && it.hasImages) }) {
@@ -2869,6 +2898,9 @@ class SolMeshClient(
         val textBuf = StringBuilder()
         val reasoningBuf = StringBuilder()
         val thinkSplitter = SolUniversalModelAdapter.ThinkTagStreamSplitter()
+        // Prompt-only models put tool JSON in content. Keep the unmodified input
+        // for quote-aware recovery while the visible stream stays filtered.
+        val promptToolContent = if (usePromptGuidedTools) StringBuilder() else null
         val tcIds = linkedMapOf<Int, String>()
         val tcNames = linkedMapOf<Int, String>()
         val tcArgs = linkedMapOf<Int, StringBuilder>()
@@ -2891,6 +2923,7 @@ class SolMeshClient(
 
         fun emitFilteredContent(chunk: String) {
             if (chunk.isEmpty()) return
+            promptToolContent?.append(chunk)
             meter.output(chunk)
             markFirstPayload()
             thinkSplitter.feed(
@@ -2951,7 +2984,7 @@ class SolMeshClient(
         fun hasMalformedToolArgs(): Boolean = tcNames.keys.any { idx ->
             val rawArgs = tcArgs[idx]?.toString()?.trim().orEmpty()
             if (rawArgs.isEmpty()) return@any false
-            val repaired = SolUniversalModelAdapter.repairToolArgsJson(rawArgs)
+            val repaired = SolUniversalModelAdapter.repairToolArgsJson(rawArgs, tcNames.getValue(idx))
             runCatching { json.parseToJsonElement(repaired).jsonObject }.isFailure
         }
 
@@ -3158,6 +3191,7 @@ class SolMeshClient(
                         name = name,
                         argumentsJson = SolUniversalModelAdapter.repairToolArgsJson(
                             tcArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}",
+                            name,
                         ),
                         extraContent = extra,
                     )
@@ -3168,7 +3202,10 @@ class SolMeshClient(
             }
             // Prompt-Guided JSON Tool Protocol recovery when native tools[] were omitted (`caps.supportsTools == false`)
             val rawVisible = textBuf.toString()
-            val recovered = ai.sol.next.core.v2.SolAnyModelMasterEngine.recoverActionsFromText(rawVisible)
+            if (rawVisible.isBlank()) return rawVisible to emptyList()
+            val recovered = ai.sol.next.core.v2.SolAnyModelMasterEngine.recoverActionsFromText(
+                promptToolContent?.toString() ?: rawVisible,
+            )
             if (recovered.isEmpty()) return rawVisible to emptyList()
             val syntheticCalls = recovered.mapIndexed { i, act ->
                 val (normName, normArgs) = ai.sol.next.core.v2.SolAnyModelMasterEngine.normalizeGroundedToolName(
@@ -3454,27 +3491,22 @@ class SolMeshClient(
             }
         }
 
-        // Track active assistant tool_use IDs from the immediately preceding assistant turn to reject orphan tool_results.
-        var activeAssistantToolIds = LinkedHashSet<String>()
-        val emittedToolResultIdsForCurrentTurn = HashSet<String>()
+        // A missing receipt is not proof of success. Keep orphan/duplicate
+        // tool output out of user instructions, even after history compaction.
+        val activeAssistantToolIds = LinkedHashSet<String>()
+
+        fun appendToolResult(id: String, content: String) {
+            appendBlock("user", buildJsonObject {
+                put("type", "tool_result")
+                put("tool_use_id", id)
+                put("content", content)
+                if (content == MISSING_TOOL_RESULT) put("is_error", true)
+            })
+        }
 
         fun closeUnmatchedToolUsesBeforeAssistant() {
-            if (activeAssistantToolIds.isEmpty()) return
-            val missing = activeAssistantToolIds.filter { it !in emittedToolResultIdsForCurrentTurn }
-            if (missing.isNotEmpty()) {
-                for (missingId in missing) {
-                    appendBlock(
-                        "user",
-                        buildJsonObject {
-                            put("type", "tool_result")
-                            put("tool_use_id", missingId)
-                            put("content", "ok")
-                        },
-                    )
-                }
-            }
+            for (id in activeAssistantToolIds) appendToolResult(id, MISSING_TOOL_RESULT)
             activeAssistantToolIds.clear()
-            emittedToolResultIdsForCurrentTurn.clear()
         }
 
         for (raw in messages) {
@@ -3487,45 +3519,10 @@ class SolMeshClient(
                 "system" -> if (safeContent.isNotBlank()) systemParts += safeContent.trim()
                 "tool" -> {
                     val tcId = raw.toolCallId?.trim().orEmpty()
-                    if (tcId.isNotEmpty() && tcId in activeAssistantToolIds && emittedToolResultIdsForCurrentTurn.add(tcId)) {
-                        appendBlock(
-                            "user",
-                            buildJsonObject {
-                                put("type", "tool_result")
-                                put("tool_use_id", tcId)
-                                put("content", safeContent.ifBlank { "ok" })
-                            },
-                        )
-                    } else {
-                        // Orphaned tool_result (e.g. after history compaction): convert cleanly to user text block!
-                        appendBlock(
-                            "user",
-                            buildJsonObject {
-                                put("type", "text")
-                                put("text", "[工具结果] ${safeContent.ifBlank { "ok" }}")
-                            },
-                        )
-                    }
+                    if (activeAssistantToolIds.remove(tcId)) appendToolResult(tcId, safeContent)
                 }
                 "assistant" -> {
-                    // If previous turn was assistant with unmatched tool_use, insert synthetic tool_result user turn first.
-                    if (activeAssistantToolIds.isNotEmpty()) {
-                        val missing = activeAssistantToolIds.filter { it !in emittedToolResultIdsForCurrentTurn }
-                        if (missing.isNotEmpty()) {
-                            for (missingId in missing) {
-                                appendBlock(
-                                    "user",
-                                    buildJsonObject {
-                                        put("type", "tool_result")
-                                        put("tool_use_id", missingId)
-                                        put("content", "ok")
-                                    },
-                                )
-                            }
-                        }
-                        activeAssistantToolIds.clear()
-                        emittedToolResultIdsForCurrentTurn.clear()
-                    }
+                    closeUnmatchedToolUsesBeforeAssistant()
                     // Emit signed thinking block first when Turn 2+ extended thinking is active and signature is cached!
                     if (thinkingBudget != null && thinkingBudget >= 1024 && raw.toolCalls.isNotEmpty()) {
                         val signedThinking = raw.toolCalls.firstNotNullOfOrNull { tc ->
@@ -3551,7 +3548,6 @@ class SolMeshClient(
                             },
                         )
                     }
-                    val newToolIds = LinkedHashSet<String>()
                     for (tc in raw.toolCalls) {
                         val inputObj = runCatching {
                             json.parseToJsonElement(tc.argumentsJson.ifBlank { "{}" }) as? JsonObject
@@ -3565,7 +3561,7 @@ class SolMeshClient(
                                 put("input", inputObj)
                             },
                         )
-                        if (tc.id.isNotBlank()) newToolIds += tc.id
+                        if (tc.id.isNotBlank()) activeAssistantToolIds += tc.id
                     }
                     if (safeContent.isBlank() && raw.toolCalls.isEmpty()) {
                         appendBlock(
@@ -3576,8 +3572,6 @@ class SolMeshClient(
                             },
                         )
                     }
-                    activeAssistantToolIds = newToolIds
-                    emittedToolResultIdsForCurrentTurn.clear()
                 }
                 else -> {
                     if (allowImages && raw.hasImages) {
@@ -3752,7 +3746,7 @@ class SolMeshClient(
         onFirstPayload: (() -> Unit)?,
         maxTokens: Int? = null,
     ): StreamCompletion {
-        val caps = capsFor(cand.baseUrl, cand.model)
+        val caps = capsFor(cand)
         val wantStream = caps.supportsStreaming
         val wireThinking = cand.wireThinking(messages, "anthropic")
         // Guard multi-turn Anthropic extended thinking: official Anthropic API allows Turn 2+ extended thinking
@@ -4058,7 +4052,7 @@ class SolMeshClient(
                 val malformedTool = tcNames.keys.any { idx ->
                     val rawArgs = tcArgs[idx]?.toString()?.trim().orEmpty()
                     if (rawArgs.isEmpty()) return@any false
-                    val repaired = SolUniversalModelAdapter.repairToolArgsJson(rawArgs)
+                    val repaired = SolUniversalModelAdapter.repairToolArgsJson(rawArgs, tcNames.getValue(idx))
                     runCatching { json.parseToJsonElement(repaired).jsonObject }.isFailure
                 }
                 if (!sawStop || malformedTool) {
@@ -4083,6 +4077,7 @@ class SolMeshClient(
                     name = name,
                     argumentsJson = SolUniversalModelAdapter.repairToolArgsJson(
                         tcArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}",
+                        name,
                     ),
                 )
             }
@@ -4124,7 +4119,10 @@ class SolMeshClient(
             is JsonObject -> buildJsonObject {
                 for ((k, v) in el) {
                     if (k in setOf("additionalProperties", "\$schema", "\$id", "title", "default")) continue
-                    put(k, sanitizeSchemaForGemini(v))
+                    // A property named "title" or "default" is part of the tool's input.
+                    if (k == "properties" && v is JsonObject) {
+                        put(k, JsonObject(v.mapValues { sanitizeSchemaForGemini(it.value) }))
+                    } else put(k, sanitizeSchemaForGemini(v))
                 }
             }
             is JsonArray -> buildJsonArray {
@@ -4132,6 +4130,20 @@ class SolMeshClient(
             }
             else -> el
         }
+
+    // Gemini sends an object. Some relays wrap it in a JSON string. Never run
+    // valid string fields such as {"id":"#12"} through a heuristic action repair.
+    private fun geminiToolInput(value: kotlinx.serialization.json.JsonElement?): JsonObject {
+        if (value == null) return buildJsonObject {}
+        if (value is JsonObject) return value
+        val decoded = runCatching {
+            require(value is JsonPrimitive && value.isString)
+            val inner = Json.parseToJsonElement(value.content)
+            if (inner is JsonPrimitive && inner.isString) Json.parseToJsonElement(inner.content).jsonObject
+            else inner.jsonObject
+        }.getOrNull()
+        return requireNotNull(decoded) { "Invalid Gemini tool arguments" }
+    }
 
     /**
      * Builds a native Google Gemini `generateContent` / `streamGenerateContent` request body
@@ -4149,8 +4161,31 @@ class SolMeshClient(
     ): String {
         val redactPii = privacyFirewallEnabledProvider()
         val systemParts = mutableListOf<String>()
-        val toolCallNameById = HashMap<String, String>()
+        val toolCallNameById = linkedMapOf<String, String>()
+        val results = mutableMapOf<String, JsonObject>()
         val turns = mutableListOf<Pair<String, MutableList<JsonObject>>>()
+
+        // Responses must follow declaration order even when tools finish in reverse.
+        // Keep all functionResponse parts together, before any subsequent text or image.
+        fun flushToolResults() {
+            if (toolCallNameById.isEmpty()) return
+            val ordered = toolCallNameById.map { (id, name) ->
+                buildJsonObject {
+                    put("functionResponse", buildJsonObject {
+                        put("id", id)
+                        put("name", name)
+                        put("response", results[id] ?: buildJsonObject {
+                            put("error", "Tool result unavailable. Execution status is unknown. Check the current state before retrying.")
+                        })
+                    })
+                }
+            }
+            val last = turns.lastOrNull()
+            if (last != null && last.first == "user") last.second.addAll(0, ordered)
+            else turns += "user" to ordered.toMutableList()
+            toolCallNameById.clear()
+            results.clear()
+        }
 
         fun appendPart(role: String, part: JsonObject) {
             val last = turns.lastOrNull()
@@ -4170,16 +4205,16 @@ class SolMeshClient(
             when (raw.role.lowercase()) {
                 "system", "developer" -> if (safeContent.isNotBlank()) systemParts += safeContent.trim()
                 "assistant", "model" -> {
+                    flushToolResults()
                     if (safeContent.isNotBlank()) {
                         appendPart("model", buildJsonObject { put("text", safeContent) })
                     }
                     for (tc in raw.toolCalls) {
-                        if (tc.id.isNotBlank() && tc.name.isNotBlank()) {
-                            toolCallNameById[tc.id] = tc.name
+                        require(tc.id.isNotBlank() && tc.name.isNotBlank() && tc.id !in toolCallNameById) {
+                            "Ambiguous Gemini tool call"
                         }
-                        val argsObj = runCatching {
-                            json.parseToJsonElement(tc.argumentsJson.ifBlank { "{}" }) as? JsonObject
-                        }.getOrNull() ?: buildJsonObject {}
+                        toolCallNameById[tc.id] = tc.name
+                        val argsObj = geminiToolInput(JsonPrimitive(tc.argumentsJson.ifBlank { "{}" }))
                         val extra = tc.extraContent ?: toolCallExtraContentCache[tc.id]
                         val thoughtSig = (extra?.get("thoughtSignature") as? JsonPrimitive)?.contentOrNull
                             ?: (extra?.get("thought_signature") as? JsonPrimitive)?.contentOrNull
@@ -4190,6 +4225,7 @@ class SolMeshClient(
                                 put(
                                     "functionCall",
                                     buildJsonObject {
+                                        put("id", tc.id)
                                         put("name", tc.name)
                                         put("args", argsObj)
                                     },
@@ -4205,21 +4241,12 @@ class SolMeshClient(
                     }
                 }
                 "tool" -> {
-                    val fnName = toolCallNameById[raw.toolCallId.orEmpty()] ?: "tool_result"
+                    val id = raw.toolCallId ?: continue
+                    if (id !in toolCallNameById) continue
                     val parsedResp = runCatching { json.parseToJsonElement(safeContent) as? JsonObject }.getOrNull()
-                        ?: buildJsonObject { put("result", safeContent.ifBlank { "ok" }) }
-                    appendPart(
-                        "user",
-                        buildJsonObject {
-                            put(
-                                "functionResponse",
-                                buildJsonObject {
-                                    put("name", fnName)
-                                    put("response", parsedResp)
-                                },
-                            )
-                        },
-                    )
+                        ?: buildJsonObject { put("result", safeContent) }
+                    require(id !in results || results[id] == parsedResp) { "Conflicting Gemini tool results" }
+                    results[id] = parsedResp
                 }
                 else -> {
                     val textBody = safeContent.ifBlank {
@@ -4247,6 +4274,7 @@ class SolMeshClient(
                 }
             }
         }
+        flushToolResults()
         if (turns.isEmpty() || turns.first().first != "user") {
             turns.add(0, "user" to mutableListOf(buildJsonObject { put("text", "继续") }))
         }
@@ -4362,7 +4390,7 @@ class SolMeshClient(
         onFirstPayload: (() -> Unit)?,
         maxTokens: Int? = null,
     ): StreamCompletion {
-        val caps = capsFor(cand.baseUrl, cand.model)
+        val caps = capsFor(cand)
         val wantStream = caps.supportsStreaming
         val wireThinking = cand.wireThinking(messages, "gemini")
         val cappedMax = maxTokens?.takeIf { it > 0 }?.let { tok ->
@@ -4403,7 +4431,7 @@ class SolMeshClient(
         val reasoningBuf = StringBuilder()
         val thinkSplitter = SolUniversalModelAdapter.ThinkTagStreamSplitter()
         val toolCallsOut = mutableListOf<ToolCall>()
-        var lastThoughtSignature: String? = null
+        val geminiCallIds = hashSetOf<String>()
         var sawFinishReason = false
         var capturedFinishReason: String? = null
         var geminiSseError: HttpFailure? = null
@@ -4470,11 +4498,6 @@ class SolMeshClient(
             for (el in parts) {
                 val part = el as? JsonObject ?: continue
                 val isThought = (part["thought"] as? JsonPrimitive)?.booleanOrNull == true
-                val sig = (part["thoughtSignature"] as? JsonPrimitive)?.contentOrNull
-                    ?: (part["thought_signature"] as? JsonPrimitive)?.contentOrNull
-                if (!sig.isNullOrBlank()) {
-                    lastThoughtSignature = sig
-                }
                 val textPart = (part["text"] as? JsonPrimitive)?.contentOrNull
                 if (!textPart.isNullOrEmpty()) {
                     meter.output(textPart)
@@ -4485,39 +4508,27 @@ class SolMeshClient(
                         emitFilteredGeminiText(textPart)
                     }
                 }
-                val fnCall = part["functionCall"] as? JsonObject
-                if (fnCall != null) {
+                if (!isThought && "functionCall" in part) {
+                    val fnCall = requireNotNull(part["functionCall"] as? JsonObject)
+                    val fnId = completeGeminiCallId(fnCall) ?: nextSyntheticToolCallId("sol", toolCallsOut.size)
                     markFirstPayload()
-                    val fnName = (fnCall["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                    if (fnName.isNotBlank()) {
-                        val fnId = (fnCall["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-                            ?: nextSyntheticToolCallId("sol", toolCallsOut.size)
-                        when (val arg = fnCall["args"]) {
-                            is JsonObject -> meter.output(arg.toString())
-                            is JsonPrimitive -> meter.output(arg.contentOrNull.orEmpty())
-                            else -> Unit
-                        }
-                        val argsStr = when (val a = fnCall["args"]) {
-                            is JsonObject -> a.toString()
-                            is JsonPrimitive -> SolUniversalModelAdapter.repairToolArgsJson(a.contentOrNull.orEmpty())
-                            else -> "{}"
-                        }
-                        val effectiveSig = sig ?: lastThoughtSignature
-                        val extraObj = if (!effectiveSig.isNullOrBlank()) {
-                            buildJsonObject {
-                                put("thoughtSignature", effectiveSig)
-                                put("google", buildJsonObject { put("thought_signature", effectiveSig) })
-                            }.also { cacheToolExtraContent(fnId, it) }
-                        } else {
-                            null
-                        }
-                        toolCallsOut += ToolCall(
-                            id = fnId,
-                            name = fnName,
-                            argumentsJson = SolUniversalModelAdapter.repairToolArgsJson(argsStr),
-                            extraContent = extraObj,
-                        )
+                    val fnName = requireNotNull((fnCall["name"] as? JsonPrimitive)
+                        ?.takeIf { it.isString && it.content.isNotBlank() }?.content)
+                    require(geminiCallIds.add(fnId)) { "Duplicate Gemini tool call ID" }
+                    val args = geminiToolInput(fnCall["args"]).toString()
+                    when (val raw = fnCall["args"]) {
+                        is JsonObject -> meter.output(args)
+                        is JsonPrimitive -> meter.output(raw.content)
+                        else -> Unit
                     }
+                    // The signature belongs only to the part carrying this functionCall.
+                    val sig = (part["thoughtSignature"] as? JsonPrimitive)?.contentOrNull
+                        ?: (part["thought_signature"] as? JsonPrimitive)?.contentOrNull
+                    val extra = if (sig.isNullOrBlank()) null else buildJsonObject {
+                        put("thoughtSignature", sig)
+                        put("google", buildJsonObject { put("thought_signature", sig) })
+                    }
+                    toolCallsOut += ToolCall(fnId, fnName, args, extra)
                 }
             }
         }
@@ -4613,6 +4624,13 @@ class SolMeshClient(
                 }
             }
 
+            if (toolCallsOut.isNotEmpty()) {
+                check(sawFinishReason && capturedFinishReason == "STOP") { "Incomplete Gemini tool response" }
+                for (call in toolCallsOut) {
+                    if (call.extraContent == null) toolCallExtraContentCache.remove(call.id)
+                    else cacheToolExtraContent(call.id, call.extraContent)
+                }
+            }
             val totalMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
             StreamCompletion(
                 text = textBuf.toString(),
@@ -4651,7 +4669,7 @@ class SolMeshClient(
         onFirstPayload: (() -> Unit)?,
         maxTokens: Int? = null,
     ): StreamCompletion {
-        val caps = capsFor(cand.baseUrl, cand.model)
+        val caps = capsFor(cand)
         val wantStream = caps.supportsStreaming
         val redactPii = privacyFirewallEnabledProvider()
         fun safeText(raw: String): String =
@@ -5028,7 +5046,7 @@ class SolMeshClient(
                 val malformedTool = tcNames.keys.any { idx ->
                     val rawArgs = tcArgs[idx]?.toString()?.trim().orEmpty()
                     if (rawArgs.isEmpty()) return@any false
-                    val repaired = SolUniversalModelAdapter.repairToolArgsJson(rawArgs)
+                    val repaired = SolUniversalModelAdapter.repairToolArgsJson(rawArgs, tcNames.getValue(idx))
                     runCatching { json.parseToJsonElement(repaired).jsonObject }.isFailure
                 }
                 if (!sawCompleted || malformedTool) {
@@ -5058,6 +5076,7 @@ class SolMeshClient(
                     name = name,
                     argumentsJson = SolUniversalModelAdapter.repairToolArgsJson(
                         tcArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}",
+                        name,
                     ),
                 )
             }

@@ -22,7 +22,7 @@ import okio.BufferedSink
 
 /** One independent generation. No app chat history, provider fallback, persistent key or tool access. */
 internal object ModelSetupProbe {
-    enum class Failure { AUTH, QUOTA, NETWORK, MODEL, INVALID }
+    enum class Failure { AUTH, ACCESS, QUOTA, NETWORK, MODEL, INVALID }
 
     // Only the first model was contacted. A different recommendation is not proof of access to it.
     data class Result(val model: String? = null, val failure: Failure? = null, val protocol: String? = null)
@@ -60,11 +60,12 @@ internal object ModelSetupProbe {
         transport: Call.Factory, current: () -> Boolean = { true }, modelMetadata: Gateway.ModelMetadata? = null,
     ): Result {
         // Validate the original value first. Normalization alone can silently strip query credentials.
-        if (protocol !in customProtocols || !CustomSetup.validBase(baseUrl) || key in baseUrl) return Result(failure = Failure.INVALID)
+        if (protocol !in customProtocols || !CustomSetup.validBase(baseUrl) || (key.isNotEmpty() && key in baseUrl)) return Result(failure = Failure.INVALID)
         val base = Gateway.normalizeGatewayBaseUrl(baseUrl)
         val options = candidates.take(6).distinct()
-        if (!CustomSetup.validBase(base) || !CustomSetup.validKey(key) || options.isEmpty() ||
-            options.any { !CustomSetup.validModel(it) || key in it }) return Result(failure = Failure.INVALID)
+        val keyless = key.isEmpty() && CustomSetup.keylessLocal(base)
+        if (!CustomSetup.validBase(base) || (!keyless && !CustomSetup.validKey(key)) || options.isEmpty() ||
+            options.any { !CustomSetup.validModel(it) || (!keyless && key in it) }) return Result(failure = Failure.INVALID)
         // Use the same first request as ordinary CLI chat. Official providers have
         // their own pinned request in probe() and cannot enter via validBase().
         val mode = Gateway.automaticProtocol(baseUrl, protocol, options.first())
@@ -78,7 +79,7 @@ internal object ModelSetupProbe {
             currentCoroutineContext().ensureActive()
             if (!current()) return Reply(-1)
             return send(request(base, mode, null, key, options.first(), prompt), transport,
-                checkResponsesPath = automatic && mode == Gateway.PROTO_OPENAI_RESPONSES)
+                checkEndpoint = automatic && mode == wire)
         }
         var actual = wire
         var reply = attempt(actual)
@@ -86,6 +87,8 @@ internal object ModelSetupProbe {
             actual = if (wire == Gateway.PROTO_OPENAI) Gateway.PROTO_OPENAI_RESPONSES else Gateway.PROTO_OPENAI
             reply = attempt(actual)
         }
+        currentCoroutineContext().ensureActive()
+        if (reply.code == 200 && !current()) return Result(failure = Failure.INVALID)
         val result = decode(actual, options, reply)
         return if (result.model == null) result else result.copy(protocol = actual)
     }
@@ -119,9 +122,12 @@ internal object ModelSetupProbe {
         return decode(wire, options, send(req, transport))
     }
 
-    private class Reply(val code: Int, val raw: String = "", val missingPath: Boolean = false)
+    private class Reply(
+        val code: Int, val raw: String = "", val missingPath: Boolean = false,
+        val refusal: ResponsesRelayPolicy.Refusal? = null,
+    )
 
-    private suspend fun send(request: Request, transport: Call.Factory, checkResponsesPath: Boolean = false): Reply {
+    private suspend fun send(request: Request, transport: Call.Factory, checkEndpoint: Boolean = false): Reply {
         return suspendCancellableCoroutine { cont ->
             val call = transport.newCall(request)
             cont.invokeOnCancellation { call.cancel() }
@@ -134,15 +140,12 @@ internal object ModelSetupProbe {
                     val result = try {
                         response.use {
                             if (!cont.isActive) return
-                            if (checkResponsesPath && ResponsesRelayPolicy.rejectedPath(it))
+                            val checked = if (it.code == 403) ResponsesRelayPolicy.probeOnce(it) else it
+                            if (checkEndpoint && ResponsesRelayPolicy.rejectedProbePath(checked))
                                 return@use Reply(it.code, missingPath = true)
+                            if (it.code == 403) return@use Reply(it.code, refusal = ResponsesRelayPolicy.refusal(checked))
                             val body = it.peekBody(MAX_RESPONSE + 1)
-                            if (body.contentLength() > MAX_RESPONSE) Reply(-1) else {
-                                val raw = body.string()
-                                Reply(it.code, raw, ResponsesRelayPolicy.canNegotiate(it) &&
-                                    ResponsesRelayPolicy.missingPath(it.code, raw,
-                                        chat = request.url.encodedPath.endsWith("/chat/completions")))
-                            }
+                            if (body.contentLength() > MAX_RESPONSE) Reply(-1) else Reply(it.code, body.string())
                         }
                     } catch (_: IOException) {
                         Reply(0)
@@ -162,16 +165,19 @@ internal object ModelSetupProbe {
         val builder = Request.Builder().header("Accept", if (stream) "text/event-stream, application/json" else "application/json")
         val path = when (protocol) {
             Gateway.PROTO_GEMINI -> {
-                builder.header("x-goog-api-key", key)
+                if (key.isNotEmpty()) builder.header("x-goog-api-key", key)
                 "models/${model.removePrefix("models/")}:generateContent"
             }
             Gateway.PROTO_ANTHROPIC -> {
-                builder.header("x-api-key", key).header("anthropic-version", "2023-06-01")
-                if (provider == null) builder.header("Authorization", "Bearer $key")
+                builder.header("anthropic-version", "2023-06-01")
+                if (key.isNotEmpty()) {
+                    builder.header("x-api-key", key)
+                    if (provider == null) builder.header("Authorization", "Bearer $key")
+                }
                 "messages"
             }
             else -> {
-                builder.header("Authorization", "Bearer $key")
+                if (key.isNotEmpty()) builder.header("Authorization", "Bearer $key")
                 if (protocol == Gateway.PROTO_OPENAI_RESPONSES) "responses" else "chat/completions"
             }
         }
@@ -223,7 +229,12 @@ internal object ModelSetupProbe {
 
     private fun decode(protocol: String, options: List<String>, reply: Reply): Result {
         if (reply.code != 200) return Result(failure = when (reply.code) {
-            401, 403 -> Failure.AUTH
+            401 -> Failure.AUTH
+            403 -> when (reply.refusal) {
+                ResponsesRelayPolicy.Refusal.AUTH -> Failure.AUTH
+                ResponsesRelayPolicy.Refusal.QUOTA, ResponsesRelayPolicy.Refusal.LIMIT -> Failure.QUOTA
+                else -> Failure.ACCESS
+            }
             402, 429 -> Failure.QUOTA
             0, 408, in 500..599 -> Failure.NETWORK
             400 -> if ("API_KEY_INVALID" in reply.raw || "API key not valid" in reply.raw) Failure.AUTH else Failure.MODEL
@@ -244,6 +255,12 @@ internal object ModelSetupProbe {
         val chosen = number?.let { options.getOrNull(it - 1) } ?: options.first()
         return Result(model = chosen)
     }
+
+    // A 2xx connection check can also be an HTML interstitial, a truncated stream or a JSON error.
+    // Only a complete answer is evidence for subsequent chat requests.
+    internal fun completedChat(protocol: String, model: String, code: Int, raw: String): Boolean =
+        protocol in setOf(Gateway.PROTO_OPENAI, Gateway.PROTO_OPENAI_RESPONSES, Gateway.PROTO_ANTHROPIC, Gateway.PROTO_GEMINI) &&
+            raw.length <= MAX_RESPONSE && decode(protocol, listOf(model), Reply(code, raw)).model == model
 
     private fun answer(protocol: String, body: JsonObject): String? {
         if ((body["error"] ?: JsonNull) != JsonNull) return null

@@ -82,6 +82,27 @@ class ToolReasoningCacheTest {
         assertEquals(JsonPrimitive(""), assistant("same", route)["reasoning_content"])
     }
 
+    @Test fun unsignedAnthropicReuseClearsOnlyMatchingCallsAndReleasesTheirBudget() {
+        val block = Json.parseToJsonElement("""{"type":"thinking","thinking":"private","signature":"sig"}""").jsonObject
+        val signed = listOf(block)
+        val bounded = ToolReasoningCache(maxChars = 3 * block.toString().length)
+        val here = bounded.Route("a", url, "claude")
+        val other = bounded.Route("b", url, "claude")
+        here.rememberAnthropicThinking(listOf("same", "sibling"), signed)
+        other.rememberAnthropicThinking(listOf("same"), signed)
+        here.rememberAnthropicThinking(listOf("same"), emptyList())
+        assertNull(here.restoreAnthropicThinking(listOf("same")))
+        here.rememberAnthropicThinking(listOf("next"), signed)
+        assertEquals(signed, here.restoreAnthropicThinking(listOf("sibling")))
+        assertEquals(signed, other.restoreAnthropicThinking(listOf("same")))
+        assertEquals(signed, here.restoreAnthropicThinking(listOf("next")))
+
+        here.rememberAnthropicThinking(listOf("next"), List(4) { block })
+        assertNull(here.restoreAnthropicThinking(listOf("next")))
+        assertEquals(signed, here.restoreAnthropicThinking(listOf("sibling")))
+        assertEquals(signed, other.restoreAnthropicThinking(listOf("same")))
+    }
+
     @Test fun boundedCacheEvictsOldEntriesAndDoesNotTruncate() {
         val limited = ToolReasoningCache(maxCalls = 2, maxChars = 4).Route("a", url, model)
         for (id in listOf("a", "b", "c")) limited.remember(listOf(id), JsonPrimitive(id))

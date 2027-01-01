@@ -8,7 +8,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/** Validate a buffered provider reply before generating any SSE or caching a tool result. */
+/** Shared Chat validation before publishing calls or caching a tool result. */
 internal object ChatCompletionValidation {
     // Same wire limits and BYOK identifiers as ManagedResponsesStream.
     private val callId = Regex("[A-Za-z0-9_.:/+@-]{1,192}")
@@ -17,7 +17,7 @@ internal object ChatCompletionValidation {
     private val textStops = setOf("stop", "end_turn", "stop_sequence", "STOP")
     private val literal = Regex("""true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?""")
 
-    fun requireComplete(reply: JsonObject, request: JsonObject? = null) {
+    fun requireComplete(reply: JsonObject, request: JsonObject? = null, visibleTools: Set<String>? = null) {
         reply.requireSuccess()
         require("object" !in reply || reply["object"] == JsonPrimitive("chat.completion"))
         val choice = requireNotNull((reply["choices"] as? JsonArray)?.singleOrNull() as? JsonObject)
@@ -54,6 +54,7 @@ internal object ChatCompletionValidation {
             val arguments = requireArguments(function.string("arguments"))
             if (catalog != null) {
                 val tool = requireNotNull(SolEmbeddedAgentRuntime.resolveWireTool(catalog, name))
+                if (visibleTools != null) require(catalog.any { (key, entry) -> entry === tool && key in visibleTools })
                 val schema = tool.schema["parameters"] as? JsonObject
                 val required = schema?.get("required") as? JsonArray ?: return@forEachIndexed
                 for (key in required) require(key is JsonPrimitive && key.isString && key.content in arguments)
@@ -66,9 +67,12 @@ internal object ChatCompletionValidation {
     private fun JsonObject.string(key: String): String =
         requireNotNull((get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content)
 
-    private fun JsonObject.requireSuccess() {
+    fun requireToolFragment(part: JsonObject) = part.requireSuccess(streaming = true)
+
+    private fun JsonObject.requireSuccess(streaming: Boolean = false) {
         require(value("error") == null && value("incomplete_details") == null)
-        require("status" !in this || this["status"] == JsonPrimitive("completed"))
+        require("status" !in this || this["status"] == JsonPrimitive("completed") ||
+            streaming && this["status"] == JsonPrimitive("in_progress"))
     }
 
     private fun visibleText(content: JsonElement?): Boolean = when (content) {
@@ -91,7 +95,7 @@ internal object ChatCompletionValidation {
         else -> throw IllegalArgumentException("Invalid chat content")
     }
 
-    private fun requireArguments(raw: String): JsonObject {
+    internal fun requireArguments(raw: String): JsonObject {
         require(raw.length in 2..2 * 1024 * 1024)
         // JsonObject keeps the last duplicate key. Compare the original member count
         // with the decoded tree so even an escaped duplicate cannot change an action.

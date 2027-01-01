@@ -247,6 +247,31 @@ class SolK1Stage2AuditRegressionTest {
             assertEquals("tool", clean[3].role)
             assertEquals("tc_1", clean[3].toolCallId)
             assertEquals("user", clean[4].role)
+            assertTrue(clean[3].content.contains("status unknown"))
+            val calls = SolMeshClient.ChatMessage("assistant", "", toolCalls = listOf(
+                SolMeshClient.ToolCall("a", "ui_click", "{}"),
+                SolMeshClient.ToolCall("b", "ui_inspect", "{}"),
+            ))
+            val screenshot = SolMeshClient.ChatMessage("user", "screen", imageBase64Png = "YWJj")
+            val realA = SolMeshClient.ChatMessage("tool", "target moved", toolCallId = "a")
+            val realB = SolMeshClient.ChatMessage("tool", "fresh", toolCallId = "b")
+            val mixed = listOf(calls, realB, screenshot, realA, realA.copy(content = "duplicate"))
+            val repaired = agent.sanitizeMessageTopology(mixed)
+            assertEquals(listOf(calls, realB, realA, screenshot), repaired)
+            assertEquals(repaired, agent.sanitizeMessageTopology(repaired))
+            val reused = agent.sanitizeMessageTopology(listOf(calls, screenshot, calls, realA, realB))
+            assertTrue(reused[1].content.contains("status unknown"))
+            assertEquals(listOf(calls, realA, realB), reused.takeLast(3))
+            for (history in listOf(dirty, clean)) {
+                val wire = mesh.buildAnthropicRequestJson("claude", history, null, false, false)
+                assertTrue(wire.contains("\"is_error\":true"))
+                assertFalse(wire.contains("orphan"))
+                assertFalse(wire.contains("\"content\":\"ok\""))
+            }
+            val wire = mesh.buildAnthropicRequestJson("claude", mixed, null, false, true)
+            assertTrue(wire.contains("target moved"))
+            assertFalse(wire.contains("duplicate"))
+            assertFalse(wire.contains("status unknown"))
             // Zero consecutive user->user and zero orphan tool messages
             for (i in 1 until clean.size) {
                 assertFalse("Found consecutive user->user at $i", clean[i - 1].role == "user" && clean[i].role == "user")

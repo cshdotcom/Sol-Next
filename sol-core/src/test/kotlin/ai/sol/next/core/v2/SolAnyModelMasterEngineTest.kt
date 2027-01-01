@@ -5,6 +5,8 @@
 
 package ai.sol.next.core.v2
 
+import ai.sol.next.core.net.SolUniversalModelAdapter
+import kotlinx.serialization.json.*
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -93,6 +95,55 @@ class SolAnyModelMasterEngineTest {
         )
         assertEquals("high", dsRecovery.openAiReasoningEffort)
         assertEquals("recovery", dsRecovery.effectivePhase)
+    }
+
+    @Test
+    fun validToolDataRemainsOpaqueAcrossNormalizationAndTextRecovery() {
+        val raw = """{ "id":"#12","from_id":"#2","to_id":"#3","text":"<think>literal</think>,] ,}",
+            "items":[{"node_id":"#004","element_id":"#9","text":"</think>"}] }"""
+        val expected = Json.parseToJsonElement(raw)
+        assertEquals(raw, SolUniversalModelAdapter.repairToolArgsJson(raw))
+        assertEquals(raw, SolUniversalModelAdapter.repairToolArgsJson(raw, "lookup"))
+        for (wrapped in listOf(JsonPrimitive(raw).toString(), "```json\n$raw\n```")) {
+            val fixed = SolUniversalModelAdapter.repairToolArgsJson(wrapped, "lookup")
+            assertEquals(expected, Json.parseToJsonElement(fixed))
+        }
+        assertEquals("lookup" to raw, SolAnyModelMasterEngine.normalizeGroundedToolName("functions.lookup", raw))
+        val envelope = """{"name":"lookup","arguments":$expected}"""
+        val hidden = """<think>{"name":"hidden","arguments":{}}</think>"""
+        for (wire in listOf(
+            "$hidden<tool_call>$envelope</tool_call>",
+            "[$envelope]",
+            """{"name":"lookup","arguments":${JsonPrimitive(raw)}}""",
+            "<function=lookup>$expected</function>",
+        )) {
+            val action = SolAnyModelMasterEngine.recoverActionsFromText(wire).single()
+            assertEquals("lookup", action.name)
+            assertEquals(expected, Json.parseToJsonElement(action.argumentsJson))
+        }
+    }
+
+    @Test
+    fun onlyUiHandleFieldsAndKnownChainStepsConvertHashNumbers() {
+        fun normalize(name: String, raw: String) = Json.parseToJsonElement(
+            SolAnyModelMasterEngine.normalizeGroundedToolName(name, raw).second,
+        ).jsonObject
+        val click = normalize("functions.tap", """{"element_id":"#12","data":{"id":"#6"}}""")
+        assertEquals(JsonPrimitive(12), click["id"])
+        assertEquals(JsonPrimitive("#6"), click.getValue("data").jsonObject["id"])
+        val gesture = normalize("ui_gesture", """{"kind":"drag","from_id":"#1","to_id":"#02","text":"#3"}""")
+        assertEquals(JsonPrimitive(1), gesture["from_id"])
+        assertEquals(JsonPrimitive(2), gesture["to_id"])
+        assertEquals(JsonPrimitive("#3"), gesture["text"])
+        val steps = normalize("ui_action_chain", """{"steps":[
+            {"op":"type","id":"#7","text":"<think>literal</think>"},
+            {"op":"lookup","id":"#8"}]}""").getValue("steps").jsonArray
+        assertEquals(JsonPrimitive(7), steps[0].jsonObject["id"])
+        assertEquals(JsonPrimitive("<think>literal</think>"), steps[0].jsonObject["text"])
+        assertEquals(JsonPrimitive("#8"), steps[1].jsonObject["id"])
+        val malformed = """{id: '#12', active: True,}"""
+        assertEquals(JsonPrimitive("#12"), normalize("lookup", malformed)["id"])
+        assertEquals(JsonPrimitive(12), normalize("ui_click", malformed)["id"])
     }
 
     @Test

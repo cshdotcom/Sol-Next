@@ -786,8 +786,15 @@ test("a verified offer shares only model settings navigation across home and sid
   f.state({modelOffer:"plans"});
   const [first]=f.heroRows();
   expect(first.previousElementSibling).toBe(anchor);
-  expect(first.dataset.offerLabel).toBe("DeepSeek V4.1 Flash · 查看额度与优惠");
+  expect(first.dataset.offerLabel).toBe("GPT-6.3 Astra · 查看价格");
   expect(promo()).toHaveLength(1);
+  for(const row of [first,promo()[0]]){
+    const [open,close]=row.children;
+    expect(open.getAttribute("aria-label")).toBe("内置推荐 · GPT-6.3 Astra · 单价低约 97% · 对比官方标准 API 短文本价（未缓存） · 查看价格");
+    expect(open.children[0].children.map((n:any)=>n.textContent)).toEqual(["单价低约 97%","GPT-6.3 Astra","查看价格","对比官方标准 API 短文本价（未缓存）"]);
+    expect(close.getAttribute("aria-label")).toBe("不再显示模型服务推荐");
+    expect(close.type).toBe("button");
+  }
   f.state({modelOffer:"plans"});
   f.window.emit("pageshow");f.flush();
   expect(f.heroRows()).toEqual([first]);
@@ -822,7 +829,8 @@ test("offers follow actual home anchors and hide on tasks, previews, browser pan
   f.state({modelOffer:"plans"});
   expect(f.heroRows()).toHaveLength(0);
   f.home("en-US");
-  expect(f.heroRows()[0].dataset.offerLabel).toBe("DeepSeek V4.1 Flash · Credit & offers");
+  expect(f.heroRows()[0].dataset.offerLabel).toBe("GPT-6.3 Astra · View pricing");
+  expect(f.heroRows()[0].children[0].getAttribute("aria-label")).toContain("~97% lower rates");
   const anchor=f.home();
   expect(f.heroRows()).toHaveLength(1);
   expect(f.heroRows()[0].previousElementSibling).toBe(anchor);
@@ -1136,7 +1144,7 @@ test("reconnecting clears offers and refuses late frames from the previous port"
   next.onmessage({data:JSON.stringify({type:"state",modelOffer:"plans"})});
   f.flush();
   expect(f.heroRows()).toHaveLength(1);
-  expect(f.heroRows()[0].dataset.offerLabel).toBe("DeepSeek V4.1 Flash · 查看额度与优惠");
+  expect(f.heroRows()[0].dataset.offerLabel).toBe("GPT-6.3 Astra · 查看价格");
   old.children[0].emit("click",{isTrusted:true,preventDefault(){},stopPropagation(){}});
   old.children[1].emit("click",{isTrusted:true,preventDefault(){},stopPropagation(){}});
   expect(posted.filter(message=>["open","dismiss-model-offer"].includes(message.type))).toHaveLength(0);
@@ -1572,7 +1580,7 @@ test("live inline and restored stream interruptions retain private diagnostics a
   }
 });
 
-test("terminal status changes on a recycled error row invalidate the old draft and retain only private diagnostics",()=>{
+test("recycled denial cards allow only trusted model settings gestures and never replay old drafts",()=>{
   for(const live of [false,true]){
     const f=fixture();
     f.location.pathname="/thread/active";
@@ -1597,7 +1605,8 @@ test("terminal status changes on a recycled error row invalidate the old draft a
     expect(host.children.length).toBe(2);
     const notices=()=>f.messages.filter(m=>m.type==="chat-diagnostic"||m.type==="send");
     expect(notices()).toEqual([{type:"chat-diagnostic",code:"chat_timeout",status:0}]);
-    for (const [kind,code] of [["auth",401],["access",403],["quota",429],["limit",429],["local",0],["unknown",0],["stopped",409],["tool",0]] as const){
+    let stale:any;
+    for (const [kind,code] of [["auth",401],["access",403],["forbidden",403],["model",403],["quota",429],["limit",429],["local",0],["unknown",0],["stopped",409],["tool",0]] as const){
       item.setAttribute("data-codex-phone-problem",kind);
       item.setAttribute("data-codex-phone-status",String(code));
       item.removeAttribute("data-codex-phone-interrupted");
@@ -1606,8 +1615,25 @@ test("terminal status changes on a recycled error row invalidate the old draft a
       sync();sync();
       expect(notices()).toHaveLength(before+1);
       expect(notices().at(-1)).toEqual({type:"chat-diagnostic",code:code?"chat_http":"chat_error",status:code});
-      expect(host.children).toHaveLength(1);
+      const configure=["auth","access","forbidden","model","quota"].includes(kind);
+      expect(host.children).toHaveLength(configure?2:1);
+      const opens=()=>f.messages.filter(m=>m.type==="open" && m.page==="models");
+      const count=opens().length;
+      stale?.onclick({isTrusted:true});
+      expect(opens()).toHaveLength(count);
+      if(configure){
+        const settings=host.children[0];
+        settings.onclick({isTrusted:false});
+        f.location.pathname="/thread/other";
+        settings.onclick({isTrusted:true});
+        f.location.pathname="/thread/active";
+        expect(opens()).toHaveLength(count);
+        settings.onclick({isTrusted:true});
+        expect(opens().slice(count)).toEqual([{type:"open",page:"models"}]);
+        stale=settings;
+      }
       expect(drafts).toHaveLength(0);
+      expect(f.messages.some(m=>m.type==="send")).toBe(false);
     }
   }
 });

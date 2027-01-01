@@ -48,6 +48,9 @@ test("codex-mobile/android/i18n.js covers all 66 Codex native locales plus Hebre
   }
 
   const wirelessKey = "注意：无线调试配对后关闭 Wi-Fi 也可使用，无线调试一直保持连接状态。";
+  expect(i18n.t("单价低约 97%", "zh-TW")).toBe("單價低約 97%");
+  expect(i18n.t("单价低约 97%", "en-US")).toBe("~97% lower rates");
+  expect(i18n.t("对比官方标准 API 短文本价（未缓存）", "en-US")).toContain("uncached short text");
   const enWireless = i18n.t(wirelessKey, "en-US");
   const jaWireless = i18n.t(wirelessKey, "ja-JP");
   expect(enWireless).toStartWith("Note:");
@@ -62,6 +65,11 @@ test("codex-mobile/android/i18n.js covers all 66 Codex native locales plus Hebre
 
   const hanRe = /[\u4e00-\u9fff]/;
   for (const tag of [...ALL_CODEX_66_LOCALES, "he"]) {
+    for (const key of ["内置推荐", "查看价格", "不再显示模型服务推荐"]) {
+      expect(i18n.keys).toContain(key);
+      expect(i18n.t(key, tag)).not.toContain("DeepSeek");
+      if (tag !== "zh-CN") expect(i18n.t(key, tag)).not.toBe(key);
+    }
     const wireless = i18n.t(wirelessKey, tag);
     expect(wireless.length).toBeGreaterThan(8);
     if (tag !== "en-US") {
@@ -1594,7 +1602,7 @@ test("phone.js mounts localized wireless-debugging note below visible home guide
 test("phone.js anchors hero wireless note outside absolute overlay on non-zh-CN Work Home and never forces zh-CN modelOffer", () => {
   const i18n = loadFreshI18n();
   const wirelessKey = "注意：无线调试配对后关闭 Wi-Fi 也可使用，无线调试一直保持连接状态。";
-  const offerKey = "DeepSeek V4.1 Flash · 查看额度与优惠";
+  const offerKey = "GPT-6.3 Astra · 查看价格";
   const h = createPhoneHarness({ initialLang: "ja-JP", initialPath: "/" });
 
   const relativeHostSiblings: any[] = [];
@@ -1653,8 +1661,9 @@ test("phone.js anchors hero wireless note outside absolute overlay on non-zh-CN 
   // modelOffer must be localized in ja-JP, never forced to zh-CN
   const offerRow = h.created.find((el) => el.isConnected && el.dataset?.phoneModelOffer === "home");
   expect(offerRow).toBeDefined();
-  expect(offerRow.dataset.offerLabel).toBe(i18n.t(offerKey, "ja-JP"));
+  expect(offerRow.dataset.offerLabel).toBe("GPT-6.3 Astra · 料金を見る");
   expect(offerRow.dataset.offerLabel).not.toBe(offerKey);
+  expect(offerRow.dataset.offerComparison).toBeUndefined();
 
   // Even if a [data-solnext-home-guide] element is still momentarily present while root.lang is ja-JP,
   // mountOffers must NOT force zh-CN!
@@ -1666,7 +1675,7 @@ test("phone.js anchors hero wireless note outside absolute overlay on non-zh-CN 
   h.setHomeGuides([staleGuide]);
   h.receive({ type: "state", modelOffer: "plans" });
   const offerAfter = h.created.find((el) => el.isConnected && el.dataset?.phoneModelOffer === "home");
-  expect(offerAfter.dataset.offerLabel).toBe(i18n.t(offerKey, "ja-JP"));
+  expect(offerAfter.dataset.offerLabel).toBe("GPT-6.3 Astra · 料金を見る");
 
   // Live zh-CN <-> ja-JP <-> zh-CN atomic React guide/hero swap keeps the exact same 1 note in place with zero duplicates!
   h.swapHomeHeadings([staleGuide], []);
@@ -1777,9 +1786,9 @@ test("phone.js anchors hero wireless note outside absolute overlay on non-zh-CN 
 test("phone.js Round-3 regressions: unset root.lang uses en-US without Chinese leak, pending heading text mutations, split-browser toggle, and visibility:hidden game-surface (P2-1, P2-2, P3-3, P3-4)", () => {
   const i18n = loadFreshI18n();
   const wirelessKey = "注意：无线调试配对后关闭 Wi-Fi 也可使用，无线调试一直保持连接状态。";
-  const offerKey = "DeepSeek V4.1 Flash · 查看额度与优惠";
+  const offerKey = "GPT-6.3 Astra · 查看价格";
   const enWireless = i18n.t(wirelessKey, "en-US");
-  const enOffer = i18n.t(offerKey, "en-US");
+  const enOffer = "GPT-6.3 Astra · View pricing";
 
   // 1. [P2-1] Unset root.lang ("") MUST normalize to en-US across hero note, bottom note, and model offer,
   //    NEVER caching Chinese under en-US!

@@ -15,9 +15,15 @@ internal object CcSwitchChatFailover {
     class RejectedBeforeStream : IOException()
 
     fun eligible(request: JsonObject): Boolean {
-        if (listOf("previous_response_id", "conversation", "prompt", "background").any {
+        if (listOf("previous_response_id", "conversation", "prompt", "background", "store", "mcp_servers", "attachments",
+                "plugins", "actions", "web_search_options", "tool_outputs", "payment", "billing").any {
                 request[it] != null && request[it] != JsonNull && request[it] != JsonPrimitive(false)
             }) return false
+        // Hosted tools can carry provider-specific state and credentials.
+        val tools = request["tools"]
+        if (tools != null && (tools !is JsonArray || tools.any {
+                (it as? JsonObject)?.get("type") !in setOf(JsonPrimitive("function"), JsonPrimitive("custom"))
+            })) return false
         val input = request["input"]
         if (input is JsonPrimitive) return input.isString && input.content.isNotBlank()
         if (input !is JsonArray || input.isEmpty()) return false
@@ -67,12 +73,39 @@ internal object CcSwitchChatFailover {
         p.baseUrl.trim(), p.apiKey.trim(), p.chatModel.trim(), p.protocol, suppressCloudFallback = true,
     )
 
+    // Only a structurally explicit non-dispatch can move a 403/429 to the user's
+    // configured backup queue. Never infer permission from free-form messages.
+    private fun rejectedBeforeDispatch(response: Response): Boolean {
+        val raw = ResponsesRelayPolicy.boundedErrorText(response) ?: return false
+        val root = runCatching { ChatCompletionValidation.requireArguments(raw) }.getOrNull() ?: return false
+        if (root.keys != setOf("error")) return false
+        val error = root["error"] as? JsonObject ?: return false
+        val code = (error["code"] as? JsonPrimitive)?.takeIf { it.isString } ?: return false
+        val allowed = when (response.code) {
+            403 -> code.content in setOf("model_not_found", "insufficient_quota")
+            429 -> code.content in MobileModelRecovery.rateLimits
+            else -> false
+        }
+        return allowed && error["submitted"] == JsonPrimitive(false) && error.all { (key, value) ->
+                when (key) {
+                    "code", "submitted" -> true
+                    "type" -> value == code
+                    "accepted", "dispatched", "charged", "sent" -> value == JsonPrimitive(false)
+                    "retryable" -> value == JsonPrimitive(true)
+                    else -> false
+                }
+            }
+    }
+
     /** Called before any response bytes reach the downstream socket. No timeout/5xx/stream replay. */
     fun checkRejection(response: Response, hasNext: Boolean): Response {
-        if (hasNext && response.code == 429) {
-            response.close()
+        if (!hasNext || (response.code != 403 && response.code != 429) ||
+            !ResponsesRelayPolicy.canNegotiate(response) || !MobileModelRecovery.hasRefusalEnvelope(response)) return response
+        val checked = ResponsesRelayPolicy.probeOnce(response)
+        if (rejectedBeforeDispatch(checked)) {
+            checked.close()
             throw RejectedBeforeStream()
         }
-        return response
+        return checked
     }
 }

@@ -166,6 +166,11 @@ internal object SkydiveLiveVideoProtocol {
         else -> MIN_DYNAMIC_FRAME_INTERVAL_MS
     }
 
+    /** A small checkmark or button can occupy just one cell. Keep the last
+     * change of an active turn even if no further display event is produced. */
+    fun observesChange(cells: Int, major: Boolean, active: Boolean) =
+        major || cells >= 2 || active && cells == 1
+
     fun shouldPushFrame(
         nowMs: Long,
         lastPushedAtMs: Long,
@@ -182,7 +187,7 @@ internal object SkydiveLiveVideoProtocol {
         if (lastPushedAtMs <= 0L) return true // first frame establishes live visual state immediately
         val elapsed = (nowMs - lastPushedAtMs).coerceAtLeast(0L)
         if (frameEpoch <= lastPushedEpoch) return false
-        if ((majorChange || diffCells >= 2) &&
+        if (observesChange(diffCells, majorChange, turnActive) &&
             elapsed >= minFrameInterval(majorChange, turnActive, realtime, queueBytes)) return true
         return turnActive && elapsed >= MAX_STATIC_HEARTBEAT_MS
     }
@@ -611,7 +616,7 @@ internal class SkydiveLiveVideoChannel(
     fun remainingFrameDelay(nowMs: Long, frameEpoch: Long, cells: Int, major: Boolean, active: Boolean): Long {
         val last = lastPushedAtMs.get()
         if (last <= 0L || frameEpoch <= lastPushedEpoch.get()) return 0L
-        if (!major && cells < 2) return 0L
+        if (!SkydiveLiveVideoProtocol.observesChange(cells, major, active)) return 0L
         val interval = SkydiveLiveVideoProtocol.minFrameInterval(
             major, active, backend == LiveVideoBackend.OPENAI_REALTIME, socketRef.get()?.queueSize() ?: 0L,
         )

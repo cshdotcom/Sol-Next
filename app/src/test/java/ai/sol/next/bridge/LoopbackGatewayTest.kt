@@ -3,6 +3,7 @@ package ai.sol.next.bridge
 
 import java.io.Closeable
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
@@ -21,6 +22,7 @@ import org.junit.Test
 class LoopbackGatewayTest {
     private class Fixture(
         workers: Int = 16, capacity: Int = 128, queueMs: Long = 10_000L,
+        writeTimeoutMs: Long = 30_000L,
         val onModel: ((LoopbackReply) -> Unit)? = null,
     ) : Closeable {
         private val ipv4 = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
@@ -49,15 +51,23 @@ class LoopbackGatewayTest {
                 if (id == "tool-failure") throw java.io.IOException("disconnected after dispatch")
             },
             modelWorkers = workers, modelCapacity = capacity, queueMs = queueMs,
+            writeTimeoutMs = writeTimeoutMs,
         )
-        fun request(id: String, path: String = "/v1/responses", credential: String = "fixture"): Socket {
-            val client = Socket(ipv4, listener.localPort)
+        fun request(
+            id: String, path: String = "/v1/responses", credential: String = "fixture",
+            smallWindow: Boolean = false,
+        ): Socket {
+            val client = Socket()
+            if (smallWindow) client.receiveBufferSize = 4096
+            client.connect(InetSocketAddress(ipv4, listener.localPort))
             clients.add(client)
             client.soTimeout = 5_000
             val wire = "POST $path HTTP/1.1\r\nAuthorization: Bearer $credential\r\n" +
                 "X-Codex-Turn-Metadata: turn-$id\r\nContent-Length: ${id.length}\r\n\r\n$id"
             client.getOutputStream().write(wire.toByteArray())
-            gateway.accept(listener.accept())
+            val peer = listener.accept()
+            if (smallWindow) peer.sendBufferSize = 4096
+            gateway.accept(peer)
             return client
         }
         override fun close() {
@@ -69,6 +79,81 @@ class LoopbackGatewayTest {
     }
 
     private fun Socket.reply() = use { it.getInputStream().readBytes().decodeToString() }
+
+    @Test fun inferenceAndGapsBetweenFramesMayOutlastTheWriteTimeout() {
+        val entered = CountDownLatch(1)
+        Fixture(workers = 1, writeTimeoutMs = 100) { out ->
+            entered.countDown()
+            Thread.sleep(300)
+            out.write("first".toByteArray())
+            out.flush()
+            Thread.sleep(300)
+            out.write("last".toByteArray())
+            out.flush()
+        }.use { f ->
+            val client = f.request("idle")
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            client.shutdownOutput() // Request fully accepted. Its response is still wanted.
+            assertEquals("firstlast", client.reply())
+            assertEquals(0, f.duplicates.get())
+        }
+    }
+
+    @Test fun blockedFlushIsReleasedWithoutTakingTheWriterLockOrAppendingAnError() {
+        val closed = CountDownLatch(1)
+        val sink = object : java.io.ByteArrayOutputStream() {
+            override fun flush() {
+                check(closed.await(3, TimeUnit.SECONDS))
+                throw java.io.IOException("closed")
+            }
+        }
+        val socket = object : Socket() {
+            override fun getOutputStream() = sink
+            override fun close() = closed.countDown()
+        }
+        val reply = LoopbackReply(socket, "".byteInputStream().buffered(), writeTimeoutMs = 100)
+        reply.startStream("header".toByteArray(), "resp_fixture") {}
+        assertThrows(java.io.IOException::class.java) { reply.flush() }
+        reply.finishStream()
+        assertEquals("header", sink.toString("UTF-8"))
+    }
+
+    @Test fun stalledReadersReleaseAllModelWorkersWithoutClosingOtherClientsOrReplaying() {
+        val starts = AtomicInteger()
+        val writing = CountDownLatch(2)
+        val failed = CountDownLatch(2)
+        val chunk = ByteArray(64 * 1024) { 'x'.code.toByte() }
+        Fixture(workers = 2, writeTimeoutMs = 350) { out ->
+            val ordinal = starts.incrementAndGet()
+            if (ordinal <= 2) {
+                writing.countDown()
+                try {
+                    // One large direct write path and many buffered writes must
+                    // both be bounded even if neither client drains its socket.
+                    if (ordinal == 1) repeat(256) { out.write(chunk) }
+                    else repeat(2048) {
+                        out.write(chunk, 0, 8192)
+                        out.flush()
+                    }
+                } catch (error: java.io.IOException) {
+                    failed.countDown()
+                    throw error
+                }
+            } else {
+                out.write("done".toByteArray())
+                out.flush()
+            }
+        }.use { f ->
+            repeat(2) { f.request("stalled-$it", smallWindow = true) }
+            assertTrue(writing.await(3, TimeUnit.SECONDS))
+            val waiting = (1..8).map { f.request("waiting-$it") }
+            assertEquals("tool/turn-tool", f.request("tool", "/mcp").reply())
+            assertTrue(failed.await(3, TimeUnit.SECONDS))
+            waiting.forEach { assertEquals("done", it.reply()) }
+            assertEquals(10, starts.get())
+            assertEquals(0, f.duplicates.get())
+        }
+    }
 
     @Test fun outerCancellationAfterStreamingDoesNotLeaveBareEofOrReplayWork() {
         Fixture(workers = 1) { out ->

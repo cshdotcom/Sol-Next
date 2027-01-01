@@ -275,11 +275,48 @@ export const mobileSystemError = `function mobileSystemError(jsx, className, par
   const i18n = globalThis.__codexMobileI18n;
   const raw = typeof content === "string" ? content.trim() : "";
   const body = raw.replace(/^stream disconnected before completion\\s*:\\s*/i, "")
+    .replace(/(?:, (?:cf-ray|request id): [a-z0-9_.-]{1,128}){1,2}$/i, "")
     .replace(/,\\s*url:\\s*https?:\\/\\/\\S+$/i, "");
   const http = /^(?:(?:unexpected status|HTTP(?:\\/[\\d.]+)?(?: status)?|status(?: code)?|error|模型服务返回 HTTP)\\s*[:=]?\\s*)?([45]\\d{2})(?!\\d)(?=[\\s:：,。]|$)/i.exec(body);
-  const status = Number(http?.[1]) || 0;
   const reason = http ? body.slice(http[0].length).trim()
     .replace(/^(?:[a-z -]{1,56})?[:：]\\s*/i, "") : body;
+  // The gateway can carry a more specific failure inside a generic HTTP envelope.
+  // Only exact messages can attest to delivery. Never use a provider substring as UI text.
+  const embedded = /（(?:上游 )?HTTP ([45]\\d{2})）/.exec(reason)?.[1];
+  const fixed = [
+    ["当前地区不可用（HTTP #）。请查看模型服务的开放地区或切换模型。", "region"],
+    ["模型服务的访问或内容策略拒绝了本次请求（HTTP #）。请检查服务规则。", "policy"],
+    ["当前模型暂无可用通道（HTTP #）。请稍后再试或切换模型。", "channel"],
+    ["上游拒绝了请求（HTTP 403），未说明具体访问限制。请在模型设置里对当前模型点「测试并同步」。", "unexplained"],
+    ["模型服务拒绝了本次请求（HTTP 403）。请检查模型或中转服务的访问限制。", "forbidden"],
+    ["模型服务可用额度不足（HTTP #），请检查服务余额或切换模型。", "quota"],
+    ["模型服务已限流（HTTP #），请稍后再试。", "limit"],
+    ["身份验证失败（HTTP #），请检查模型设置中的账号和密钥。", "auth"],
+    // Build 1125 also used this legacy authentication text for every upstream 403.
+    ["模型服务拒绝授权（HTTP 403），请检查模型设置中的账号和密钥。", "forbidden"],
+    ["模型服务拒绝授权（HTTP #），请检查模型设置中的账号和密钥。", "auth"],
+    ["模型服务未开放当前模型（HTTP #），请检查所选模型。", "model", "unavailableModel"],
+    ["本次输入过长（HTTP #），请缩小附件或分段发送。", "size"],
+    ["当前模型不符合所选服务的要求，请在模型设置中重新选择。", "model", "chooseModel"],
+    ["模型服务暂不可用（上游 HTTP #）。请检查服务状态并核对任务回执后再继续，本次请求未自动重发。", "service", "upstream"],
+    ["模型服务返回的数据无法解析。请核对接口协议，本次请求未自动重发。", "format"],
+    ["未能读取有效的模型回复，请核对任务进度后继续。", "format"],
+    ["无法解析模型服务地址，请检查网络或模型设置。", "network", "dns"],
+    ["无法与模型服务建立安全连接，请检查网络与证书。", "network", "tls"],
+    ["当前模型地址使用了未加密的 http://，请改为 https:// 后重试（本机仅允许 127.0.0.1 / localhost）。", "network", "https"],
+    ["模型服务要求跳转，请在模型设置中填写最终接口地址。", "model", "redirect"],
+    ["与模型的连接中断。请核对已完成的操作，再从上次进度继续。", "network"],
+    ["登录已失效，请重新登录后继续。", "auth", "login"],
+    ["模型授权或服务条件已变化，请在模型服务中重新确认。", "access", "consent"],
+    ["本次输入仍超过服务端限制，请缩小当前附件。会话记录已保留。", "size", "attachment"],
+    ["模型未接受本次输入，请核对当前附件和工具格式。", "request", "payload"],
+    ["手机上的模型请求正在排队，本条尚未发出。请等待其他任务结束。", "limit", "queue"],
+    ["本机并发请求已满，本次请求尚未发送。", "limit", "queue"],
+    ["未能建立模型连接，本条尚未发出。请检查网络后继续。", "service", "unsent"],
+    ["模型授权暂时未能完成，本条尚未发送。请检查网络和模型服务状态。", "service", "ticket"],
+    ["内置模型服务暂时不可用，无需个人充值。请核对任务进度，稍后继续或切换模型。", "service", "capacity"],
+  ].find(([message]) => message.includes("#") ? embedded && message.replace("#",embedded) === reason : message === reason);
+  const status = Number(http?.[1] || (fixed && embedded)) || 0;
   // Keep the original message entirely out of the collapsed DOM. Render it
   // on demand as plain text, without following links or sending a report.
   function Original() {
@@ -292,10 +329,14 @@ export const mobileSystemError = `function mobileSystemError(jsx, className, par
     ]});
   }
   function present(kind, resume=false, label=i18n?.errorLabel?.(kind)) {
+    if (!label && (status === 403 || status >= 500 || (kind !== "tool" && kind !== "stopped")))
+      label = "Check progress and expand the original error for details.";
+    if (label && (status === 403 || status >= 500) && !label.includes("HTTP "+status))
+      label = "HTTP "+status+" · "+label;
     return jsx("span", {className,
       "data-codex-phone-problem":kind,
       "data-codex-phone-status":status || undefined,
-      "data-codex-phone-interrupted":resume ? "" : undefined,
+      "data-codex-phone-interrupted":resume && status !== 403 ? "" : undefined,
       children:label ? [label, jsx(Original, {}, "original")] : parts
     });
   }
@@ -303,12 +344,19 @@ export const mobileSystemError = `function mobileSystemError(jsx, className, par
   // Preserve explicit cancellation, tool receipts and purpose-built actions.
   // An HTTP wrapper must never turn them into a generic retry suggestion.
   if (!raw || /^(?:reconnecting\\b|quoted:)/i.test(raw)) return native();
+  const timeout = () => present("timeout", true, i18n?.t?.("等待回复超时。请核对进度，再继续未完成的部分。") || "The reply timed out. Check progress before resuming unfinished work.");
+  if (fixed) {
+    const [,kind,key=kind] = fixed;
+    if (key === "upstream" && (status === 524 || status === 504)) return timeout();
+    const resume = (key === "upstream" && [500,502,503].includes(status)) || key === "network";
+    return present(kind, resume, i18n?.errorLabel?.(key));
+  }
   if (/\\b(?:cancelled|canceled|aborted|turn_ended|stopped by user)\\b|已停止|已取消|用户中止/i.test(reason))
     return present("stopped", false, undefined);
   // Only exact local diagnostics have a known delivery state.
   const detail = [
     [["工具调用在结束标记前中断，本批工具未交给 CLI 执行。请核对之前的任务进度后继续。", "模型返回的工具名称、顺序或参数不完整，本批工具未交给 CLI 执行。请核对之前的进度后继续。"], "本次操作指令没有收全，这批操作未执行。请先核对之前的进度。", "These instructions were incomplete. No actions in this batch ran. Check earlier progress first."],
-    [["等待模型超时。请先核对进度，再从上次完成处继续。", "等待模型回复超时。请核对任务进度，未自动重发。", "等待模型继续返回内容超时。已保留收到的文字，请核对任务进度。未自动重发。"], "等待回复超时。请核对进度，再继续未完成的部分。", "The reply timed out. Check progress before resuming unfinished work."],
+    [["等待模型超时。请先核对进度，再从上次完成处继续。", "等待模型回复超时。请核对任务进度，未自动重发。", "等待模型继续返回内容超时。已保留收到的文字，请核对任务进度。未自动重发。", "等待模型服务超时。请先核对任务进度，本次请求未自动重发。"], "等待回复超时。请核对进度，再继续未完成的部分。", "The reply timed out. Check progress before resuming unfinished work."],
     [["已达到本次输出上限。请核对已写入的内容，再分段继续。", "模型达到输出上限，回复尚未完成。请核对当前进度后分段继续。"], "本次回复达到长度上限。请核对已完成的部分，再分段继续。", "The reply reached its length limit. Check progress, then continue in shorter parts."],
     [["内置模型未返回完整用量信息，无法确认本轮结束。请核对任务进度，未自动重发。"], "未收到完整用量信息，无法确认回复已结束。请先核对进度。", "Usage details were incomplete. Check progress before continuing."],
   ].find(([reasons]) => reasons.includes(reason));
@@ -330,23 +378,20 @@ export const mobileSystemError = `function mobileSystemError(jsx, className, par
       || "The reply was interrupted. Some actions may have run. Check your progress before continuing.";
     return present("interrupted", true, interrupted);
   }
-  if (/\\b(?:tools?|mcp|shell|command|function_call)\\b|工具|命令|未交给 CLI/i.test(reason))
-    return present("tool", false, undefined);
-  // Only the terminal system-error branch reaches here. Keep actionable
-  // gateway guidance, including delivery state and setup instructions.
-  const hint = /(?:尚未发出|尚未发送|无需个人充值|请重新登录|在模型服务中重新确认|请缩小当前附件|请核对当前附件和工具格式)/.test(reason)
-    && !/(?:https?:|[<>{}\\n]|api[_ -]?key|bearer )/i.test(reason) && reason.length <= 150 ? reason : undefined;
+  if (status !== 403 && /\\b(?:tools?|mcp|shell|command|function_call)\\b|工具|命令|未交给 CLI/i.test(reason))
+    return present("tool", false, status ? i18n?.errorLabel?.("request") : undefined);
   const text = reason.slice(0,2048);
-  if (status === 401 || /\\b(?:unauthorized|unauthenticated|authentication[_ ](?:failed|error)|login_required|invalid[_ ]api[_ ]key|incorrect api key|token expired)\\b|登录已失效|身份验证失败|密钥无效/i.test(text)) return present("auth", false, hint);
+  if (status === 401 || /\\b(?:unauthorized|unauthenticated|authentication[_ ](?:failed|error)|login_required|invalid[_ ]api[_ ]key|incorrect api key|token expired)\\b|登录已失效|身份验证失败|密钥无效/i.test(text)) return present("auth");
   if (status === 402 || /\\b(?:insufficient[_ ](?:balance|credits?|quota|funds)|payment required|quota[_ ]exceeded|billing_hard_limit_reached)\\b|(?:余额|额度|配额)(?:不足|已用尽|耗尽)/i.test(text)) return present("quota");
-  if (status === 403 || /\\b(?:forbidden|access denied|model_authorization|permission_denied_error)\\b|无权使用|模型授权或服务条件/i.test(text)) return present("access", false, hint);
-  if (status === 429 || /\\b(?:too many requests|rate[_ -]?limit(?:ed| exceeded|_exceeded|_error)?)\\b|请求频率或并发限制|触发限流/i.test(text)) return present("limit", false, hint);
-  if (status === 413 || /\\b(?:context_length_exceeded|maximum context length|payload too large)\\b/i.test(text)) return present("size", false, hint);
+  if (status === 429 || /\\b(?:too many requests|rate[_ -]?limit(?:ed| exceeded|_exceeded|_error)?)\\b|请求频率或并发限制|触发限流/i.test(text)) return present("limit");
+  if (status === 413 || /\\b(?:context_length_exceeded|maximum context length|payload too large)\\b/i.test(text)) return present("size");
   if (status === 404 || /\\bmodel[_ ]not[_ ]found\\b/i.test(text)) return present("model");
-  if (status === 408 || status === 504 || /\\b(?:timeout|timed out|etimedout|deadline exceeded|sockettimeoutexception)\\b|请求超时|响应超时/i.test(text))
-    return present("timeout", true, i18n?.t?.("等待回复超时。请核对进度，再继续未完成的部分。") || "The reply timed out. Check progress before resuming unfinished work.");
-  if (status >= 500) return present("service", !hint && [500,502,503].includes(status), hint);
-  if (status) return present("request", false, hint);
+  if (/\\b(?:access denied|model_authorization|permission_denied_error)\\b|无权使用/i.test(text)) return present("access");
+  if (status === 403) return present("forbidden");
+  if (status === 408 || status === 504 || status === 524 || /\\b(?:timeout|timed out|etimedout|deadline exceeded|sockettimeoutexception)\\b|请求超时|响应超时/i.test(text))
+    return timeout();
+  if (status >= 500) return present("service", [500,502,503].includes(status));
+  if (status) return present("request");
   if (/\\b(?:ENOSPC|no space left on device|disk full)\\b|存储空间不足/i.test(text)) return present("storage");
   if (/\\b(?:EACCES|EPERM|permission denied|operation not permitted)\\b|本地权限不足/i.test(text)) return present("permission");
   if (/\\b(?:ENOENT|ENOMEM|EPIPE|out of memory|app[- ]server|local runtime|failed to spawn)\\b|本地服务|本机服务|运行时启动失败/i.test(text)) return present("local");
@@ -429,6 +474,17 @@ export function patchReplyAnimation(source, desktop = currentDesktop) {
   // must never be interpreted as the pinned conversation renderer.
   if (source.includes(fadeMobile) && !source.includes(chatMobile))
     throw Error("Unexpected chat renderer " + chatAsset);
+  // A trusted 1125 package already contains the previous error component.
+  // Migrate only that exact function. The complete unpatched renderer must
+  // still match the pinned desktop digest below.
+  if (desktop === currentDesktop && !source.includes(mobileSystemError)) {
+    const begin = source.indexOf("function mobileSystemError(");
+    const end = source.indexOf(")(r.jsx,n,e,H.content,h.useState),M[80]", begin);
+    if (begin >= 0 && end > begin && createHash("sha256").update(source.slice(begin,end)).digest("hex") ===
+        "2373bbc444e29102a44081ee45173f61daccf34020b28522874ecd98e5f67661") {
+      source = source.slice(0,begin) + mobileSystemError + source.slice(end);
+    }
+  }
   const presentation = desktop === currentDesktop ? codexPresentation : [];
   const original = presentation.reduce((s, [before, after]) => s.replace(after, () => before), source)
     .replace(chatMobile, chatOriginal)
@@ -538,7 +594,7 @@ export function useMobileModelPicker(React, scope, host, thread, queued, setting
       const matching = () => [...registry].filter(r => r.current?.path === path);
       const entries = matching();
       if (entries.length !== 1 || typeof slug !== "string" || !slug.trim() ||
-          !["none","minimal","low","medium","high","xhigh"].includes(effort)) return false;
+          !["none","minimal","low","medium","high","xhigh","max"].includes(effort)) return false;
       const item = entries[0];
       const {owner, draft, settings: {profile}} = item.current;
       const request = {slug, effort, owner, profile};

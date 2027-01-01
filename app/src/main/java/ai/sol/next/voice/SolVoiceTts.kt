@@ -5,6 +5,10 @@
 
 package ai.sol.next.voice
 
+import ai.sol.next.SolNextApp
+import ai.sol.next.auth.ManagedMediaSelection
+import ai.sol.next.superapp.managedVoice
+import ai.sol.next.superapp.synthesizeAudio
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
@@ -25,6 +29,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -636,8 +641,9 @@ class SolVoiceTts(
             return
         }
         SolLocalNeuralTts.stopActivePreview()
-        if (isAnyCloudTtsActive()) {
-            speakWithCloud(text, once, fallbackToSystem = true)
+        val managed = (appContext as? SolNextApp)?.managedVoice("speech")
+        if (managed != null || isAnyCloudTtsActive()) {
+            speakWithCloud(text, once, fallbackToSystem = managed == null, managed = managed)
             return
         }
         enqueueSystemSpeech(text, once, allowCloudFallback = true)
@@ -961,6 +967,7 @@ class SolVoiceTts(
         onDone: () -> Unit,
         fallbackToSystem: Boolean = false,
         sidOverride: Int = SolLocalNeuralTts.USE_PREFERRED_SID,
+        managed: ManagedMediaSelection? = null,
     ) {
         if (isShutdown) {
             onDone()
@@ -974,6 +981,17 @@ class SolVoiceTts(
         cloudJob = cloudScope.launch {
             var handedOffToSystem = false
             try {
+                if (managed != null) {
+                    val app = appContext as SolNextApp
+                    for (chunk in SolFreeCloudVoiceClient.splitForSynthesis(text)) {
+                        if (!isActive || isShutdown || playbackGen.get() != gen) break
+                        val audio = managed.synthesizeAudio(app, chunk)
+                        if (!isActive || isShutdown || playbackGen.get() != gen || !managed.isCurrent(app)) break
+                        acquireDuckFocus()
+                        if (!playEncodedAudio(audio, gen)) break
+                    }
+                    return@launch
+                }
                 val playedCloud = playByokOrLegacyCloudTts(text, gen, sidOverride = sidOverride)
                 if (!playedCloud && playbackGen.get() == gen && !isShutdown && fallbackToSystem) {
                     if (playbackGen.get() == gen) cloudCompletion = null
@@ -993,6 +1011,9 @@ class SolVoiceTts(
                 }
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (error: Exception) {
+                if (managed == null) throw error
+                Log.w("SolVoiceTts", "Managed speech stopped: " + error.javaClass.simpleName)
             } finally {
                 if (!handedOffToSystem) {
                     if (playbackGen.get() == gen) cloudCompletion = null
@@ -1283,8 +1304,9 @@ class SolVoiceTts(
         // Cloud TTS streaming path (BYOK Cloud TTS or Built-In Free Cloud Natural TTS) with
         // strictly bounded parallel clause prefetch (at most 2 audio buffers in flight; zero inter-clause gap)
         // + automatic fallback to Android TextToSpeech.
-        if (isAnyCloudTtsActive()) {
-            warmUp()
+        val managed = (appContext as? SolNextApp)?.managedVoice("speech")
+        if (managed != null || isAnyCloudTtsActive()) {
+            if (managed == null) warmUp()
             val prefetchJob = SupervisorJob()
             cloudPrefetchJob = prefetchJob
             val prefetchScope = CoroutineScope(prefetchJob + Dispatchers.IO)
@@ -1304,9 +1326,12 @@ class SolVoiceTts(
                         for ((idx, chunk) in subChunks.withIndex()) {
                             if (!isActive || playbackGen.get() != gen) break
                             if (idx > 0) drain.admit()
-                            val deferred = prefetchScope.async(Dispatchers.IO) {
+                            // Paid speech starts only when playback reaches this clause.
+                            val start = if (managed != null) CoroutineStart.LAZY else CoroutineStart.DEFAULT
+                            val deferred = prefetchScope.async(Dispatchers.IO, start = start) {
                                 prefetchSemaphore.withPermit {
                                     if (playbackGen.get() != gen || isShutdown) null
+                                    else if (managed != null) managed.synthesizeAudio(appContext as SolNextApp, chunk)
                                     else fetchPreferredCloudAudio(chunk, gen)
                                 }
                             }
@@ -1331,6 +1356,7 @@ class SolVoiceTts(
                         } catch (_: Throwable) {
                             null
                         }
+                        if (managed != null && !managed.isCurrent(appContext as SolNextApp)) break
                         val cloudOk = if (encoded != null && encoded.isNotEmpty() && isActive && playbackGen.get() == gen) {
                             acquireDuckFocus()
                             try {
@@ -1343,6 +1369,7 @@ class SolVoiceTts(
                         } else {
                             false
                         }
+                        if (!cloudOk && managed != null) break
                         if (!cloudOk && isActive && playbackGen.get() == gen) {
                             // Automatic seamless fallback to Android built-in TextToSpeech for this clause!
                             speakClauseBlockingViaSystemTts(item.text, gen)

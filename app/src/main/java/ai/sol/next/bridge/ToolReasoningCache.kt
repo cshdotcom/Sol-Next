@@ -41,13 +41,13 @@ internal class ToolReasoningCache(
         }
 
         fun rememberAnthropicThinking(ids: List<String>, blocks: List<JsonObject>) = synchronized(anthropicThinking) {
-            if (blocks.isEmpty()) return@synchronized
             val size = blocks.sumOf { it.toString().length }
-            if (size > maxChars) return@synchronized
             for (id in ids) {
                 if (id.isBlank() || id.length > 512) continue
                 val key = key(id)
                 thinkingChars -= anthropicThinking.remove(key)?.sumOf { it.toString().length } ?: 0
+                // A reused ID must never inherit an earlier turn's signed blocks.
+                if (blocks.isEmpty() || size > maxChars) continue
                 anthropicThinking[key] = blocks
                 thinkingChars += size
                 while (anthropicThinking.size > maxCalls || thinkingChars > maxChars) {

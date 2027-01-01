@@ -8,6 +8,9 @@ import ai.sol.next.assist.SpokenRecognizer
 import ai.sol.next.assist.SpokenText
 import ai.sol.next.superapp.SolCcSwitchStore
 import ai.sol.next.superapp.SolCcSwitchStore.ProviderProfile
+import ai.sol.next.superapp.managedVoice
+import ai.sol.next.superapp.synthesizeAudio
+import ai.sol.next.superapp.transcribeAudio
 import ai.sol.next.voice.SolAsrResult
 import ai.sol.next.voice.SolCloudAsrClient
 import ai.sol.next.voice.SolFreeCloudVoice
@@ -41,6 +44,8 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -185,16 +190,29 @@ internal class MobileVoicePolicy(
     private val settings: StateFlow<SolRealtimeVoiceConfig>,
     private val version: StateFlow<Long>,
     onlyDevice: Boolean = false,
+    private val app: SolNextApp? = null,
 ) {
     constructor(app: SolNextApp, onlyDevice: Boolean = false) :
-        this(app.realtimeVoicePrefs.state, app.realtimeVoicePrefs.configVersion, onlyDevice)
+        this(app.realtimeVoicePrefs.state, app.realtimeVoicePrefs.configVersion, onlyDevice, app)
 
     private val revision = version.value
     private val mode = settings.value.engineMode
     val localOnly = onlyDevice || mode == SolVoiceEngineMode.LOCAL_ONLY
-    fun current() = mode == settings.value.engineMode && revision == version.value
+    private val mediaGrant = app?.ccSwitch?.state?.value?.managedMedia
+    val transcription = if (localOnly) null else app?.managedVoice("transcription")
+    val speech = if (localOnly) null else app?.managedVoice("speech")
+    private val hasManagedVoice = transcription != null || speech != null
+    private val account = if (hasManagedVoice) app?.auth?.account?.value else null
+    fun current() = mode == settings.value.engineMode && revision == version.value &&
+        (!hasManagedVoice || app?.auth?.account?.value === account) &&
+        (localOnly || app?.ccSwitch?.state?.value?.managedMedia == mediaGrant)
     fun permitsCloud() = !localOnly && current()
-    suspend fun awaitChange() { version.first { it != revision } }
+    suspend fun awaitChange() {
+        if (app == null || localOnly) version.first { it != revision }
+        else if (hasManagedVoice) merge(version.map { Unit }, app.ccSwitch.state.map { Unit },
+            app.auth.account.map { Unit }).first { !current() }
+        else merge(version.map { Unit }, app.ccSwitch.state.map { Unit }).first { !current() }
+    }
 }
 
 private class VoiceFailure(val code: Int) : Exception()
@@ -366,8 +384,9 @@ internal class MobileDockVoice(
         if (!unlocked()) return finish(null, ERROR_BACKGROUND)
         val local = turn.policy.localOnly
         val profile = voiceProfile()
-        val cloud = route?.takeIf { !local && relay == null }
-        val device = cloud == null && relay == null
+        val managed = turn.policy.transcription
+        val cloud = route?.takeIf { !local && relay == null && managed == null }
+        val device = cloud == null && relay == null && managed == null
         val useSenseVoice = device && SolSenseVoiceModelManager.isReady(app)
         // Strictly honor the user's "Built-in Free Cloud Voice" privacy toggle before selecting or falling back.
         fun freeCloudAllowed(): Boolean = !turn.policy.localOnly &&
@@ -375,6 +394,7 @@ internal class MobileDockVoice(
             app.realtimeVoicePrefs.state.value.useBuiltInFreeCloudVoice
         val useFreeCloudFallback = device && !useSenseVoice && freeCloudAllowed() && !SolFreeCloudVoice.isAsrCoolingDown()
         fun routeCurrent() = when {
+            managed != null -> turn.policy.permitsCloud() && managed.isCurrent(app)
             relay != null -> turn.policy.permitsCloud() && sameVoiceRoute(profile, voiceProfile()) &&
                 offerSponsoredSpeech(app.realtimeVoicePrefs.state.value, app.ccSwitch.state.value, profile)
             cloud != null -> cloud.recognizes && cloud.unchanged(voiceProfile())
@@ -383,7 +403,7 @@ internal class MobileDockVoice(
         }
         if (!routeCurrent()) return finish(null, ERROR_SETTINGS)
         val offline = device && !useSenseVoice && !useFreeCloudFallback && recognizer.localAvailable()
-        if (!cloud.canListen(!local && phoneApproved, useSenseVoice || offline, relay != null || useFreeCloudFallback)) {
+        if (!cloud.canListen(!local && phoneApproved, useSenseVoice || offline, managed != null || relay != null || useFreeCloudFallback)) {
             return finish(null, if (local) ERROR_LOCAL else ERROR_MODEL)
         }
         if (device && !useSenseVoice && !useFreeCloudFallback) {
@@ -478,6 +498,7 @@ internal class MobileDockVoice(
                                 }
                             }
                         when {
+                            managed != null -> managed.transcribeAudio(app, wav)
                             relay != null -> {
                                 val relayResult = try {
                                     relay.transcribe(wav).orEmpty().trim()
@@ -677,7 +698,8 @@ internal class MobileDockVoice(
         if (text.isBlank() || !unlocked() || !turn.policy.current()) return finish(false)
         turn.onStop = { finish(false) }
         val profile = if (turn.policy.localOnly) null else voiceProfile()
-        val route = if (sponsored != null) null else DockVoiceRoute.from(profile)?.takeUnless { it.recognizes }
+        val managed = turn.policy.speech
+        val route = if (sponsored != null || managed != null) null else DockVoiceRoute.from(profile)?.takeUnless { it.recognizes }
         fun speakLocally() {
             if (!turn.policy.current()) return finish(false)
             val language = ai.sol.next.i18n.SolI18n.resolveForContext(app, app.settings.appLanguage.value).toSpeechLocale()
@@ -689,13 +711,14 @@ internal class MobileDockVoice(
             turn.reader = reader
             reader.speak(text, language, ::finish)
         }
-        if (turn.policy.localOnly || route == null && sponsored == null) return speakLocally()
+        if (turn.policy.localOnly || managed == null && route == null && sponsored == null) return speakLocally()
         // Called by player callbacks as well as the request coroutine. If the
         // lock state or the active route cannot be read, do not start either.
         fun allowed(): Boolean = try {
             !turn.stop.get() && live(turn) && turn.policy.permitsCloud() &&
                 unlocked() && sameVoiceRoute(profile, voiceProfile()) &&
-                (sponsored == null || offerSponsoredSpeech(app.realtimeVoicePrefs.state.value, app.ccSwitch.state.value, profile))
+                (if (managed != null) managed.isCurrent(app)
+                    else sponsored == null || offerSponsoredSpeech(app.realtimeVoicePrefs.state.value, app.ccSwitch.state.value, profile))
         } catch (_: RuntimeException) {
             false
         }
@@ -708,12 +731,12 @@ internal class MobileDockVoice(
                     synthesize = { part ->
                         withContext(Dispatchers.IO) {
                             if (!allowed()) throw VoiceFailure(ERROR_SETTINGS)
-                            route?.synthesize(part) ?: checkNotNull(sponsored).read(part)
+                            managed?.synthesizeAudio(app, part) ?: route?.synthesize(part) ?: checkNotNull(sponsored).read(part)
                         }
                     },
                     play = { bytes, nearEnd ->
                         startedPlayback = true
-                        play(turn, bytes, ::allowed, nearEnd)
+                        play(turn, bytes, ::allowed, if (managed == null) nearEnd else null)
                     },
                 )
             } catch (e: CancellationException) {
@@ -722,7 +745,7 @@ internal class MobileDockVoice(
                 false
             }
             // Never repeat an already audible chunk after a network or playback failure.
-            if (!ok && !startedPlayback && sponsored != null && allowed()) speakLocally()
+            if (!ok && !startedPlayback && managed == null && sponsored != null && allowed()) speakLocally()
             else finish(ok)
         }
     }

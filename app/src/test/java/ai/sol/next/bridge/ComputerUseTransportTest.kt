@@ -27,13 +27,14 @@ class ComputerUseTransportTest {
         vararg responses: Pair<Int,String>,
         model: String = "gpt-test",
         strict: Boolean = false,
+        input: JsonObject = request,
         protocol: String = "openai_responses",
         current: () -> Boolean = { true },
     ): String {
         val route = SolMeshClient.PrimaryRouteSnapshot("https://example.invalid/v1", "", model, protocol)
         val out = ByteArrayOutputStream()
         val session = SolEmbeddedAgentRuntime.ResponsesSession(route)
-        assertTrue(session.forward(request, route, out, false, nativeComputerCall = {
+        assertTrue(session.forward(input, route, out, false, nativeComputerCall = {
             assertEquals("screenshot", it.single().jsonObject["type"]!!.jsonPrimitive.content)
             actions++
             image
@@ -45,6 +46,27 @@ class ComputerUseTransportTest {
                 .body(body.toResponseBody()).build()
         })
         return out.toString("UTF-8")
+    }
+
+    @Test fun disabledOrPinnedToolCannotTriggerTheLocalComputerCallback() {
+        val pinned = """{"type":"function","name":"status"}"""
+        val tools = JsonArray(request.getValue("tools").jsonArray + obj(pinned))
+        for (choice in listOf(JsonPrimitive("none"), obj(pinned))) {
+            sent.clear()
+            val input = JsonObject(request + mapOf("tools" to tools, "tool_choice" to choice))
+            exchange(200 to event(call), 200 to done, input = input)
+            assertEquals(0, actions)
+            assertEquals(tools, sent.single()["tools"])
+        }
+    }
+
+    @Test fun nativeScreenTurnDoesNotReintroduceRemovedMcpFunctions() {
+        val stale = """{"type":"function_call","name":"sol_vscreen_share","call_id":"old","arguments":"{}"}"""
+        val wire = exchange(200 to event(stale))
+        assertFalse(wire.contains("sol_vscreen_share"))
+        assertTrue(wire.contains("response.failed"))
+        assertEquals(0, actions)
+        assertEquals(1, sent.size)
     }
 
     @Test fun strictRejectionCannotFallBackToMcp() {

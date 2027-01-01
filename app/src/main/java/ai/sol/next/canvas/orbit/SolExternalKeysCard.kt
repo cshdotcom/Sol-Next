@@ -12,6 +12,8 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -124,6 +126,119 @@ private fun keysCopy(palette: OrbitPalette, title: String, value: String) {
 }
 
 @Composable
+private fun externalCapabilityLabel(capability: String): String = when (capability) {
+    "chat" -> solTr("对话", "Chat")
+    "image" -> solTr("生图", "Image")
+    "video" -> solTr("视频", "Video")
+    "speech" -> solTr("语音合成", "Speech")
+    "transcription" -> solTr("语音转写", "Transcription")
+    else -> capability
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ExternalEndpointCard(list: ExternalKeyList, palette: OrbitPalette) {
+    var browse by remember { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = palette.surface,
+        border = BorderStroke(0.8.dp, palette.hairline),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            keysCopy(palette, "Base URL", list.baseUrl)
+            var protocols by remember { mutableStateOf(false) }
+            TextButton(onClick = { protocols = !protocols }) {
+                Text(if (protocols) solTr("收起接入地址", "Hide endpoints") else solTr("各协议接入地址", "Protocol endpoints"))
+            }
+            if (protocols) {
+                keysCopy(palette, "Chat Completions", list.baseUrl.trimEnd('/') + "/chat/completions")
+                keysCopy(palette, "Responses", list.baseUrl.trimEnd('/') + "/responses")
+                keysCopy(palette, "Messages", list.baseUrl.trimEnd('/') + "/messages")
+            }
+            HorizontalDivider(color = palette.hairline, modifier = Modifier.padding(horizontal = 11.dp))
+            keysCopy(palette, solTr("默认对话模型 ID", "Default chat model ID"), list.model)
+            if (list.models.size > 1) {
+                Surface(
+                    onClick = { browse = true },
+                    color = palette.blueContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.padding(10.dp).fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OrbitIcon(OrbitIconKind.GRID_LIBRARY, palette.onBlueContainer, 17.dp)
+                        Text(
+                            solTr("查看全部模型 ID", "Browse model IDs") + " · " + list.models.size,
+                            fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.onBlueContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OrbitIcon(OrbitIconKind.CHEVRON_RIGHT, palette.onBlueContainer, 14.dp)
+                    }
+                }
+            }
+        }
+    }
+    if (browse) {
+        var filter by remember { mutableStateOf("") }
+        val options = remember(list.models) { list.models.map { it.capability }.distinct() }
+        val matches = remember(list.models, filter) {
+            list.models.filter { filter.isEmpty() || it.capability == filter }
+        }
+        AlertDialog(
+            onDismissRequest = { browse = false },
+            containerColor = palette.sheetBg,
+            title = {
+                Text(solTr("外接模型 ID", "Model IDs"), color = palette.ink,
+                    fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            },
+            text = {
+                key(filter) {
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (options.size > 1) item {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                (listOf("") + options).forEach { capability ->
+                                    Surface(
+                                        onClick = { filter = capability },
+                                        color = if (filter == capability) palette.blue else palette.surfaceHigh,
+                                        shape = RoundedCornerShape(11.dp),
+                                    ) {
+                                        Text(
+                                            if (capability.isEmpty()) solTr("全部", "All") else externalCapabilityLabel(capability),
+                                            color = if (filter == capability) palette.onBlue else palette.ink2,
+                                            fontWeight = FontWeight.Medium, fontSize = 12.sp,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        items(matches, key = { it.capability + "/" + it.id }) { model ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp), color = palette.surface,
+                                border = BorderStroke(0.75.dp, palette.hairline),
+                            ) {
+                                val tag = externalCapabilityLabel(model.capability)
+                                val prefix = if (model.recommended) solTr("推荐 · ", "Recommended · ") else ""
+                                keysCopy(palette, prefix + tag + " · " + model.displayName, model.id)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { browse = false }) { Text(solTr("完成", "Done"), color = palette.blue) }
+            },
+        )
+    }
+}
+
+@Composable
 internal fun SolExternalKeysCard(app: SolNextApp, palette: OrbitPalette) {
     val account by app.auth.account.collectAsState()
     val owner = account ?: return
@@ -151,7 +266,7 @@ private fun ExternalKeysContent(client: SolModelServiceClient, palette: OrbitPal
         copied = false
     }
     DisposableEffect(client) { onDispose { forget(); client.close() } }
-    fun query(createName: String? = null, revoke: ExternalKeyInfo? = null) {
+    fun query(createName: String? = null, revoke: ExternalKeyInfo? = null, offset: Int = listing?.offset ?: 0) {
         if (!client.current() || waiting || !expanded || issued != null) return
         waiting = true
         message = null
@@ -174,7 +289,12 @@ private fun ExternalKeysContent(client: SolModelServiceClient, palette: OrbitPal
                     message = KeysMessage.REMOVED
                 }
                 listing = null
-                val value = client.externalKeys()
+                // Newest keys are first. A revocation can also remove the last row on a page.
+                var value = client.externalKeys(if (createName == null) offset else 0)
+                if (value.offset > 0 && value.keys.isEmpty() && client.current() && expanded) {
+                    val last = (value.total - 1).coerceAtLeast(0) / SolExternalKeys.PAGE_SIZE
+                    value = client.externalKeys(last * SolExternalKeys.PAGE_SIZE)
+                }
                 if (client.current() && expanded) listing = value
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -268,8 +388,8 @@ private fun ExternalKeysContent(client: SolModelServiceClient, palette: OrbitPal
                         )
                         Text(
                             text = solTr(
-                                "一份余额，手机、Codex CLI、Claude Code、Cursor 等外部工具共用",
-                                "One balance shared across your phone, Codex CLI, Claude Code, Cursor, and other tools",
+                                "为不同应用创建独立密钥，共用账户余额。",
+                                "Create separate keys for your apps. They share your balance.",
                             ),
                             color = palette.ink2,
                             fontSize = 12.sp,
@@ -312,35 +432,18 @@ private fun ExternalKeysContent(client: SolModelServiceClient, palette: OrbitPal
                 ) {
                     HorizontalDivider(color = palette.hairline)
 
-                    Text(
-                        text = solTr(
-                            "在支持自定义地址的客户端选择 OpenAI Chat Completions。分别填入下面的地址、模型名和你创建的密钥。客户端自带 /v1 时只填域名。",
-                            "Choose OpenAI Chat Completions in a client with a custom endpoint. Enter the URL, model and your new key. If the client adds /v1, omit it here.",
-                        ),
-                        color = palette.ink2,
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp,
-                    )
-
-                    // ── Endpoint Parameters Card (Base URL + Model) ──
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = palette.surface,
-                        border = BorderStroke(0.7.dp, palette.hairline),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.fillMaxWidth()) {
-                            keysCopy(palette, "Base URL", SolExternalKeys.BASE_URL)
-                            HorizontalDivider(
-                                color = palette.hairline,
-                                modifier = Modifier.padding(horizontal = 11.dp),
-                            )
-                            keysCopy(palette, solTr("模型名", "Model"), SolExternalKeys.MODEL)
-                        }
+                    val current = listing
+                    if (current != null) {
+                        Text(
+                            text = solTr(
+                                "对话支持 Chat Completions、无状态 Responses 和 Messages。客户端自动补 /v1 时只填域名，使用完整对话历史。",
+                                "Chat Completions, stateless Responses and Messages. Send the full history. Omit /v1 if added automatically.",
+                            ),
+                            color = palette.ink2, fontSize = 12.5.sp, lineHeight = 18.sp,
+                        )
+                        ExternalEndpointCard(current, palette)
                     }
 
-                    // ── API Keys Header + Quota Pill + Refresh ──
-                    val current = listing
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -353,13 +456,13 @@ private fun ExternalKeysContent(client: SolModelServiceClient, palette: OrbitPal
                             fontWeight = FontWeight.SemiBold,
                         )
                         current?.let { list ->
-                            val atLimit = list.keys.size >= list.limit
+                            val atLimit = list.atLimit
                             Surface(
                                 shape = CircleShape,
                                 color = if (atLimit) palette.amberSoft else palette.blueContainer,
                             ) {
                                 Text(
-                                    text = "${list.keys.size} / ${list.limit}",
+                                    text = list.limit?.let { "${list.total} / $it" } ?: list.total.toString(),
                                     color = if (atLimit) palette.amber else palette.onBlueContainer,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -419,7 +522,7 @@ private fun ExternalKeysContent(client: SolModelServiceClient, palette: OrbitPal
                         val text = when (msg) {
                             KeysMessage.DENIED -> solTr("请确认已登录并核实充值状态，再刷新列表。", "Check sign-in and top-up status, then refresh.")
                             KeysMessage.INVALID -> solTr("请填写 1 至 32 个可见字符，勿粘贴密钥。", "Enter 1–32 visible characters. Never use a key as its name.")
-                            KeysMessage.CONFLICT -> solTr("已处理或已达上限，刷新后查看。", "Already processed or at the limit. Refresh to check.")
+                            KeysMessage.CONFLICT -> solTr("请求有冲突，请刷新列表核对。", "Request conflict. Refresh to check your keys.")
                             KeysMessage.GONE -> solTr("该密钥已不存在，请刷新。", "This key no longer exists. Refresh to check.")
                             KeysMessage.REMOVED -> solTr("密钥已撤销。", "Key revoked.")
                             KeysMessage.HIDDEN -> solTr("离开页面后密钥已隐藏。未保存时请撤销并重新创建。", "The key was hidden when you left. If unsaved, revoke it and create a new one.")
@@ -488,7 +591,14 @@ private fun ExternalKeysContent(client: SolModelServiceClient, palette: OrbitPal
                                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
                                 )
                             }
-                        } else if (current.keys.size < current.limit) {
+                        } else if (!current.atLimit) {
+                            if (current.limit == null) {
+                                Text(
+                                    solTr("密钥数量不限。可为每台设备或应用单独创建，随时撤销。",
+                                        "Create as many keys as you need. Revoke them individually."),
+                                    color = palette.ink2, fontSize = 12.5.sp, lineHeight = 18.sp,
+                                )
+                            }
                             val pastedKey = name.trim().startsWith("sk-")
                             val count = name.codePointCount(0, name.length)
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -568,8 +678,26 @@ private fun ExternalKeysContent(client: SolModelServiceClient, palette: OrbitPal
                                 modifier = Modifier.padding(vertical = 2.dp),
                             )
                         } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                current.keys.forEach { item ->
+                            if (current.offset > 0 || current.hasNext) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween) {
+                                    TextButton(enabled = !waiting && current.offset > 0,
+                                        onClick = { query(offset = current.offset - SolExternalKeys.PAGE_SIZE) }) {
+                                        Text(solTr("上一页", "Previous"))
+                                    }
+                                    Text("${current.offset + 1}–${current.offset + current.keys.size}",
+                                        color = palette.ink2, fontSize = 12.sp)
+                                    TextButton(enabled = !waiting && current.hasNext,
+                                        onClick = { query(offset = current.offset + SolExternalKeys.PAGE_SIZE) }) {
+                                        Text(solTr("下一页", "Next"))
+                                    }
+                                }
+                            }
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(current.keys, key = { it.id }) { item ->
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
                                         color = palette.surface,

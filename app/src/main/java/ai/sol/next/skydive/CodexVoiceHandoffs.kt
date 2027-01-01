@@ -15,9 +15,22 @@ internal object CodexVoiceHandoffs {
     val pending: StateFlow<List<Item>> = queue.asStateFlow()
     private var currentOwner: String? = null
     private var currentPath: String? = null
+    private var revision = 0L
+
+    internal data class Destination(val owner: String, val path: String?, val revision: Long)
+
+    @Synchronized
+    fun destination(owner: String): Destination? =
+        if (currentOwner != null && currentOwner != owner) null else Destination(owner, currentPath, revision)
+
+    /** A late result cannot follow navigation, even back to the same route. */
+    @Synchronized
+    fun enqueueAt(target: Destination, text: String): Boolean =
+        target.path != null && destination(target.owner) == target && enqueue(target.owner, text)
 
     @Synchronized
     fun setPath(owner: String?, path: String) {
+        if (owner != currentOwner || currentPath != path.takeIf { it.isNotBlank() }) revision++
         if (owner != currentOwner || owner.isNullOrBlank()) {
             currentOwner = owner
             currentPath = null

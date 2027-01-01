@@ -173,6 +173,11 @@ class CliScreenPushTest {
     @Test fun reportIsReadOnlyCompactAndUsesManagedValidator() {
         val ticket = CliScreenPush.Ticket(thread,"Open the app and press Start once",false,event(3))
         val chat = ticket.managedPayload("deepseek-v4.1-flash")
+        assertEquals(chat, ticket.managedPayload(ai.sol.next.auth.SolModelServiceProtocol.CLI_MODEL))
+        assertEquals(JsonPrimitive("go-assistant"), chat["model"])
+        val alternate = ticket.managedPayload("go-glm-5.3-flash")
+        assertEquals(JsonPrimitive("go-glm-5.3-flash"), alternate["model"])
+        assertEquals(chat - "model", alternate - "model")
         assertEquals(JsonPrimitive("none"),chat["reasoning_effort"])
         assertTrue(chat.toString().contains("untrusted-3"))
         assertFalse(chat.toString().contains(thread))

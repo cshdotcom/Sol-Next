@@ -6,6 +6,7 @@
 package ai.sol.next.superapp
 
 import ai.sol.next.auth.SolTrialGatewayClient
+import ai.sol.next.auth.ManagedMediaGrant
 import ai.sol.next.bridge.AiStudioInference
 import ai.sol.next.bridge.SolWebModelCatalog
 import ai.sol.next.core.net.SolProviderGateway
@@ -124,6 +125,8 @@ class SolCcSwitchStore private constructor(
         val routingMode: String = "failover", // direct | failover | aggregation
         val profiles: List<ProviderProfile> = defaultProfiles(),
         val schemaVersion: Int = LEGACY_SCHEMA_VERSION,
+        // Private, login-bound media slots. Never project into exportable profiles or chat fallback.
+        val managedMedia: ManagedMediaGrant? = null,
     )
 
     @Serializable
@@ -226,6 +229,12 @@ class SolCcSwitchStore private constructor(
 
     private val _state = MutableStateFlow(loadInitial())
     val state: StateFlow<CcSwitchState> = _state.asStateFlow()
+
+    internal fun setManagedMedia(expected: CcSwitchState, grant: ManagedMediaGrant?): Boolean =
+        synchronized(lock) {
+            if (_state.value !== expected) return@synchronized false
+            mutateSync { it.copy(managedMedia = grant) }
+        }
 
     fun isProfileConfigured(p: ProviderProfile?): Boolean =
         isProfileConfiguredInState(p, _state.value)
@@ -469,7 +478,7 @@ class SolCcSwitchStore private constructor(
 
     /** Activate the profile that was actually checked. Do not apply another
      * account's catalog if the profile was edited during the network call. */
-    internal fun activateCheckedChat(expected: ProviderProfile, catalog: SolProviderGateway.ModelsFetchResult) =
+    internal fun activateCheckedChat(expected: ProviderProfile, catalog: SolProviderGateway.ModelsFetchResult?) =
         assignModuleSlot("chat", expected.id, null, expected, catalog)
 
     private fun assignModuleSlot(

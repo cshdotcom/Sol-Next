@@ -88,8 +88,14 @@ html:not([data-phone-wide]) :has([data-solnext-home-guide], [data-solnext-home-h
     display: none;
   }
 }
-/* Inline, dismissible service shortcut. The regular model settings stay available. */
+/* In-flow cards keep pricing and dismissal as separate touch targets. */
 [data-phone-client] [data-phone-model-offer] {
+  --offer-accent: #086780;
+  --offer-ink: #153054;
+  --offer-close: #516881;
+  --offer-surface: linear-gradient(108deg, #e2f8f7, #eff7ff 63%, #e8efff);
+  --offer-edge: #c9e4ef;
+  --offer-chip: #ffffffb8;
   display: flex;
   flex: none;
   align-items: center;
@@ -97,34 +103,42 @@ html:not([data-phone-wide]) :has([data-solnext-home-guide], [data-solnext-home-h
   max-width: 100%;
   min-width: 0;
   border-radius: 14px;
-  color: var(--phone-blue);
-  background: var(--phone-tint);
+  border: 1px solid var(--offer-edge);
+  color: var(--offer-ink);
+  background: var(--offer-surface);
   font-size: 13px;
   font-weight: 500;
   line-height: 1.35;
   pointer-events: auto;
   -webkit-app-region: no-drag;
 }
+[data-phone-client][data-theme="dark"] [data-phone-model-offer] {
+  --offer-accent: #85e1e9;
+  --offer-ink: #f0f7ff;
+  --offer-close: #aec5db;
+  --offer-surface: linear-gradient(108deg, #133739, #192f42 63%, #1e2d4a);
+  --offer-edge: #304e60;
+  --offer-chip: #ffffff12;
+}
 [data-phone-client] [data-phone-model-offer="home"] {
-  width: fit-content;
-  max-width: min(100%, calc(100vw - 40px));
+  width: min(100%, 336px, calc(100vw - 40px));
   align-self: center;
-  margin-inline: auto;
-  border-radius: 22px;
+  margin: 8px auto 0;
+  border-radius: 18px;
+  box-shadow: 0 3px 12px rgb(23 86 143 / 6%);
 }
-[data-phone-shortcuts] > [data-phone-model-offer="sidebar"] {
-  margin-bottom: 4px;
-}
+[data-phone-shortcuts] > [data-phone-model-offer="sidebar"] { margin-bottom: 5px; }
 [data-phone-model-offer] > button {
   display: flex;
   align-items: center;
   justify-content: flex-start;
   flex: 1 1 auto;
   box-sizing: border-box;
-  min-height: 42px;
+  min-height: 44px;
   min-width: 0;
-  gap: 6px;
-  padding: 6px 2px 6px 12px;
+  gap: 8px;
+  padding: 8px 0;
+  padding-inline-start: 10px;
   border: 0;
   border-radius: inherit;
   background: transparent;
@@ -136,16 +150,121 @@ html:not([data-phone-wide]) :has([data-solnext-home-guide], [data-solnext-home-h
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
-[data-phone-model-offer] > button > svg {
-  width: 17px;
-  height: 17px;
-  flex: none;
+[data-phone-model-offer] > button > svg { width: 18px; height: 18px; flex: none; }
+[data-phone-model-offer] > button:first-child > svg {
+  width: 24px;
+  height: 24px;
+  color: var(--offer-accent);
 }
 [data-phone-model-offer] > button:last-child {
-  flex: 0 0 42px;
+  flex: 0 0 44px;
   padding: 0;
+  color: var(--offer-close);
   justify-content: center;
+  align-self: stretch;
 }
+[data-offer-copy] {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+}
+[data-offer-copy] bdi {
+  flex-basis: 100%;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -.015em;
+}
+[data-offer-badge], [data-offer-price] {
+  font-size: 12px;
+  color: var(--offer-accent);
+  min-width: 0;
+}
+[data-offer-price] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+}
+[data-offer-price]::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-block-start: 1.5px solid;
+  border-inline-end: 1.5px solid;
+  transform: rotate(45deg);
+}
+[dir="rtl"] [data-offer-price]::after { transform: rotate(-45deg); }
+[data-phone-model-offer="sidebar"] [data-offer-badge] { order: 1; color: var(--offer-close); }
+[data-phone-model-offer="sidebar"] [data-offer-price] { order: 2; }
+[data-phone-model-offer="home"] > button:first-child {
+  padding-block: 11px;
+  padding-inline-start: 13px;
+  gap: 10px;
+}
+[data-phone-model-offer="home"] > button:first-child > svg {
+  width: 36px;
+  height: 36px;
+}
+[data-phone-model-offer="home"] [data-offer-copy] {
+  display: grid;
+  grid-template-columns: minmax(min(61%, 112px), 1fr) auto;
+}
+[data-phone-model-offer="home"] [data-offer-copy] bdi {
+  font-size: 16px;
+  grid-area: 2 / 1;
+}
+[data-phone-model-offer="home"] [data-offer-price] {
+  grid-area: 1 / 2 / 3 / 3;
+  padding: 6px 10px;
+  background: var(--offer-chip);
+  border-radius: 20px;
+}
+[data-offer-comparison] [data-offer-badge] {
+  font-weight: 600;
+  color: var(--offer-accent);
+}
+[data-offer-comparison] [data-offer-basis] {
+  grid-column: 1 / -1;
+  order: 3;
+  min-width: 0;
+  margin-top: 2px;
+  color: var(--offer-close);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.4;
+  text-wrap: balance;
+}
+[data-phone-model-offer="home"][data-offer-comparison] [data-offer-copy] bdi {
+  grid-area: 1 / 1;
+}
+[data-phone-model-offer="home"][data-offer-comparison] [data-offer-badge] {
+  grid-area: 2 / 1;
+}
+/* Keep the full comparison under the heading even in a narrow drawer. */
+[data-phone-model-offer="sidebar"][data-offer-comparison] > button:first-child {
+  flex-wrap: wrap;
+  gap: 3px 7px;
+  padding-block: 10px;
+}
+[data-phone-model-offer="sidebar"][data-offer-comparison] > button:first-child > svg {
+  width: 20px;
+  height: 20px;
+}
+[data-phone-model-offer="sidebar"][data-offer-comparison] [data-offer-copy] { display: contents; }
+[data-phone-model-offer="sidebar"][data-offer-comparison] bdi { flex-basis: calc(100% - 27px); }
+[data-phone-model-offer="sidebar"][data-offer-comparison] [data-offer-badge] {
+  color: var(--offer-accent);
+}
+[data-phone-model-offer="sidebar"][data-offer-comparison] [data-offer-basis] {
+  flex-basis: 100%;
+  word-break: keep-all;
+}
+[data-phone-model-offer="sidebar"][data-offer-comparison] > button:last-child { align-self: flex-start; }
 [data-phone-model-offer] > button:active { background: var(--phone-soft); }
 [data-phone-model-offer] > button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 [data-codex-drawer-open] [data-phone-model-offer="home"],

@@ -4,6 +4,8 @@ package ai.sol.next.bridge
 import ai.sol.next.superapp.SolCcSwitchStore.CcSwitchState
 import ai.sol.next.superapp.SolCcSwitchStore.ProviderProfile
 import kotlinx.serialization.json.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
@@ -46,16 +48,82 @@ class CcSwitchChatFailoverTest {
         fun eligible(json: String) = CcSwitchChatFailover.eligible(Json.parseToJsonElement(json).jsonObject)
         assertTrue(eligible("""{"input":"Hello"}"""))
         assertTrue(eligible("""{"input":[{"role":"user","content":[{"type":"input_text","text":"yes"}]}]}"""))
-        for (key in listOf("previous_response_id", "conversation", "prompt", "background"))
+        assertTrue(eligible("""{"input":"hello","store":false,"tools":[{"type":"function","name":"lookup"}]}"""))
+        assertFalse(eligible("""{"input":"hello","store":true}"""))
+        assertFalse(eligible("""{"input":"hello","tools":[{"type":"mcp","authorization":"private"}]}"""))
+        for (key in listOf("previous_response_id", "conversation", "prompt", "background", "mcp_servers", "attachments",
+            "actions", "tool_outputs", "plugins", "web_search_options", "payment", "billing"))
             assertFalse(eligible("""{"input":"text","$key":"state"}"""))
         for (item in listOf("""{"role":"assistant","content":"hello"}""", """{"type":"reasoning"}""",
             """{"type":"function_call_output"}""", """{"role":"user","content":[{"type":"input_image"}]}"""))
             assertFalse(eligible("""{"input":[$item,{"role":"user","content":"more"}]}"""))
     }
 
+    @Test fun onlyExplicitUnsubmittedModelOrQuotaRefusalsCanUseAConfiguredBackup() {
+        val req = Request.Builder().url(main.baseUrl + "/chat/completions").post("{}".toRequestBody()).build()
+        fun reply(raw: String, code: Int = 403, header: String? = null) = Response.Builder()
+            .request(req).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
+            .apply { if (header != null) header(header, "false") }
+            .body(raw.toResponseBody("application/json".toMediaType())).build()
+        val explicit = """{"error":{"code":"insufficient_quota","submitted":false}}"""
+        for (name in listOf("model_not_found", "insufficient_quota")) {
+            assertThrows(CcSwitchChatFailover.RejectedBeforeStream::class.java) {
+                CcSwitchChatFailover.checkRejection(reply(explicit.replace("insufficient_quota", name)), true)
+            }
+        }
+        fun keep(response: Response, next: Boolean = true) {
+            CcSwitchChatFailover.checkRejection(response, next).use {
+                assertEquals(response.code, it.code)
+                assertTrue(it.body!!.string().isNotBlank())
+            }
+        }
+        keep(reply(explicit), false)
+        for (status in listOf(401, 408, 502, 503, 504, 524)) keep(reply(explicit, status))
+        for (key in listOf("Retry-After", "x-should-retry", "X-Request-ID")) keep(reply(explicit, header = key))
+        keep(reply(explicit, 429, "x-should-retry"))
+        for (code in listOf("invalid_api_key", "unauthorized", "model_not_allowed", "policy_denied", "unknown"))
+            keep(reply(explicit.replace("insufficient_quota", code)))
+        for (field in listOf("charged", "accepted", "usage", "id", "content", "choices", "type", "submitted"))
+            keep(reply(explicit.replace("false", """false,"$field":true""")))
+        keep(reply(explicit.replace("false", "true")))
+        keep(reply("""{"error":{"code":"insufficient_quota"}}"""))
+        keep(reply("""{"error":{"code":"model_not_found","submitted":false},"usage":{}}"""))
+    }
+
+    @Test fun ambiguousRefusalsCannotSwitchProfilesAndRemainReadable() {
+        val request = Request.Builder().url(main.baseUrl + "/responses").post("{}".toRequestBody()).build()
+        for ((status, code) in listOf(403 to "model_not_found", 429 to "rate_limit_exceeded")) {
+            val valid = """{"error":{"code":"$code","submitted":false}}"""
+            fun reply(raw: String = valid) = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(status).message("fixture").body(raw.toResponseBody("application/json".toMediaType()))
+            fun keep(builder: Response.Builder, expected: String = valid) {
+                CcSwitchChatFailover.checkRejection(builder.build(), true).use {
+                    assertEquals(expected, it.body!!.string())
+                }
+            }
+            for (text in listOf("", "{}", "data: [DONE]", valid.dropLast(1),
+                """{"error":{"code":"$code"}}""", valid.replace("false", "true"),
+                valid.replace("false", """true,"submitted":false"""),
+                valid.replace("false", """false,"metadata":{"cost":1}"""),
+                valid.replace("false", """false,"retryable":false"""),
+                valid.replace("false", """false,"type":"authentication_error""""),
+                valid.replace("false", """false,"accepted":true"""),
+                valid.replace("false", """false,"charged":true"""))) keep(reply(text), text)
+            keep(reply().request(request.newBuilder().get().build()))
+            keep(reply().addHeader("X-Should-Retry", "false").addHeader("X-Should-Retry", "true"))
+            for ((name, value) in listOf("X-Charged" to "true", "X-Request-ID" to "started",
+                "Content-Length" to "8", "Content-Type" to "text/event-stream", "Content-Encoding" to "gzip",
+                "Transfer-Encoding" to "chunked", "Retry-After" to "3")) keep(reply().header(name, value))
+            keep(reply().body(valid.toResponseBody("text/event-stream".toMediaType())))
+        }
+    }
+
     @Test fun onlyAnExplicitRejectionCanChangeRouteAndRebuildsTheRequest() {
         fun reply(req: Request, status: Int) = Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
-            .code(status).message("test").body("{}".toResponseBody()).build()
+            .code(status).message("test").body(
+                (if (status == 429) """{"error":{"code":"rate_limit_exceeded","submitted":false}}""" else "{}")
+                    .toResponseBody("application/json".toMediaType())
+            ).build()
         val out = ByteArrayOutputStream()
         val body = Json.parseToJsonElement("""{"input":"hello","model":"source"}""").jsonObject
         val seen = mutableListOf<String>()

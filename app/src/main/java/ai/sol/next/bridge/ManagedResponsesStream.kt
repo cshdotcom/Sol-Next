@@ -113,7 +113,10 @@ internal object ManagedResponsesStream {
         request: JsonObject,
         delivery: Delivery,
         replay: ToolReasoningCache.Route? = null,
-    ) = transfer(source, Turn(out, model, request, delivery, managed = false, replay = replay))
+        packing: ChatToolPacking? = null,
+        visibleTools: Set<String>? = null,
+    ) = transfer(source, Turn(out, model, request, delivery, managed = false, replay = replay,
+        packing = packing, visibleTools = visibleTools))
 
     /** Provider-native adapters write validated events directly, skipping synthetic Chat SSE. */
     internal fun forwardNative(
@@ -321,6 +324,8 @@ internal object ManagedResponsesStream {
         private val delivery: Delivery,
         private val managed: Boolean,
         private val replay: ToolReasoningCache.Route? = null,
+        private val packing: ChatToolPacking? = null,
+        private val visibleTools: Set<String>? = null,
     ) {
         var committed = false
             private set
@@ -333,6 +338,7 @@ internal object ManagedResponsesStream {
         private val calls = mutableListOf<Call>()
         private var upstreamId: String? = null
         private var upstreamModel: String? = null
+        private val managedModel = if (managed) ManagedChatRoute.wireModel(model) else null
         private val studio = !managed && replay?.googleStudio == true
         private var finish: String? = null
         private var failureCode = "stream_interrupted"
@@ -417,7 +423,7 @@ internal object ManagedResponsesStream {
             val modelValue = providerModel.string
             val idValue = providerId.string
             if (managed) {
-                if (modelValue != null && (modelValue != Service.MODEL ||
+                if (modelValue != null && (modelValue != managedModel ||
                         (upstreamModel != null && upstreamModel != modelValue))) return false
                 if (idValue != null && (idValue.isBlank() || idValue.length > 160 ||
                         (upstreamId != null && upstreamId != idValue))) return false
@@ -715,7 +721,7 @@ internal object ManagedResponsesStream {
             // Keep provider aliases local and reject a splice between different streams.
             event.string("model")?.let { value ->
                 if (managed) {
-                    check(value == Service.MODEL)
+                    check(value == managedModel)
                     check(value.isNotBlank() && (upstreamModel == null || upstreamModel == value))
                     upstreamModel = value
                 } else if (value.isNotBlank()) {
@@ -843,6 +849,7 @@ internal object ManagedResponsesStream {
         }
 
         private fun appendCall(part: JsonObject) {
+            ChatCompletionValidation.requireToolFragment(part)
             flushPendingText(true)
             val callId = part.string("id")?.takeIf { managed || it.isNotEmpty() }
             val index = part.count("index") ?: if (!managed) {
@@ -875,6 +882,7 @@ internal object ManagedResponsesStream {
                 }
             }
             val fn = if (managed) part["function"] as JsonObject else part.optionalObject("function") ?: return
+            ChatCompletionValidation.requireToolFragment(fn)
             fn.string("name")?.let { call.name.append(it) }
             fn.string("arguments")?.let {
                 reserve(it.length)
@@ -947,6 +955,9 @@ internal object ManagedResponsesStream {
             if (managed && tokens == null) {
                 interrupted(ManagedFailureStage.MISSING_USAGE)
             }
+            // Legacy streams can omit the model. A newly selected alias must be confirmed
+            // before publishing any tool calls, even when the usage frame omits its model.
+            if (managed && managedModel != Service.MODEL) check(upstreamModel == managedModel)
             val tools = checkedTools {
                 val batch = validatedTools()
                 if (request != null) ChatToolConstraints.validate(request, batch)
@@ -958,10 +969,12 @@ internal object ManagedResponsesStream {
         private fun validatedTools(): List<JsonObject> {
             val catalog = if (request != null && calls.isNotEmpty()) SolEmbeddedAgentRuntime.toolCatalog(request) else null
             return calls.map { call ->
-                val name = call.name.toString()
-                val rawArguments = call.arguments.toString()
+                val packed = packing?.unwrap(call.name.toString(), call.arguments.toString())
+                val name = packed?.first ?: call.name.toString()
+                val rawArguments = packed?.second ?: call.arguments.toString()
                 check(identifier.matches(name))
                 val tool = catalog?.let { checkNotNull(SolEmbeddedAgentRuntime.resolveWireTool(it, name)) }
+                if (visibleTools != null) check(catalog?.any { (key, entry) -> entry === tool && key in visibleTools } == true)
                 if (name == ChatPatch.NAME) checkNotNull(tool)
                 val parameters = tool?.schema?.optionalObject("parameters")
                 val arguments = if (!managed && rawArguments.isBlank()) {
@@ -971,14 +984,14 @@ internal object ManagedResponsesStream {
                         parameters.optionalObject("properties").isNullOrEmpty())
                     "{}"
                 } else rawArguments
-                val parsed = Json.parseToJsonElement(arguments) as JsonObject
+                val parsed = ChatCompletionValidation.requireArguments(arguments)
                 parameters?.get("required")?.let { required ->
                     for (key in required as JsonArray) {
                         check(key is JsonPrimitive && key.isString && key.content in parsed)
                     }
                 }
-                val patch = if (tool?.customPatch == true)
-                    ChatPatch.input(arguments, call.callId, checkNotNull(request)) else null
+                val patch = if (tool?.custom == true)
+                    tool.customInput(arguments, call.callId, checkNotNull(request)) else null
                 buildJsonObject {
                     put("type", if (patch == null) "function_call" else "custom_tool_call")
                     put("id", call.itemId)

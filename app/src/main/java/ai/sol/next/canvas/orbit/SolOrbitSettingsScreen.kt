@@ -7,6 +7,8 @@ package ai.sol.next.canvas.orbit
 
 import ai.sol.next.BuildConfig
 import ai.sol.next.SolNextApp
+import ai.sol.next.superapp.ModelSetupWire
+import ai.sol.next.auth.activeManagedMedia
 import ai.sol.next.canvas.v8.SolAuthorContactDialog
 import ai.sol.next.canvas.v8.SolOrbitLogoMark
 import ai.sol.next.i18n.solTr
@@ -683,7 +685,11 @@ fun SolOrbitSettingsScreen(
                 val ccState by app.ccSwitch.state.collectAsState()
                 val imgProf = remember(ccState) { app.ccSwitch.activeImageProfile() }
                 val vidProf = remember(ccState) { app.ccSwitch.activeVideoProfile() }
-                val mediaConfigured = (imgProf?.apiKey?.isNotBlank() == true) || (vidProf?.apiKey?.isNotBlank() == true)
+                val mediaAccount by app.auth.account.collectAsState()
+                val managedImage = remember(ccState, mediaAccount) { app.activeManagedMedia("image")?.model?.displayName }
+                val managedVideo = remember(ccState, mediaAccount) { app.activeManagedMedia("video")?.model?.displayName }
+                val mediaConfigured = managedImage != null || managedVideo != null ||
+                    imgProf?.apiKey?.isNotBlank() == true || vidProf?.apiKey?.isNotBlank() == true
                 SettingsRowAnchorHighlight(
                     rowId = "row_media_gen",
                     highlightedRowId = highlightedRowId,
@@ -695,7 +701,7 @@ fun SolOrbitSettingsScreen(
                     icon = OrbitIconKind.PHOTO,
                     title = "生图与生视频模型配置",
                     subtitle = if (mediaConfigured) {
-                        "${solTr("生图", "Image")}: ${imgProf?.imageModel?.ifBlank { "gpt-image-1" } ?: solTr("未配置", "Unset")} · ${solTr("生视频", "Video")}: ${vidProf?.videoModel?.ifBlank { "sora-2" } ?: solTr("未配置", "Unset")}"
+                        "${solTr("生图", "Image")} ${managedImage ?: imgProf?.imageModel?.ifBlank { "gpt-image-1" } ?: solTr("未配置", "Unset")} · ${solTr("生视频", "Video")} ${managedVideo ?: vidProf?.videoModel?.ifBlank { "sora-2" } ?: solTr("未配置", "Unset")}"
                     } else {
                         "配置 GPT-Image / Flux / Gemini / 万相 / Sora 2 / Veo / 可灵，支持对话直显与发小红书/抖音"
                     },
@@ -2907,13 +2913,20 @@ internal fun OrbitSettingsModelSheet(
                                             if (isProbing) return@OutlinedButton
                                             probingIds[p.id] = true
                                             scope.launch {
+                                                val probeOwner = app.auth.account.value
+                                                var verified: String? = null
                                                 val res = probeProfileConnectivityAndBalance(
                                                     baseUrl = p.baseUrl,
                                                     modelId = p.modelId,
                                                     apiKey = p.apiKey,
                                                     protocol = p.modelProtocol(),
                                                     modelMetadata = p.probeMetadata(),
+                                                    onVerified = { verified = it },
                                                 )
+                                                if (res.first && p.authMode != "subscription_oauth") verified?.let { wire ->
+                                                    ModelSetupWire(p.baseUrl, p.apiKey, p.modelId, wire)
+                                                        .save(app, probeOwner, p.id, ccSwitch = false)
+                                                }
                                                 probeMessages[p.id] = res
                                                 probingIds[p.id] = false
                                             }

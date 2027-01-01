@@ -3,9 +3,93 @@
   <title>codex go · Android releases · codex go</title>
   <link href="https://solnext.app/feed.xml" rel="self"/>
   <link href="https://solnext.app/"/>
-  <updated>2026-12-31T06:38:48Z</updated>
+  <updated>2026-12-31T17:34:54Z</updated>
   <id>https://chongyangzhang92-hub.github.io/Sol-Next/</id>
   <author><name>codex go</name><email>chongyangzhang92@gmail.com</email></author>
+  <entry>
+    <title>codex go · Build 1130 · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1130" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1130-arm64.apk" length="599477008" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1130/Sol-Next-v0.3.9-build.1130-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-31:v0.3.9-build.1130</id>
+    <updated>2026-12-31T17:34:54Z</updated>
+    <summary>[Added] Keep a separate draft for each virtual screen in the floating window. Press Enter to send a follow-up.
+[Improved] Smoother dragging and previews, faster virtual screen controls and more responsive manual takeover.
+[Fixed] Fixed keyboard focus issues, accidental taps when switching screens and some actions running twice.</summary>
+  </entry>
+  <entry>
+    <title>codex go · Build 1129 · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1129" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1129-arm64.apk" length="599423760" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1129/Sol-Next-v0.3.9-build.1129-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-31:v0.3.9-build.1129</id>
+    <updated>2026-12-31T16:06:02Z</updated>
+    <summary>[Added] Check usage, manage keys and invite friends in the app. Use live voice, mute or take over from the floating window.
+[Improved] Compare model capabilities and unit rates at a glance.
+[Fixed] Fixed an intermittent dashboard loading issue and incorrect price column labels in some languages.</summary>
+  </entry>
+  <entry>
+    <title>codex go · Build 1128 · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1128" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1128-arm64.apk" length="599272208" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1128/Sol-Next-v0.3.9-build.1128-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-31:v0.3.9-build.1128</id>
+    <updated>2026-12-31T14:42:55Z</updated>
+    <summary>[Added] Explore built-in chat, image and video models and see prices in Model Settings.
+[Improved] Codex Go picks a connection for each model so you spend less time on setup.
+[Fixed] Fixed connection failures, interrupted replies and inaccurate test results for some models.</summary>
+  </entry>
+  <entry>
+    <title>codex go · Build 1127 · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1127" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1127-arm64.apk" length="599149328" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1127/Sol-Next-v0.3.9-build.1127-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-31:v0.3.9-build.1127</id>
+    <updated>2026-12-31T13:04:02Z</updated>
+    <summary>[Added] You can now enter a custom model directly in the AI model setup assistant.
+[Improved] The assistant remembers which connection worked to reduce repeated attempts.
+[Fixed] Fixed an issue where some models stopped following shared screen changes after a switch.</summary>
+  </entry>
+  <entry>
+    <title>codex go · Build 1126 · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1126" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1126-arm64.apk" length="599132944" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1126/Sol-Next-v0.3.9-build.1126-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-31:v0.3.9-build.1126</id>
+    <updated>2026-12-31T11:59:28Z</updated>
+    <summary>[Added] Clearer guidance when a model service is unavailable.
+[Improved] Smoother conversations and tool use across different models.
+[Fixed] Resolved some interrupted replies, misleading error messages and repeated actions.</summary>
+  </entry>
+  <entry>
+    <title>codex go · Build 1125 · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1125" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.9/Sol-Next-v0.3.9-build.1125-arm64.apk" length="599083792" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.9-build.1125/Sol-Next-v0.3.9-build.1125-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-31:v0.3.9-build.1125</id>
+    <updated>2026-12-31T07:17:21Z</updated>
+    <summary>[Added] More models can use phone, browser, and connected plugin tools directly.
+[Improved] Codex Go adapts to how each model uses tools and keeps track of results across multi-step tasks.
+[Fixed] Resolved missing tools, ambiguity between tools with the same name, and missing results being reported as successful.</summary>
+  </entry>
   <entry>
     <title>codex go · Build 1124 · ARM64</title>
     <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.9-build.1124" />

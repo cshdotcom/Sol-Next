@@ -2,6 +2,7 @@
 package ai.sol.next.auth
 
 import kotlinx.serialization.json.*
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -26,6 +27,185 @@ class SolModelServiceProtocolTest {
     private fun JsonObject.change(key: String, value: JsonElement) = JsonObject(this + (key to value))
     private fun link(url: String) = ModelPortalLaunch.parse(buildJsonObject { put("url", url) })
     private fun unavailable(action: () -> Unit) = assertThrows(ModelServiceUnavailable::class.java) { action() }
+
+    private val defaultOffer = buildJsonObject {
+        put("id", wire.MODEL)
+        put("display_name", wire.DISPLAY_MODEL)
+        put("recommended", false)
+        put("available", true)
+    }
+    private val otherOffer = buildJsonObject {
+        put("id", "go-example-5.3")
+        put("display_name", "Example 5.3 Flash")
+        put("recommended", true)
+        put("available", true)
+        put("input_usd_per_million", "0.0100")
+        put("output_usd_per_million", "1.25")
+        put("cached_usd_per_million", "0.000001")
+    }
+
+    private fun catalog(vararg offers: JsonObject) = status.change("models", JsonArray(offers.toList()))
+
+    @Test fun recommendationsCannotChangeLegacyConsentAndRatesRemainExactDecimals() {
+        val old = requireNotNull(wire.status(status))
+        assertEquals(wire.MODEL, old.models.single().id)
+        assertEquals(wire.DISPLAY_MODEL, old.selectableModel(wire.MODEL).displayName)
+        assertNull(old.models.single().inputUsdPerMillion)
+        val parsed = requireNotNull(wire.status(catalog(otherOffer, defaultOffer)))
+        assertEquals(wire.MODEL, parsed.model)
+        assertEquals(listOf("go-example-5.3", wire.MODEL), parsed.models.map { it.id })
+        val offer = parsed.selectableModel("go-example-5.3")
+        assertTrue(offer.recommended)
+        assertEquals("Example 5.3 Flash", offer.displayName)
+        assertEquals("0.0100", offer.inputUsdPerMillion)
+        assertEquals("1.25", offer.outputUsdPerMillion)
+        assertEquals("0.000001", offer.cachedUsdPerMillion)
+        assertNull(offer.officialInputUsdPerMillion)
+        assertNull(offer.officialOutputUsdPerMillion)
+        assertNull(parsed.selectableModel(wire.MODEL).cachedUsdPerMillion)
+        assertThrows(ModelServiceDenied::class.java) { old.selectableModel(offer.id) }
+        assertThrows(ModelServiceDenied::class.java) { parsed.selectableModel("go-missing") }
+    }
+
+    @Test fun officialRatesAreOptionalAndIndependentOfBilledRates() {
+        val input = "official_input_usd_per_million"
+        val output = "official_output_usd_per_million"
+        val quoted = otherOffer.change(input, JsonPrimitive("1.00200")).change(output, JsonPrimitive("2.5000"))
+        for (id in listOf("go-gpt-6.2-sol", "go-claude-sonnet-4-6", "go-grok-4.7")) {
+            val model = requireNotNull(wire.status(catalog(quoted.change("id", JsonPrimitive(id))))).selectableModel(id)
+            assertEquals(id, wire.wireModel(id))
+            assertEquals("1.00200", model.officialInputUsdPerMillion)
+            assertEquals("2.5000", model.officialOutputUsdPerMillion)
+            assertEquals("0.0100", model.inputUsdPerMillion)
+            assertEquals("1.25", model.outputUsdPerMillion)
+            assertEquals("0.000001", model.cachedUsdPerMillion)
+        }
+        val partial = requireNotNull(wire.status(catalog(quoted.change(output, JsonNull)))).models.single()
+        assertEquals("1.00200", partial.officialInputUsdPerMillion)
+        assertNull(partial.officialOutputUsdPerMillion)
+        for (key in listOf(input, output)) {
+            for (invalid in listOf(JsonPrimitive(1), JsonPrimitive("-0.1"), JsonPrimitive("1e2"), JsonPrimitive("USD"))) {
+                unavailable { wire.status(catalog(quoted.change(key, invalid))) }
+            }
+        }
+    }
+
+    @Test fun hundredOffersWithMaximumLengthRatesFitThe64KiBResponseLimit() {
+        val maxRate = "9".repeat(19) + "." + "9".repeat(18)
+        val offers = List(100) { index ->
+            buildJsonObject {
+                put("id", "go-" + index.toString().padStart(93, '0'))
+                put("display_name", "A".repeat(64))
+                put("recommended", false)
+                put("available", true)
+                for (prefix in listOf("input", "output", "cached", "official_input", "official_output")) {
+                    put("${prefix}_usd_per_million", maxRate)
+                }
+            }
+        }
+        val json = status.change("models", JsonArray(offers)).toString()
+        assertTrue(json.toByteArray().size < 64 * 1024)
+        val parsed = requireNotNull(wire.status(Json.parseToJsonElement(json).jsonObject))
+        assertEquals(100, parsed.models.size)
+        assertTrue(parsed.models.all { it.officialInputUsdPerMillion == maxRate && it.officialOutputUsdPerMillion == maxRate })
+    }
+
+    @Test fun onlyAvailableOffersForAnAccountWithCreditCanBeSelected() {
+        val unavailable = otherOffer.change("available", JsonPrimitive(false))
+        assertFalse(requireNotNull(wire.status(catalog(unavailable))).selectable)
+        assertFalse(requireNotNull(wire.status(catalog())).selectable)
+        for (input in listOf(catalog(), catalog(defaultOffer, unavailable),
+            catalog(otherOffer).change("linked", JsonPrimitive(false)),
+            catalog(otherOffer).change("balance_usd", JsonPrimitive("0")))) {
+            val parsed = requireNotNull(wire.status(input))
+            assertThrows(ModelServiceDenied::class.java) { parsed.selectableModel("go-example-5.3") }
+        }
+        val noDefault = requireNotNull(wire.status(catalog(otherOffer)))
+        assertThrows(ModelServiceDenied::class.java) { noDefault.selectableModel(wire.MODEL) }
+    }
+
+    @Test fun malformedCatalogNeverEnablesAnImplicitFallback() {
+        unavailable { wire.status(status.change("models", JsonNull)) }
+        unavailable { wire.status(catalog(defaultOffer, otherOffer, otherOffer)) }
+        for (id in listOf("go-", "model", "go-UPPER", "go-a/b", "go-a|b", "go-a\n", "go-" + "a".repeat(94))) {
+            unavailable { wire.status(catalog(otherOffer.change("id", JsonPrimitive(id)))) }
+            assertNull(wire.wireModel(id))
+        }
+        for (name in listOf("", " Model", "Model ", "a|b", "Line\ntwo", "a\u202eb", "<a>", "a".repeat(65))) {
+            unavailable { wire.status(catalog(otherOffer.change("display_name", JsonPrimitive(name)))) }
+        }
+        for (key in listOf("recommended", "available")) {
+            unavailable { wire.status(catalog(otherOffer.change(key, JsonPrimitive("true")))) }
+        }
+        for (key in listOf("input_usd_per_million", "output_usd_per_million", "cached_usd_per_million")) {
+            for (invalid in listOf(JsonPrimitive(1), JsonPrimitive("1e-2"), JsonPrimitive("-0.1"),
+                JsonPrimitive("1 USD"), JsonPrimitive("0." + "1".repeat(19)))) {
+                unavailable { wire.status(catalog(otherOffer.change(key, invalid))) }
+            }
+            if (key != "cached_usd_per_million") unavailable { wire.status(catalog(JsonObject(otherOffer - key))) }
+        }
+    }
+
+    @Test fun explicitChoiceSurvivesOnlyTheSameLoginWithAnUnchangedModelAndLabel() {
+        val uid = "mock-account-A"
+        val offer = requireNotNull(wire.status(catalog(otherOffer))).models.single()
+        val picked = ModelServiceSelection(uid, now, offer.id, offer.displayName)
+        val record = picked.record()
+        assertFalse(record.contains(uid))
+        val restored = requireNotNull(ModelServiceSelection.restore(record, uid, now))
+        assertEquals(offer.id, restored.model)
+        assertEquals(offer.id, restored.cliModel)
+        assertEquals(offer.displayName, restored.displayName)
+        assertEquals(offer.id, wire.wireModel(restored.cliModel))
+        assertEquals(wire.MODEL, wire.wireModel(ModelServiceSelection(uid, now).cliModel))
+        assertNull(ModelServiceSelection.restore(record, "mock-account-B", now))
+        assertNull(ModelServiceSelection.restore(record, uid, now + 1))
+        for (bad in listOf(record.replace(offer.id, "go-another"), record.replace(offer.id, wire.MODEL),
+            record.replace(offer.displayName, "Other"), record.replace("sub2-v2", "sub2-v1"), record + "|extra")) {
+            assertNull(ModelServiceSelection.restore(bad, uid, now))
+        }
+    }
+
+    @Test fun undoKeepsTheChosenModelWithoutReactivatingThePreviousGrant() {
+        val uid = "mock-account-A"
+        for (previous in listOf(ModelServiceSelection(uid, now),
+            ModelServiceSelection(uid, now, "go-example-5.3", "Example 5.3 Flash"))) {
+            var active: ModelServiceSelection? = previous
+            val old = wire.ticket(issued, now, { now }, previous) { active === previous }
+            assertTrue(old.canStart())
+            active = null
+            assertFalse(old.canStart())
+            val restored = previous.renewed()
+            active = restored
+            assertNotSame(previous, restored)
+            assertEquals(previous.record(), restored.record())
+            assertEquals(previous.cliModel, restored.cliModel)
+            assertEquals(previous.displayName, restored.displayName)
+            assertFalse(old.canStart())
+            val fresh = wire.ticket(issued, now, { now }, restored) { active === restored }
+            assertTrue(fresh.canStart())
+            assertEquals(previous.model, fresh.model)
+            old.close()
+            fresh.close()
+        }
+    }
+
+    @Test fun legacyTicketResponseIsRestrictedToTheChosenModelAndActiveLogin() {
+        val choice = ModelServiceSelection("mock-account-A", now, "go-example-5.3", "Example 5.3 Flash")
+        var active = true
+        val grant = wire.ticket(issued, now, { now }, choice) { active }
+        assertEquals(choice.model, grant.model)
+        assertTrue(grant.canStart())
+        for (bad in listOf(wire.MODEL, "go-other")) {
+            unavailable { runBlocking { grant.chat(buildJsonObject { put("model", bad) }) { fail() } } }
+        }
+        active = false
+        assertFalse(grant.canStart())
+        assertThrows(ModelServiceDenied::class.java) {
+            runBlocking { grant.chat(buildJsonObject { put("model", choice.model) }) { fail() } }
+        }
+        grant.close()
+    }
 
     @Test fun endpointsUseOnlyDedicatedOriginAndOfficialPageIdentifiers() {
         val root = "https://api.solnext.app/v1/models-service"

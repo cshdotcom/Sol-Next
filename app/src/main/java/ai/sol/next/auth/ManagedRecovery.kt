@@ -10,7 +10,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class ManagedFailureStage(val streamCode: String? = null, val hint: String? = null) {
-    QUEUE, ADMISSION, TICKET, NETWORK, INTERRUPTED, RESPONSE, CAPACITY,
+    QUEUE, ADMISSION, TICKET, NETWORK, INTERRUPTED, RESPONSE, CAPACITY, CONTEXT_CHANGED,
     FAILED("completion_failed", "内置模型服务未能完成本次回复。请核对已完成的操作，稍后从上次进度继续，未自动重发。"),
     TIMED_OUT("completion_timeout", "等待模型超时。请先核对进度，再从上次完成处继续。"),
     TRUNCATED("completion_truncated", "回复传输中断。请核对文件或屏幕进度，再继续任务。"),
@@ -24,6 +24,12 @@ internal enum class ManagedFailureStage(val streamCode: String? = null, val hint
 // Neither provider text nor parser exception messages cross this boundary.
 internal interface ManagedFailureSignal {
     val managedStage: ManagedFailureStage
+}
+
+// Preserve a local turn change through the transport's sanitized stream errors.
+// It says nothing about authorization for other turns using the same selection.
+internal class ManagedContextChanged : IOException(), ManagedFailureSignal {
+    override val managedStage = ManagedFailureStage.CONTEXT_CHANGED
 }
 
 internal const val MANAGED_CAPACITY_UNAVAILABLE = "managed_capacity_unavailable"
@@ -78,13 +84,13 @@ internal suspend fun <T> beforeManagedSend(
     var recovery: ManagedReconnectWindow? = null
     while (true) {
         currentCoroutineContext().ensureActive()
-        if (!current()) throw ModelServiceDenied()
+        if (!current()) throw if (eligible) ManagedContextChanged() else ModelServiceDenied()
         try {
             return attempt(recovery != null)
         } catch (e: UnsentManagedRequest) {
             if (!eligible || e.expired) throw e
             currentCoroutineContext().ensureActive()
-            if (!current()) throw ModelServiceDenied()
+            if (!current()) throw ManagedContextChanged()
             val window = recovery ?: ManagedReconnectWindow().also { recovery = it }
             delay(window.nextDelay() ?: throw e)
             if (!window.open()) throw e
@@ -122,9 +128,9 @@ internal class ManagedAdmission(
         var retried = false
         while (true) {
             currentCoroutineContext().ensureActive()
-            if (!current()) throw ModelServiceDenied()
+            if (!current()) throw ManagedContextChanged()
             admit()
-            if (!current()) throw ModelServiceDenied()
+            if (!current()) throw ManagedContextChanged()
             try {
                 return send()
             } catch (e: ModelServiceUnavailable) {
@@ -142,21 +148,28 @@ internal class ManagedAdmission(
     }
 }
 
-internal data class ManagedFailure(val code: Int, val label: String, val type: String, val message: String)
+internal data class ManagedFailure(
+    val code: Int, val label: String, val type: String, val message: String,
+    val clearConsent: Boolean = false,
+)
 
-internal fun managedFailure(error: Exception): ManagedFailure {
+internal fun managedFailure(error: Exception, contextCurrent: Boolean = true): ManagedFailure {
     val failure = error as? ModelServiceUnavailable
     val status = failure?.httpStatus
     val stage = failure?.stage
+    if (!contextCurrent || error is ManagedContextChanged || stage == ManagedFailureStage.CONTEXT_CHANGED) {
+        return ManagedFailure(409, "Conflict", "turn_ended", "会话或模型已切换。请核对任务进度后再继续。")
+    }
     if (stage?.streamCode != null && stage.hint != null) {
         val code = status ?: if (stage == ManagedFailureStage.TIMED_OUT) 504 else 502
         return ManagedFailure(code, "Model Request Failed", stage.streamCode, stage.hint)
     }
     return when {
         error is ModelServiceDenied && error.needsLogin ->
-            ManagedFailure(401, "Unauthorized", "login_required", "登录已失效，请重新登录后继续。")
+            ManagedFailure(401, "Unauthorized", "login_required", "登录已失效，请重新登录后继续。", clearConsent = true)
         error is ModelServiceDenied || error is ModelServiceOfferChanged ->
-            ManagedFailure(403, "Forbidden", "model_authorization", "模型授权或服务条件已变化，请在模型服务中重新确认。")
+            ManagedFailure(403, "Forbidden", "model_authorization", "模型授权或服务条件已变化，请在模型服务中重新确认。",
+                clearConsent = true)
         status == 402 ->
             ManagedFailure(402, "Payment Required", "insufficient_credit", "当前模型额度不足，请在模型服务中查看余额或选择其他模型。")
         status == 429 ->

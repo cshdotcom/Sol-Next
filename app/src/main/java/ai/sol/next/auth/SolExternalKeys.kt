@@ -25,13 +25,25 @@ internal class ExternalKeyInfo(
     val createdAtMs: Long,
 )
 
+internal class ExternalModel(
+    val id: String,
+    val displayName: String,
+    val capability: String,
+    val recommended: Boolean,
+)
+
 internal class ExternalKeyList(
     val eligible: Boolean,
     val keys: List<ExternalKeyInfo>,
+    val limit: Int?,
+    val baseUrl: String,
+    val model: String,
+    val models: List<ExternalModel>,
+    val total: Int,
+    val offset: Int,
 ) {
-    val limit get() = SolExternalKeys.LIMIT
-    val baseUrl get() = SolExternalKeys.BASE_URL
-    val model get() = SolExternalKeys.MODEL
+    val atLimit get() = limit != null && total >= limit
+    val hasNext get() = offset < total - keys.size
 }
 
 /** Only the creation response contains a secret. Close when the disclosure UI is dismissed. */
@@ -78,9 +90,13 @@ internal enum class ExternalKeyAction(private val success: Int) {
 
 /** Fixed account endpoint. Neither a third-party client URL nor an issued key is an input. */
 internal object SolExternalKeys {
-    const val LIMIT = 5
-    const val BASE_URL = "https://api.solnext.app/v1"
-    const val MODEL = "deepseek-v4.1-flash"
+    const val PAGE_SIZE = 100
+    private const val BASE_URL = "https://api.solnext.app/v1"
+    private val listFields = setOf("eligible", "limit", "keys", "base_url", "model")
+    private val modelFields = setOf("id", "display_name", "capability", "recommended")
+    private val capabilities = setOf("chat", "image", "video", "speech", "transcription")
+    private val modelId = Regex("[a-z0-9][a-z0-9.-]{0,95}")
+    private val display = Regex("[ -~]{1,64}")
     private val url = "$BASE_URL/models-service/external-keys".toHttpUrl()
     private val random = SecureRandom()
     private val identifier = Regex("[a-f0-9]{32}")
@@ -110,11 +126,18 @@ internal object SolExternalKeys {
         override fun writeTo(sink: BufferedSink) { sink.write(bytes) }
     }
 
-    fun request(action: ExternalKeyAction, argument: String = ""): Request {
+    fun request(action: ExternalKeyAction, argument: String = "", offset: Int = 0): Request {
+        if (offset < 0 || offset % PAGE_SIZE != 0 || (offset != 0 && action != ExternalKeyAction.LIST)) {
+            throw ExternalKeyInvalid()
+        }
         val builder = Request.Builder().url(url)
             .header("Accept", "application/json").header("Cache-Control", "no-store")
         when (action) {
-            ExternalKeyAction.LIST -> if (argument.isNotEmpty()) throw ExternalKeyInvalid()
+            ExternalKeyAction.LIST -> {
+                if (argument.isNotEmpty()) throw ExternalKeyInvalid()
+                builder.header("X-Codex-Go-Keys", "2")
+                    .header("X-Codex-Go-Keys-Page", offset.toString())
+            }
             ExternalKeyAction.CREATE -> builder.post(Mutation(buildJsonObject {
                 put("action", "create")
                 put("name", creationName(argument))
@@ -148,17 +171,65 @@ internal object SolExternalKeys {
         return ExternalKeyInfo(id, name, tail, created.longOrNull ?: throw ModelServiceUnavailable())
     }
 
-    fun listing(obj: JsonObject): ExternalKeyList {
-        requireReply(obj.keys == setOf("eligible", "limit", "keys", "base_url", "model"))
-        requireReply(obj.text("base_url") == BASE_URL && obj.text("model") == MODEL)
-        requireReply(obj["limit"] == JsonPrimitive(LIMIT))
-        val eligible = when (obj["eligible"]) {
-            JsonPrimitive(true) -> true
-            JsonPrimitive(false) -> false
-            else -> throw ModelServiceUnavailable()
+    private fun JsonObject.flag(name: String): Boolean = when (this[name]) {
+        JsonPrimitive(true) -> true
+        JsonPrimitive(false) -> false
+        else -> throw ModelServiceUnavailable()
+    }
+
+    private fun JsonObject.countField(name: String): Int {
+        val raw = this[name] as? JsonPrimitive ?: throw ModelServiceUnavailable()
+        val value = raw.intOrNull ?: throw ModelServiceUnavailable()
+        requireReply(!raw.isString && value >= 0 && raw.content == value.toString())
+        return value
+    }
+
+    private fun catalog(obj: JsonObject, default: String): List<ExternalModel> {
+        val rows = obj["models"] as? JsonArray ?: throw ModelServiceUnavailable()
+        val seen = HashSet<Pair<String, String>>()
+        val models = rows.map { raw ->
+            val row = raw as? JsonObject ?: throw ModelServiceUnavailable()
+            requireReply(row.keys == modelFields)
+            val id = row.text("id")
+            val label = row.text("display_name")
+            val capability = row.text("capability")
+            requireReply(modelId.matches(id) && !id.startsWith("sk-") && label == label.trim() && display.matches(label))
+            requireReply(capability in capabilities && seen.add(capability to id))
+            ExternalModel(id, label, capability, row.flag("recommended"))
         }
+        requireReply(("chat" to default) in seen)
+        return models
+    }
+
+    fun listing(obj: JsonObject, offset: Int = 0): ExternalKeyList {
+        requireReply(offset >= 0 && offset % PAGE_SIZE == 0)
+        val base = obj.text("base_url")
+        requireReply(base == BASE_URL)
+        val default = obj.text("model")
+        val eligible = obj.flag("eligible")
         val items = obj["keys"] as? JsonArray ?: throw ModelServiceUnavailable()
-        requireReply(items.size <= LIMIT)
+        val limit: Int?
+        val models: List<ExternalModel>
+        val total: Int
+        if ("models" in obj) {
+            val paged = "total" in obj
+            val fields = listFields + "models"
+            requireReply(obj.keys == (if (paged) fields + "total" else fields))
+            requireReply(obj["limit"] == JsonNull)
+            limit = null
+            models = catalog(obj, default)
+            total = if (paged) obj.countField("total") else items.size
+            if (paged) {
+                requireReply(items.size == (total - offset).coerceIn(0, PAGE_SIZE))
+            } else requireReply(offset == 0)
+        } else {
+            // Preserve the original v1 contract only for servers that ignore the version header.
+            requireReply(offset == 0 && obj.keys == listFields)
+            limit = obj.countField("limit")
+            requireReply(limit == 5 && default == "deepseek-v4.1-flash" && items.size <= limit)
+            models = listOf(ExternalModel(default, default, "chat", true))
+            total = items.size
+        }
         val ids = HashSet<String>()
         val keys = items.map { element ->
             val item = element as? JsonObject ?: throw ModelServiceUnavailable()
@@ -166,7 +237,7 @@ internal object SolExternalKeys {
             info(item).also { requireReply(ids.add(it.id)) }
         }
         // A former customer must still be able to see and revoke existing credentials.
-        return ExternalKeyList(eligible, keys)
+        return ExternalKeyList(eligible, keys, limit, base, default, models, total, offset)
     }
 
     fun issued(obj: JsonObject, requestedName: String, current: () -> Boolean): IssuedExternalKey {

@@ -16,8 +16,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal object SkydiveFeedback {
     // Coalesce bursts to at most one read per high-refresh interval. Static
     // surfaces still get a bounded accessibility recheck without busy polling.
-    suspend fun awaitNextFrame(frames: StateFlow<Long>, remainingMs: Long) {
-        waitForPulse(frames, frames.value, minOf(48L, remainingMs))
+    suspend fun awaitNextFrame(frames: StateFlow<Long>, remainingMs: Long, seen: Long = frames.value) {
+        waitForPulse(frames, seen, minOf(48L, remainingMs))
     }
 
     /** Use the sequence observed before the read so a repaint during it isn't lost.
@@ -67,7 +67,8 @@ internal object SkydiveFeedback {
     /** A cached label is not permission to hit a replacement at the same position. */
     fun liveSend(hits: List<UiItem>, bound: UiItem?): Boolean {
         val sender = hits.singleOrNull { sendControl(it) && it.role != "ocr" } ?: return false
-        if (!sender.enabled || hits.any { it.editable || it.isPassword || (it !== sender && it.clickable) }) return false
+        if (!sender.enabled || !sender.clickable || sender.checkable || sender.scrollable || sender.visual != null ||
+            hits.any { it.editable || it.isPassword || (it !== sender && (it.clickable || it.checkable)) }) return false
         if (bound == null) return true
         if (!sendControl(bound) || !bound.enabled) return false
         return bound.role == "ocr" || (bound.resId == sender.resId && bound.className == sender.className &&
@@ -113,6 +114,29 @@ internal object SkydiveFeedback {
         val now = fresh.singleOrNull { it.editable } ?: return false
         return old.resId == now.resId && old.className == now.className && old.hint == now.hint &&
             draft(prior)?.let { it == draft(fresh) } == true
+    }
+
+    // quickWindowSig can be empty when the shell is the only source of UI data.
+    // A same-package popup must not supply another window's draft or receipt.
+    fun sameMessageSurface(before: ScreenRead, after: ScreenRead, window: String): Boolean =
+        before.displayId > 0 && before.displayId == after.displayId && before.pkg.isNotBlank() &&
+            before.pkg == after.pkg && before.width == after.width && before.height == after.height &&
+            !before.translatedRoot && !after.translatedRoot && before.shellWindowId == after.shellWindowId &&
+            (window.isNotBlank() || before.shellWindowId != null)
+
+    /** Re-prove a direct send under the input lock, after coordinate calibration.
+     * Never follow a moved control or let another editor inherit the request. */
+    fun sameSendTarget(
+        before: ScreenRead, after: ScreenRead, window: String, sender: UiItem, px: Int, py: Int,
+    ): Boolean {
+        if (!sameMessageSurface(before, after, window)) return false
+        val hits = after.items.filter { px in it.leftPx until it.rightPx && py in it.topPx until it.bottomPx }
+        if (!liveSend(hits, sender)) return false
+        val current = hits.singleOrNull { it.clickable } ?: return false
+        if (current.copy(id = sender.id, focused = sender.focused) != sender ||
+            !sameRow(sender, before.items, after.items, current.id)) return false
+        if (before.items.none { it.editable }) return after.items.none { it.editable }
+        return sameDraft(before.items, after.items)
     }
 
     fun canFocus(hits: List<UiItem>, bound: UiItem?, nx: Int, ny: Int): Boolean {
@@ -196,6 +220,30 @@ internal object SkydiveFeedback {
             wrapper.hint.isBlank() && wrapper.resId.isBlank() &&
             wrapper.leftPx < candidate.leftPx && wrapper.topPx < candidate.topPx &&
             wrapper.rightPx > candidate.rightPx && wrapper.bottomPx > candidate.bottomPx
+    }
+
+    /** A queued native click stays pinned to the same row and exact control.
+     * List recycling can preserve both the button label and its coordinates. */
+    fun sameTapTarget(before: ScreenRead, after: ScreenRead, target: UiItem, px: Int, py: Int): Boolean {
+        if (before.displayId <= 0 || before.displayId != after.displayId || before.pkg.isBlank() ||
+            before.pkg != after.pkg || before.width != after.width || before.height != after.height ||
+            before.shellWindowId != after.shellWindowId || before.translatedRoot || after.translatedRoot ||
+            target.role == "ocr" || target.isPassword || !target.enabled) return false
+        val hits = after.items.filter { px in it.leftPx until it.rightPx && py in it.topPx until it.bottomPx }
+        val live = hits.singleOrNull { it.copy(id = target.id, focused = target.focused) == target } ?: return false
+        if (hits.any { it.isPassword || sendControl(it) }) return false
+        if (target.editable) {
+            if (target.focused != live.focused || !canFocus(hits, target, target.nx, target.ny)) return false
+        } else if (!sameHit(target, hits)) return false
+        return sameRow(target, before.items, after.items, live.id)
+    }
+
+    // A denied claim did not dispatch. A lost reply may already have changed
+    // the app. In neither case should the fallback backends repeat this touch.
+    fun terminalTapResult(dispatch: CliSingleInput?): SkydiveActionOutcome? = when (dispatch) {
+        CliSingleInput.BLOCKED -> SkydiveActionOutcome(false, "stale_screen_hit")
+        CliSingleInput.UNCERTAIN -> SkydiveActionOutcome(false, "tap_dispatched")
+        else -> null
     }
 
     fun wakeForEvent(display: Int, targetPkg: String, since: Long, eventDisplay: Int,
@@ -418,23 +466,32 @@ internal object SkydiveFeedback {
 
     /** Track counts, not membership. An old identical chat bubble cannot confirm this send. */
     class Message(before: List<UiItem>) {
-        private val draft = before.filter { it.editable && !it.isPassword }
-            .let { editors -> editors.singleOrNull { it.focused } ?: editors.singleOrNull() }
-            ?.let { it.label.lineText().takeUnless { text -> text.isEmpty() || text == it.hint || text.length >= 96 } }
+        private val editor = before.singleOrNull { it.editable }
+        private val draft = SkydiveFeedback.draft(before)
         private val previous = signs(before)
 
         private fun signs(items: List<UiItem>) = items.asSequence()
-            .filter { !it.editable && !it.isPassword && it.role != "ocr" }
+            .filter { !it.editable && !it.isPassword && it.role != "ocr" &&
+                !(it.clickable && status.matches(it.label.trim())) }
             .map { it.label.lineText() }
             .filter { it.isNotEmpty() && (it == draft || status.matches(it) || failure.matches(it)) }
             .groupingBy { it }.eachCount()
 
         fun update(items: List<UiItem>): Update {
+            // A previous message may turn "Read" while this draft is still
+            // in the editor. Do not lift the duplicate-send guard on that edge.
+            val fields = items.filter { it.editable }
+            val current = fields.singleOrNull()
+            val cleared = editor != null && draft != null && current != null &&
+                current.enabled && !current.isPassword && current.role != "ocr" &&
+                current.resId == editor.resId && current.className == editor.className &&
+                current.hint == editor.hint &&
+                (current.label.isBlank() || current.label.lineText() == current.hint.lineText())
             var result = Update.PENDING
             for ((label, count) in signs(items)) {
                 if (count <= (previous[label] ?: 0)) continue
                 if (failure.matches(label)) return Update.FAILED
-                result = Update.VISIBLE
+                if (cleared || (fields.isEmpty() && label == draft)) result = Update.VISIBLE
             }
             return result
         }

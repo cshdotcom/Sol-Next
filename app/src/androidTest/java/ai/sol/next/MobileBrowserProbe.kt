@@ -24,6 +24,8 @@ import org.json.JSONObject
 /** Component test only. No sign-in, permission grants, agent requests or form submission. */
 class MobileBrowserProbe : Instrumentation() {
     private var enabled = false
+    private var dockOverlay = false
+    private var dockIme = false
     private var fpsOptions: Bundle? = null
     private var computerUse = false
     private var ccSwitchPhase: String? = null
@@ -31,6 +33,9 @@ class MobileBrowserProbe : Instrumentation() {
     private var localProxy: String? = null
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        dockIme = arguments?.getString("dockOverlay") == "ime"
+        dockOverlay = dockIme || arguments?.getString("dockOverlay") == "true"
+        if (dockOverlay) { start(); return }
         if (arguments?.getString("sharedFps") == "true") {
             fpsOptions = Bundle(arguments)
             start()
@@ -47,6 +52,13 @@ class MobileBrowserProbe : Instrumentation() {
     override fun onStart() {
         val result = Bundle()
         val test = runCatching {
+            if (dockOverlay) {
+                check(BuildConfig.SOL_CODEX_MOBILE && BuildConfig.DEBUG)
+                check(Build.MODEL.startsWith("sdk_gphone") && targetContext.packageName == "ai.sol.next.aurora")
+                check((targetContext.applicationContext as SolNextApp).auth.account.value == null)
+                verifyDockOverlay(result, dockIme)
+                return@runCatching
+            }
             fpsOptions?.let {
                 check(BuildConfig.SOL_CODEX_MOBILE && BuildConfig.DEBUG)
                 check(targetContext.packageName == "ai.sol.next.aurora")

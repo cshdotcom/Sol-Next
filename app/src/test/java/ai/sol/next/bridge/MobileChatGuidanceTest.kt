@@ -18,7 +18,7 @@ class MobileChatGuidanceTest {
           ]
         }""").jsonObject
         fun instructions(managed: Boolean) = SolEmbeddedAgentRuntime.translateResponsesRequestToChat(
-            request, "deepseek-chat", "high", managed = managed
+            request, if (managed) "go-glm-5.3-flash" else "deepseek-chat", "high", managed = managed
         ).getValue("messages").jsonArray.first().jsonObject.getValue("content").jsonPrimitive.content
         assertEquals("Keep this instruction.", instructions(false))
         val hints = instructions(true)

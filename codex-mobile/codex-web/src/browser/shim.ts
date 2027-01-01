@@ -270,11 +270,25 @@ let avatarOverlayLastBounds: { x?: number; y?: number; width?: number; height?: 
 // desktop's window size and scene layout, including its expandable tray.
 let avatarPosition: { x: number; y: number } | null = null;
 let cancelAvatarDrag: (() => void) | undefined;
+let avatarDefaultTop = 0;
+const avatarHeaderHeight = 54;
+
+function avatarViewport() {
+  const height = window.innerHeight || 780;
+  const view = window.visualViewport;
+  // Some WebViews resize only the visual viewport for the IME. Don't
+  // mistake a pinch zoom for a keyboard or apply an inset twice.
+  if (!view || !(view.height > 0) || view.height >= height || Math.abs(view.scale - 1) > 0.02) {
+    return { top: 0, bottom: height };
+  }
+  const top = Math.max(0, Math.min(view.offsetTop || 0, height - view.height));
+  return { top, bottom: top + view.height };
+}
 
 function applyAvatarOverlayPointerMode(): void {
   const frame = avatarOverlayFrame;
   if (!frame) return;
-  const clipped = !!frame.style.clipPath;
+  const clipped = !!frame.style.clipPath && frame.style.clipPath !== "inset(50%)";
   const interactive = !avatarOverlayIgnorePointer || (clipped && avatarOverlayForwardPointer);
   // An unclipped iframe includes the whole transparent desktop window,
   // including the interval before its first layout.
@@ -317,6 +331,15 @@ function watchAvatarLayout(frame: HTMLIFrameElement): void {
   let lastWidth = 0, lastHeight = 0;
   let handle: HTMLElement | null = null;
   let composer: Element | null = null;
+  let recovery: Element | null = null;
+  let recoveryButton: Element | null = null;
+  let findRecovery = true;
+  const answerSelector = '[data-markdown-text-style="assistant-message"]';
+  const userSelector = "[data-user-message-bubble]";
+  let userBubble: Element | null = null;
+  let answer: Element | null = null;
+  let answerRow: Element | null = null;
+  let findMessages = true;
   let drag: {
     id: number; startX: number; startY: number; centerX: number; centerY: number;
     width: number; angle: number | undefined; moved: boolean; previous: typeof avatarPosition;
@@ -330,9 +353,48 @@ function watchAvatarLayout(frame: HTMLIFrameElement): void {
       if (composer !== next) {
         if (composer) sizes.unobserve(composer);
         composer = next;
+        findMessages = true;
         if (composer) sizes.observe(composer);
       }
     }
+    // Only the last failed turn owns these buttons. Earlier errors and quoted
+    // tool output must not keep the pet displaced after a reply or navigation.
+    if (findRecovery || (recoveryButton && !recoveryButton.isConnected)) {
+      findRecovery = false;
+      const button = document.querySelector?.("button.codex-phone-recovery");
+      const next = button?.closest("aside") ?? button?.parentElement ?? null;
+      recoveryButton = button ?? null;
+      if (next !== recovery) {
+        if (recovery) sizes.unobserve(recovery);
+        recovery = next;
+        if (next) sizes.observe(next);
+      }
+    }
+    // Resolve the newest rendered messages only when their DOM identities change.
+    // ResizeObserver tracks the growing row, including the actions below it.
+    if (findMessages || (answer && !answer.isConnected) || (userBubble && !userBubble.isConnected)) {
+      findMessages = false;
+      const main = composer?.closest("main");
+      const users = main?.querySelectorAll(userSelector);
+      const user = users?.[users.length - 1] ?? null;
+      if (user !== userBubble) {
+        if (userBubble) sizes.unobserve(userBubble);
+        userBubble = user;
+        if (user) sizes.observe(user);
+      }
+      const answers = main?.querySelectorAll(answerSelector);
+      answer = answers?.[answers.length - 1] ?? null;
+      const next = answer?.closest("[data-transcript-key]") ?? answer;
+      if (next !== answerRow) {
+        if (answerRow) sizes.unobserve(answerRow);
+        answerRow = next;
+        if (next) sizes.observe(next);
+      }
+    }
+    const card = !drag && recovery?.getBoundingClientRect();
+    const bubble = !drag && userBubble?.getBoundingClientRect();
+    const reply = !drag && !card && answerRow?.getBoundingClientRect();
+    const text = reply && answer?.getBoundingClientRect();
     const field = !drag && composer?.getBoundingClientRect();
     const anchor = doc.querySelector<HTMLElement>(".codex-avatar-button.relative, .codex-avatar-root");
     handle = anchor?.closest<HTMLElement>(".absolute.cursor-grab") ?? null;
@@ -377,7 +439,7 @@ function watchAvatarLayout(frame: HTMLIFrameElement): void {
             const box = child.getBoundingClientRect();
             return box.width > 0 && box.height > 0;
           })) return [];
-      return [{ x: (rect.left - dx) / scale, y: (rect.top - dy) / scale,
+      return [{ node, x: (rect.left - dx) / scale, y: (rect.top - dy) / scale,
         w: rect.width / scale, h: rect.height / scale }];
     });
     if (!boxes.length) {
@@ -388,12 +450,9 @@ function watchAvatarLayout(frame: HTMLIFrameElement): void {
     const l = Math.min(...boxes.map(r => r.x)), t = Math.min(...boxes.map(r => r.y));
     const r = Math.max(...boxes.map(r => r.x + r.w)), b = Math.max(...boxes.map(r => r.y + r.h));
     const width = frame.clientWidth, height = frame.clientHeight, pad = 8;
-    const mascot = avatarPosition && handle?.getBoundingClientRect();
-    const cx = mascot && (mascot.left + mascot.width / 2 - dx) / scale;
-    const cy = mascot && (mascot.top + mascot.height / 2 - dy) / scale;
-    // Reapply the original desktop anchor on rotation, after removing the
-    // previous transform from the measured coordinates above.
-    if (lastWidth !== width || lastHeight !== height) {
+    const mascot = boxes.find(box => box.node === handle);
+    // Restore the original anchor after rotation or temporary shrinking.
+    if (lastWidth !== width || lastHeight !== height || scale < 1) {
       dx = dy = 0;
       lastWidth = width;
       lastHeight = height;
@@ -401,50 +460,87 @@ function watchAvatarLayout(frame: HTMLIFrameElement): void {
     scale = Math.min(1, (width - pad * 2) / (r - l), (height - pad * 2) / (b - t));
     dx = Math.max(pad - l * scale, Math.min(dx, width - pad - r * scale));
     dy = Math.max(pad - t * scale, Math.min(dy, height - pad - b * scale));
-    root.style.transformOrigin = "0 0";
-    root.style.transform = `translate(${dx}px,${dy}px) scale(${scale})`;
-    if (avatarPosition && cx != null && cy != null) {
+    const viewport = avatarViewport();
+    // Calculate from the preferred anchor. Write only the final position once
+    // so a scrolling transcript never moves the overlay back and forth.
+    const previousTop = parseFloat(frame.style.top);
+    let preferredTop = avatarPosition ? previousTop : avatarDefaultTop;
+    if (avatarPosition && mascot) {
       // The transparent desktop iframe can span the whole width of the
       // phone. Clamp the painted content, not the invisible margins.
-      const x = avatarPosition.x * window.innerWidth - cx * scale;
-      const y = avatarPosition.y * window.innerHeight - cy * scale;
+      const x = avatarPosition.x * window.innerWidth - (mascot.x + mascot.w / 2) * scale;
+      const y = avatarPosition.y * window.innerHeight - (mascot.y + mascot.h / 2) * scale;
       const left = Math.max(pad - l * scale, Math.min(x, window.innerWidth - pad - r * scale));
-      const top = Math.max(pad - t * scale, Math.min(y, window.innerHeight - pad - b * scale));
+      const top = Math.max(viewport.top + pad - t * scale, Math.min(y, viewport.bottom - pad - b * scale));
       frame.style.left = `${Math.round(left - dx)}px`;
-      frame.style.top = `${Math.round(top - dy)}px`;
+      preferredTop = Math.round(top - dy);
     }
     // The desktop drag handle is rectangular, including the sprite's
     // transparent corners. Park it clear of the real composer after release.
     // Keep the user's chosen position intact for keyboard/rotation changes.
-    let cut: DOMRect | null = null;
-    if (field && field.width && field.height) {
-      const x = parseFloat(frame.style.left) + dx, y = parseFloat(frame.style.top) + dy;
-      const x1 = x + l * scale, x2 = x + r * scale, y1 = y + t * scale, y2 = y + b * scale;
-      if (x1 < field.right + pad && x2 > field.left - pad && y1 < field.bottom + pad && y2 > field.top - pad) {
-        const up = Math.floor(field.top - pad - y2), down = Math.ceil(field.bottom + pad - y1);
-        const above = y1 + up >= pad, below = y2 + down <= window.innerHeight - pad;
-        if (above || below) {
-          const shift = above && (!below || -up <= down) ? up : down;
-          frame.style.top = `${parseFloat(frame.style.top) + shift}px`;
-        } else {
-          // An expanded tray may not fit on either side in landscape.
-          cut = field;
-        }
+    const cuts: Pick<DOMRect, "top" | "bottom">[] = [];
+    const x1 = parseFloat(frame.style.left) + dx + l * scale;
+    const x2 = x1 + (r - l) * scale;
+    for (const rect of [field, card, bubble]) {
+      if (rect && rect.width && rect.height && rect.bottom > viewport.top && rect.top < viewport.bottom &&
+          x1 < rect.right + pad && x2 > rect.left - pad) cuts.push(rect);
+    }
+    if (reply && text && text.width && text.height && text.top < viewport.bottom &&
+        x1 < Math.max(text.right, reply.right) + pad && x2 > Math.min(text.left, reply.left) - pad) {
+      // Toolbars may be siblings of the markdown. For very long answers only
+      // reserve the last lines and actions so the mascot stays reachable.
+      const bottom = Math.max(reply.bottom, text.bottom + 40);
+      const visibleBottom = field && field.height ? Math.min(viewport.bottom, field.top) : viewport.bottom;
+      if (bottom > viewport.top && text.top < visibleBottom) {
+        const end = Math.min(visibleBottom, bottom);
+        const room = visibleBottom - viewport.top - (b - t) * scale - pad * 3;
+        const start = Math.max(text.top, end - Math.max(48, Math.min(room, 180)));
+        if (start < end) cuts.push({ top: start, bottom: end });
       }
     }
+    const y1 = preferredTop + dy + t * scale, y2 = preferredTop + dy + b * scale;
+    const targetSize = mascot ? Math.min(mascot.w, mascot.h) : Math.min(r - l, b - t);
+    const minScale = Math.min(1, 44 / targetSize);
+    let parked = scale >= minScale;
+    if (cuts.some(area => y2 > area.top - pad && y1 < area.bottom + pad)) {
+      // Prefer a full-size gap near the current position. If none fits,
+      // shrink the whole scene into the largest gap instead of clipping a
+      // strip out of the sprite (and its touch target) above the keyboard.
+      const prior = reply ? previousTop + dy + t * scale : y1;
+      let cursor = viewport.top + avatarHeaderHeight, bestTop = 0, bestHeight = 0;
+      cuts.push({top: viewport.bottom, bottom: viewport.bottom});
+      for (const area of cuts.sort((a,b) => a.top - b.top)) {
+        const end = Math.floor(area.top - pad);
+        const available = Math.min(y2 - y1, end - cursor);
+        const start = Math.max(cursor, Math.min(prior, end - available));
+        if (available > bestHeight ||
+            (available === bestHeight && Math.abs(start - prior) < Math.abs(bestTop - prior))) {
+          bestTop = start;
+          bestHeight = available;
+        }
+        cursor = Math.max(cursor, Math.ceil(area.bottom + pad));
+      }
+      const nextScale = Math.min(scale, bestHeight / (b - t));
+      if (nextScale < minScale) parked = false;
+      else {
+        dx += (l + r) / 2 * (scale - nextScale);
+        dy += (t + b) / 2 * (scale - nextScale);
+        scale = nextScale;
+        preferredTop = Math.round(bestTop - dy - t * scale);
+      }
+    }
+    root.style.transformOrigin = "0 0";
+    root.style.transform = `translate(${dx}px,${dy}px) scale(${scale})`;
+    if (preferredTop !== previousTop) frame.style.top = `${preferredTop}px`;
     // A clipped iframe receives a real first touch on the pet even when the
     // desktop requested hover forwarding. Gaps still hit the chat underneath.
-    const path = boxes.map(box => {
+    const path = parked ? boxes.map(box => {
       const x = box.x * scale + dx, y = box.y * scale + dy;
       const left = Math.floor(x) - 4, top = Math.floor(y) - 4;
       const right = Math.ceil(x + box.w * scale) + 4, bottom = Math.ceil(y + box.h * scale) + 4;
-      const rect = (y1:number,y2:number) => y1 < y2 ? `M${left} ${y1}H${right}V${y2}H${left}Z` : "";
-      if (!cut) return rect(top,bottom);
-      const origin = parseFloat(frame.style.top);
-      return rect(top,Math.min(bottom,Math.floor(cut.top - origin) - 4)) +
-        rect(Math.max(top,Math.ceil(cut.bottom - origin) + 4),bottom);
-    }).join("");
-    frame.style.clipPath = path ? `path("${path}")` : "";
+      return `M${left} ${top}H${right}V${bottom}H${left}Z`;
+    }).join("") : "";
+    frame.style.clipPath = path ? `path("${path}")` : "inset(50%)";
     applyAvatarOverlayPointerMode();
   };
   const schedule = () => {
@@ -501,9 +597,36 @@ function watchAvatarLayout(frame: HTMLIFrameElement): void {
   doc.addEventListener("pointercancel", end, true);
   doc.addEventListener("lostpointercapture", end, true);
   const mutations = new MutationObserver(records => {
-    if (records.some(m => m.target.ownerDocument === document ? !composer?.isConnected :
-        m.type === "childList" || (m.target !== scene &&
-        !(m.target as Element).classList.contains("codex-avatar-root")))) schedule();
+    // Streaming text changes frequently. Rescan for recovery controls only
+    // when the last card changes, never on every frame of a drag or scroll.
+    for (const m of records) {
+      if (m.target.ownerDocument !== document) {
+        if (m.type === "childList" || (m.target !== scene &&
+            !(m.target as Element).classList.contains("codex-avatar-root"))) schedule();
+        continue;
+      }
+      if (!findMessages && m.addedNodes?.length && !answer?.contains(m.target)) {
+        for (let i = 0; i < m.addedNodes.length; ++i) {
+          const node = m.addedNodes[i] as Element;
+          if (node.nodeType === 1 && (node.matches(answerSelector) || node.matches(userSelector) ||
+              (node.childElementCount && node.querySelector(`${answerSelector},${userSelector}`)))) {
+            findMessages = true;
+            break;
+          }
+        }
+      }
+      if (!findRecovery && !recoveryButton?.isConnected && m.addedNodes?.length) {
+        for (let i = 0; i < m.addedNodes.length; ++i) {
+          if ((m.addedNodes[i] as Element).classList?.contains("codex-phone-recovery")) {
+            findRecovery = true;
+            break;
+          }
+        }
+      }
+      if (findRecovery || findMessages || !composer?.isConnected || (answer && !answer.isConnected) ||
+          (userBubble && !userBubble.isConnected) ||
+          (recoveryButton && !recoveryButton.isConnected)) schedule();
+    }
   });
   mutations.observe(doc.body, {
     subtree: true, childList: true, attributes: true, attributeFilter: ["style", "class", "hidden"],
@@ -512,6 +635,8 @@ function watchAvatarLayout(frame: HTMLIFrameElement): void {
   mutations.observe(document.body, {subtree:true, childList:true});
   const sizes = new ResizeObserver(schedule);
   sizes.observe(frame);
+  const scroll = () => { if (recovery || answerRow || userBubble) schedule(); };
+  document.addEventListener("scroll", scroll, true);
   doc.addEventListener("transitionend", schedule, true);
   doc.addEventListener("animationend", schedule, true);
   refreshAvatarLayout = schedule;
@@ -525,6 +650,7 @@ function watchAvatarLayout(frame: HTMLIFrameElement): void {
     doc.removeEventListener("lostpointercapture", end, true);
     mutations.disconnect();
     sizes.disconnect();
+    document.removeEventListener?.("scroll", scroll, true);
     doc.removeEventListener("transitionend", schedule, true);
     doc.removeEventListener("animationend", schedule, true);
     if (pending) cancelAnimationFrame(pending);
@@ -537,15 +663,16 @@ function layoutAvatarOverlayFrame(): void {
   const frame = avatarOverlayFrame;
   if (!frame) return;
   const vw = Math.max(240, window.innerWidth || 390);
-  const vh = Math.max(320, window.innerHeight || 780);
+  const viewport = avatarViewport();
+  const vh = viewport.bottom - viewport.top;
   const b = avatarOverlayLastBounds;
   const rawW = typeof b?.width === "number" && b.width > 40 ? b.width : 220;
   const rawH = typeof b?.height === "number" && b.height > 40 ? b.height : 240;
   const width = Math.min(Math.max(rawW, 140), Math.max(160, vw - 16));
-  const height = Math.min(Math.max(rawH, 140), Math.max(180, vh - 96));
+  const height = Math.min(Math.max(rawH, 140), Math.max(180, vh - 96), Math.max(17, vh - avatarHeaderHeight - 8));
   // Anchor inside the visible mobile viewport cleanly without clipping off-screen.
   const marginX = 8;
-  const topSafe = 54;
+  const topSafe = avatarHeaderHeight;
   const bottomSafe = 96;
   let left = vw - width - marginX;
   let top = Math.max(topSafe, vh - height - bottomSafe);
@@ -557,7 +684,8 @@ function layoutAvatarOverlayFrame(): void {
   frame.style.height = `${Math.round(height)}px`;
   if (!avatarPosition) {
     frame.style.left = `${Math.round(left)}px`;
-    frame.style.top = `${Math.round(top)}px`;
+    avatarDefaultTop = Math.round(viewport.top + top);
+    frame.style.top = `${avatarDefaultTop}px`;
   }
   refreshAvatarLayout?.();
 }
@@ -625,6 +753,8 @@ function handleAvatarOverlayControl(payload: unknown): void {
 }
 
 window.addEventListener("resize", layoutAvatarOverlayFrame);
+window.visualViewport?.addEventListener("resize", layoutAvatarOverlayFrame);
+window.visualViewport?.addEventListener("scroll", layoutAvatarOverlayFrame);
 
 function handleIncomingMessage(message: MainToRendererMessage): void {
   if (message.type === "ipc-main-event") {

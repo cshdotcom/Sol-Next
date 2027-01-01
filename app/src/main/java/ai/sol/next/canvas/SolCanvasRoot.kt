@@ -2433,7 +2433,7 @@ private fun SolCanvasWorkspaceRoot(
                             app.liveVoice.stop()
                             app.liveVoice.setMicMuted(false)
                         },
-                        onSpeakReply = { txt -> app.voiceSpeaker.speak(txt, force = true) },
+                        onSpeakReply = { txt -> app.voiceSpeaker.speakAloud(txt) },
                         onCopyText = { txt ->
                             val cm = app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                             val copied=cm!=null && txt.length<=320_000 && runCatching {
@@ -3585,7 +3585,7 @@ private fun SolCanvasWorkspaceRoot(
                     }.isSuccess
                     showToast(ai.sol.next.i18n.SolLabels.show(if(copied)"已复制完整报告到剪贴板" else "报告较长，请使用导出"))
                 },
-                onSpeakReport = { txt -> app.voiceSpeaker.speak(txt, force = true) },
+                onSpeakReport = { txt -> app.voiceSpeaker.speakAloud(txt) },
                 onMergeThreadReports = {
                     activeTab = SolTab.TASKS
                     app.session.mergeThreadReports(activeThreadId)

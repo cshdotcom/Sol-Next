@@ -12,14 +12,14 @@ internal object SharedScreenReaction {
         if (ManagedChatRoute.isManaged(selected)) return true
         val route = selected.routeSnapshot
         val wire = Gateway.resolveCodexWireProtocol(route.baseUrl, route.protocol, route.model)
-        val studio = AiStudioInference.isStudio(route.baseUrl) &&
-            wire in setOf(Gateway.PROTO_GEMINI, Gateway.PROTO_OPENAI) &&
-            Models.normalizeBareModelId(route.model).startsWith("gemini-") &&
-            !SolWebModelCatalog.isNonReasoningUtilityModel(route.model)
+        val model = Models.normalizeBareModelId(route.model)
         if (selected.candidate.profileId.startsWith(Service.PROFILE_ID + ":") ||
-            route.isBuiltInCharity || route.model.isBlank() || route.apiKey.isBlank() ||
-            (!studio && Gateway.normalizeProtocol(route.protocol) != Gateway.PROTO_OPENAI) ||
-            Models.isOpenAiReasoningModel(Models.normalizeBareModelId(route.model))) return false
+            route.isBuiltInCharity || model.isBlank() || route.apiKey.isBlank() ||
+            Models.isOpenAiReasoningModel(model) || SolWebModelCatalog.isNonReasoningUtilityModel(route.model)) return false
+        // Saved profiles describe how to select a protocol. Check the transport
+        // the CLI actually uses, including automatically selected Chat routes.
+        if (wire != Gateway.PROTO_OPENAI && !(wire == Gateway.PROTO_GEMINI &&
+                AiStudioInference.isStudio(route.baseUrl) && model.startsWith("gemini-"))) return false
         val url = route.baseUrl.toHttpUrlOrNull() ?: return false
         return url.isHttps && url.username.isEmpty() && url.password.isEmpty() &&
             url.query == null && url.fragment == null &&
@@ -27,5 +27,5 @@ internal object SharedScreenReaction {
     }
 
     fun supportsImages(selected: SelectedBuilderRoute): Boolean = supported(selected) &&
-        Models.isKnownVisionModel(selected.routeSnapshot.model, selected.routeSnapshot.baseUrl)
+        Models.isKnownVisionModel(ManagedChatRoute.capabilityModel(selected), selected.routeSnapshot.baseUrl)
 }

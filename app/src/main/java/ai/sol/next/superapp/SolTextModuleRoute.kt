@@ -22,14 +22,29 @@ internal class SolTextModuleRoute(
         val local = SolCcSwitchStore.isLocalEndpoint(url)
         val key = profile.apiKey.trim()
         if (key.isEmpty() && !local) return null
+        val model = SolProviderGateway.enforceDeepSeekV41Flash(id, url)
         return PrimaryRouteSnapshot(
             baseUrl = url,
             apiKey = key,
-            model = SolProviderGateway.enforceDeepSeekV41Flash(id, url),
-            protocol = profile.protocol,
+            model = model,
+            protocol = protocolFor(profile, url, model),
             allowKeylessLocal = local,
             suppressCloudFallback = true,
         )
+    }
+
+    // Carry only an explicit operation for this model into the mesh. Keep its own
+    // defaults when the catalog is silent, or a native or pasted method takes precedence.
+    private fun protocolFor(profile: SolCcSwitchStore.ProviderProfile, url: String, model: String): String {
+        val gateway = SolProviderGateway
+        val configured = profile.protocol
+        val metadata = gateway.catalogMetadata(url, model, profile.modelMetadata) ?: return configured
+        val wire = metadata.advertisedProtocol ?: return configured
+        return when (gateway.normalizeProtocol(configured)) {
+            gateway.PROTO_AUTO, gateway.PROTO_NEWAPI, gateway.PROTO_SUB2API ->
+                if (gateway.resolveCodexWireProtocol(url, configured, model, metadata) == wire) wire else configured
+            else -> configured
+        }
     }
 
     // SolMeshClient gives a hybrid chain precedence over the primary route. An explicitly

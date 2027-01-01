@@ -2,6 +2,7 @@
 package ai.sol.next.superapp
 
 import ai.sol.next.core.net.SolMeshClient.PrimaryRouteSnapshot
+import ai.sol.next.core.net.SolProviderGateway as Gateway
 import ai.sol.next.superapp.SolCcSwitchStore.ProviderProfile
 import org.junit.Assert.*
 import org.junit.Test
@@ -27,6 +28,46 @@ class SolTextModuleRouteTest {
             assertTrue(chosen.suppressCloudFallback)
         }
         assertNull(SolTextModuleRoute("image") { profile }.current())
+    }
+
+    @Test fun automaticModulesReadOnlyTheSelectedModelsDeclaredMethod() {
+        val worker = "vendor/agent-a"
+        val voice = "vendor/codex-voice"
+        val entries = listOf(
+            Gateway.ModelMetadata(profile.chatModel, advertisedWire = Gateway.PROTO_OPENAI),
+            Gateway.ModelMetadata(worker, advertisedWire = Gateway.PROTO_OPENAI_RESPONSES),
+            Gateway.ModelMetadata(voice, advertisedWire = Gateway.PROTO_OPENAI),
+        )
+        for (mode in listOf(Gateway.PROTO_AUTO, Gateway.PROTO_NEWAPI, Gateway.PROTO_SUB2API)) {
+            var card = profile.copy(protocol = mode, agentModel = worker, voiceModel = voice, modelMetadata = entries)
+            val agent = SolTextModuleRoute("agent") { card }
+            val speech = SolTextModuleRoute("voice") { card }
+            val task = agent.chain { error("unexpected backup") }.single()
+            assertEquals(worker, task.model)
+            assertEquals(Gateway.PROTO_OPENAI_RESPONSES, task.protocol)
+            assertEquals(Gateway.PROTO_OPENAI, speech.current()?.protocol)
+            card = card.copy(agentModel = "agent-a")
+            assertEquals(mode, agent.current()?.protocol)
+            card = card.copy(agentModel = "", voiceModel = worker)
+            assertEquals(Gateway.PROTO_OPENAI, agent.current()?.protocol)
+            assertEquals(Gateway.PROTO_OPENAI_RESPONSES, speech.current()?.protocol)
+        }
+    }
+
+    @Test fun catalogCannotOverrideNativeOrPinnedMethodsOrInventAProtocol() {
+        val info = Gateway.ModelMetadata(profile.agentModel, advertisedWire = Gateway.PROTO_OPENAI_RESPONSES)
+        fun protocol(mode: String, url: String = profile.baseUrl, metadata: Gateway.ModelMetadata = info) =
+            SolTextModuleRoute("agent") {
+                profile.copy(baseUrl = url, protocol = mode, modelMetadata = listOf(metadata))
+            }.current()?.protocol
+        for (mode in listOf(Gateway.PROTO_OPENAI, Gateway.PROTO_AUTO_CHAT, Gateway.PROTO_AUTO_RESPONSES,
+            Gateway.PROTO_ANTHROPIC, Gateway.PROTO_GEMINI)) assertEquals(mode, protocol(mode))
+        for (path in listOf("/anthropic/v1", "/messages", "/chat/completions", "/v2/trial/v1")) {
+            assertEquals(Gateway.PROTO_AUTO, protocol(Gateway.PROTO_AUTO, profile.baseUrl + path))
+        }
+        for (wire in listOf(null, Gateway.PROTO_GEMINI, "https://other.invalid/responses")) {
+            assertEquals(Gateway.PROTO_NEWAPI, protocol(Gateway.PROTO_NEWAPI, metadata = info.copy(advertisedWire = wire)))
+        }
     }
 
     @Test fun switchRotationAndRemovalAreReadOnTheNextCall() {

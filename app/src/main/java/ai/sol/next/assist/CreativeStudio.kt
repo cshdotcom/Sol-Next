@@ -1,5 +1,6 @@
 package ai.sol.next.assist
 
+import ai.sol.next.auth.activeManagedMedia
 import ai.sol.next.canvas.orbit.*
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
@@ -80,7 +81,7 @@ import kotlin.math.*
     WorkActions {
         Button(enabled=!t.busy && prompt.isNotBlank(),modifier=Modifier.testTag("creative-model-image"),onClick={
             val profile=t.app.ccSwitch.activeImageProfile()
-            if(profile==null)t.notice=t("请先配置生图模型。","Configure an image model first.","Настройте модель изображений.")
+            if(profile==null && t.app.activeManagedMedia("image")==null)t.notice=t("请先配置生图模型。","Configure an image model first.","Настройте модель изображений.")
             else confirm=prompt.trim()
         }) {Text(t("用模型生成","Generate with model","Создать с моделью"))}
         OutlinedButton(enabled=!t.busy,onClick={navigate("media")}){Text(t("生图设置","Image settings","Настройки модели"))}
@@ -89,13 +90,22 @@ import kotlin.math.*
         }){Text(t("带到对话","Chat draft","В черновик"))}
     }
     confirm?.let { text->
+        val managed=t.app.activeManagedMedia("image")
         AlertDialog(onDismissRequest={confirm=null},title={Text(t("生成图片？","Generate image?","Создать изображение?"))},
-            text={Text(t("描述将发给当前生图服务，可能计费。生成结果会存入成果中心，并尝试同步到系统相册。",
+            text={Text(if(managed!=null) t(
+                "${managed.model.displayName} · $${managed.model.priceUsd} / 张。图片会存入成果中心，并尝试同步到系统相册。",
+                "${managed.model.displayName} · $${managed.model.priceUsd} per image. Saved to Results, with a Gallery copy if available.",
+                "${managed.model.displayName} · $${managed.model.priceUsd} за изображение. Результат сохранится в приложении, также возможна копия в галерее.")
+                else t("描述将发给当前生图服务，可能计费。生成结果会存入成果中心，并尝试同步到系统相册。",
                 "Your description goes to the selected image service and may incur charges. Sol saves the result in Results and attempts a Gallery copy.",
                 "Описание получит выбранный сервис. Возможна плата. Результат сохранится в приложении, также возможна копия в галерее."))},
             dismissButton={TextButton(onClick={confirm=null}){Text(t("取消","Cancel","Отмена"))}},
             confirmButton={Button(onClick={
                 confirm=null;preview=null
+                if(managed?.isCurrent(t.app)==false || (managed==null && t.app.activeManagedMedia("image")!=null)) {
+                    t.notice=t("生图配置已变化，请重新确认。","Image settings changed. Review again.","Настройки изменились. Подтвердите ещё раз.")
+                    return@Button
+                }
                 val hint=if(wallpaper)"9:16" else listOf("1:1","9:16","16:9")[ratio]
                 t.run(t("未获得可解码的图片，请核对生图设置和服务状态。","No readable image returned. Check model settings and service availability.",
                     "Не получено читаемое изображение. Проверьте модель и доступность сервиса.")) {

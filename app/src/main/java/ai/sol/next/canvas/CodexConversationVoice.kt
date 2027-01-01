@@ -2,6 +2,7 @@
 package ai.sol.next.canvas
 
 import ai.sol.next.SolNextApp
+import ai.sol.next.superapp.managedVoice
 import ai.sol.next.voice.SolSenseVoiceOnDeviceEngine
 import ai.sol.next.voice.SolSenseVoiceModelManager
 import ai.sol.next.voice.SolVoiceEngineMode
@@ -128,13 +129,13 @@ internal class CodexConversationVoice(
                 return@launch
             }
             val realtime = MobileRealtimeWire.supports(input)
-            val asr = DockVoiceRoute.from(input)?.recognizes == true
+            val asr = app.managedVoice("transcription") != null || DockVoiceRoute.from(input)?.recognizes == true
             if (!realtime && !asr && !input?.voiceModel.isNullOrBlank() && DockVoiceRoute.from(input) == null &&
                 !sharedTextVoice(app.ccSwitch.state.value, input)) {
                 stop(tr("当前语音模型不支持实时转写，请更换模型", "Choose a supported realtime or transcription model."))
                 return@launch
             }
-            val offered = offerSponsoredSpeech(config, app.ccSwitch.state.value, input)
+            val offered = !asr && offerSponsoredSpeech(config, app.ccSwitch.state.value, input)
             val sponsored = offered && client.available()
             if (!ok()) { stop(); return@launch }
             route = speechPath(config.engineMode == SolVoiceEngineMode.LOCAL_ONLY, realtime, asr, sponsored)
@@ -170,7 +171,8 @@ internal class CodexConversationVoice(
         when (route) {
             SpeechPath.SPONSORED -> setLocalizedLine("请直接开口说话", "Speak now")
             SpeechPath.DEVICE -> if (engine != null) setLocalizedLine("SenseVoice · 离线", "SenseVoice · Offline") else setLocalizedLine("系统离线语音", "On-device speech")
-            else -> setRawLine(configuredSpeechProfile(config, profile)?.voiceModel.orEmpty())
+            else -> setRawLine(app.managedVoice("transcription")?.model?.displayName
+                ?: configuredSpeechProfile(config, profile)?.voiceModel.orEmpty())
         }
         val token = UUID.randomUUID().toString()
         micId = token

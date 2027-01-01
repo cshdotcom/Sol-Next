@@ -4,6 +4,7 @@ package ai.sol.next.bridge
 import ai.sol.next.BuildConfig
 import ai.sol.next.SolNextApp
 import ai.sol.next.bg.ComputerUseObservation
+import ai.sol.next.core.agent.UiElement
 import ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute
 import ai.sol.next.os.SolOsAccessibilityService
 import kotlinx.coroutines.Dispatchers
@@ -84,27 +85,20 @@ internal class LiveScreenMonitor(
         // A moving surface can publish many frames without changing any labels.
         // This fallback may skip an expensive read, but cannot authorize or supply data
         // to the model. Every dispatch still uses the fully checked capture below.
-        suspend fun sameLabels(nodes: String) = session.readFrame(::eligible) {
+        suspend fun sameLabels(baseline: List<Label>) = session.readFrame(::eligible) {
             val slot = session.slot
             val ui = SolOsAccessibilityService.instance?.captureGroundedUiSnapshot(
                 slot.displayId, "background_virtual_display", slot.inputWidth, slot.inputHeight,
                 pinnedPackage = slot.appPkg, publishHandles = false,
             ) ?: return@readFrame false
             if (!ComputerUseObservation.safePage(slot, ui)) return@readFrame false
-            val visible = ui.elements.mapNotNull { node ->
-                val text = node.label.ifBlank { node.hint }.ifBlank { node.value }.trim()
-                if (text.isBlank()) null else when {
-                    node.checkable -> if (node.checked) "$text [checked]" else "$text [unchecked]"
-                    node.selected -> "$text [selected]"
-                    else -> text
-                }
-            }
-            visible == labels(nodes).toList()
+            ui.elements.mapNotNull(::probeLabel) == baseline
         } == true
         var previous = capture(session.liveImages) ?: return paused
         val wake = LiveScreenWake(session.liveImages, SystemClock::uptimeMillis, { feed.frameEpoch },
             { feed.lastUiUptimeMs }, feed::awaitUpdate)
-        session.trail.screen(labels(previous.nodes).toList())
+        var baselineLabels = labels(previous.nodes)
+        session.trail.screen(baselineLabels.map(Label::display))
         var sent = session.trail.lastSequence
         trace("ready image=" + session.liveImages + " at_ms=" + clock())
         while (canSend(sent, session.continuous)) {
@@ -114,7 +108,7 @@ internal class LiveScreenMonitor(
             if (trigger == LiveScreenWake.Trigger.IDLE) continue
             // Action dispatch stays exclusive. Observe during gestures and waits
             // without consuming or replacing the controller's observation ID.
-            if (trigger == LiveScreenWake.Trigger.CHECK_LABELS && sameLabels(previous.nodes)) continue
+            if (trigger == LiveScreenWake.Trigger.CHECK_LABELS && sameLabels(baselineLabels)) continue
             if (!eligible()) return routeChanged
             val event = feed.lastUiUptimeMs
             val triggered = (if (event > cursor) event else feed.lastPublicationMs)
@@ -122,11 +116,13 @@ internal class LiveScreenMonitor(
             cursor = event
             val update = capture(session.liveImages) ?: return paused
             val baseline = previous
-            val visible = labels(update.nodes).toList()
-            val additions = addedLabels(previous.nodes, visible)
-            val delta = additions.take(3).joinToString("\n")
+            val currentLabels = labels(update.nodes)
+            val visible = currentLabels.map(Label::display)
+            val additions = addedLabels(baselineLabels, currentLabels)
+            val delta = additions.joinToString("\n")
             val pixelChange = session.liveImages && update.visualSignature != baseline.visualSignature
             previous = update
+            baselineLabels = currentLabels
             if (delta.isBlank() && !pixelChange) {
                 session.trail.screen(visible)
                 continue
@@ -153,6 +149,20 @@ internal class LiveScreenMonitor(
         return LiveReactionText("共享已结束", "Sharing ended")
     }
 
+    // Keep metadata separate from untrusted text when comparing two captures.
+    // A literal "Next [disabled]" must not equal a disabled "Next" control.
+    internal data class Label(val text: String, val enabled: Boolean, val checked: Boolean?, val selected: Boolean) {
+        fun display(): String {
+            if (enabled && checked == null && !selected) return text
+            return buildString {
+                append(text)
+                if (checked != null) append(if (checked) " [checked]" else " [unchecked]")
+                if (selected) append(" [selected]")
+                if (!enabled) append(" [disabled]")
+            }
+        }
+    }
+
     companion object {
         const val MAX_MS = 120_000L
         const val LIMIT = 12
@@ -162,31 +172,43 @@ internal class LiveScreenMonitor(
             if (BuildConfig.DEBUG) Log.d("SolLiveReactions", message)
         }
 
-        // Ignore changing node numbers and coordinates. Compare multisets, including checked states.
-        private val label = Regex(" text=\"([^\"]{1,160})\"")
-        private fun labels(nodes: String) = nodes.lineSequence().filter { it.startsWith('#') }.mapNotNull { line ->
-            val match = label.find(line) ?: return@mapNotNull null
-            val text = match.groupValues[1].trim().takeIf { it.isNotBlank() && it.none(Char::isISOControl) }
-                ?: return@mapNotNull null
-            val flags = line.substringAfterLast('"')
-            when {
-                " unchecked" in flags -> "$text [unchecked]"
-                " checked" in flags -> "$text [checked]"
-                " selected" in flags -> "$text [selected]"
-                else -> text
-            }
+        private fun clean(text: String) = text.trim().takeIf { it.isNotBlank() && it.none(Char::isISOControl) }
+
+        // Match readSharedFrame's wire format before comparing a cheap probe.
+        // This value can only skip a read, never enter a report or authorize an action.
+        internal fun probeLabel(node: UiElement): Label? {
+            val raw = node.label.ifBlank { node.hint }.ifBlank { node.value }
+                .take(160).replace('\n', ' ').replace('\r', ' ').replace('\t', ' ').replace('"', '\'')
+            return Label(clean(raw) ?: return null, node.enabled, node.checked.takeIf { node.checkable }, node.selected)
         }
 
-        fun difference(before: String, after: String): String =
-            addedLabels(before, labels(after).toList()).take(3).joinToString("\n")
+        // Ignore changing node numbers and coordinates. Compare multisets, including control states.
+        private val label = Regex(" text=\"([^\"]{1,160})\"")
+        internal fun labels(nodes: String) = nodes.lineSequence().filter { it.startsWith('#') }.mapNotNull { line ->
+            val match = label.find(line) ?: return@mapNotNull null
+            val text = clean(match.groupValues[1]) ?: return@mapNotNull null
+            // Only the field immediately before text is metadata. Older rows omit it.
+            val enabled = !line.substring(0, match.range.first).endsWith(" enabled=0")
+            val flags = line.substringAfterLast('"')
+            val checked = when {
+                " unchecked" in flags -> false
+                " checked" in flags -> true
+                else -> null
+            }
+            Label(text, enabled, checked, " selected" in flags)
+        }.toList()
 
-        private fun addedLabels(before: String, after: List<String>): List<String> {
-            val counts = labels(before).groupingBy { it }.eachCount().toMutableMap()
+        fun difference(before: String, after: String): String =
+            addedLabels(labels(before), labels(after)).take(3).joinToString("\n")
+
+        private fun addedLabels(before: List<Label>, after: List<Label>): List<String> {
+            if (before == after) return emptyList()
+            val counts = before.groupingBy { it }.eachCount().toMutableMap()
             return after.filter {
                 val count = counts[it] ?: 0
                 if (count > 0) counts[it] = count - 1
                 count == 0
-            }.take(8)
+            }.take(8).map(Label::display)
         }
     }
 }

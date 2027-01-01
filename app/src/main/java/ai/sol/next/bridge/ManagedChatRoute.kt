@@ -10,9 +10,11 @@ import kotlinx.serialization.json.*
 
 /** Deliberately keyless. Only the account transport can obtain a model ticket. */
 internal object ManagedChatRoute {
-    fun snapshot() = SolMeshClient.PrimaryRouteSnapshot(
+    fun snapshot(choice: ModelServiceSelection? = null) = snapshotFor(choice?.cliModel ?: Service.CLI_MODEL)
+
+    private fun snapshotFor(cliModel: String) = SolMeshClient.PrimaryRouteSnapshot(
         baseUrl = Service.chatUrl.toString().removeSuffix("/chat/completions"),
-        apiKey = "", model = Service.CLI_MODEL, protocol = "openai_chat",
+        apiKey = "", model = cliModel, protocol = "openai_chat",
         suppressCloudFallback = true,
     )
 
@@ -21,20 +23,37 @@ internal object ManagedChatRoute {
         "${Service.PROFILE_ID}:${System.identityHashCode(choice)}"
     fun isManaged(route: SelectedBuilderRoute): Boolean =
         route.candidate.profileId.startsWith(Service.PROFILE_ID + ":") &&
-            route.routeSnapshot == snapshot()
+            route.candidate.modelId == route.routeSnapshot.model &&
+            Service.wireModel(route.routeSnapshot.model) != null &&
+            route.routeSnapshot == snapshotFor(route.routeSnapshot.model)
+
+    fun matches(route: SelectedBuilderRoute, choice: ModelServiceSelection): Boolean =
+        route.candidate.profileId == profile(choice) && isManaged(route) &&
+            route.routeSnapshot.model == choice.cliModel && Service.wireModel(choice.cliModel) == choice.model
+
+    // Only the capability classifier sees the model family without the public alias prefix.
+    fun capabilityModel(route: SelectedBuilderRoute): String =
+        if (isManaged(route)) route.routeSnapshot.model.removePrefix("go-") else route.routeSnapshot.model
 
     fun bind(app: SolNextApp, selected: SelectedBuilderRoute): ModelServiceSelection? {
         if (!isManaged(selected)) return null
-        return checkNotNull(app.activeManagedModel()?.takeIf { profile(it) == selected.candidate.profileId && it.isCurrent(app) }) {
+        return checkNotNull(app.activeManagedModel()?.takeIf { matches(selected, it) && it.isCurrent(app) }) {
             "账号或价格已变化，请重新确认模型服务"
         }
     }
-    // Count bytes with the actual model alias and streaming flag used by the account service.
-    fun bindService(chat: JsonObject) =
-        JsonObject(chat + mapOf("model" to JsonPrimitive(Service.MODEL), "stream" to JsonPrimitive(true)))
+    // Older CLI requests used the undated Flash name. Accept only that exact legacy alias
+    // at the codec boundary. Route and ticket binding still require the current selection.
+    fun wireModel(cliModel: String): String =
+        if (cliModel == "deepseek-v4.1-flash") Service.MODEL else requireNotNull(Service.wireModel(cliModel))
 
-    fun payload(request: JsonObject, effort: String): JsonObject =
+    // Count bytes with the actual model alias and streaming flag used by the account service.
+    fun bindService(chat: JsonObject, cliModel: String): JsonObject {
+        val model = wireModel(cliModel)
+        return JsonObject(chat + mapOf("model" to JsonPrimitive(model), "stream" to JsonPrimitive(true)))
+    }
+
+    fun payload(request: JsonObject, effort: String, cliModel: String = Service.CLI_MODEL): JsonObject =
         SolEmbeddedAgentRuntime.translateResponsesRequestToChat(
-            request, Service.CLI_MODEL, effort, managed = true,
+            request, cliModel, effort, managed = true,
         )
 }
